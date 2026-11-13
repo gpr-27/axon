@@ -8,7 +8,7 @@ import json
 import os
 from dataclasses import dataclass
 from typing import Any, Callable, ClassVar
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 from axon.errors import ToolError
 from axon.tools import _http
@@ -30,7 +30,7 @@ def _ddg_target(href: str) -> str:
     if "duckduckgo.com" in parsed.netloc and parsed.path.startswith("/l/"):
         q = parse_qs(parsed.query)
         if "uddg" in q:
-            return unquote(q["uddg"][0])
+            return q["uddg"][0]     # parse_qs already decoded it once: decoding again corrupts %2B, %26, %25 in the target
     return href
 
 

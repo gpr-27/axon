@@ -1698,7 +1698,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self._send(401, page, "text/html; charset=utf-8")
                     return
                 from axon.features import dashboard_web as web
-                self._send(200, web.INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                self._send(200, web.index_html().encode("utf-8"), "text/html; charset=utf-8")
                 return
             if route in ("/favicon.ico", "/static/icon.svg"):   # the mark only; browsers ask before any cookie exists
                 from axon.features import dashboard_web as web
@@ -2276,7 +2276,9 @@ def _dash_command(agent: Any, arg: str) -> None:
         print("Dashboard already running; reusing it.")
     _announce(srv, opened, sys.stdout)
     print("  The page and this terminal share one session: messages, chats and folders changed in either show in both.")
-    print("  Want it on your phone? Type /phone for a QR code.")
+    from axon.commands.common import typed_only
+    if typed_only("x"):       # a terminal has the /phone menu; the typed pointer is for plain output
+        print("  Want it on your phone? Type /phone for a QR code.")
 
 
 def _phone_command(agent: Any, arg: str) -> None:

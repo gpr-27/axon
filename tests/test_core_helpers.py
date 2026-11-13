@@ -13,6 +13,8 @@ from axon.tools import create_default_registry
 
 def make_settings(workspace: Path, **kw: Any) -> Settings:
     base = {"workspace": workspace, "mode": "bypass", "api_key": "test-key-12345"}
+    if "max_iterations" in kw:
+        base["auto_continue"] = 0      # a test that sets a step cap means that cap; auto_continue tests pass it explicitly
     base.update(kw)
     return Settings(**base)
 

@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote, urlparse
 from urllib.request import url2pathname
 
 from axon.errors import ToolError
@@ -72,7 +72,7 @@ def path_to_uri(p: Path) -> str:
 
 def uri_to_path(uri: str) -> Path:
     u = urlparse(uri)
-    return Path(url2pathname(unquote(u.path)))
+    return Path(url2pathname(u.path))      # url2pathname decodes %XX itself: decoding twice breaks names holding "%"
 
 
 def _utf16_units(s: str) -> int:

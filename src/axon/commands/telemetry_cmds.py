@@ -28,7 +28,8 @@ def handle_telemetry(agent: Any, arg: str) -> CommandResult:
         update_settings_file({"telemetry.enabled": sub == "on"}, workspace=ws_of(agent))
         tr = otel.attach(agent)
         if sub == "on" and tr is None:
-            err("No endpoint: set telemetry.endpoint in settings.json or OTEL_EXPORTER_OTLP_ENDPOINT, then run /telemetry on again.")
+            from axon.commands.common import typed_only
+            err("No endpoint: set telemetry.endpoint in settings.json or OTEL_EXPORTER_OTLP_ENDPOINT" + typed_only(", then run /telemetry on again") + ".")
         else:
             ok(f"Telemetry {sub}")
         return CommandResult(handled=True)

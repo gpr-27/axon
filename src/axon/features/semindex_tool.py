@@ -246,7 +246,7 @@ def _setup(agent: Any, args: list[str], say: Any) -> bool:
 
 
 def handle_index(agent: Any, arg: str) -> Any:
-    from axon.commands.common import confirm, err, info, ok, update_settings, update_settings_file
+    from axon.commands.common import confirm, info, ok, update_settings, update_settings_file
     from axon.commands.registry import CommandResult
     args = arg.split()
     ws = Path(agent.settings.workspace)

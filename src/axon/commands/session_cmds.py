@@ -79,7 +79,7 @@ def _clear_transcript() -> None:
         pass
 
 
-RETRY_RESUME_PROMPT = ("continue (the previous request failed with a provider error; pick up where you left off "
+RETRY_RESUME_PROMPT = ("continue (the previous turn stopped before it finished; pick up where you left off "
                        "using the tool results above)")
 
 

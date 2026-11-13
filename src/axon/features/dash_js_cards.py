@@ -16,7 +16,7 @@ const AX_SENT = {
   Git: (i) => 'Ran git' + (i.subcommand || i.command ? ' ' + axQ(i.subcommand || i.command) : ''), WebFetch: (i) => 'Fetched ' + axQ(i.url), WebSearch: (i) => 'Searched the web for ' + axQ(i.query),
   Task: (i) => 'Ran a subagent' + (i.description ? ': ' + i.description : ''), SendMessage: () => 'Sent a message to a subagent', TodoWrite: () => 'Updated the todo list',
   ExitPlanMode: () => 'Presented the plan for approval', EnterPlanMode: () => 'Entered plan mode', AskUserQuestion: () => 'Asked you a question', Skill: (i) => 'Loaded a skill' + (i.skill || i.name ? ' ' + axQ(i.skill || i.name) : ''),
-  ToolSearch: (i) => 'Looked up tools' + (i.query ? ' for ' + axQ(i.query) : ''), CheckpointList: () => 'Listed checkpoints', CheckpointUndo: () => 'Restored a checkpoint', Doctor: () => 'Checked the setup',
+  consult_advisor: () => 'Asked the advisor model', ToolSearch: (i) => 'Looked up tools' + (i.query ? ' for ' + axQ(i.query) : ''), CheckpointList: () => 'Listed checkpoints', CheckpointUndo: () => 'Restored a checkpoint', Doctor: () => 'Checked the setup',
 };
 function axQ(v) { const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); return s ? '“' + (s.length > 70 ? s.slice(0, 70) + '…' : s) + '”' : 'something'; }
 function axPath(i, k) { const p = (i && (i[k || 'file_path'] || i.path || i.file_path || i.notebook_path)) || ''; return p ? String(p).split(/[\\/]/).slice(-3).join('/') : 'the project folder'; }
@@ -277,6 +277,7 @@ function axStepEnd(cur, st, ev) {
 // The per-call numbers are not drawn between steps any more: the turn's one usage summary (turnUsage) carries them.
 function axStats(st) { /* intentionally empty */ }
 function axTurnUsage(cur) {
+  if (!COST_ON) return null;
   const rows = (cur.stepData || []).filter(x => x); if (!rows.length) return null;
   const N = (v) => Number(v || 0).toLocaleString();
   const cache = rows.some(r => r.cread); const tbl = h('table', { class: 'tusage-t' }, h('thead', null, h('tr', null, ...['Step', 'Model', 'In', 'Out', cache ? 'Cached' : null, 'Time', 'Cost'].filter(Boolean).map((x, i) => h('th', { class: i > 1 ? 'r' : '' }, x)))));

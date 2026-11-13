@@ -355,6 +355,7 @@ class _Capture:
         self.lock = threading.Lock()
         self.spill: Any = None
         self.spill_path: str = ""
+        self.spill_closed = False
 
     def _open_spill(self) -> None:
         import tempfile
@@ -376,6 +377,9 @@ class _Capture:
                 except OSError:
                     pass
                 self.spill = None
+            # A detached reader keeps draining the pipe after the command returned: it must not start a new
+            # temp file that nobody would ever save or delete.
+            self.spill_closed = True
             return self.spill_path
 
     def add(self, text: str) -> None:
@@ -383,7 +387,8 @@ class _Capture:
             return
         chunk = text
         with self.lock:
-            if self.spill is None and not self.spill_path and self.total + len(text) > self.spill_after:
+            if (self.spill is None and not self.spill_path and not self.spill_closed
+                    and self.total + len(text) > self.spill_after):
                 self._open_spill()
             if self.spill is not None and self.spilled < MAX_SAVED_CHARS:   # the saved copy stops at 64 MiB
                 try:

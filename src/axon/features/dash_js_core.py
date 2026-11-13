@@ -54,6 +54,8 @@ async function api(path, body) {
   if (!r.ok) throw new ApiError((data && data.error) || ('Request failed (' + r.status + ')'), r.status, data);
   return data;
 }
+// dollar figures in the chat stream and side panel only with the usage_summary setting on (the Usage page always shows them)
+const COST_ON = document.body.classList.contains('cost-on');
 const usd = (n) => n >= 1 ? '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : (n ? '$' + n.toFixed(4) : '$0.00');
 const tok = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(Math.round(n || 0));
 const dur = (s) => !s ? '0s' : s < 90 ? s.toFixed(1) + 's' : s < 5400 ? Math.round(s / 60) + 'm' : (s / 3600).toFixed(1) + 'h';

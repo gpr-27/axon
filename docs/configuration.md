@@ -189,14 +189,22 @@ where one exists), or as the environment variable `AXON_<NAME>`.
 | `small_model` | `AXON_SMALL_MODEL` | `smallModel` | `none` |
 | `effort` | `AXON_EFFORT` | `effortLevel` | `"quantum"` |
 | `thinking` | `AXON_THINKING` | `alwaysThinkingEnabled` | `true` |
+| `steer_interrupts` | `AXON_STEER_INTERRUPTS` | `steerInterrupts` | `true` |
+| `context_editing` | `AXON_CONTEXT_EDITING` | `contextEditing` | `true` |
+| `context_edit_trigger` | `AXON_CONTEXT_EDIT_TRIGGER` | `contextEditTrigger` | `100000` |
+| `context_edit_keep` | `AXON_CONTEXT_EDIT_KEEP` | `contextEditKeep` | `6` |
+| `context_edit_clear_at_least` | `AXON_CONTEXT_EDIT_CLEAR_AT_LEAST` | `contextEditClearAtLeast` | `25000` |
+| `exact_token_count` | `AXON_EXACT_TOKEN_COUNT` | `exactTokenCount` | `true` |
 | `mode` | `AXON_MODE` | `permissions.defaultMode` | `"bypass"` |
 | `workspace` | `AXON_WORKSPACE` | – | `current directory` |
 | `max_tokens` | `AXON_MAX_TOKENS` | – | `128000` |
 | `max_iterations` | `AXON_MAX_ITERATIONS` | `maxTurns` | `50` |
+| `auto_continue` | `AXON_AUTO_CONTINUE` | `autoContinue` | `3` |
 | `max_retries` | `AXON_MAX_RETRIES` | `maxRetries` | `3` |
 | `turn_token_budget` | `AXON_TURN_TOKEN_BUDGET` | – | `0` |
 | `max_history_turns` | `AXON_MAX_HISTORY_TURNS` | – | `0` |
-| `session_cost_ceiling` | `AXON_SESSION_COST_CEILING` | – | `50.00` |
+| `session_cost_ceiling` | `AXON_SESSION_COST_CEILING` | – | `0` |
+| `usage_summary` | `AXON_USAGE_SUMMARY` | `usageSummary` | `false` |
 | `compact_at` | `AXON_COMPACT_AT` | `compactAt` | `0.75` |
 | `compact_keep_turns` | `AXON_COMPACT_KEEP_TURNS` | `compactKeepTurns` | `2` |
 | `compact_background` | `AXON_COMPACT_BACKGROUND` | `compactBackground` | `true` |
@@ -204,11 +212,14 @@ where one exists), or as the environment variable `AXON_<NAME>`.
 | `compact_server_side` | `AXON_COMPACT_SERVER_SIDE` | `compactServerSide` | `false` |
 | `large_input_tokens` | `AXON_LARGE_INPUT_TOKENS` | `largeInputTokens` | `0` |
 | `parallel_tools` | `AXON_PARALLEL_TOOLS` | `parallelTools` | `6` |
+| `auto_effort` | `AXON_AUTO_EFFORT` | `autoEffort` | `false` |
+| `fast_models` | `AXON_FAST_MODELS` | `fastModels` | `{}` |
 | `bash_timeout_s` | `AXON_BASH_TIMEOUT_S` | – | `180` |
 | `sandbox_enabled` | `AXON_SANDBOX_ENABLED` | – | `false` |
 | `sandbox_allow_network` | `AXON_SANDBOX_ALLOW_NETWORK` | – | `false` |
 | `lsp_diagnostics_after_edit` | `AXON_LSP_DIAGNOSTICS_AFTER_EDIT` | – | `true` |
 | `tool_output_cap` | `AXON_TOOL_OUTPUT_CAP` | – | `150000` |
+| `pdf_mode` | `AXON_PDF_MODE` | – | `"auto"` |
 | `permissions` | `AXON_PERMISSIONS` | `permissions` | `empty` |
 | `settings_file` | `AXON_SETTINGS_FILE` | – | `none` |
 | `hooks` | `AXON_HOOKS` | `hooks` | `empty` |
@@ -221,10 +232,16 @@ where one exists), or as the environment variable `AXON_<NAME>`.
 | `budget_session_usd` | `AXON_BUDGET_SESSION_USD` | `budget.session_usd` | `none` |
 | `budget_action` | `AXON_BUDGET_ACTION` | `budget.action` | `"stop"` |
 | `forecast_threshold_usd` | `AXON_FORECAST_THRESHOLD_USD` | – | `0.25` |
+| `task_budget_tokens` | `AXON_TASK_BUDGET_TOKENS` | `taskBudgetTokens` | `none` |
+| `inference_geo` | `AXON_INFERENCE_GEO` | `inferenceGeo` | `""` |
+| `notify_sinks` | `AXON_NOTIFY_SINKS` | – | `{}` |
+| `telemetry` | `AXON_TELEMETRY` | `telemetry` | `{}` |
 | `instruction_files` | `AXON_INSTRUCTION_FILES` | `instructionFiles` | `"axon-md-or-agents-md"` |
 | `auto_memory` | `AXON_AUTO_MEMORY` | `autoMemoryEnabled` | `true` |
 | `memory_excludes` | `AXON_MEMORY_EXCLUDES` | `axonMdExcludes`, `claudeMdExcludes` | `[]` |
 | `fallback_model` | `AXON_FALLBACK_MODEL` | `fallbackModel` | `none` |
+| `refusal_fallback_model` | `AXON_REFUSAL_FALLBACK_MODEL` | `refusalFallbackModel` | `""` |
+| `server_tool_search` | `AXON_SERVER_TOOL_SEARCH` | `serverToolSearch` | `"auto"` |
 | `routing` | `AXON_ROUTING` | `routing` | `none` |
 | `additional_dirs` | `AXON_ADDITIONAL_DIRS` | `additionalDirectories` | `[]` |
 | `system_prompt_override` | `AXON_SYSTEM_PROMPT_OVERRIDE` | `systemPrompt` | `none` |
@@ -255,8 +272,6 @@ where one exists), or as the environment variable `AXON_<NAME>`.
 | `notifications` | `AXON_NOTIFICATIONS` | `preferredNotifChannel` | `"important"` |
 | `notify_after_seconds` | `AXON_NOTIFY_AFTER_SECONDS` | `notifyAfterSeconds` | `30.0` |
 | `terminal_notify` | `AXON_TERMINAL_NOTIFY` | `terminalNotify` | `"off"` |
-| `notify_sinks` | – | `notifications` (object form) | `{}` |
-| `task_budget_tokens` | `AXON_TASK_BUDGET_TOKENS` | `taskBudgetTokens` | unset |
 | `tips_refresh_minutes` | `AXON_TIPS_REFRESH_MINUTES` | `tipsRefreshMinutes` | `15.0` |
 | `auto_title` | `AXON_AUTO_TITLE` | `autoTitle` | `true` |
 | `title_llm` | `AXON_TITLE_LLM` | `titleLlm` | `true` |
@@ -266,6 +281,18 @@ where one exists), or as the environment variable `AXON_<NAME>`.
 | `disable_all_hooks` | `AXON_DISABLE_ALL_HOOKS` | `disableAllHooks` | `false` |
 | `prompt_color` | `AXON_PROMPT_COLOR` | `promptColor` | `none` |
 | `goal` | `AXON_GOAL` | – | `none` |
+| `advisor_model` | `AXON_ADVISOR_MODEL` | `advisorModel` | `none` |
+| `advisor_max_per_turn` | `AXON_ADVISOR_MAX_PER_TURN` | `advisorMaxCallsPerTurn` | `3` |
+| `advisor_max_per_session` | `AXON_ADVISOR_MAX_PER_SESSION` | `advisorMaxCallsPerSession` | `12` |
+| `embedding_enabled` | `AXON_EMBEDDING_ENABLED` | – | `false` |
+| `embedding_backend` | `AXON_EMBEDDING_BACKEND` | – | `"ollama"` |
+| `embedding_model` | `AXON_EMBEDDING_MODEL` | – | `none` |
+| `embedding_base_url` | `AXON_EMBEDDING_BASE_URL` | – | `none` |
+| `embedding_key_env` | `AXON_EMBEDDING_KEY_ENV` | – | `none` |
+| `embedding_max_chunks` | `AXON_EMBEDDING_MAX_CHUNKS` | – | `100000` |
+| `auto_model` | `AXON_AUTO_MODEL` | `autoModeModel` | `none` |
+| `auto_timeout_s` | `AXON_AUTO_TIMEOUT_S` | `autoModeTimeout` | `20.0` |
+| `auto_tool_overrides` | `AXON_AUTO_TOOL_OVERRIDES` | `autoModeTools` | `{}` |
 <!-- END GENERATED: settings -->
 
 `permissions` takes `allow`, `deny` and `ask` lists. `hooks` maps event names to hook groups.

@@ -438,7 +438,9 @@ class SessionStore:
         import uuid
         date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         ws_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", self.workspace.name).strip("_") or "workspace"
-        return f"session_{date_str}_{ws_name}_{uuid.uuid4().hex[:6]}"
+        # "_sub_" marks a subagent id (<parent>_sub_<n>) wherever ids are split, so a folder called "pub sub demo"
+        # must not put it into a main session id
+        return f"session_{date_str}_{ws_name}_{uuid.uuid4().hex[:6]}".replace("_sub_", "_sub-")
 
     def path_for(self, session_id: str) -> Path:
         if not re.fullmatch(r"[A-Za-z0-9_.\-]+", session_id or "") or session_id in (".", ".."):
@@ -787,7 +789,7 @@ class SessionStore:
         """Rebuild the Ledger of a session from recorded usage (plus its subagents)."""
         ledger = Ledger()
         self._fill_ledger(ledger, self._file(session_id), model, "main")
-        if include_subagents and "_sub_" not in session_id:
+        if include_subagents and storage.split_subagent_id(session_id)[1] is None:
             for sub_file in self._subagent_files(session_id):
                 self._fill_ledger(ledger, sub_file, model, f"subagent_{_sub_index_of(sub_file)}")
         return ledger

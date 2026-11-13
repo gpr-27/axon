@@ -135,7 +135,9 @@ def fast_model_for(agent: Any, *, ask: bool = False) -> str | None:
     s = agent.settings
     cur = str(s.model)
     pid = _provider_id(agent)
-    configured = (getattr(s, "fast_models", None) or {}).get(pid)
+    models = getattr(s, "fast_models", None) or {}
+    # remember_fast_model files an unknown provider under "default"; older settings may hold it under ""
+    configured = models.get(pid) or (models.get("default") if not pid else None)
     if configured and configured != cur:
         return configured
     small = getattr(s, "small_model", None)
@@ -183,7 +185,10 @@ def status_line(agent: Any) -> str:
     if api_fast_supported(agent):
         return f"fast: off (API fast mode is available on {cur})"
     alt = fast_model_for(agent)
-    return f"fast: off ({'/fast on switches to ' + alt if alt else 'no fast model set; /fast model <id>'})"
+    from axon.commands.common import typed_only
+    if alt:
+        return f"fast: off ({typed_only('/fast on switches to ') or 'on switches to '}{alt})"
+    return f"fast: off (no fast model set{typed_only('; /fast model <id>')})"
 
 
 def status_tag(agent: Any) -> str:
@@ -249,7 +254,8 @@ def run_fast(agent: Any, arg: str) -> None:
         return
     small = fast_model_for(agent, ask=True)
     if not small:
-        warn("No fast model for this provider. Set one with /fast model <id>.")
+        from axon.commands.common import typed_only
+        warn("No fast model for this provider." + typed_only(" Set one with /fast model <id>."))
         return
     prev = agent.settings.model
     agent._fast_prev_connection = _connection_of(agent.settings)
@@ -257,4 +263,5 @@ def run_fast(agent: Any, arg: str) -> None:
         return
     agent.fast_mode = True
     agent._fast_prev_model = prev
-    ok(f"fast: using {small} (was {prev}; /fast off returns)")
+    from axon.commands.common import typed_only
+    ok(f"fast: using {small} (was {prev}{typed_only('; /fast off returns')})")

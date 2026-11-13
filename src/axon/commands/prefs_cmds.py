@@ -17,10 +17,9 @@ from axon.commands.common import (
     confirm, err, header, hint, info, is_tty, kv, ok, section, update_settings, update_settings_file, usage, warn,
     ws_of,
     typed_hint,
-    typed_only,
 )
 from axon.commands.registry import CommandResult, command
-from axon.ui.theme import BOLD, CYAN, DARK_SLATE, GOLD, MINT, RST, SLATE, TEAL, WHITE
+from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, RST, SLATE, TEAL, WHITE
 
 CAT_SYS = "System"
 CAT_MODEL = "Model & Modes"

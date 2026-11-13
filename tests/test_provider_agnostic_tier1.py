@@ -86,7 +86,9 @@ def test_calibrated_count_converges_and_tilde_only_without_calibration(workspace
     conv, model = agent.conversation, agent.settings.model
     assert agent.context.exact.value_for(conv, model) is None             # no response yet: the meter shows '~'
     est = conv.token_estimate()
-    real = lambda e: int(e * 1.5) + 300                                     # the provider's tokenizer is 1.5x ours + overhead
+    def real(e):                                    # the provider's tokenizer is 1.5x ours + overhead
+        return int(e * 1.5) + 300
+
     for _ in range(3):
         note_call(agent, AssistantTurn(blocks=[], stop_reason="end_turn", usage=Usage(input=real(conv.token_estimate()), output=10)), [], [])
         conv.messages.append({"role": "user", "content": "y" * 3700})

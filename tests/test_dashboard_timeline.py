@@ -165,7 +165,12 @@ def test_type_scale_and_one_code_face():
     finish_sizes = {float(x) for x in re.findall(r"font(?:-size)?:(?:[\d]+ )?([\d.]+)px", FINISH_CSS)}
     assert finish_sizes <= {12, 13, 14, 15, 16, 17, 22, 28, 34, 48, 52}, finish_sizes
     assert set(re.findall(r"font-weight:(\w+)", FINISH_CSS)) <= {"400", "500", "600"} and "italic" not in FINISH_CSS
-    after = css[cut + len(TYPE_TAIL):].replace(FINISH_CSS, "", 1)
+    # The phone and tablet shell is appended last so it can override the base layout; its type stays on the scale.
+    from axon.features.dash_mobile_css import MOBILE_CSS
+    mobile_sizes = {float(x) for x in re.findall(r"font-size:\s*([\d.]+)px", MOBILE_CSS)}
+    assert mobile_sizes <= {12, 13, 14, 15, 16, 17, 22}, mobile_sizes
+    assert "italic" not in MOBILE_CSS and "ui-monospace" not in MOBILE_CSS
+    after = css[cut + len(TYPE_TAIL):].replace(FINISH_CSS, "", 1).replace(MOBILE_CSS, "", 1)
     sels = [x.strip() for head in re.findall(r"(?:^|[{}])\s*([^{}@]+)\{", after) for x in head.split(",") if x.strip()]
     assert sels and all(x.startswith("html:lang(") for x in sels), [x for x in sels if not x.startswith("html:lang(")][:5]
     # labels and figures: the interface face; only code keeps the code face

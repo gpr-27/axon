@@ -410,7 +410,6 @@ def update_index(ws: Path, cfg: EmbedConfig, embedder: Embedder, progress: Progr
     pr.total_chunks, pr.done_chunks = sum(len(t[1]) for t in todo), 0
     if max_chunks is not None and pr.total_chunks > max_chunks:
         raise EmbedError(f"{pr.total_chunks} chunks exceed the lazy limit of {max_chunks}")
-    replace = gone | {t[0] for t in todo}
 
     def drop(paths: set[str]) -> None:
         """Remove the rows of ``paths`` from the store."""

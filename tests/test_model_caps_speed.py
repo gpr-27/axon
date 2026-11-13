@@ -12,7 +12,9 @@ from axon.providers.pricing import cost_details, price_for
 
 
 def _item(mid, *, adaptive=True, enabled=False, disabled=False, between=False, levels=("low", "medium", "high"), **extra):
-    sup = lambda v: {"supported": v}
+    def sup(v):
+        return {"supported": v}
+
     return {"id": mid, "line": "sonnet", "lifecycle": extra.pop("lifecycle", "active"), "capabilities": {
         "thinking": {"supported": True, "types": {"adaptive": sup(adaptive), "enabled": sup(enabled),
                                                   "disabled": sup(disabled), "between_tools": sup(between)}},

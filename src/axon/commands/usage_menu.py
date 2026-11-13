@@ -40,7 +40,7 @@ OWN_MENU = {
     "settings": "settings hub", "skills": "skill browser", "theme": "theme picker", "color": "colour picker",
     "trace": "level picker", "workbench": "workbench screen", "worktree": "worktree picker", "usage": "tabbed usage screen", "transcript": "full-screen viewer", "copy": "code block picker",
     "new": "template picker", "tips": "tip list", "tools": "tool browser",
-    "schedule": "task menu",
+    "schedule": "task menu", "advisor": "model picker",
 }
 
 # Full-screen viewers draw and read keys themselves; there is no "What next?" after them.
@@ -100,13 +100,18 @@ ACTION_MENU = {
     "verify": "Runs the project checks (tests, lint, types).",
     "inspect": "Shows the detailed timeline of a turn.",
     "explain": "Explains what happened in a turn.",
+    "batch": "Runs many independent prompts at once, and lists, checks or retries them.",
+    "dream": "Reviews memory and proposes changes; nothing changes until you apply one.",
+    "eval": "Runs the golden test suite against the current model, or shows past runs.",
+    "phone": "Shows a QR code to open Axon on your phone on the same Wi-Fi, or turns phone access off.",
+    "telemetry": "Shows or changes OpenTelemetry trace export (off by default).",
 }
 
 REPORT_MENU = {
     "bookmarks", "activity", "add-dir", "autocompact", "budget", "changes", "context", "cost", "diff", "doctor", "env",
     "ctxdiff", "faq", "git", "goal", "history", "insights", "keybindings", "library", "list-agents", "plan-resume",
     "pin", "plans", "pricing", "project", "receipts", "queue", "stats", "status", "storage", "subagents", "tasks", "todos",
-    "unpin", "whatif", "window", "files", "trail", "timeline", "ctxmap", "overview",
+    "unpin", "whatif", "window", "files", "trail", "timeline", "ctxmap", "overview", "vault",
 }
 
 NO_MENU = {
@@ -129,6 +134,16 @@ def ch(label: str, words: str = "", ask: str = "", hint: str = "") -> Choice:
 # Commands whose usage text does not make good choices. The list is the whole menu (the author
 # decides whether there is a plain "Run it"); "…" in a label means a question follows.
 OVERRIDES: dict[str, list[Choice]] = {
+    "batch": [ch("List batches", "list"), ch("Show a batch's status…", "status", "Batch id"),
+              ch("Show a batch's results…", "results", "Batch id"), ch("Cancel a batch…", "cancel", "Batch id"),
+              ch("Retry failed items…", "retry", "Batch id"), ch("Resume a batch…", "resume", "Batch id")],
+    "dream": [ch("Preview only (dry run)", "--dry-run"), ch("Run it", hint="one paid model call"),
+              ch("Apply a proposal…", "--apply", "Proposal id"), ch("Undo an applied proposal…", "--undo", "Proposal id"),
+              ch("Show status", "--status"), ch("Cancel the running dream", "--cancel")],
+    "eval": [ch("Run the suite", "run", hint="paid: calls the current model"), ch("List past runs", "list"),
+             ch("Show a run…", "show", "Run id"), ch("Rerun what failed…", "rerun-failed", "Run id")],
+    "phone": [ch("Show the QR code", hint="same Wi-Fi only"), ch("Turn phone access off", "stop")],
+    "telemetry": [ch("Show status", "status"), ch("Turn on", "on"), ch("Turn off", "off"), ch("Send a test trace", "test")],
     "autofix": [ch("Run it", hint="uses the checks it detects"), ch("Run one command…", ask="Command to run and fix"),
                 ch("Limit the rounds…", "--max", "Maximum rounds")],
     "branch": [ch("Run it", hint="picks a name"), ch("Name the branch…", ask="Branch name")],

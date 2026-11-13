@@ -26,7 +26,7 @@ from fakes import FakeProvider
 
 @pytest.fixture
 def agent(workspace: Path) -> Agent:
-    settings = Settings(workspace=workspace, max_iterations=5)
+    settings = Settings(workspace=workspace, max_iterations=5, auto_continue=0)
     provider = FakeProvider()
     tools = create_default_registry()
     permissions = PermissionEngine(settings)

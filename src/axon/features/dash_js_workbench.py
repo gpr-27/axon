@@ -582,14 +582,14 @@ function wbRail(C) {
   // Context
   kids.push(wbContextSection(C, sec));
   // Usage
-  kids.push(wbUsageSection(C, sec));
+  if (COST_ON) kids.push(wbUsageSection(C, sec));
   // Plan, running tools, sub-agents, queue, background shells: only with content
   const running = C.feed ? [...C.feed.querySelectorAll('.live-tool')].filter(d => d.querySelector('.spin')) : [];
   const todos = st.todos || []; const done = todos.filter(t => t.status === 'completed').length;
   if (todos.length) kids.push(sec('Plan', h('div', null, h('div', { class: 'bar thin' }, h('i', { style: 'width:' + Math.round(100 * done / todos.length) + '%' })), ...todos.slice(0, 12).map(t => h('div', { class: 'todo ' + (t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'now' : '') }, h('span', null, t.status === 'completed' ? '✓' : t.status === 'in_progress' ? '▶' : '○'), h('span', null, t.status === 'in_progress' && t.active ? t.active : t.content))), todos.length > 12 ? h('button', { class: 'plink', type: 'button', onclick: () => wbOpen('plan') }, '+' + (todos.length - 12) + ' more') : null), h('span', { class: 'muted' }, done + '/' + todos.length)));
   if (running.length) kids.push(sec('Running tools', running.map(d => h('div', { class: 'rrow static' }, h('span', { class: 'dot running' }), h('span', { class: 'rl' }, d.querySelector('.tn').textContent + ' ' + (d.querySelector('.ta').textContent || ''))))));
   const subs = C.subs || [];
-  if (subs.length) kids.push(sec('Sub-agents', subs.map(s => h('a', { class: 'rrow', href: s.session_id ? '#/agent/' + encodeURIComponent(s.session_id) : '#/agents/' + encodeURIComponent(C.sid) }, h('span', { class: 'dot ' + (s.live ? 'running' : s.status) }), h('span', { class: 'rl' }, (s.type ? s.type + ' · ' : '') + s.title), h('span', { class: 'rr muted' }, s.live && s.max_steps ? s.steps + '/' + s.max_steps : (s.cost != null ? usd(s.cost) : '')))), h('a', { class: 'plink', href: '#/agents/' + encodeURIComponent(C.sid || '') }, 'open')));
+  if (subs.length) kids.push(sec('Sub-agents', subs.map(s => h('a', { class: 'rrow', href: s.session_id ? '#/agent/' + encodeURIComponent(s.session_id) : '#/agents/' + encodeURIComponent(C.sid) }, h('span', { class: 'dot ' + (s.live ? 'running' : s.status) }), h('span', { class: 'rl' }, (s.type ? s.type + ' · ' : '') + s.title), h('span', { class: 'rr muted' }, s.live && s.max_steps ? s.steps + '/' + s.max_steps : (COST_ON && s.cost != null ? usd(s.cost) : '')))), h('a', { class: 'plink', href: '#/agents/' + encodeURIComponent(C.sid || '') }, 'open')));
   const queue = st.queue || [];
   if (queue.length) kids.push(sec('Queue', queue.map(q => h('div', { class: 'rrow static' }, h('span', { class: 'rl', title: q.text }, (q.steer ? '↪ ' : '') + q.text), h('button', { class: 'mini', onclick: async () => { await api('/api/chat/queue/remove', { session: C.sid, id: q.id }); refreshState(C, true); } }, 'Remove')))));
   const bg = st.background || [];

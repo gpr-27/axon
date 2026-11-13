@@ -91,15 +91,25 @@ class CronSpec:
                 # fails with "Invalid argument"), so count forward from the time we were given instead.
                 return ts + (at - base).total_seconds()
 
+        # When clocks go back an hour comes round twice. A job that runs every hour keeps its rhythm through the
+        # repeated hour (as cron does); a job with a fixed hour still runs once.
+        every_hour = len(self.hours) == 24
         for _ in range(MAX_SEARCH_DAYS):
             if self._day_matches(day):
+                again: float | None = None      # the earliest second occurrence of a minute, still ahead of ts
                 for hour in sorted(self.hours):
                     for minute in sorted(self.minutes):
                         at = day.replace(hour=hour, minute=minute)
                         if at >= start:
                             when = epoch(at)
                             if when > ts:
-                                return when
+                                return when if again is None else min(when, again)
+                        if every_hour and again is None:
+                            second = epoch(at.replace(fold=1))
+                            if second > ts:
+                                again = second
+                if again is not None:
+                    return again
             day += timedelta(days=1)
         return None
 

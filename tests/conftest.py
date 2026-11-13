@@ -137,3 +137,15 @@ def _fixture_keys_need_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     real_count = keystore.count_models
     monkeypatch.setattr(keystore, "count_models",
                         lambda preset, key, *a, **k: None if _is_fixture_key(key or "") else real_count(preset, key, *a, **k))
+
+
+@pytest.fixture(autouse=True)
+def _usage_summary_on():
+    """The product hides the end-of-turn tokens, cost and per-step table unless ``usage_summary`` is on. The
+    renderer tests exercise that table, so it is on here; tests/test_usage_summary_default.py checks the default.
+    Its own MonkeyPatch: a test that calls ``monkeypatch.undo()`` must not switch it off."""
+    from axon.ui import render
+    patch = pytest.MonkeyPatch()
+    patch.setattr(render, "USAGE_SUMMARY", True)
+    yield
+    patch.undo()

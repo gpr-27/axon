@@ -261,7 +261,8 @@ def suggest_next(agent: Any, result: Any = None, *, available: Callable[[str], b
         pct = context_pct(trace)
         if pct >= CONTEXT_PCT_THRESHOLD:
             add(("/compact",), f"context is {pct:.0f}% full")
-        spike = cost_spike(agent, trace)
+        from axon.ui import render as _render
+        spike = cost_spike(agent, trace) if _render.USAGE_SUMMARY else 0
         if spike:
             add(("/stats", "/cost"), f"this turn cost ${spike:.4f}, well above the session average")
 

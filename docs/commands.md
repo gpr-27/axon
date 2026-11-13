@@ -24,9 +24,9 @@ Every menu entry runs the same handler as the typed command (`/cost calls` and t
 The tables below are generated from the command registry by `scripts/gen_docs.py`.
 
 <!-- BEGIN GENERATED: commands-reference -->
-144 built-in commands in 13 groups.
+152 built-in commands in 14 groups.
 
-Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Modes](#model--modes) · [Code & Review](#code--review) · [Agents, Skills & Tools](#agents-skills--tools) · [Memory & Project](#memory--project) · [System](#system) · [Code](#code) · [Getting started](#getting-started) · [Git](#git) · [Insight](#insight) · [Integrations](#integrations) · [Solve](#solve)
+Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Modes](#model--modes) · [Code & Review](#code--review) · [Agents, Skills & Tools](#agents-skills--tools) · [Memory & Project](#memory--project) · [System](#system) · [Code](#code) · [Features](#features) · [Getting started](#getting-started) · [Git](#git) · [Insight](#insight) · [Integrations](#integrations) · [Solve](#solve)
 
 ## Session
 
@@ -40,7 +40,6 @@ Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Mo
 | `/delete` |  | Delete a saved session (picker, id, or --all) |
 | `/exit` | `/quit` | Save the session and quit |
 | `/export` |  | Export the conversation (Markdown, web page, PDF, JSON, text) to a file or the clipboard |
-| `/files` | `/attachments` | Files, images and documents you gave this session, and where each is saved |
 | `/history` |  | List the messages in the conversation |
 | `/library` | `/saved` | Everything saved: sessions, subagent runs, skills, agents, memory, hooks, plans |
 | `/loop` | `/repeat` | Repeat a prompt N times, on an interval, or at a pace the model picks |
@@ -273,6 +272,7 @@ Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Mo
 | `/pricing` | `/prices` | Per-model token prices (per 1M tokens) |
 | `/recap` |  | Short summary of the session so far (one LLM call) |
 | `/receipts` |  | Claims in the last answer (tests pass, no other callers...) matched to the tool calls behind them |
+| `/telemetry` |  | OpenTelemetry trace export (off by default): status, on, off, test |
 | `/timeline` |  | Steps of a turn as a bar chart: time, tokens, cost, cache-miss cause |
 | `/trail` |  | Decision trail of a tool call: why, what allowed it, result, what came next |
 | `/unpin` |  | Release pinned tool results |
@@ -294,7 +294,9 @@ Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Mo
 
 ```text
 /compact [instructions for the summary]
-/compact --last   what the last compaction replaced, with its summary
+/compact --last     what the last compaction replaced, with its summary
+/compact --cancel   drop a background summary that is being written
+The newest compact_keep_turns turns stay word for word; only older turns are summarized.
 ```
 
 </details>
@@ -373,6 +375,14 @@ Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Mo
 
 </details>
 
+<details><summary><code>/telemetry</code> usage</summary>
+
+```text
+/telemetry [status|on|off|test]
+```
+
+</details>
+
 <details><summary><code>/timeline</code> usage</summary>
 
 ```text
@@ -428,18 +438,30 @@ Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Mo
 
 | Command | Aliases | Description |
 |---|---|---|
+| `/advisor` |  | Advisor model: the main model can consult a stronger one (/advisor <model\|off\|status>) |
 | `/effort` |  | Reasoning effort: reflex \| balanced \| synapse \| quantum |
 | `/endpoint` | `/endpoints` `/base-url` `/baseurl` | Provider base URLs: redirect to a proxy, add custom endpoints, test, reset |
-| `/fast` |  | Toggle the small/fast model for this session |
-| `/goal` |  | Set a session goal shown in the status and sent to the model |
+| `/fast` |  | Fast mode: the API's fast speed where the model has it, else the provider's fast model |
+| `/goal` |  | Set done-when criteria; a separate grader checks them after each turn and sends back the gaps |
 | `/keys` | `/key` `/apikey` | API keys: add/replace (verified), test, remove, where they are stored |
-| `/mode` |  | Permission mode: default \| acceptEdits \| plan \| bypass |
+| `/mode` |  | Permission mode: default \| acceptEdits \| plan \| auto \| bypass |
 | `/model` |  | Switch model (picker, name, 'random' or 'random:small') |
 | `/permissions` | `/perms` `/permission` | Manage allow / ask / deny rules and working directories |
 | `/plan` |  | Enter plan mode (read-only); '/plan off' leaves it |
 | `/provider` | `/providers` | Connect or switch provider (API key + endpoint) |
 | `/thinking` | `/thought` | Toggle streaming of model reasoning |
 | `/trace` |  | Trace detail: compact \| normal \| detailed \| debug |
+
+<details><summary><code>/advisor</code> usage</summary>
+
+```text
+/advisor                pick the advisor model
+/advisor <model>        any model Axon can route, any provider
+/advisor off            turn it off
+/advisor status         model and call counts
+```
+
+</details>
 
 <details><summary><code>/effort</code> usage</summary>
 
@@ -470,7 +492,9 @@ saved in ~/.axon/config.toml (user scope only)
 <details><summary><code>/fast</code> usage</summary>
 
 ```text
-/fast [on|off]   (uses settings.small_model; set it with smallModel in settings.json)
+/fast [on|off|status]
+/fast model <id>   the model /fast switches to on providers without native fast mode
+/fast on model     use the fast model even where API fast mode exists
 ```
 
 </details>
@@ -478,9 +502,10 @@ saved in ~/.axon/config.toml (user scope only)
 <details><summary><code>/goal</code> usage</summary>
 
 ```text
-/goal                 show the goal
-/goal <condition>     set it (the model keeps working toward it)
-/goal clear           remove it
+/goal                  show the goal and its last verdict
+/goal <done-when>      set it (free text or a short checklist)
+/goal budget N         max grader rounds per turn (default 3, max 10)
+/goal clear            remove it
 ```
 
 </details>
@@ -502,7 +527,7 @@ flags: --no-verify saves without a live check · -y skips confirmations
 <details><summary><code>/mode</code> usage</summary>
 
 ```text
-/mode [default|acceptEdits|plan|bypass]   (Shift+Tab cycles)
+/mode [default|acceptEdits|plan|auto|bypass]   (Shift+Tab cycles)
 ```
 
 </details>
@@ -694,12 +719,13 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 
 | Command | Aliases | Description |
 |---|---|---|
+| `/agent` | `/peer` | Open a subagent (everything it did: prompt, thinking, every tool call and its answer) or message it |
 | `/agents` |  | List, show, create or edit subagent definitions |
 | `/debug` |  | Turn on debug tracing and have the model diagnose the last turn |
 | `/explain` |  | Plain-language summary of a turn (no LLM call) |
 | `/hooks` |  | Browse configured lifecycle hooks (PreToolUse, Stop, ...) |
 | `/inspect` |  | Re-print the detailed timeline of a turn (default: last) |
-| `/list-agents` | `/peers` | List the subagents of this session, with their status and tokens |
+| `/list-agents` | `/peers` | List the subagents of this session, with their status and tokens (open one with /agent <n>) |
 | `/main` | `/root` `/parent` | Return from a subagent transcript to the main session |
 | `/marketplace` | `/connectors` `/store` | Browse, install and control connectors (MCP), skills and plugins |
 | `/mcp` |  | MCP servers: list, add, remove, connect, tools, prompts |
@@ -716,6 +742,16 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 | `/tools` | `/tool` | Tools the model can use and their permission |
 | `/trust` |  | Review and allow project hooks, plugins and MCP servers for this folder |
 
+<details><summary><code>/agent</code> usage</summary>
+
+```text
+/agent <name|n>             show its whole transcript, every step in full
+/agent <name|n> <message>   steer it while it runs, or resume it with its history when it finished
+/agent                      the list (same as /list-agents)
+```
+
+</details>
+
 <details><summary><code>/agents</code> usage</summary>
 
 ```text
@@ -725,6 +761,7 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 /agents create [name] [--global] [description]   (wizard on a terminal)
 /agents edit <name>
 /agents delete <name>
+/agents history|diff|rollback|pin <name> ...   versions of an agent file
 ```
 
 </details>
@@ -897,10 +934,11 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 |---|---|---|
 | `/add-dir` |  | Allow another directory for reading and editing |
 | `/cd` |  | Move the session to another workspace directory |
+| `/dream` |  | Consolidate this project's memory notes using past sessions (dry run first) |
 | `/import` |  | Import rules and MCP servers from Cursor, Gemini CLI or Codex |
 | `/init` |  | Create AXON.md from a repo analysis (no overwrite) |
 | `/learn` | `/remember` | Save a memory (same as /memory add) |
-| `/memory` | `/mem` | Browse, search and manage memory: global, project and repo scopes |
+| `/memory` | `/mem` | See and edit all memory: global, project, local, repo notes and auto memory |
 | `/optimize` | `/enhance` | Rewrite a rough request into a precise agent prompt |
 | `/prompt` | `/prompts` `/template` `/templates` | Saved prompts with fill-in fields |
 | `/schedule` | `/cron` | Run a prompt in a folder daily, weekly, on an interval or once (while Axon is open) |
@@ -919,6 +957,17 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 
 ```text
 /cd <directory>    (project memory, permissions, skills and session storage follow)
+```
+
+</details>
+
+<details><summary><code>/dream</code> usage</summary>
+
+```text
+/dream                  read this project's past sessions and notes, propose cleaned-up notes (dry run: shows a diff)
+/dream --apply [id]     replace the notes with the proposal (the original is kept: /dream --undo [id])
+/dream --undo [id]      put the original notes back
+/dream --status | --cancel
 ```
 
 </details>
@@ -955,8 +1004,16 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 <details><summary><code>/memory</code> usage</summary>
 
 ```text
-/memory [--scope global|project|repo] [--type user|feedback|project|reference]   browse
-/memory add [--global|--project|--repo] <text>   save (LLM-distilled; default --repo = .axon/memory)
+/memory                       every scope at a glance: global, project, local, repo notes, auto memory
+/memory show <scope>          read one (scope = global|project|local|repo|auto)
+/memory add <scope> <text>    append a line (global=~/.axon/AXON.md, project=AXON.md, local=AXON.local.md, auto, repo)
+/memory edit <scope> [text]   open it in $EDITOR (or replace its text inline); local is added to .gitignore
+/memory forget <text>         delete every remembered line that contains the text (asks first)
+/memory history [<scope|note>]  who wrote what and when; /memory restore <note> <v>, /memory redact <note> <v> [value]
+/dream [--apply|--undo]       consolidate notes from past sessions (dry run by default)
+/memory auto [on|off]         auto memory: Axon saves durable facts you state, per project
+/memory [--scope global|project|repo] [--type user|feedback|project|reference]   browse notes
+/memory add [--global|--project|--repo] <text>   save a note (LLM-distilled; default --repo = .axon/memory)
 /memory view|edit|remove <n|id|scope:id>   edit <user|project|local> opens the AXON.md file
 /memory move <n|id> <global|project|repo>   /memory search <text>   /memory clear [scope]
 /memory restore [n|name]       list or bring back deleted/overwritten versions
@@ -1001,8 +1058,13 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 /schedule add daily 09:00 <prompt>           run every day at 09:00
 /schedule add weekly mon,wed 09:00 <prompt>  run on those days
 /schedule add once 2026-11-09 14:30 <prompt> run once (or: once in 2h)
-    options: --mode readonly|edits   --budget 1.50   --folder DIR   (default: read-only, $1.00, this folder)
-/schedule run|pause|resume|delete|history <id>
+/schedule add cron 30 9 * * 1-5 <prompt>     5-field cron (minute hour day month weekday)
+    options: --mode readonly|edits   --max-cost 1.50|off   --max-tokens 200000   --tz Europe/London   --folder DIR
+             (default: read-only, $1.00 per run, this folder; --budget is the same as --max-cost)
+/schedule pause|resume <id>                  pause keeps the schedule and skips its fires
+/schedule run <id>                           run now; the next scheduled fire does not move
+/schedule next <id>                          the next fire times        /schedule runs <id>   /schedule log   the run log
+/schedule delete|stop <id>
 Tasks run only while Axon is open (this terminal or the app).
 ```
 
@@ -1032,6 +1094,7 @@ Tasks run only while Axon is open (this terminal or the app).
 | `/suggestions` |  | Show a guess of your next message as ghost text in the empty prompt (Tab accepts it) |
 | `/terminal-setup` |  | Set up Shift+Enter for newlines in your terminal |
 | `/theme` |  | Colour theme: auto \| axon \| axon-light \| dark \| light \| high-contrast \| mono |
+| `/vault` | `/secrets` | Secret vault: API keys, MCP tokens and webhook secrets (list, set, rotate, archive, migrate) |
 | `/vim` |  | Toggle vim key bindings in the prompt editor |
 
 <details><summary><code>/bug</code> usage</summary>
@@ -1088,7 +1151,7 @@ Tasks run only while Axon is open (this terminal or the app).
 <details><summary><code>/notify</code> usage</summary>
 
 ```text
-/notify [important|all|off|after <seconds>|terminal <off|bell|osc9|osc777>|test [message]]
+/notify [status|important|all|off|after <seconds>|terminal <off|bell|osc9|osc777>|webhook <url>|test [message]]
 ```
 
 </details>
@@ -1172,6 +1235,23 @@ Tasks run only while Axon is open (this terminal or the app).
 
 </details>
 
+<details><summary><code>/vault</code> usage</summary>
+
+```text
+/vault list                              metadata only: name, type, bound server, dates (never a value)
+/vault set <name> [--type T] [--bound URL]  add or replace (hidden prompt; types: api_key mcp_bearer mcp_oauth webhook_secret generic)
+/vault rotate <name>                      replace the value, keeping type and bound URL
+/vault archive <name> | restore <name>    soft delete / bring back
+/vault delete <name>                      remove for good
+/vault validate <name>                    probe an MCP OAuth token and refresh it
+/vault status                             backend, counts, what still lives in plaintext
+/vault migrate [--purge-backup]           move plaintext keys and tokens into the vault (asks first)
+/vault backend [keychain|secret-service|encrypted|plain-file]   show or switch the backend
+API keys are items named env:<VAR> (e.g. env:OPENAI_API_KEY).
+```
+
+</details>
+
 <details><summary><code>/vim</code> usage</summary>
 
 ```text
@@ -1199,6 +1279,62 @@ Tasks run only while Axon is open (this terminal or the app).
 
 ```text
 /map [path] [--tokens N]
+```
+
+</details>
+
+## Features
+
+| Command | Aliases | Description |
+|---|---|---|
+| `/batch` |  | Run many prompts at once: Message Batches at half price, or a local worker pool |
+| `/eval` |  | Run the golden eval suite (or your task files) against the current model |
+| `/files` |  | Attachments kept once: Files API ids on Anthropic, a local cache elsewhere |
+
+<details><summary><code>/batch</code> usage</summary>
+
+```text
+`/batch` (in a session) and `axon batch` (terminal): run many independent prompts at once.
+
+    /batch <template> --input <glob|file.jsonl|file.csv> [--model M] [--max-tokens N] [--system S] [--out DIR]
+                      [--backend local|anthropic] [--workers N] [--yes] [--wait]
+    /batch status [id]       one status line (newest job without an id)
+    /batch results <id> [--out DIR]   copy the result files (one per custom_id) and print the summary
+    /batch cancel <id>       /batch retry <id>      /batch resume <id>      /batch list
+
+The template may use {path} {name} {content} for file inputs and {column} for JSONL / CSV rows.
+Example: /batch "Review {path} for bugs and unclear names." --input "src/**/*.py"
+```
+
+</details>
+
+<details><summary><code>/eval</code> usage</summary>
+
+```text
+/eval [run] [--models a,b] [--efforts low,high] [--repeat K] [--jobs N] [--tasks FILE|DIR]
+                [--tag T] [--id ID,ID] [--min-pass PCT] [--json] [--keep] [--allow-commands]
+/eval list | show RUN [--json] | compare RUN_A RUN_B [--json] | rerun-failed RUN [flags]
+
+Runs a golden suite (or your own task files: JSON, JSONL or TOML) through the real agent loop, each task in a fresh
+temp workspace, then grades with exact checks and, for tasks with a rubric, the /goal grader. Results are stored under
+~/.axon/evals/<run-id>/. Exit code 1 when the pass rate is below --min-pass.
+```
+
+</details>
+
+<details><summary><code>/files</code> usage</summary>
+
+```text
+`/files` and `axon files`: the attachments Axon keeps once and reuses.
+
+    /files                  list: name, size, how often it was sent, and its file id (official Anthropic host) or local copy
+    /files list             the same
+    /files delete <id|name|hash-prefix>   delete one (the uploaded file too, when it has an id)
+    /files clear            delete every uploaded file and forget every cached attachment
+
+Large images, PDFs and text files (256 KB and up, 500 MB at most) are uploaded once to the Files API on the official
+Anthropic host and referenced by id afterwards. On other providers the attachment stays inline; Axon only keeps one
+local copy per content hash. Files uploaded in a session are deleted when it ends (AXON_FILES_KEEP=1 keeps them).
 ```
 
 </details>
@@ -1330,12 +1466,21 @@ Tasks run only while Axon is open (this terminal or the app).
 | Command | Aliases | Description |
 |---|---|---|
 | `/open` | `/dash` `/web` | Open the Axon app in your browser (chat, files, shell, commands, usage) |
+| `/phone` | `/mobile` `/qr` | Continue this chat from your phone: scan a QR code (same Wi-Fi) |
 | `/serve` |  | Show how to run the local Axon HTTP/SSE API (axon serve) |
 
 <details><summary><code>/open</code> usage</summary>
 
 ```text
 /open [port] [--no-open] | /open stop
+```
+
+</details>
+
+<details><summary><code>/phone</code> usage</summary>
+
+```text
+/phone | /phone stop
 ```
 
 </details>
@@ -1550,7 +1695,7 @@ options:
   --provider PROVIDER   Provider preset id (e.g. anthropic, openai, openrouter, ollama)
   --base-url BASE_URL   Provider API base URL
   --mode, --permission-mode MODE
-                        Permission mode: default, acceptEdits, plan, bypass (also
+                        Permission mode: default, acceptEdits, plan, auto, bypass (also
                         bypassPermissions, manual)
   --effort {reflex,balanced,synapse,quantum,low,medium,high,xhigh,max}
                         Reasoning effort tier

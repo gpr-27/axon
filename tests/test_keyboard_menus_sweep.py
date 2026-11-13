@@ -44,6 +44,11 @@ def sweeps(tmp_path_factory):
     patch.setenv("AXON_NEXT_MENU", "1")      # the sweep checks the "What next?" menus, which are opt-in now
     patch.setenv("AXON_CLIPBOARD_FILE", str(home / "clipboard.txt"))
     patch.setattr(Path, "home", classmethod(lambda cls: home))
+    # Commands such as /inspect, /optimize and /search --all build their own provider for a side call. With the
+    # fake key that is a real request: the sweep must never reach a network (or print a provider's 401 help).
+    from fakes import FakeProvider
+    patch.setattr("axon.agent.loop.make_provider", lambda *a, **k: FakeProvider([]))
+    patch.setattr("axon.providers.registry.provider_for", lambda *a, **k: FakeProvider([]))   # /fast, /model switch the main one
     try:
         work = tmp_path_factory.mktemp("sweep-work")
         yield {"text": menu_sweep.sweep(work, False), "tty": menu_sweep.sweep(work, True),

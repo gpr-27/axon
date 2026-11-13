@@ -462,7 +462,8 @@ def handle_command(agent: Any, arg: str) -> bool:
     if sub == "off":
         block = {**sinks(agent.settings), "enabled": False}
         _persist(agent, block, "off")
-        ok("Notifications are off: desktop, web pages and webhooks. /notify important turns them back on.")
+        from axon.commands.common import typed_only
+        ok("Notifications are off: desktop, web pages and webhooks." + typed_only(" /notify important turns them back on."))
         return True
     if sub in ("important", "all"):
         block = sinks(agent.settings)

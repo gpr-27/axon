@@ -8,8 +8,8 @@ from axon.ui import input as ui_input
 
 
 def test_cycle_skips_a_locked_mode():
-    assert ui_input.cycle_mode("plan", 1) == "bypass"
-    assert ui_input.cycle_mode("plan", 1, locked=("bypass",)) == "default"
+    assert ui_input.cycle_mode("auto", 1) == "bypass"
+    assert ui_input.cycle_mode("auto", 1, locked=("bypass",)) == "default"
     assert ui_input.cycle_mode("bypass", 1, locked=("bypass",)) == "default"
 
 

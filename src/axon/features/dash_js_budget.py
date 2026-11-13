@@ -37,7 +37,7 @@ wbFooterDraw = function (C) { budgetFooterDraw0(C); budgetChipDraw(C); };
 function budgetChipDraw(C) {
   const f = C.foot; if (!f) return; const b = C.st && C.st.budget;
   if (!f.budget) {
-    f.budget = h('button', { class: 'fw fw-budget', type: 'button', 'aria-haspopup': 'menu', hidden: true });
+    f.budget = h('button', { class: 'fw fw-budget', type: 'button', 'aria-haspopup': 'menu', 'aria-label': 'Budget', hidden: true });
     f.mode.after(f.budget);
     f.budget.addEventListener('click', () => budgetMenu(C, f.budget));
   }

@@ -102,7 +102,7 @@ img,svg,video,canvas{max-width:100%}
  .rpanel{width:min(92vw,400px);padding-bottom:env(safe-area-inset-bottom);padding-top:env(safe-area-inset-top)}
  .wpanel,.wpanel.has{height:100vh;height:100dvh;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
  .phead .mini,.ptabs .mini{min-height:44px}
- .mclose{position:absolute;top:calc(6px + env(safe-area-inset-top));right:6px;z-index:5;width:44px;height:44px;border:0;border-radius:12px;background:var(--raised);color:var(--ink);font-size:20px;line-height:1;display:grid;place-items:center;cursor:pointer;padding:0}
+ .mclose{position:absolute;top:calc(6px + env(safe-area-inset-top));right:6px;z-index:5;width:44px;height:44px;border:0;border-radius:12px;background:var(--raised);color:var(--ink);font-size:22px;line-height:1;display:grid;place-items:center;cursor:pointer;padding:0}
  #rpbody{padding-top:4px}
  body.drawer-right #rpbody>:first-child{padding-right:52px}
  .feed{padding-left:14px;padding-right:14px}
@@ -115,6 +115,8 @@ img,svg,video,canvas{max-width:100%}
  html.is-phone .tbi[data-wb=terminal],html.is-phone .tbi[data-wb=browser]{display:none}
  .strip,.vz-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+/* a phone or narrow window has no room for the chips beside +, Collapse steps, mic and Send: they get their own line */
+@media (max-width:600px){.cbar .cfoot{flex:1 0 100%;order:-1}}
 @media (max-width:900px) and (orientation:landscape) and (max-height:500px){
  .side-nav a .lbl{display:none}.side-nav a{min-height:40px}
  .top{height:calc(44px + env(safe-area-inset-top))}

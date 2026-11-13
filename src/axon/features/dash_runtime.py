@@ -646,10 +646,20 @@ class Runtime:
         if self.external:
             from axon.ui.repl_inbox import INBOX
             if INBOX.active:         # the terminal's main loop runs it: that thread owns the screen
-                INBOX.post(lambda ctx: self._turn_on_terminal(ctx, line, display), cancel=self._turn_cancelled)
+                req = INBOX.post(lambda ctx: self._turn_on_terminal(ctx, line, display), cancel=self._turn_cancelled)
+                threading.Thread(target=self._note_if_terminal_holds, args=(req,), name="axon-dash-wait", daemon=True).start()
                 return {"queued": False}
         threading.Thread(target=self._turn_loop, args=(line, display), name="axon-dash-turn", daemon=True).start()
         return {"queued": False}
+
+    WAIT_NOTE_S = 2.0
+
+    def _note_if_terminal_holds(self, req: Any) -> None:
+        """The terminal runs page messages from its prompt; while a menu or question is open there, say why nothing happens."""
+        if req.started.wait(self.WAIT_NOTE_S) or req.done.is_set():
+            return
+        self.hub.emit("note", {"message": "Waiting for the terminal: a menu or question is open there. "
+                                          "Finish it or press Esc in the terminal and this message runs."})
 
     def _turn_cancelled(self) -> None:
         self.turn_active = False

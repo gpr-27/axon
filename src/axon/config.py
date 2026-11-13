@@ -178,12 +178,14 @@ class Settings(BaseSettings):
     workspace: Path = Field(default_factory=Path.cwd)
     max_tokens: int = 128_000
     max_iterations: int = 50
+    auto_continue: int = 3               # main agent: at max_iterations, keep going this many more times on its own (0 = stop)
     max_retries: int = 3                 # provider retries on 429/5xx/connection errors
     turn_token_budget: int = 0   # per-turn token cap; 0 = unlimited
     max_history_turns: int = 0  # Sliding context window in turns (0 = unlimited)
-    session_cost_ceiling: Decimal = Decimal("50.00")
+    session_cost_ceiling: Decimal = Decimal("0")   # 0 = no spending limit (set it, or /budget, to stop a session at a dollar amount)
+    usage_summary: bool = False         # print tokens, cost and the per-step table after each turn (off: just "Done in Ns")
     compact_at: float = 0.75            # auto-compact at this share of the context limit
-    compact_keep_turns: int = 1         # newest user turns kept word for word after the summary (only older turns are summarized); 1 = like /compact always did
+    compact_keep_turns: int = 2         # newest user turns kept word for word after the summary (only older turns are summarized); 2 = what /compact always kept
     compact_background: bool = True     # start summarizing near the threshold while you keep working, then swap the summary in
     compact_background_at: float = 0.8  # background compaction starts at this share of the auto-compact point
     compact_server_side: bool = False   # official Anthropic API + supported models: the API writes the summary (beta); other providers compact client-side
@@ -580,7 +582,7 @@ _JSON_KEY_MAP = {
     "autoEffort": "auto_effort", "auto_effort": "auto_effort", "fastModels": "fast_models", "fast_models": "fast_models",
     "effortLevel": "effort", "effort": "effort", "baseUrl": "base_url", "base_url": "base_url",
     "provider": "provider", "traceLevel": "trace_level", "trace_level": "trace_level",
-    "maxTurns": "max_iterations", "maxRetries": "max_retries", "max_retries": "max_retries", "parallelTools": "parallel_tools", "compactAt": "compact_at", "largeInputTokens": "large_input_tokens", "large_input_tokens": "large_input_tokens",
+    "maxTurns": "max_iterations", "autoContinue": "auto_continue", "auto_continue": "auto_continue", "usageSummary": "usage_summary", "usage_summary": "usage_summary", "maxRetries": "max_retries", "max_retries": "max_retries", "parallelTools": "parallel_tools", "compactAt": "compact_at", "largeInputTokens": "large_input_tokens", "large_input_tokens": "large_input_tokens",
     "autoMemoryEnabled": "auto_memory", "instructionFiles": "instruction_files",
     "axonMdExcludes": "memory_excludes", "claudeMdExcludes": "memory_excludes",
     "appendSystemPrompt": "append_system_prompt", "isolateWorktrees": "isolate_worktrees",

@@ -93,16 +93,16 @@ def test_banner_shows_permission_mode_and_trace_level(axon_env: AxonEnv) -> None
         assert "trace normal (alt+l)" in s.screen
 
 
-def test_status_line_initial_model_ctx_cost(idle) -> None:
-    """Before any turn the status line reads `<model> · ctx 0% · $0.0000 · trace normal`."""
+def test_status_line_initial_model_ctx(idle) -> None:
+    """Before any turn the status line reads `<model> · ctx 0% · trace normal` (no cost unless usage_summary is on)."""
     with _shared(idle) as s:
-        assert re.search(r"gpt-4o · ctx 0% · \$0\.0000 · trace normal", s.screen), s.screen[-800:]
+        assert re.search(r"gpt-4o · ctx 0% · trace normal", s.screen), s.screen[-800:]
 
 
 def test_status_line_updates_ctx_and_cost_after_turn(axon_env: AxonEnv) -> None:
     """After a turn the status line shows a non-zero context percentage and the session cost."""
     axon_env.llm.enqueue([{"text": "hello there"}, {"usage": {"input": 20000, "output": 50}}])
-    with open_repl(axon_env) as s:
+    with open_repl(axon_env, extra_env={"AXON_USAGE_SUMMARY": "1"}) as s:     # the cost is shown only with usage_summary
         out = s.turn("hi")
         m = re.findall(r"gpt-4o · ctx (\d+)% · \$(\d+\.\d+)", out)
         assert m, out[-1500:]
@@ -175,9 +175,25 @@ def test_timeline_response_text_rendered_as_markdown(timeline_out: str) -> None:
     assert "FINAL bold ANSWER" in out and "**bold**" not in out
 
 
-def test_timeline_done_footer_has_tokens_and_cost(timeline_out: str) -> None:
-    """The footer `└ ✓ Done` lists LLM calls, tool calls, tokens in/out and a dollar cost."""
+def test_timeline_done_footer_is_plain_by_default(timeline_out: str) -> None:
+    """By default the footer is `└ ✓ Done in Ns`: no token or dollar math, and no cost in the status line."""
     out = timeline_out
+    assert re.search(r"└ ✓ Done in [\d.]+s\s*$", out, re.M), out[-1500:]
+    assert not re.search(r"\$\d+\.\d{4}", out), out[-1500:]
+
+
+def test_timeline_done_footer_has_tokens_and_cost_with_usage_summary(tmp_path) -> None:
+    """With usage_summary on, the footer lists LLM calls, tool calls, tokens in/out and a dollar cost."""
+    from fake_llm import FakeLLMServer
+    from harness import create_axon_env
+    server = FakeLLMServer(model_ids=("gpt-4o",)).start()
+    try:
+        env = create_axon_env(tmp_path, server)
+        server.enqueue(*tool_turn("echo hi-from-tool", "FINAL **bold** ANSWER"))
+        with open_repl(env, ("--mode", "bypass", "--trace", "normal"), extra_env={"AXON_USAGE_SUMMARY": "1"}) as s:
+            out = s.turn("run the tool")
+    finally:
+        server.stop()
     assert re.search(r"└ ✓ Done in [\d.]+s · 2 LLM calls · 1 tool call · [\d.]+k in · \d+ out · \$\d+\.\d{4}", out), out[-1500:]
 
 
@@ -285,10 +301,10 @@ def test_inspect_before_any_turn_is_graceful(idle) -> None:
 # ─── permission modes (Shift+Tab) ──────────────────────────────────────────
 
 def test_shift_tab_cycles_permission_modes(idle) -> None:
-    """Shift+Tab cycles bypass → manual → auto-accept edits → plan → bypass on the mode line."""
+    """Shift+Tab cycles bypass → manual → auto-accept edits → plan → auto → bypass on the mode line."""
     with _shared(idle) as s:
         assert "bypass permissions on" in s.screen
-        for label in ("manual mode on", "auto-accept edits on", "plan mode on", "bypass permissions on"):
+        for label in ("manual mode on", "auto-accept edits on", "plan mode on", "auto mode on", "bypass permissions on"):
             m = s.mark()
             s.send(SHIFT_TAB)
             s.expect(re.escape(label), timeout=8, since=m)
@@ -464,7 +480,7 @@ def test_type_ahead_enter_right_after_turn_submits(axon_env: AxonEnv) -> None:
 def test_type_ahead_typed_slowly_at_turn_end_is_not_lost(axon_env: AxonEnv) -> None:
     """Characters typed one by one as the answer finishes are all kept and Enter submits them."""
     axon_env.llm.enqueue([{"text": "slow start "}, {"delay": 0.8}, {"text": "slow end"}], [{"text": "NEXT-ANS"}])
-    with open_repl(axon_env) as s:
+    with open_repl(axon_env, extra_env={"AXON_STEER_INTERRUPTS": "0"}) as s:   # the queue path (steer_interrupts off)
         m = s.submit("slow one")
         s.expect("slow start", timeout=10, since=m)  # markdown is flushed when the stream ends
         for ch in "follow up":
@@ -826,7 +842,7 @@ def test_typing_during_text_turn_is_queued_as_next_prompt(axon_env: AxonEnv) -> 
     """A prompt typed while a slow answer streams runs as the next turn afterwards."""
     axon_env.llm.enqueue([{"text": "slow start "}, {"delay": 2.0}, {"text": "slow end"}], [{"text": "QUEUED-ANS"}])
     # (typing starts while the spinner is up; see the xfail below for typing during the turn->prompt handover)
-    with open_repl(axon_env) as s:
+    with open_repl(axon_env, extra_env={"AXON_STEER_INTERRUPTS": "0"}) as s:   # the queue path (steer_interrupts off)
         m = s.submit("slow one")
         s.expect("writing the answer", timeout=10, since=m)
         for ch in "follow up":
@@ -843,7 +859,7 @@ def test_typing_during_tool_round_steers_model(axon_env: AxonEnv) -> None:
     axon_env.llm.enqueue([{"text": "working"}, {"delay": 2.0},
                           {"tool": "Bash", "args": {"command": "echo tick", "description": "t"}}],
                          [{"text": "AFTER-STEER"}])
-    with open_repl(axon_env) as s:
+    with open_repl(axon_env, extra_env={"AXON_STEER_INTERRUPTS": "0"}) as s:   # the queue path (steer_interrupts off)
         m = s.submit("go")
         s.expect("writing the answer|working", timeout=10, since=m)
         for ch in "steer msg":
@@ -851,10 +867,10 @@ def test_typing_during_tool_round_steers_model(axon_env: AxonEnv) -> None:
             time.sleep(0.03)
         time.sleep(0.3)
         s.send("\r")
-        s.expect("› steer msg", timeout=10, since=m)
+        s.expect("› you: steer msg", timeout=10, since=m)
         s.expect("AFTER-STEER", timeout=20, since=m)
         s.expect("✓ Done", timeout=10, since=m)
-        assert "message you typed during the turn sent to the model" in s.screen[m:]
+        assert "included in the model's next step" in s.screen[m:]
     reqs = axon_env.llm.completion_requests()
     assert "[User added while you were working]: steer msg" in reqs[1].all_text()
     time.sleep(0.2)

@@ -25,7 +25,7 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any
 
 MAX_REQUESTS = 100_000
 MAX_BYTES = 256 * 1024 * 1024
@@ -225,7 +225,8 @@ class Store:
     def load(self, bid: str) -> dict[str, Any]:
         job = self.find(bid)
         if job is None:
-            raise BatchError(f"No batch {bid!r}. `/batch list` shows the known ones.")
+            from axon.commands.common import typed_only
+            raise BatchError(f"No batch {bid!r}." + typed_only(" `/batch list` shows the known ones."))
         return job
 
     def find(self, bid: str) -> dict[str, Any] | None:

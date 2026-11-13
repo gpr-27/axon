@@ -21,7 +21,7 @@ def test_message_typed_during_a_reply_is_listed_in_the_footer_not_printed_into_t
     import pytest
     pytest.importorskip("pty")
     axon_env.llm.enqueue([{"text": "first part "}, {"delay": 2.0}, {"text": "LAST-PART"}], [{"text": "SECOND-OK"}])
-    with axon_env.pty() as session:
+    with axon_env.pty(env={"AXON_STEER_INTERRUPTS": "0"}) as session:   # the queue path (steer_interrupts off)
         session.expect(r"Ask anything|›|>", 20)
         session.send("go\r")
         session.expect(r"first part", 15)

@@ -24,6 +24,7 @@ class Request:
     fn: Callable[[ReplContext], Any]
     cancel: Callable[[], None] | None = None
     done: threading.Event = field(default_factory=threading.Event)
+    started: threading.Event = field(default_factory=threading.Event)   # the main loop picked it up
     result: Any = None
     error: BaseException | None = None
 
@@ -79,6 +80,7 @@ class ReplInbox:
                     return count
                 req = self._queue.popleft()
             count += 1
+            req.started.set()
             try:
                 req.result = req.fn(ctx)
             except KeyboardInterrupt as e:

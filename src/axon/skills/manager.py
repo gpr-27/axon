@@ -151,7 +151,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
             flush()
             k, _, v = line.partition(":")
             key, buf, items, raw, block = k.strip(), [], [], [], False
-            v = v.strip()
+            v = _strip_comment(v.strip())
             if v in ("|", "|-", ">", ">-"):
                 block = "|" if v.startswith("|") else True  # type: ignore[assignment]
             elif v.startswith("[") and v.endswith("]"):
@@ -162,11 +162,25 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
             raw.append(line)
             s = line.strip()
             if s.startswith("- ") and not block:
-                items.append(s[2:].strip())
+                items.append(_strip_comment(s[2:].strip()))
             else:
                 buf.append(s)
     flush()
     return result, body
+
+
+def _strip_comment(v: str) -> str:
+    """``v`` without a trailing YAML comment (`` # ...`` outside quotes), so ``true  # note`` still reads as true."""
+    quote = ""
+    for i, ch in enumerate(v):
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#" and (i == 0 or v[i - 1].isspace()):
+            return v[:i].rstrip()
+    return v
 
 
 def _yaml_scalar(v: str) -> Any:

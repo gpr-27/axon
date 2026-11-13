@@ -192,6 +192,8 @@ def _overrides_from_args(args: argparse.Namespace) -> dict[str, Any]:
         "thinking": False if args.no_thinking else None,
         "dangerously_skip_permissions": True if args.dangerously_skip_permissions else None,
         "max_iterations": args.max_turns if args.max_turns and args.max_turns > 0 else None,
+        # --max-turns N means exactly N, and -p (scripts) always stops at the limit: auto_continue is for a person watching
+        "auto_continue": 0 if (args.max_turns and args.max_turns > 0) or getattr(args, "print_mode", False) else None,
         "append_system_prompt": args.append_system_prompt,
         "verbose": True if args.verbose else None,
         "trace_level": args.trace,
@@ -1046,7 +1048,7 @@ class _StreamJsonEmitter:
 def _result_payload(agent: Any, result: Any, elapsed: float) -> dict[str, Any]:
     return {
         "type": "result",
-        "result": result.final_text,
+        "result": result.final_text or (getattr(result, "error", None) or ""),    # a stop with no answer says why
         "is_error": result.stop_reason in _FAILED_STOPS,
         "stop_reason": result.stop_reason,
         "session_id": getattr(agent.session, "active_session_id", ""),
@@ -1238,6 +1240,7 @@ def _quick_memory(agent: Any, line: str) -> None:
                         "title": getattr(item, "title", "")}, agent=agent)
     where = "~/.axon/memory" if scope == "global" else ".axon/memory"
     print(f"  {MINT}Saved {'user' if scope == 'global' else 'project'} memory:{RST} {item.title} {SLATE}({where}/{item.id}.md){RST}\n")
+    getattr(agent, "reload_memory", lambda: None)()     # the next turn's system prompt carries it
 
 
 def render_turn_footer(renderer: Any, agent: Any, res: Any, elapsed: float) -> bool:
@@ -2037,7 +2040,9 @@ def main(argv: list[str] | None = None) -> int:
     elif headless and fmt == "json":
         on_event = None
     else:
+        from axon.ui import render as _render_mod
         from axon.ui.render import Renderer
+        _render_mod.USAGE_SUMMARY = bool(getattr(settings, "usage_summary", False))
         renderer = Renderer(show_thinking=settings.thinking)
         on_event = renderer.on_event
         if headless:
@@ -2048,7 +2053,7 @@ def main(argv: list[str] | None = None) -> int:
         from axon.mcp import state as _mcp_state
         _mcp_state.set_interactive(bool(interactive and not headless))
         _mcp_state.set_cli_settings(_settings_arg_data(args.settings_file))
-        _mcp_state.set_skip_approval(settings.permission_mode == "bypassPermissions" and _skip_dangerous_prompt())
+        _mcp_state.set_skip_approval(settings.mode == "bypass" and _skip_dangerous_prompt())
     except Exception:
         pass
     try:  # folder trust (axon.hooks.trust): project hooks, plugins and MCP servers load only in a trusted folder

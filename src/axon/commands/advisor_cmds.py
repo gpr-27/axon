@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from axon.commands.common import err, info, kv, ok, update_global_config, update_settings
+from axon.commands.common import info, ok, update_global_config, update_settings
 from axon.commands.registry import CommandResult, command
 from axon.ui.theme import BOLD, RST, SLATE, WHITE
 

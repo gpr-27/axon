@@ -490,7 +490,16 @@ class _CancellableStream:
             self.owner.check()
             raise result["error"]
         self._tracked = self.owner.track(result["response"])
-        self._tracked.__enter__()
+        try:
+            self._tracked.__enter__()
+        except BaseException:
+            # Cancelled just as the response opened: `with` never calls __exit__ after a failed __enter__,
+            # so the response is closed (and forgotten) here instead of staying open in the pool.
+            try:
+                self.__exit__(None, None, None)
+            except Exception:
+                pass
+            raise
         return result["response"]
 
     def _close_later(self, opened: Any, result: dict[str, Any]) -> None:

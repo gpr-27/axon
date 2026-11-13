@@ -17,6 +17,12 @@ INDEX_HTML = """<!doctype html>
 </body></html>
 """
 
+def index_html() -> str:
+    """The page shell; ``cost-on`` on <body> when the usage_summary setting shows dollar figures in the chat."""
+    from axon.ui import render
+    return INDEX_HTML.replace("<body>", '<body class="cost-on">', 1) if render.USAGE_SUMMARY else INDEX_HTML
+
+
 APP_CSS = r"""
 *{box-sizing:border-box}
 [hidden]{display:none!important}

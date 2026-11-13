@@ -1002,10 +1002,13 @@ def _summary_line(s: dict[str, Any]) -> str:
     return head + f" {glyph('dot')} " + _usage_line(usage, cost=s.get("cost"))
 
 
+USAGE_SUMMARY = False      # the settings' ``usage_summary``: tokens, cost and the per-step table after each turn
+
+
 def turn_summary_rows(steps: list[dict[str, Any]], width: int, stopped: bool = False) -> list[str]:
     """The end-of-turn usage table (rows without the rail): a title, a header and one row per LLM call.
-    A terminal too narrow for the table gets one wrapped line per call instead."""
-    if not steps:
+    A terminal too narrow for the table gets one wrapped line per call instead. Empty unless USAGE_SUMMARY."""
+    if not steps or not USAGE_SUMMARY:
         return []
     title = (f"{WARNING}used so far {glyph('dot')} the turn stopped{RST}" if stopped
              else f"{MUTED}usage by step{RST}")
@@ -1078,7 +1081,7 @@ def render_status_line(model: str, mode: str = "", context_pct: float | None = N
             parts.append(f"{SUCCESS}cache warm{ttl}{RST}")
         else:
             parts.append(f"{MUTED}cache cold{RST}")
-    if session_cost is not None:
+    if session_cost is not None and USAGE_SUMMARY:
         parts.append(f"{WARNING}${float(session_cost):.4f}{RST}")
     if trace_level:
         parts.append(f"{MUTED}trace {trace_level}{RST}")
@@ -3748,6 +3751,14 @@ class Renderer:
                                     summary=f"{err} · retry {_get(e, 'attempt', default='?')} of {_get(e, 'max_attempts', default='?')}"))
             self._line(f"{WARNING}{glyph('warn')} {err} {dot} retrying in {float(_get(e, 'delay_s', default=0) or 0):.1f}s "
                        f"(retry {_get(e, 'attempt', default='?')} of {_get(e, 'max_attempts', default='?')}){RST}", "  ")
+        elif kind == "AutoContinueEvent":
+            self._finish_stream()
+            rnd, most = int(_get(e, "round", default=1) or 1), int(_get(e, "max_rounds", default=1) or 1)
+            steps, done = int(_get(e, "steps", default=0) or 0), int(_get(e, "total_steps", default=0) or 0)
+            _record(TranscriptEntry("note", self._turn_no, self._step, title="Continuing", status="ok",
+                                    summary=f"step limit reached after {done} steps · continuing {rnd} of {most}"))
+            self._line(f"{INFO}{glyph('info')} {done} steps done; continuing on its own for up to {steps} more "
+                       f"({rnd} of {most}){RST} {MUTED}{glyph('dot')} esc stops{RST}", "  ")
         elif kind == "LargeInputEvent":
             self._finish_stream()
             lines, full, sent = int(_get(e, "lines", default=0) or 0), int(_get(e, "tokens_full", default=0) or 0), int(_get(e, "tokens_sent", default=0) or 0)
@@ -4026,7 +4037,11 @@ class Renderer:
             if railed and self._turn_context[0] and self._turn_context[1]:
                 parts.append(context_gauge(*self._turn_context))      # the context gauge, once per turn
             self._turn_steps = []
+            if not USAGE_SUMMARY:
+                parts = []          # no token, cost or call-count math unless the user turned the summary on
             shown = parts if self.level >= 1 else self._compact_footer_parts(tool_count, cost)
+            if not USAGE_SUMMARY:
+                shown = []
             lead = f"{BORDER}{glyph('sq_bl')}{RST} " if railed else "  "
             sep = f" {SUBTLE}{glyph('dot')}{RST} " if shown else ""
             if failed:
@@ -4040,7 +4055,9 @@ class Renderer:
                 self._t_turn.status = "error" if failed else "ok"
                 self._t_turn.duration = elapsed
                 self._t_turn.summary = _plain(f"{self._STOP_LABELS.get(stop_reason, 'Failed') if failed else 'Done'} in {elapsed:.1f}s · "
-                                              + " · ".join(_plain(x) for x in parts) + (f" · {error}" if failed and error else ""))
+                                              + " · ".join(_plain(x) for x in parts)
+                                              if parts else _plain(f"{self._STOP_LABELS.get(stop_reason, 'Failed') if failed else 'Done'} in {elapsed:.1f}s")
+                                              ) + (f" · {error}" if failed and error else "")
                 self._t_turn = None
             text = ("" if railed else self._gap_text()) + "\n    ".join(rows) + "\n"
             detail = str(error or "").strip()
@@ -4619,7 +4636,7 @@ def _subagent_step_row(ev: Any) -> str:
     summary = _one_line(_get(ev, "summary", default=""), 90).replace(" · ", dot)
     if summary:
         facts.append(summary)
-    if is_llm and (_get(ev, "input_tokens", default=0) or _get(ev, "output_tokens", default=0)):
+    if USAGE_SUMMARY and is_llm and (_get(ev, "input_tokens", default=0) or _get(ev, "output_tokens", default=0)):
         facts.append(f"{_fmt_tokens(int(_get(ev, 'input_tokens', default=0) or 0))} in{dot}"
                      f"{_fmt_tokens(int(_get(ev, 'output_tokens', default=0) or 0))} out")
     if _get(ev, "duration_s", default=None):
@@ -4633,7 +4650,6 @@ def _subagent_step_row(ev: Any) -> str:
 def _subagent_step_rows(tasks: list[Any], steps: list[Any], width: int) -> list[str]:
     """Each subagent's own steps (LLM and tool calls) under a heading with its number and title, one
     subagent after the other, so parallel runs do not interleave."""
-    dot = f" {glyph('dot')} "
     by_task: dict[str, list[Any]] = {}
     for ev in steps:
         by_task.setdefault(str(_get(ev, "task_id", default="")), []).append(ev)
@@ -4642,8 +4658,7 @@ def _subagent_step_rows(tasks: list[Any], steps: list[Any], width: int) -> list[
         mine = by_task.get(str(getattr(t, "id", "") or f"sub-{t.index}"), [])
         if not mine:
             continue
-        out.append(f"  {CYAN}{BOLD}#{t.index}{RST} {TEXT}{BOLD}{_one_line(t.title, max(10, width - 20))}{RST} "
-                   f"{MUTED}{dot}{len(mine)} step{'s' if len(mine) != 1 else ''}{RST}")
+        out.append(f"  {CYAN}{BOLD}#{t.index}{RST} {TEXT}{BOLD}{_one_line(t.title, max(10, width - 20))}{RST}")
         out += [truncate("    " + _subagent_step_row(ev), width) for ev in mine]
         out.append("")
     return out
@@ -4672,10 +4687,10 @@ def render_subagent_dashboard(tasks: list[Any], step_events: list[Any] | None = 
         parts.append(f"{ERROR}{BOLD}{count['error']} failed{RST}")
     if running:
         parts.append(f"{CYAN}{running} running{RST}")
-    facts = [f"{tok_total:,} tokens"] if tok_total else []
+    facts = [f"{tok_total:,} tokens"] if tok_total and USAGE_SUMMARY else []
     if wall:
         facts.append(f"{_fmt_secs(wall)} wall time")
-    if cost:
+    if cost and USAGE_SUMMARY:
         facts.append(f"${cost:.4f}")
     head = (f"{PRIMARY}{BOLD}Subagents{RST}{MUTED}{dot}{len(tasks)} in parallel{dot}{RST}"
             + f"{MUTED}{dot}{RST}".join(parts) + (f"{MUTED}{dot}{dot.join(facts)}{RST}" if facts else ""))
@@ -4694,7 +4709,7 @@ def render_subagent_dashboard(tasks: list[Any], step_events: list[Any] | None = 
         return max([display_width(head_)] + [display_width(c) for c in cells])
 
     cols = [("#", idx_w), ("Status", w("Status", states)), ("Steps", w("Steps", steps)),
-            ("Time", w("Time", times)), ("Tokens", w("Tokens", toks))]
+            ("Time", w("Time", times))] + ([("Tokens", w("Tokens", toks))] if USAGE_SUMMARY else [])
     opt = [("Type", w("Type", types), any(types)), ("Model", w("Model", models), any(models))]
     fixed = sum(c[1] for c in cols)
     want = min(w("Subagent", titles), 44)        # an optional column only when titles still fit beside it
@@ -4738,8 +4753,8 @@ def render_subagent_dashboard(tasks: list[Any], step_events: list[Any] | None = 
     if step_events and level >= 1:
         out.append("")
         out += _subagent_step_rows(tasks, step_events, width)
-    foot = (f"{SUBTLE}/subagents{_NBSP}<#> opens a subagent's full transcript (prompt, every tool call, its report)"
-            f"{dot}Tab{_NBSP}/{_NBSP}0-9 switch views during a run{RST}")
+    foot = (f"{SUBTLE}/subagents{_NBSP}<#> opens one (prompt, every step, its report){dot}"
+            f"/subagents{_NBSP}send{_NBSP}<#>{_NBSP}<message> resumes it with a message{RST}")
     out += [r.replace(_NBSP, " ") for r in _hang(foot, width, "  ", "  ")]
     out.append("")
     _write("\n".join(out) + "\n")

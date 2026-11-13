@@ -156,7 +156,7 @@ def _stats(t: Any, now: float) -> str:
     if in_t or out_t:
         parts.append(f"{MUTED}{_tok(in_t)} in · {_tok(out_t)} out{RST}")
     cost = float(getattr(t, "cost", 0.0) or 0.0)
-    if cost:
+    if cost and _show_cost():
         parts.append(f"{MUTED}${cost:.4f}{RST}")
     return f" {SUBTLE}·{RST} ".join(parts)
 
@@ -215,6 +215,12 @@ _BAR_MIN_WIDTH = 78       # from this width the table draws a bar per agent on o
 _COST_MIN_WIDTH = 100     # and a cost column
 
 
+def _show_cost() -> bool:
+    """Dollar figures only with the ``usage_summary`` setting on (off by default)."""
+    from axon.ui import render
+    return bool(getattr(render, "USAGE_SUMMARY", False))
+
+
 def _cost_text(t: Any) -> str:
     cost = float(getattr(t, "cost", 0.0) or 0.0)
     return "-" if cost <= 0 else (f"${cost:.3f}" if cost < 10 else f"${cost:.1f}")
@@ -259,7 +265,7 @@ def _bar_cells(t: Any, bar_w: int, axis: tuple[float, float], now: float) -> str
 def _table_layout(tasks: list[Any], width: int, bars: bool = False) -> dict[str, int]:
     """Column widths for this set of rows: stable while the agents run, whatever their activity says."""
     id_w = max([plat.str_width(_label(t)) for t in tasks] or [1])
-    cost_w = _NUM_D + 1 if bars and width >= _COST_MIN_WIDTH and any(float(getattr(t, "cost", 0.0) or 0.0) > 0 for t in tasks) else 0
+    cost_w = _NUM_D + 1 if _show_cost() and bars and width >= _COST_MIN_WIDTH and any(float(getattr(t, "cost", 0.0) or 0.0) > 0 for t in tasks) else 0
     bar_w = 0
     if bars and width >= _BAR_MIN_WIDTH:
         bar_w = max(8, min(24, (width - _BAR_MIN_WIDTH) // 3 + 8))
@@ -344,7 +350,7 @@ def _header(tasks: list[Any], width: int, now: float, title: str = "Subagents") 
     shown = [k for k in ("running", "completed", "error", "exhausted", "cancelled", "queued", "pending") if counts[k]]
     total_tok = sum(int(getattr(t, "tokens_consumed", 0) or 0) for t in tasks)
     total_cost = sum(float(getattr(t, "cost", 0.0) or 0.0) for t in tasks)
-    facts = ([f"{_tok(total_tok)} tok"] if total_tok else []) + ([f"${total_cost:.3f}"] if total_cost else []) + [_clock(_wall(tasks, now))]
+    facts = ([f"{_tok(total_tok)} tok"] if total_tok else []) + ([f"${total_cost:.3f}"] if total_cost and _show_cost() else []) + [_clock(_wall(tasks, now))]
     sep = f" {glyph('dot')} "
     right = f"{MUTED}{sep.join(facts)}{RST}"
     left = ""
@@ -379,7 +385,9 @@ def _list_footer(tasks: list[Any], selected: int, width: int, console: bool) -> 
     items = [("↑↓", "select"), ("⏎", "open")]
     if tasks:
         items.append(_x_hint(tasks[min(selected, len(tasks) - 1)]))
-    items += [("esc", "back to the prompt")] if console else [("q", "queue"), ("esc", "stop the turn"), ("/btw", "ask aside")]
+        if sum(1 for t in tasks if getattr(t, "status", "") in ("running", "pending", "queued")) > 1:
+            items.append(("X", "stop all"))
+    items += [("esc", "back to the prompt")] if console else [("q", "queue"), ("esc", "stop the whole turn"), ("/btw", "ask aside")]
     if not console:      # said once, at the bottom of the board: the same as ⏎ on a row, for an agent by name or number
         items.append(("/agent <n>", "open one"))
     return _footer(items, width)
@@ -935,6 +943,8 @@ class MonitorKeys:
             self._open(tasks[min(self.selected, len(tasks) - 1)].index)
         elif empty and key == "x" and tasks:
             self._stop_or_clear(tasks[min(self.selected, len(tasks) - 1)])
+        elif empty and key == "X" and tasks:
+            self._stop_all(tasks)
         elif empty and not self.console and key in ("q", "Q"):
             self._open("Q")
         elif empty and len(key) == 1 and key in "0123456789":   # not str.isdigit(): "²" is a digit too
@@ -977,6 +987,16 @@ class MonitorKeys:
         at = next((i for i, t in enumerate(tasks) if t.index == self.view), self.selected)
         self.selected = (at + delta) % len(tasks)
         self._open(tasks[self.selected].index)
+
+    def _stop_all(self, tasks: list[Any]) -> None:
+        """X: stop every running or waiting subagent; the main agent goes on with what they reported."""
+        live = [t for t in tasks if getattr(t, "status", "") in ("running", "pending", "queued")]
+        if not live:
+            self.notice = "Nothing is running"
+            return
+        for t in live:
+            self._stop_or_clear(t, clear=False)
+        self.notice = f"✓ Stopping {len(live)} subagent{'s' if len(live) != 1 else ''} · the main agent continues"
 
     def _stop_or_clear(self, task: Any, clear: bool = True) -> None:
         who = _label(task)

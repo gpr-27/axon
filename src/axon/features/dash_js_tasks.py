@@ -285,7 +285,7 @@ function axnTell(title, body, tag, force) {
 function axnTurnEnd(C, ev) {
   const secs = typeof ev.duration_s === 'number' ? ev.duration_s : (C.turnT0 ? (Date.now() - C.turnT0) / 1000 : 0);
   if (secs < axnAfter()) return;
-  axnTell('Axon finished', turnWord(ev.stop_reason) + ' after ' + dur(secs) + (ev.cost_usd != null ? ' · ' + usd(ev.cost_usd) : ''), 'axon-turn');
+  axnTell('Axon finished', turnWord(ev.stop_reason) + ' after ' + dur(secs) + (typeof COST_ON !== 'undefined' && COST_ON && ev.cost_usd != null ? ' · ' + usd(ev.cost_usd) : ''), 'axon-turn');
 }
 async function axnPollTasks() {
   if (!(axnTasksOn() && ((typeof axNotifyOn === 'function' && axNotifyOn()) || axnFlashOn()))) return;

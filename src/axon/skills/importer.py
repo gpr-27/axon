@@ -127,6 +127,18 @@ def _download_bytes(url: str, limit: int) -> bytes:
     return data
 
 
+def _names_ref(url_or_repo: str) -> bool:
+    """True for a ``…/tree/<ref>/…`` or ``…/blob/<ref>/…`` URL: it names its own branch, so the ``main`` → ``master``
+    fallback does not apply. A repo or folder merely *called* "tree-sitter" or "blobs" does not count."""
+    raw = url_or_repo.strip()
+    if raw.startswith("git@github.com:"):
+        raw = "https://github.com/" + raw[len("git@github.com:"):]
+    if not raw.startswith(("http://", "https://")):
+        return False
+    parts = [p for p in urlparse(raw).path.split("/") if p]
+    return len(parts) >= 4 and parts[2] in ("tree", "blob")
+
+
 def tarball_url(owner: str, repo: str, ref: str) -> str:
     return f"https://codeload.github.com/{owner}/{repo}/tar.gz/{ref}"
 
@@ -143,7 +155,7 @@ def fetch_skill_bundle(url_or_repo: str, sha: str = "", fetch: "Callable[[str], 
             raise ValueError(f"Invalid commit sha: {sha!r}")
         ref = sha
     getter = fetch or (lambda u: _download_bytes(u, bundle_mod.MAX_ARCHIVE_BYTES))
-    explicit = "tree" in url_or_repo or "blob" in url_or_repo
+    explicit = _names_ref(url_or_repo)
     try:
         data = getter(tarball_url(owner, repo, ref))
     except ValueError:
@@ -228,7 +240,7 @@ def fetch_skill_text(url_or_repo: str) -> str:
     except ValueError:
         raise
     except Exception:
-        if parse_github_skill_url(url_or_repo)[2] == "main" and "tree" not in url_or_repo and "blob" not in url_or_repo:
+        if parse_github_skill_url(url_or_repo)[2] == "main" and not _names_ref(url_or_repo):
             return _download(raw_url.replace("/main/", "/master/", 1))
         raise
 
@@ -254,7 +266,7 @@ def import_skill_from_url(url_or_repo: str, workspace: Path, *, target_root: Pat
     except ValueError:
         raise
     except Exception as e:
-        if ref == "main" and "tree" not in url_or_repo and "blob" not in url_or_repo:
+        if ref == "main" and not _names_ref(url_or_repo):
             try:
                 content = _download(raw_url.replace("/main/", "/master/", 1))
             except Exception:

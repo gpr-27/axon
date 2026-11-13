@@ -87,7 +87,7 @@ def test_a_message_typed_in_a_transcript_reaches_that_agents_next_request(repl) 
     assert all("job one" in r.all_text() for r in found)
     assert not any("job two" in r.all_text() for r in found), "the other agent must not see it"
     s.send(ESC)
-    s.expect(r"esc stop the turn", timeout=5)
+    s.expect(r"esc stop the whole turn", timeout=5)
     s.expect(r"Done in", timeout=30)
 
 
@@ -148,7 +148,8 @@ def test_a_message_sent_during_the_last_model_call_is_not_lost(tmp_path) -> None
     llm = FakeLLMServer(model_ids=("gpt-4o",))
     llm.default_script = script_from_rules(_late_rule)
     llm.start()
-    s = open_repl(create_axon_env(tmp_path, llm), rows=40, cols=100)
+    s = open_repl(create_axon_env(tmp_path, llm), rows=40, cols=100,
+                  extra_env={"AXON_STEER_INTERRUPTS": "0"})     # the wait-for-the-last-call path
     try:
         s.send("late please\r")
         s.expect(r"◆ Subagents", timeout=10)
@@ -167,6 +168,29 @@ def test_a_message_sent_during_the_last_model_call_is_not_lost(tmp_path) -> None
         s.close()
         llm.stop()
 
+
+def test_a_message_sent_mid_answer_reaches_the_subagent_with_interrupts_on(tmp_path) -> None:
+    """The default: typing cuts the subagent's streaming answer and it answers the message in the same run."""
+    llm = FakeLLMServer(model_ids=("gpt-4o",))
+    llm.default_script = script_from_rules(_late_rule)
+    llm.start()
+    s = open_repl(create_axon_env(tmp_path, llm), rows=40, cols=100)
+    try:
+        s.send("late please\r")
+        s.expect(r"◆ Subagents", timeout=10)
+        s.expect(r"One call", timeout=5)
+        s.send("\r")
+        s.expect(r"message 1", timeout=5)
+        _type(s, "LATE-MSG")
+        s.send("\r")
+        found = _wait_for(llm, s, "LATE-MSG", timeout=12)
+        assert "job late" in found[0].all_text()
+        s.expect(r"Done in", timeout=20)
+        main = [r for r in llm.completion_requests() if "Task" in r.tool_names]
+        assert "Second answer." in main[-1].all_text()                   # the parent's report carries the answer
+    finally:
+        s.close()
+        llm.stop()
 
 def _approval_rule(req: Any) -> Any:
     if "Task" in req.tool_names:

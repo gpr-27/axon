@@ -34,7 +34,7 @@ function goalCheckEvent(C, ev) {
   const rows = (ev.criteria || []).map(c => { const why = c.met ? c.evidence : (c.gap || c.evidence);
     return h('li', { class: c.met ? 'ok' : 'no' }, h('span', { class: 'gm', 'aria-label': c.met ? 'met' : 'not met' }, c.met ? '✓' : '✗'), h('span', null, c.criterion, why ? h('span', { class: 'gw' }, why) : null)); });
   const u = ev.usage || {};
-  const meta = ['goal check', ev.model, (u.input_tokens != null ? tok(u.input_tokens || 0) + ' in / ' + tok(u.output_tokens || 0) + ' out' : ''), ev.cost ? usd(ev.cost) : '', ev.duration_s ? Number(ev.duration_s).toFixed(1) + 's' : ''].filter(Boolean).join(' · ');
+  const meta = ['goal check', ev.model, (u.input_tokens != null ? tok(u.input_tokens || 0) + ' in / ' + tok(u.output_tokens || 0) + ' out' : ''), COST_ON && ev.cost ? usd(ev.cost) : '', ev.duration_s ? Number(ev.duration_s).toFixed(1) + 's' : ''].filter(Boolean).join(' · ');
   host.append(h('div', { class: 'goalblk ' + cls, role: 'group', 'aria-label': 'Goal check' },
     h('div', { class: 'gh' }, h('b', null, 'GOAL'), h('span', { class: 'gs' }, label), ev.round && ev.verdict !== 'interrupted' ? h('span', { class: 'gr' }, 'round ' + ev.round + '/' + ev.max_rounds) : null),
     rows.length ? h('ul', null, ...rows) : (ev.summary ? h('span', { class: 'gw' }, ev.summary) : null),
@@ -48,7 +48,7 @@ wbFooterDraw = function (C) { goalFooterDraw0(C); goalChipDraw(C); };
 function goalChipDraw(C) {
   const f = C.foot; if (!f) return; const g = C.st && C.st.goal;
   if (!f.goal) {
-    f.goal = h('button', { class: 'fw fw-goal', type: 'button', 'aria-haspopup': 'menu', hidden: true });
+    f.goal = h('button', { class: 'fw fw-goal', type: 'button', 'aria-haspopup': 'menu', 'aria-label': 'Goal', hidden: true });
     f.mode.after(f.goal);
     f.goal.addEventListener('click', () => { const s = C.st && C.st.goal; if (!s) return; const last = s.last;
       const items = [{ head: 'Goal' }, { label: s.text, hint: 'Checked after each turn, up to ' + s.rounds + ' rounds' }];

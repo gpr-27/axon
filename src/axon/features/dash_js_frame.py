@@ -105,7 +105,7 @@ function drawStatus() {
   el.replaceChildren(item('', s.busy ? '● working' : '○ idle', s.busy ? 'live' : ''),
     chat ? null : item('model', s.model || info.model || '—'), chat ? null : item('mode', s.mode || info.mode || '—', '', 'What Axon may do without asking'),
     chat || !(s.context && s.context.window) ? null : item('context', s.context.pct + '%', s.context.pct > 90 ? 'bad' : s.context.pct > 75 ? 'warn' : '', s.context.used.toLocaleString() + ' of ' + s.context.window.toLocaleString() + ' tokens'),
-    chat || s.cost == null ? null : item('cost', usd(s.cost)), item('trace', state.trace), chat ? null : item('effort', effortWord(s.effort || info.effort), '', 'How much thinking the model does before it answers'),
+    chat || s.cost == null || !COST_ON ? null : item('cost', usd(s.cost)), item('trace', state.trace), chat ? null : item('effort', effortWord(s.effort || info.effort), '', 'How much thinking the model does before it answers'),
     h('span', { class: 'sp', style: 'flex:1' }), s.external ? item('', 'terminal session') : null, s.sandbox ? item('', 'sandbox on') : null,
     chat || !(ws.git && ws.git.repo && ws.git.branch) ? null : item('git', ws.git.branch), item('', 'axon ' + ((state.info || {}).version || '')));
 }

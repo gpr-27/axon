@@ -5,7 +5,7 @@ from typing import Any
 
 from axon.commands.common import err, header, info, ok, usage, ws_of
 from axon.commands.registry import CommandResult, command
-from axon.ui.theme import BOLD, DARK_SLATE, RST, SLATE, WHITE
+from axon.ui.theme import DARK_SLATE, RST, SLATE, WHITE
 
 HISTORY_USAGE = """/memory history [global|project|local|<note>]   who wrote what, when (every version kept)
 /memory restore <note|scope> <version>       write an older version back (the current text stays in the history)
@@ -126,7 +126,8 @@ def handle_dream(agent: Any, arg: str) -> CommandResult:
                 return done
             _print_proposal(ws, p)
         if p is None:
-            err("No dream found. Run /dream first.")
+            from axon.commands.common import typed_only
+            err("No dream found." + typed_only(" Run /dream first."))
             return done
         try:
             if "--undo" in flags:

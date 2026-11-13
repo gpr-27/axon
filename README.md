@@ -14,7 +14,7 @@ See every step: every LLM call, tool, token, cache hit and cent.
 [![CI](https://github.com/gpr-27/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/gpr-27/axon/actions/workflows/ci.yml)
 
 <!-- BEGIN GENERATED: counts -->
-144 slash commands · 32 built-in tools · 16 provider presets
+152 slash commands · 32 built-in tools · 16 provider presets
 <!-- END GENERATED: counts -->
 
 </div>
@@ -87,15 +87,7 @@ approved it, which hooks fired, and what it all cost, to four decimal places.
 │ ▎ Fixed. `Cart.total()` now rounds the discount with `ROUND_HALF_UP`, so 9.995
 │ ▎ becomes 10.00. All 5 cart tests pass.
 │   → final answer written in step 5 by claude-sonnet-4-5
-│   usage by step
-│   step  model              time     in  cached  cache write  out     cost
-│      1  claude-sonnet-4-5  2.1s  11.8k     92%            -  164  $0.0061
-│      2  claude-sonnet-4-5  1.4s  12.5k     94%            -   96  $0.0052
-│      3  claude-sonnet-4-5  2.6s  12.7k     98%            -  212  $0.0068
-│      4  claude-sonnet-4-5  1.2s  12.9k     97%            -   88  $0.0049
-│      5  claude-sonnet-4-5  1.1s  13.0k     99%            -   58  $0.0045
-└ ✓ Done in 10.6s · 5 LLM calls · 5 tool calls · 62.9k in · 618 out · $0.0275
-    context █░░░░░░░ 7% of 200k
+└ ✓ Done in 10.6s
 ```
 <!-- END GENERATED: demo -->
 
@@ -440,22 +432,23 @@ Related commands:
 ## Commands
 
 <!-- BEGIN GENERATED: commands-overview -->
-144 built-in commands. Run `/help` for the list or `/help <command>` for details; the full reference is in [docs/commands.md](docs/commands.md).
+152 built-in commands. Run `/help` for the list or `/help <command>` for details; the full reference is in [docs/commands.md](docs/commands.md).
 
 | Group | Commands |
 |---|---|
-| **Session** | `/activity` `/bookmark` `/bookmarks` `/branch` `/clear` `/delete` `/exit` `/export` `/files` `/history` `/library` `/loop` `/overview` `/project` `/rename` `/restore` `/resume` `/retitle` `/retry` `/rewind` `/search` `/sessions` `/star` `/tag` `/workbench` |
-| **Context & Cost** | `/autocompact` `/compact` `/context` `/cost` `/ctxdiff` `/ctxmap` `/faq` `/payload` `/pin` `/pricing` `/recap` `/receipts` `/timeline` `/trail` `/unpin` `/usage` `/whatif` `/window` |
-| **Model & Modes** | `/effort` `/endpoint` `/fast` `/goal` `/keys` `/mode` `/model` `/permissions` `/plan` `/provider` `/thinking` `/trace` |
+| **Session** | `/activity` `/bookmark` `/bookmarks` `/branch` `/clear` `/delete` `/exit` `/export` `/history` `/library` `/loop` `/overview` `/project` `/rename` `/restore` `/resume` `/retitle` `/retry` `/rewind` `/search` `/sessions` `/star` `/tag` `/workbench` |
+| **Context & Cost** | `/autocompact` `/compact` `/context` `/cost` `/ctxdiff` `/ctxmap` `/faq` `/payload` `/pin` `/pricing` `/recap` `/receipts` `/telemetry` `/timeline` `/trail` `/unpin` `/usage` `/whatif` `/window` |
+| **Model & Modes** | `/advisor` `/effort` `/endpoint` `/fast` `/goal` `/keys` `/mode` `/model` `/permissions` `/plan` `/provider` `/thinking` `/trace` |
 | **Code & Review** | `/btw` `/copy` `/diff` `/find` `/output` `/paste` `/queue` `/review` `/security-review` `/simplify` `/test` `/todos` `/transcript` `/worktree` |
-| **Agents, Skills & Tools** | `/agents` `/debug` `/explain` `/hooks` `/inspect` `/list-agents` `/main` `/marketplace` `/mcp` `/plugin` `/reload-plugins` `/reload-skills` `/skill-doctor` `/skills` `/stop` `/subagents` `/subtask` `/tasks` `/tell` `/tools` `/trust` |
-| **Memory & Project** | `/add-dir` `/cd` `/import` `/init` `/learn` `/memory` `/optimize` `/prompt` `/schedule` |
-| **System** | `/bug` `/color` `/config` `/doctor` `/env` `/focus` `/help` `/keybindings` `/notify` `/output-style` `/release-notes` `/sandbox` `/settings` `/status` `/statusbar` `/statusline` `/storage` `/suggestions` `/terminal-setup` `/theme` `/vim` |
+| **Agents, Skills & Tools** | `/agent` `/agents` `/debug` `/explain` `/hooks` `/inspect` `/list-agents` `/main` `/marketplace` `/mcp` `/plugin` `/reload-plugins` `/reload-skills` `/skill-doctor` `/skills` `/stop` `/subagents` `/subtask` `/tasks` `/tell` `/tools` `/trust` |
+| **Memory & Project** | `/add-dir` `/cd` `/dream` `/import` `/init` `/learn` `/memory` `/optimize` `/prompt` `/schedule` |
+| **System** | `/bug` `/color` `/config` `/doctor` `/env` `/focus` `/help` `/keybindings` `/notify` `/output-style` `/release-notes` `/sandbox` `/settings` `/status` `/statusbar` `/statusline` `/storage` `/suggestions` `/terminal-setup` `/theme` `/vault` `/vim` |
 | **Code** | `/index` `/map` |
+| **Features** | `/batch` `/eval` `/files` |
 | **Getting started** | `/menu` `/new` `/next` `/setup` `/tips` |
 | **Git** | `/changes` `/commit` `/git` `/pr` |
 | **Insight** | `/budget` `/compare` `/insights` `/report` `/stats` |
-| **Integrations** | `/open` `/serve` |
+| **Integrations** | `/open` `/phone` `/serve` |
 | **Solve** | `/autofix` `/fix` `/plan-resume` `/plan-run` `/plans` `/verify` |
 <!-- END GENERATED: commands-overview -->
 

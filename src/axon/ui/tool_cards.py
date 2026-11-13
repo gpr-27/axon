@@ -615,7 +615,7 @@ def card_rows(c: CardCall, width: int) -> list[str]:
     gutter_w = 3 if c.total > 1 else 0
     lead_w = gutter_w + name_w + 2
     text_w = max(12, width - lead_w - LABEL_W - LABEL_GAP)
-    output = output_rows(c, text_w) if c.state == "done" else []
+    output = output_rows(_without_subagent_banner(c), text_w) if c.state == "done" else []    # the report, not its banner
     note = ""
     if len(output) == 1 and strip_ansi(output[0]).strip() in _EMPTY_NOTES:
         note, output = strip_ansi(output[0]).strip().strip("()"), []       # said on the run line, not as an empty row

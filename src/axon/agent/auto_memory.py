@@ -120,8 +120,8 @@ def _bullets(body: str) -> tuple[list[str], list[str]]:
         t = ln.strip()
         if t.startswith(("- ", "* ")):
             bullets.append(t[2:].strip())
-        elif t or bullets:
-            if bullets and t:
+        elif bullets:
+            if t:
                 bullets.append(t)        # continuation text stays with the list
         else:
             head.append(ln)

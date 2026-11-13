@@ -172,7 +172,14 @@ def ingest_file(path: Path) -> FileAttachment:
         target = folder / f"{sha256[:12]}_{_safe_name(name)}"
         if not target.exists():
             partial = target.with_name(target.name + ".partial")
-            shutil.copyfile(path, partial)
+            try:
+                os.unlink(partial)          # a leftover from an interrupted copy may have looser permissions
+            except FileNotFoundError:
+                pass
+            # Owner-only from the first byte: the file may hold a secret and must never be briefly readable by others.
+            fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            with os.fdopen(fd, "wb") as out, open(path, "rb") as src:
+                shutil.copyfileobj(src, out, 1024 * 1024)
             os.chmod(partial, 0o600)
             os.replace(partial, target)
         att = FileAttachment(index, name, target, str(path), size, mime)

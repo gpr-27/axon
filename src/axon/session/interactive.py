@@ -296,7 +296,8 @@ def handle_branch(agent: Agent, name: str = "") -> None:
     old_id = store.active_session_id
     clean = re.sub(r"[^A-Za-z0-9_-]+", "-", name.strip()).strip("-")[:40]
     if clean:
-        new_id = f"{old_id.split('_sub_')[0]}_branch_{clean}"
+        # a name such as "sub_3" must not turn the id into "<id>_branch_sub_3", which reads as a subagent's id
+        new_id = f"{old_id}_branch_{clean}".replace("_sub_", "_sub-")
     else:
         new_id = f"{old_id}_branch_{int(datetime.datetime.now().timestamp())}"
     n = 2

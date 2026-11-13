@@ -50,7 +50,8 @@ def handle_goal_command(agent: Any, arg: str) -> CommandResult:
         return CommandResult(handled=True, success=False)
     if kind == "show":
         if not G.goal_text(agent):
-            info("No goal set. /goal <done-when criteria> sets one.")
+            from axon.commands.common import typed_only
+            info("No goal set." + typed_only(" /goal <done-when criteria> sets one."))
         else:
             lines = msg.split("\n")
             kv("Goal", f"{WHITE}{G.goal_text(agent)}{RST}")

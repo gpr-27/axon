@@ -601,7 +601,7 @@ function applyEvent(C, ev) {
       const st = cur.step || newStep(C, cur, { iteration: ev.iteration, model: ev.model }, ts);
       st.ended = true; st.expect = ev.stop_reason === 'tool_use'; st.modelDur = ev.duration_s != null ? ev.duration_s : null;
       cur.cost += ev.cost || 0; axStepEnd(cur, st, ev);
-      if (ev.cost) st.cost.textContent = usd(ev.cost);
+      if (ev.cost && COST_ON) st.cost.textContent = usd(ev.cost);
       st.got.append(h('b', null, 'Got'), h('span', null, tok(u.input_tokens || 0) + ' in / ' + tok(u.output_tokens || 0) + ' out'), u.cache_read_tokens ? h('span', null, tok(u.cache_read_tokens) + ' cached') : null, u.cache_write_tokens ? h('span', null, tok(u.cache_write_tokens) + ' written to cache') : null, u.reasoning_tokens ? h('span', null, tok(u.reasoning_tokens) + ' reasoning') : null, ev.stop_reason ? h('span', null, 'stop: ' + ev.stop_reason) : null);
       if (!st.sent.firstChild && ev.model) st.sent.append(h('b', null, 'Sent'), h('span', null, ev.model));
       st.hd.title = [ev.model || st.model, tok(u.input_tokens || 0) + ' in / ' + tok(u.output_tokens || 0) + ' out tokens', u.cache_read_tokens ? tok(u.cache_read_tokens) + ' cached' : ''].filter(Boolean).join(' · ');
@@ -638,6 +638,7 @@ function applyEvent(C, ev) {
     case 'idle': if (!C.replaying) refreshState(C, true); break;
     case 'stop_requested': break;
     case 'note': C.feed.append(notice(ev.message)); break;
+    case 'auto_continue': hostOf(C).append(notice(ev.total_steps + ' steps done; continuing on its own for up to ' + ev.steps + ' more (' + ev.round + ' of ' + ev.max_rounds + '). Stop ends it.')); break;
     case 'shell_command': { const cur = ensureTurn(C, ts); const card = mkTool('Shell', { command: ev.command }); const failed = !!(ev.refused || ev.code);
       card.querySelector('.ta').textContent = '$ ' + ev.command; card.axPanes.in.append(inputBlock('Bash', { command: ev.command })); setToolState(card, failed ? 'bad' : 'ok');
       const chips = card.querySelector('.chips'); if (ev.refused) chips.append(h('span', { class: 'chip2 del' }, 'refused')); else if (ev.code) chips.append(h('span', { class: 'chip2 del' }, 'exit ' + ev.code));
@@ -949,7 +950,7 @@ function questionCard(C, ev) {
 
 function subagentEvent(C, ev) {
   const cur = C.cur; if (C.replaying) { (cur ? cur.body : C.feed).append(notice((ev.phase === 'start' ? 'Subagent started: ' : 'Subagent ' + ev.status + ': ') + ev.agent_type + ' ' + ev.title)); return; }
-  const line = (ev.phase === 'start' ? 'Subagent started: ' : 'Subagent ' + ev.status + ': ') + ev.agent_type + ' · ' + ev.title + (ev.phase === 'end' ? ' · ' + usd(ev.cost) + ' · ' + tok((ev.input_tokens || 0) + (ev.output_tokens || 0)) + ' tokens · ' + dur(ev.duration_s) : '');
+  const line = (ev.phase === 'start' ? 'Subagent started: ' : 'Subagent ' + ev.status + ': ') + ev.agent_type + ' · ' + ev.title + (ev.phase === 'end' ? (COST_ON ? ' · ' + usd(ev.cost) : '') + ' · ' + tok((ev.input_tokens || 0) + (ev.output_tokens || 0)) + ' tokens · ' + dur(ev.duration_s) : '');
   const n = notice('', ev.status === 'error' ? 'bad' : '');
   n.append(h('a', { class: 'plink', href: '#/agents/' + encodeURIComponent(C.sid) }, line));
   (cur ? cur.body : C.feed).append(n);

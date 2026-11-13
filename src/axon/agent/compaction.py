@@ -228,7 +228,7 @@ class BackgroundCompaction:
     def _work(self, gen: int, snapshot: Conversation, instructions: str) -> None:
         try:
             result = self.summarize(snapshot, instructions)
-        except Exception:
+        except BaseException:     # a cancelled provider call raises KeyboardInterrupt: the worker ends quietly
             result = (None, None, "")
         with self._lock:
             if gen == self._gen:
@@ -257,6 +257,8 @@ class BackgroundCompaction:
         at = float(getattr(agent.settings, "compact_background_at", 0.8) or 0.8)
         if used < ctx.threshold(agent.settings.model) * max(0.1, min(at, 1.0)):
             return False
+        if ctx.needs_compaction(conv, system, tools, model=agent.settings.model):
+            return False        # already over the line: the loop compacts now, and a second summary call would be wasted
         snapshot = Conversation(list(conv.messages))
         cut = ctx.split_point(snapshot)
         if cut <= 0:

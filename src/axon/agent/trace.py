@@ -108,6 +108,15 @@ class RetryEvent:
 
 
 @dataclass(frozen=True)
+class AutoContinueEvent:
+    """The main agent reached its step limit and kept going on its own (``auto_continue`` setting)."""
+    round: int                 # 1 for the first automatic continuation
+    max_rounds: int
+    steps: int                 # steps per round (max_iterations)
+    total_steps: int           # steps taken so far this turn
+
+
+@dataclass(frozen=True)
 class LargeInputEvent:
     """An input big enough to mention: ``spilled`` means only its ends were sent, the rest is at ``path``."""
     lines: int

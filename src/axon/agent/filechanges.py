@@ -151,7 +151,7 @@ def take_snapshot(root: Path) -> Snapshot | None:
         return None
     snap = Snapshot(root, git, stats)
     if git:   # the index has every other file's old content
-        dirty = _git(root, "diff", "--name-only", "-z") or b""
+        dirty = _git(root, "diff", "--name-only", "--relative", "-z") or b""     # like ls-files: paths from *root*, not the repository's top
         in_index = _git(root, "ls-files", "-z") or b""
         indexed = set(in_index.decode("utf-8", "surrogateescape").split("\0"))
         keep = {p for p in dirty.decode("utf-8", "surrogateescape").split("\0") if p in stats}
@@ -173,7 +173,7 @@ def _old_text(snap: Snapshot, rel: str) -> str | None:
     if rel in snap.texts:
         return snap.texts[rel]
     if snap.git:
-        data = _git(snap.root, "show", f":{rel}")
+        data = _git(snap.root, "show", f":./{rel}")     # "./": relative to the workspace, which may be a folder inside the repository
         if data is not None and len(data) <= TEXT_LIMIT:
             return _decode(data)
     return None

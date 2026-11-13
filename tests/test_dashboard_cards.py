@@ -122,12 +122,13 @@ def test_rendered_cards_escape_all_tool_text():
     evil = "<script>alert(1)</script><img src=x onerror=1>"
     html = run_js(f"""
 const e = {json.dumps(evil)};
+const view = (m) => {{ const v = axView(m); return v ? v.html() : ''; }};   // a plain Bash card has no extra view
 const outs = [
-  axView(axCardModel('Grep', {{pattern: 'script'}}, 'f.py:1:' + e, false, null)).html(),
-  axView(axCardModel('Glob', {{}}, e + '.py', false, null)).html(),
-  axView(axCardModel('TodoWrite', {{todos: [{{content: e, status: 'pending'}}]}}, '', false, null)).html(),
-  axView(axCardModel('Bash', {{command: e}}, e, false, null)).html(),
-  axView(axCardModel('Edit', {{old_string: e, new_string: 'x'}}, '', false, null)).html()];
+  view(axCardModel('Grep', {{pattern: 'script'}}, 'f.py:1:' + e, false, null)),
+  view(axCardModel('Glob', {{}}, e + '.py', false, null)),
+  view(axCardModel('TodoWrite', {{todos: [{{content: e, status: 'pending'}}]}}, '', false, null)),
+  view(axCardModel('Bash', {{command: e}}, e, false, null)),
+  view(axCardModel('Edit', {{old_string: e, new_string: 'x'}}, '', false, null))];
 console.log(JSON.stringify(outs));""")
     for h_ in html:
         assert "<script" not in h_ and "<img" not in h_, h_

@@ -78,7 +78,9 @@ def test_agent_table_draws_overlapping_bars_cost_and_axis():
     rows = [strip_ansi(r) for r in sm.agent_table(tasks, 120, 1, now, bars=True)]
     assert "cost" in rows[0] and "0s" in rows[0] and "40s" in rows[0]
     assert all(display_width(r) <= 120 for r in rows)
-    bar = lambda row: "".join(ch for ch in row if ch in "━=")
+    def bar(row):
+        return "".join(ch for ch in row if ch in "━=")
+
     assert bar(rows[1]) and bar(rows[2]) and len(bar(rows[2])) > len(bar(rows[1]))      # the running one is still going
     assert "$0.020" in rows[2]
 

@@ -61,7 +61,9 @@ def save_full_text(text: str) -> Path | None:
 def excerpt(text: str, limit_tokens: int, path: Path) -> str:
     """The start and end of *text* with a note saying where the rest is, at most about *limit_tokens*."""
     budget = max(200, min(limit_tokens // 2, MAX_EXCERPT_TOKENS))
-    side = int(budget * CHARS_PER_TOKEN / 2)
+    # Text denser than ASCII (CJK, emoji) has fewer characters per token: size the two sides by what this text measures.
+    per_token = min(CHARS_PER_TOKEN, len(text) / max(1, estimate_tokens(text)))
+    side = max(1, min(int(budget * per_token / 2), len(text) // 2))
     head, tail = text[:side], text[-side:]
     if "\n" in head:
         head = head[:head.rfind("\n")]

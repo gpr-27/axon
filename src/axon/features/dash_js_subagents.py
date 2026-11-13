@@ -73,7 +73,7 @@ function saPageBoard(sid, rows, again) {
   saTimeline(tl, rows.map(r => ({ n: r.index, state: r.live ? 'run' : r.queued ? 'wait' : (r.status === 'completed' || r.status === 'finished') ? 'ok' : (r.status === 'error' || r.status === 'cancelled' || r.status === 'failed') ? 'bad' : 'stop', t0: r.queued ? null : (r.started_at != null ? r.started_at : null), t1: r.live ? null : (r.ended_at != null ? r.ended_at : (r.started_at != null ? r.started_at + (r.elapsed || 0) : null)) })).sort((a, b) => a.n - b.n), now);
   for (const r of rows) {
     const state = r.live ? 'run' : r.queued ? 'wait' : (r.status === 'completed' || r.status === 'finished') ? 'ok' : (r.status === 'error' || r.status === 'cancelled' || r.status === 'failed') ? 'bad' : 'stop';
-    const meta = [r.type, r.tokens ? tok(r.tokens) + ' tokens' : '', r.cost != null && r.cost > 0 ? usd(r.cost) : '', r.tool_calls ? axPlural(r.tool_calls, 'call') : ''].filter(Boolean);
+    const meta = [r.type, r.tokens ? tok(r.tokens) + ' tokens' : '', COST_ON && r.cost != null && r.cost > 0 ? usd(r.cost) : '', r.tool_calls ? axPlural(r.tool_calls, 'call') : ''].filter(Boolean);
     const word = r.live ? 'running' + (r.max_steps ? ' ' + r.steps + '/' + r.max_steps : '') : r.queued ? 'queued' : (r.status || 'unknown');
     const task = String(r.prompt || r.title || '').split('\n').find(x => x.trim()) || '';
     const link = r.session_id ? '#/agent/' + encodeURIComponent(r.session_id) : null;
@@ -89,7 +89,7 @@ function saPageBoard(sid, rows, again) {
 function saFact(label, value) { return h('span', { class: 'pill' }, label + ' ', h('b', null, value)); }
 function saStepRow(s) {
   return h('div', { class: 'steprow dtl' + (s.is_error ? ' bad' : '') }, h('span', null, s.kind === 'llm' ? 'model call' : 'tool'), h('span', null, s.name || ''), h('span', { class: 'muted' }, s.summary || ''),
-    h('span', { class: 'muted' }, [s.cost ? usd(s.cost) : '', (s.input_tokens || s.output_tokens) ? tok((s.input_tokens || 0) + (s.output_tokens || 0)) + ' tokens' : '', s.duration_s ? dur(s.duration_s) : ''].filter(Boolean).join(' · ')));
+    h('span', { class: 'muted' }, [COST_ON && s.cost ? usd(s.cost) : '', (s.input_tokens || s.output_tokens) ? tok((s.input_tokens || 0) + (s.output_tokens || 0)) + ' tokens' : '', s.duration_s ? dur(s.duration_s) : ''].filter(Boolean).join(' · ')));
 }
 async function viewAgent(subSid) {
   const m0 = /^(.*)_sub_(\d+)$/.exec(subSid) || [];
@@ -254,7 +254,7 @@ function saLaneHead(C, S) {
   L.el.dataset.state = S.state; setMk(L.mk, S.state === 'wait' ? 'stop' : S.state);
   L.stat.textContent = SA_STATE_WORD[S.state] || 'failed';
   L.time.textContent = S.state === 'wait' ? '' : dur(saSecs(C, S));
-  L.meta.replaceChildren(...[S.type, S.tokens ? tok(S.tokens) + ' tokens' : '', S.usd ? usd(S.usd) : ''].filter(Boolean).map(x => h('span', null, x)));
+  L.meta.replaceChildren(...[S.type, S.tokens ? tok(S.tokens) + ' tokens' : '', COST_ON && S.usd ? usd(S.usd) : ''].filter(Boolean).map(x => h('span', null, x)));
   const st = S.step; const last = S.state === 'run' && st ? (st.kind === 'llm' ? 'thinking' : (st.name || 'tool') + (st.summary ? ' · ' + st.summary : '')) : '';
   L.last.textContent = last; L.last.hidden = !last; L.last.title = last;
 }
@@ -305,7 +305,7 @@ function subagentStep(C, ev) {
     const llm = ev.kind === 'llm';
     if (ev.kind !== 'note') L.steps++; if (!llm && ev.kind !== 'note') L.tools++; L.usd += ev.cost || 0;
     L.count.textContent = L.steps + (L.steps === 1 ? ' step' : ' steps') + ' · ' + L.tools + (L.tools === 1 ? ' tool' : ' tools');
-    L.cost.textContent = L.usd ? usd(L.usd) : '';
+    L.cost.textContent = COST_ON && L.usd ? usd(L.usd) : '';
     const stick = L.list.scrollTop + L.list.clientHeight >= L.list.scrollHeight - 24;
     L.list.append(saRow(S.step));
     while (L.list.children.length > 300) L.list.firstChild.remove();
@@ -341,7 +341,7 @@ function fanoutDraw(C, turn) {
   b.el.setAttribute('aria-label', all.length > 1 ? 'Subagents running side by side' : 'Subagent');
   const wait = all.filter(x => x.state === 'wait').length;
   const now = [run ? run + ' running' : '', wait ? wait + ' queued' : ''].filter(Boolean).join(' · ');
-  b.head.textContent = (all.length > 1 ? all.length + ' subagents in parallel · ' + (now || 'all finished') : 'Subagent · ' + (now ? (run ? 'running' : 'queued') : 'finished')) + (tokens ? ' · ' + tok(tokens) + ' tokens' : '') + (cost ? ' · ' + usd(cost) : '');
+  b.head.textContent = (all.length > 1 ? all.length + ' subagents in parallel · ' + (now || 'all finished') : 'Subagent · ' + (now ? (run ? 'running' : 'queued') : 'finished')) + (tokens ? ' · ' + tok(tokens) + ' tokens' : '') + (cost && COST_ON ? ' · ' + usd(cost) : '');
   b.el.dataset.state = run ? 'run' : wait ? 'wait' : 'ok'; b.el.dataset.n = String(all.length);
   b.tl.hidden = all.length < 2; if (all.length > 1) saTimeline(b.tl, saTlOf(C, all), nowS(C));
   for (const S of all) {

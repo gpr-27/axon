@@ -157,12 +157,13 @@ def _diff(c: Ctx) -> None:
 
 
 def _notify(c: Ctx) -> None:
-    assert "Desktop notifications: off" in c.o(0), c.o(0)
+    assert "Notifications are off" in c.o(0), c.o(0)
     assert "mode: off" in c.o(1) and "never" in c.o(1), c.o(1)
-    assert "Desktop notifications: important" in c.o(2), c.o(2)
+    assert "Notifications: important" in c.o(2), c.o(2)
     assert "only after running 5s" in c.o(3), c.o(3)
     assert "mode: important" in c.o(4) and "running 5s or longer" in c.o(4), c.o(4)
-    assert c.settings.get("notifications") == "important" and c.settings.get("notifyAfterSeconds") == 5, c.settings
+    n = c.settings.get("notifications")
+    assert (n.get("mode") if isinstance(n, dict) else n) == "important" and c.settings.get("notifyAfterSeconds") == 5, c.settings
 
 
 def _recap(c: Ctx) -> None:
@@ -436,8 +437,8 @@ def _btw(c: Ctx) -> None:
 
 
 def _fast(c: Ctx) -> None:
-    assert "No small model configured" in c.o(0), c.o(0)
-    assert "Fast mode on: fake-model (was gpt-4o" in c.o(1), c.o(1)
+    assert "No fast model for this provider" in c.o(0), c.o(0)
+    assert "fast: using fake-model (was gpt-4o" in c.o(1), c.o(1)
 
 
 def _optimize(c: Ctx) -> None:

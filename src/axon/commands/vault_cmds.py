@@ -8,7 +8,7 @@ from typing import Any
 from axon.commands.common import confirm, err, header, hint, info, is_tty, kv, ok, section, usage, warn
 from axon.commands.registry import CommandResult, command
 from axon.features import vault
-from axon.ui.theme import GOLD, RST, SLATE, WHITE
+from axon.ui.theme import RST, SLATE, WHITE
 
 USAGE = (
     "/vault list                              metadata only: name, type, bound server, dates (never a value)\n"
@@ -84,7 +84,8 @@ def _list() -> int:
         bound = f"  bound {i['bound']}" if i["bound"] else ""
         print(f"    {WHITE}{i['name']}{RST}  {SLATE}{i['type']}{bound}  updated {_ts(i['updated'])}  used {_ts(i['last_used'])}{flag}{RST}")
     if not items:
-        hint("Nothing stored. /vault set <name> adds a secret; /vault migrate moves existing plaintext keys.")
+        from axon.commands.common import typed_only
+        hint("Nothing stored." + typed_only(" /vault set <name> adds a secret; /vault migrate moves existing plaintext keys."))
     return 0
 
 

@@ -433,15 +433,17 @@ def handle_compact(agent: Any, arg: str) -> CommandResult:
     prev_receipt = getattr(ctx, "last_receipt", None)
     used_llm = False
     u = None
+    manual_keep = agent._manual_keep("manual") if hasattr(agent, "_manual_keep") else None   # just the latest turn, unless set
     if ctx is not None and hasattr(ctx, "summarize_with_provider"):
         try:
-            u = ctx.summarize_with_provider(conv, agent.provider, agent.settings.model, instructions=arg)
+            u = ctx.summarize_with_provider(conv, agent.provider, agent.settings.model, instructions=arg,
+                                            keep_turns=manual_keep)
             record_usage(getattr(agent, "ledger", None), agent.settings.model, u, "compaction")
             used_llm = u is not None
         except Exception as e:
             err(f"Summarisation failed: {e}")
     elif ctx is not None and hasattr(ctx, "_summarize_older_turns"):
-        ctx._summarize_older_turns(conv)
+        ctx._summarize_older_turns(conv, keep_turns=manual_keep)
     else:
         cut = _safe_cut_fallback(conv.messages)
         if cut > 0:

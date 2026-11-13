@@ -189,7 +189,7 @@ def test_two_messages_queued_during_a_turn_run_in_order(axon_env: AxonEnv) -> No
     in order, each as its own turn with the previous answers in its history."""
     axon_env.llm.enqueue([{"text": "slow "}, {"delay": 2.5}, {"text": "SLOW-DONE"}], [{"text": "Q1-ANS"}],
                          [{"text": "Q2-ANS"}])
-    with open_repl(axon_env) as s:
+    with open_repl(axon_env, extra_env={"AXON_STEER_INTERRUPTS": "0"}) as s:   # the queue path (steer_interrupts off)
         m = s.submit("slow one")
         s.expect("writing the answer", timeout=10, since=m)
         for msg in ("queued alpha", "queued beta"):

@@ -907,7 +907,9 @@ class AnthropicProvider:
             if not compaction_iterations(raw_usage):       # the summarizing call is billed too: count it
                 from dataclasses import replace as _replace
                 usage = _replace(usage, input=usage.input + sum(r["input_tokens"] + r["cache_read_input_tokens"] + r["cache_creation_input_tokens"] for r in iter_rows),
-                                 output=usage.output + sum(r["output_tokens"] for r in iter_rows))
+                                 output=usage.output + sum(r["output_tokens"] for r in iter_rows),
+                                 cache_read=usage.cache_read + sum(r["cache_read_input_tokens"] for r in iter_rows),
+                                 cache_write=usage.cache_write + sum(r["cache_creation_input_tokens"] for r in iter_rows))
         state.usage = usage
 
         native: list[Any] = []

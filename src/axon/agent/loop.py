@@ -33,6 +33,7 @@ from axon.tools import diagnostics
 from axon.agent.prompt import build_system
 from axon.agent.context import ContextManager
 from axon.agent.trace import (
+    AutoContinueEvent,
     LargeInputEvent,
     BudgetEvent,
     CacheStatus,
@@ -47,7 +48,6 @@ from axon.agent.trace import (
     LLMRequestInfo,
     PermissionDecisionEvent,
     RetryEvent,
-    GoalCheckEvent,
     SteerEvent,
     ThinkingBoost,
     ToolTiming,
@@ -834,7 +834,7 @@ class Agent:
                 pass
         if res is not None and getattr(res, "reload_skills", False):
             try:
-                self.skills.reload()
+                self.skills.discover()
             except Exception:
                 pass
         if self.hooks is not None and getattr(self.hooks, "has", lambda _e: False)("InstructionsLoaded"):
@@ -940,6 +940,7 @@ class Agent:
         self._session_context = ""
         self.goal_last = None             # a done-when goal belongs to the session that set it
         self.last_failed_turn = None
+        self._notice_marks = set()        # the session spend they were about went with the ledger
         self._git_snapshot = None
         self._pending_context = []
         from axon.commands.workspace_cmds import stop_loops
@@ -1525,7 +1526,14 @@ class Agent:
         except Exception:
             return ""
 
-    def _generate_summary(self, instructions: str) -> tuple[str | None, Any, str]:
+    def _manual_keep(self, trigger: str) -> int | None:
+        """Turns kept word for word by a /compact you typed: just the latest one, as /compact always did, unless
+        you set ``compact_keep_turns`` yourself. Automatic compaction uses the setting (default 2)."""
+        if trigger == "manual" and "compact_keep_turns" not in getattr(self.settings, "model_fields_set", set()):
+            return 1
+        return None
+
+    def _generate_summary(self, instructions: str, keep: int | None = None) -> tuple[str | None, Any, str]:
         """(summary, usage, model). When the small model fails (e.g. it belongs to the provider the session
         just switched away from), the main model writes the summary instead of a lossy heuristic one."""
         provider, model = self._compaction_provider()
@@ -1533,18 +1541,20 @@ class Agent:
         self._side_provider = provider      # so Esc aborts this stream too (it may not be self.provider)
         try:
             with _provider_lock(provider):
-                summary, usage = self.context.generate_summary(self.conversation, provider, model, instructions=text)
+                summary, usage = self.context.generate_summary(self.conversation, provider, model, instructions=text,
+                                                               keep_turns=keep)
         finally:
             self._side_provider = None
         if summary is None and provider is not self.provider:
             provider, model = self.provider, self.settings.model
             with _provider_lock(provider):
-                summary, usage = self.context.generate_summary(self.conversation, provider, model, instructions=text)
+                summary, usage = self.context.generate_summary(self.conversation, provider, model, instructions=text,
+                                                               keep_turns=keep)
         return summary, usage, model
 
     def compact_preview(self, instructions: str = "") -> str | None:
         """Generate the summary that compaction would use, without changing the conversation."""
-        summary, usage, model = self._generate_summary(instructions)
+        summary, usage, model = self._generate_summary(instructions, self._manual_keep("manual"))
         cost = _as_float(record_usage(self.ledger, model, usage, source="compact")) if usage is not None else 0.0
         if usage is not None:
             self._log_usage(model, usage, cost, "compact")
@@ -1582,11 +1592,11 @@ class Agent:
             cost = _as_float(record_usage(self.ledger, model, usage, source="compact"))
             self._log_usage(model, usage, cost, "compact")
         if summary is None:
-            summary, usage, model = self._generate_summary(instructions)
+            summary, usage, model = self._generate_summary(instructions, self._manual_keep(trigger))
             if usage is not None:
                 cost = _as_float(record_usage(self.ledger, model, usage, source="compact"))
                 self._log_usage(model, usage, cost, "compact")
-        self.context._summarize_older_turns(self.conversation, summary_text=summary, cut=cut)
+        self.context._summarize_older_turns(self.conversation, summary_text=summary, keep_turns=self._manual_keep(trigger), cut=cut)
         changed = len(self.conversation.messages) != before
         if changed and isinstance(getattr(self.context, "last_receipt", None), dict):
             self.context.last_receipt["trigger"] = trigger
@@ -2210,13 +2220,25 @@ class Agent:
         system_blocks = self.system_blocks()
         tool_schemas = self.tool_schemas()
         limit = max(1, int(self.settings.max_iterations))
+        auto_rounds = 0 if self.is_subagent else max(0, int(getattr(self.settings, "auto_continue", 0) or 0))
+        auto_used = 0
         step_warned = False
         overflow_retries = 0
+        unanswered_retries = 0        # requests sent again after a too-large error: they add nothing to the history
         output_continuations = 0
         refusal_retried = False
         cut_text = ""                 # the part of the reply written before an output-limit cut
 
-        while iterations < limit:
+        while True:
+            if iterations >= limit:
+                if auto_used >= auto_rounds:        # Esc ends the turn by interrupt, so it never reaches here
+                    break
+                auto_used += 1                 # the step limit is a checkpoint, not a wall: keep going, say so
+                limit += max(1, int(self.settings.max_iterations))
+                step_warned = False
+                self._emit(AutoContinueEvent(round=auto_used, max_rounds=auto_rounds,
+                                             steps=max(1, int(self.settings.max_iterations)), total_steps=iterations))
+                self.journal("auto_continue", {"round": auto_used, "max_rounds": auto_rounds, "iterations": iterations})
             if iterations > 0:
                 if ceiling > 0 and budget_pause.session_spent(self) >= float(ceiling):
                     spent_now = budget_pause.session_spent(self)
@@ -2284,7 +2306,7 @@ class Agent:
             self._emit(
                     LLMCallStart(
                         iteration=iterations,
-                        max_iterations=self.settings.max_iterations,
+                        max_iterations=limit,           # grows with each automatic continuation
                         model=self.display_model(),
                         message_count=len(self.conversation.messages),
                         tokens_in=tokens_in,
@@ -2330,6 +2352,7 @@ class Agent:
             if outcome == "error" and overflow_retries < MAX_OVERFLOW_RETRIES and large_input.is_context_overflow(err):
                 overflow_retries += 1
                 if self._recover_from_overflow(overflow_retries):
+                    unanswered_retries += 1
                     system_blocks = self.system_blocks()
                     continue
 
@@ -2347,7 +2370,10 @@ class Agent:
 
             if outcome == "error":
                 msg = f"Provider error: {err}"
-                if iterations - overflow_retries <= 1:
+                # Only a request re-sent after a refused (too large) one adds nothing to the history. An overflow
+                # that could not be recovered, or one that cut a reply short, is not such a retry.
+                untouched = iterations - unanswered_retries <= 1
+                if untouched:
                     # Nothing happened this turn: roll the prompt back so the next request stays valid.
                     self._drop_from(prompt_message)
                     hint = "Your message was not answered and is not in the history; /retry sends it again."
@@ -2356,14 +2382,14 @@ class Agent:
                     # exactly where the failed request left off.
                     hint = (f"Progress from this turn is kept ({total_tool_calls} tool call(s) already ran); "
                             "type 'continue' or /retry to resume.")
-                self.last_failed_turn = {"prompt": raw_prompt, "resume": iterations > 1}
+                self.last_failed_turn = {"prompt": raw_prompt, "resume": not untouched}
                 self.journal("error", {"error": f"{type(err).__name__}: {err}"[:2000], "iteration": iterations,
                                        "model": call_model, "tool_calls_so_far": total_tool_calls})
                 try:
                     # A typed record (not a fake assistant message): resume replays the history without the
                     # unanswered prompt, and /retry in a resumed session can resend it.
-                    self.session.append("turn_failed", {"prompt": raw_prompt, "resume": iterations > 1,
-                                                        "rolled_back": iterations == 1, "error": msg[:4000],
+                    self.session.append("turn_failed", {"prompt": raw_prompt, "resume": not untouched,
+                                                        "rolled_back": untouched, "error": msg[:4000],
                                                         "tool_calls": total_tool_calls})
                 except Exception:
                     pass
@@ -2502,7 +2528,7 @@ class Agent:
                 results = self._with_note(results, late)
             results = self._deliver_steer(results, iterations)
             left = limit - iterations
-            if not step_warned and 0 < left <= STEP_WARNING_LEFT:
+            if not step_warned and 0 < left <= STEP_WARNING_LEFT and auto_used >= auto_rounds:   # only before the real stop
                 step_warned = True
                 warning = STEP_WARNING_SUB if self.is_subagent else STEP_WARNING_MAIN
                 results = self._with_note(results, warning.format(left=left, s="" if left == 1 else "s", limit=limit))
@@ -2534,8 +2560,26 @@ class Agent:
             total_usage = total_usage + wrap_usage
             if report:
                 return self._stop_result(report, "max_iterations", iterations, total_tool_calls, total_usage)
+        hint = ""
+        if not self.is_subagent:
+            # The work so far is in the history: /retry (or "continue") resumes this turn from there, instead of
+            # starting over and losing the context of what was already done.
+            self.last_failed_turn = {"prompt": raw_prompt, "resume": True}
+            try:
+                self.session.append("turn_failed", {"prompt": raw_prompt, "resume": True, "rolled_back": False,
+                                                    "error": f"max_iterations={self.settings.max_iterations}",
+                                                    "tool_calls": total_tool_calls})
+            except Exception:
+                pass
+            hint = " Type continue (or /retry) to resume it."
+            if getattr(self.settings, "session_cost_ceiling", 0):
+                hint += " If the session budget stops it, run /budget raise <usd> or /budget off first."
         return self._stop_result(
-            (final_text + "\n\n" if final_text else "") + f"[Axon reached the maximum iteration ceiling ({self.settings.max_iterations} iterations) without concluding.]",
+            (final_text + "\n\n" if final_text else "")
+            + (f"[Axon reached the maximum iteration ceiling ({self.settings.max_iterations} iterations) without concluding.{hint}]"
+               if not auto_used else
+               f"[Axon reached the maximum iteration ceiling: {iterations} steps ({self.settings.max_iterations} and "
+               f"{auto_used} automatic continuation{'s' if auto_used != 1 else ''}) without concluding.{hint}]"),
             "max_iterations", iterations, total_tool_calls, total_usage,
         )
 
@@ -2729,7 +2773,6 @@ class Agent:
         """Stream one model call. Returns (turn, outcome, error) with outcome ok|interrupted|error.
 
         Transient failures are retried (with backoff) only before any content was streamed."""
-        attempt = 0
         try:
             self._emit(self._request_info(system_blocks, tool_schemas, iteration))
         except Exception:

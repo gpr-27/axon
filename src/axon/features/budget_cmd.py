@@ -22,6 +22,12 @@ def _say(kind: str, text: str) -> None:
     getattr(common, kind)(text)
 
 
+def _usage_text(typed: str, in_terminal: str) -> str:
+    """The "Usage: /budget …" line when typed; in a terminal the menu asks, so the line only says what to give."""
+    from axon.commands.common import is_tty
+    return in_terminal if is_tty() else typed
+
+
 def _amount(text: str) -> float | None:
     from axon.features.analytics import parse_amount
     v = parse_amount(text)
@@ -45,7 +51,8 @@ def handle(agent: Any, arg: str) -> bool:
     if head == "raise":
         usd = _amount(rest)
         if usd is None:
-            _say("err", "Usage: /budget raise <usd>   (how many dollars more to allow, for example /budget raise 5)")
+            _say("err", _usage_text("Usage: /budget raise <usd>   (how many dollars more to allow, for example /budget raise 5)",
+                                    "Give an amount in dollars, for example 5."))
             return True
         if bp.pending(agent) is None and bp.session_limit(agent.settings) <= 0 and not float(getattr(agent.settings, "budget_turn_usd", 0) or 0):
             _say("info", "No spend cap is set. /budget session <usd> sets one.")
@@ -106,7 +113,8 @@ def _task(agent: Any, rest: str) -> bool:
     try:
         n = int(float(rest.replace(",", "").replace("_", "").rstrip("k")) * (1000 if rest.endswith("k") else 1))
     except ValueError:
-        _say("err", "Usage: /budget task <tokens|off>   (for example /budget task 100000 or 100k)")
+        _say("err", _usage_text("Usage: /budget task <tokens|off>   (for example /budget task 100000 or 100k)",
+                                "Give a number of tokens, for example 100000 or 100k, or off."))
         return True
     if n < MIN_TOTAL:
         _say("err", f"A task budget is at least {MIN_TOTAL:,} tokens (the API refuses less).")

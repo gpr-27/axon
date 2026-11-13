@@ -1874,7 +1874,14 @@ def run_subagent(
         except KeyboardInterrupt:
             parent.subagents.bind_thread(task.id, None)
             note_undelivered()
-            used = Usage(input=sub_ledger.total_input_tokens, output=sub_ledger.total_output_tokens)
+            used = Usage(input=sub_ledger.total_input_tokens, output=sub_ledger.total_output_tokens,
+                         cache_read=sub_ledger.total_cache_read_tokens, cache_write=sub_ledger.total_cache_write_tokens,
+                         reasoning=sub_ledger.total_reasoning_tokens)
+            if getattr(parent, "ledger", None) is not None and (used.input or used.output):
+                try:     # the calls made before the stop were billed: the session's cost and budgets must count them
+                    record_usage(parent.ledger, model, used, source=agent_def.name)
+                except Exception:
+                    pass
             parent.subagents.complete(task.id, "[Cancelled by user]", sub_agent.conversation, status="cancelled",
                                       usage=used if (used.input or used.output) else None)
             parent.subagents.fail(task.id, "Stopped by the user")
@@ -2273,7 +2280,6 @@ def sync_subagents_for_session(agent: Agent) -> None:
 
             for tu_id, inp in task_calls:
                 task_idx += 1
-                seen_indices.add(task_idx)
                 prompt_txt = inp.get("prompt") or inp.get("subtask") or f"Subtask {task_idx}"
                 task = agent.subagents.register(
                     prompt_txt,
@@ -2330,6 +2336,9 @@ def sync_subagents_for_session(agent: Agent) -> None:
                                             {"role": "assistant", "content": task.result_text},
                                         ])
                                     break
+                # Only the number this call really has: the count of calls still in the conversation is not it once
+                # compaction dropped earlier ones, and marking it seen would hide that subagent's transcript below.
+                seen_indices.add(task.index)
 
     # 2. Discover any additional subagent transcripts on disk (sessions/<id>/subagents/<n>.jsonl)
     s_dir = getattr(agent, "session", None) and getattr(agent.session, "session_dir", None)

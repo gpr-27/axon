@@ -203,7 +203,10 @@ def html_to_text(html: str, base_url: str = "") -> tuple[str, str]:
             href = node.get("href") or ""
             txt = " ".join(inner.split())
             if href and not href.startswith(("#", "javascript:")) and txt:
-                return f"[{txt}]({urljoin(base_url, href)})"
+                try:
+                    return f"[{txt}]({urljoin(base_url, href)})"
+                except ValueError:      # a malformed link ("http://[::1") must not lose the whole page
+                    return txt
             return txt
         if name == "code":
             t = inner.strip()

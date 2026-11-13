@@ -202,7 +202,7 @@ def test_auto_compaction_summarizes_older_turns(axon_env: AxonEnv) -> None:
                       "final turn"])
     _ok(r)
     ev = r.json_lines()
-    comp = [e for e in ev if e["type"] == "compaction"]
+    comp = [e for e in ev if e["type"] == "compaction" and e.get("phase") != "start"]   # not the background summary starting
     assert comp and comp[0]["trigger"] == "auto" and comp[0]["messages_after"] < comp[0]["messages_before"], comp
     reqs = axon_env.llm.completion_requests()
     summary_req, main_req = reqs[-2], reqs[-1]
@@ -228,7 +228,7 @@ def test_compaction_precompact_hook_can_block(axon_env: AxonEnv) -> None:
         assert axon_env.run(["-p", "--continue", f"t{i}"]).code == 0
     r = axon_env.run(["-p", "--continue", "--output-format", "stream-json", "--settings", json.dumps({"compactAt": 0.12}), "x"])
     no_traceback(r)
-    comp = [e for e in r.json_lines() if e["type"] == "compaction"]
+    comp = [e for e in r.json_lines() if e["type"] == "compaction" and e.get("phase") != "start"]
     assert comp and comp[0]["blocked_by_hook"] is True, comp
     assert "HUGE" in axon_env.llm.completion_requests()[-1].all_text()
 

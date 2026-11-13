@@ -759,6 +759,7 @@ class OpenAICompatProvider:
                 if outcome.events_yielded or not is_retryable_exception(e) or attempt >= retries:
                     outcome.transport_exc = e
                     return
+                _reset_stream(state, acc, stop)   # unshown leftovers of the cut attempt (hidden thinking, a tool call with no arguments yet)
                 delay = backoff_delay(attempt)
                 reason = f"{type(e).__name__}: {e}"
                 self.refresh_client()   # a transport error: never retry on the (possibly dead) pooled connection
@@ -830,6 +831,7 @@ class OpenAICompatProvider:
 
     def _parse_chat(self, resp: Any, state: StreamState, acc: dict[int, _ToolAcc], stop: list[StopReason], thinking: bool, outcome: _Outcome) -> Iterator[StreamEvent]:
         refused = False   # the model's own refusal text (message.refusal) counts as a refusal like finish_reason content_filter
+        moved: dict[int, int] = {}   # wire index -> our slot, for servers that number every parallel call 0 (Gemini)
         for _event, chunk in self._sse(resp):
             if not isinstance(chunk, dict):
                 continue
@@ -875,12 +877,24 @@ class OpenAICompatProvider:
                     if not isinstance(idx, int):
                         match = next((i for i, a in acc.items() if tc_id and a.id == tc_id), None)
                         idx = match if match is not None else (len(acc) if tc_id or not acc else max(acc))
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                    wire_idx = idx
+                    if not tc_id:
+                        idx = moved.get(idx, idx)
                     entry = acc.get(idx)
+                    if entry is not None and tc_id and entry.id and entry.id != tc_id:
+                        # A new id with a name at an index already in use is another call, not more of the first one
+                        # (Gemini's OpenAI endpoint sends every parallel call with index 0).
+                        known = next((i for i, a in acc.items() if a.id == tc_id), None)
+                        if known is not None:
+                            idx = known
+                        elif isinstance(fn.get("name"), str) and fn.get("name"):
+                            idx = moved[wire_idx] = max(acc) + 1
+                        entry = acc.get(idx)
                     if entry is None:
                         entry = acc[idx] = _ToolAcc(id=tc_id)
                     elif tc_id and not entry.id:
                         entry.id = tc_id
-                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
                     name = fn.get("name")
                     if isinstance(name, str) and name and not entry.started:
                         # Fragments concatenate ("Wri" + "te"); servers that resend the full name each delta
