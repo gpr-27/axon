@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Axon in Chrome</title>
+<link rel="stylesheet" href="sidepanel.css">
+<link rel="stylesheet" href="markdown.css">
+<link rel="stylesheet" href="trace.css">
+<link rel="stylesheet" href="shots.css">
+<link rel="stylesheet" href="premium.css">
+<link rel="stylesheet" href="features.css">
+</head>
+<body>
+<header>
+  <div class="row top">
+    <img src="icons/logo.svg" alt="" class="logo sm">
+    <strong class="title">Axon</strong>
+    <span id="dot" class="dot" role="img" aria-label="disconnected"></span>
+    <span id="connLabel" class="muted small">disconnected</span>
+    <span class="spacer"></span>
+    <button id="historyBtn" class="icon" type="button" title="History" aria-label="History">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+    </button>
+    <button id="newChat" class="icon" type="button" title="New chat" aria-label="New chat">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M12 9v6M9 12h6"/></svg>
+    </button>
+    <button id="menuBtn" class="icon" type="button" title="More" aria-label="More" aria-haspopup="menu" aria-expanded="false">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    </button>
+  </div>
+  <div id="menu" class="pop menu" role="menu" hidden>
+    <button role="menuitem" id="mSettings" type="button">Settings</button>
+    <button role="menuitem" id="mSites" type="button">Site permissions</button>
+    <button role="menuitem" id="mActivity" type="button">Activity log</button>
+    <button role="menuitem" id="mExport" type="button">Export log</button>
+    <div class="hint small muted">Tip: pin Axon from the puzzle-piece (Extensions) menu in the browser toolbar.</div>
+  </div>
+  <div id="pausedBar" class="pausedbar small" role="status" hidden>Paused. Axon will refuse browser commands until you press Resume.</div>
+  <div class="row site">
+    <span id="origin" class="origin muted small" title="">no page</span>
+    <span id="sens" class="chip" hidden title="Banks, payments, tax and health portals: clicks and navigation always ask first.">sensitive site</span>
+    <span class="spacer"></span>
+    <select id="level" disabled aria-label="Axon permission on this site" title="Axon permission on this site">
+      <option value="off">Not allowed</option>
+      <option value="read">Read only</option>
+      <option value="fill">Read + fill</option>
+      <option value="full">Full control</option>
+    </select>
+    <button id="stopAll" class="danger" type="button" title="Stop everything (Esc)">Stop</button>
+    <button id="resume" type="button" hidden>Resume</button>
+  </div>
+  <section id="settings" hidden>
+    <div class="row settings-head"><strong>Settings</strong><button id="settingsClose" class="icon" type="button" aria-label="Close settings" title="Close">&times;</button></div>
+    <p class="muted small">Axon connects by itself. You only need this if it cannot find your local Axon.</p>
+    <label>Server URL<input id="url" type="text" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:8799"></label>
+    <label>Token<input id="token" type="password" spellcheck="false" autocomplete="off" placeholder="paste token"></label>
+    <label>Approval mode
+      <select id="approval" aria-label="Approval mode">
+        <option value="auto">Auto: ask only for risky actions</option>
+        <option value="manual">Manual: ask before every action</option>
+      </select>
+    </label>
+    <div class="row">
+      <button id="save" type="button">Save</button>
+      <button id="test" class="ghost" type="button">Test connection</button>
+      <span id="settingsMsg" class="muted small" role="status"></span>
+    </div>
+  </section>
+  <details id="activity">
+    <summary class="small">Activity <span id="actCount" class="muted"></span></summary>
+    <div class="row"><button id="exportLog" class="ghost" type="button">Export log</button><button id="clearLog" class="ghost" type="button">Clear</button></div>
+    <div id="logList" class="loglist"></div>
+  </details>
+</header>
+<div id="historyView" class="histview" hidden>
+  <div class="row"><strong>History</strong><span class="spacer"></span><button id="histClose" class="ghost" type="button">Close</button></div>
+  <div class="muted small">Past chats are stored in this browser only. Reopening shows the old messages; the next message starts a fresh server session without that earlier context.</div>
+  <div id="histList" class="histlist"></div>
+</div>
+<main id="messages" aria-live="polite" aria-label="Conversation"></main>
+<div id="empty" class="empty" aria-hidden="true">
+  <img src="icons/logo.svg" alt="" class="logo">
+</div>
+<footer>
+  <div id="micPill" class="micpill" hidden role="status">
+    <button id="micCancel" class="icon" type="button" aria-label="Cancel dictation">&times;</button>
+    <span class="small">Listening...</span>
+    <button id="micAccept" class="icon" type="button" aria-label="Use dictation">&#10003;</button>
+  </div>
+  <div class="composer">
+    <div id="attachRow" class="attachrow" hidden></div>
+    <textarea id="prompt" rows="2" placeholder="How can I help you today?" aria-label="Message"></textarea>
+    <div class="row tools">
+      <div class="popwrap">
+        <button id="plusBtn" class="icon" type="button" title="Add" aria-label="Add" aria-haspopup="menu">+</button>
+        <div id="plusMenu" class="pop menu up" role="menu" hidden>
+          <button role="menuitem" id="addFile" type="button">Add a file from disk</button>
+          <button role="menuitem" id="addShot" type="button">Screenshot of this page</button>
+        </div>
+      </div>
+      <button id="approvalBtn" class="icon" type="button" aria-pressed="true" title="Auto-approve">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M3 6l8 6-8 6zM12 6l8 6-8 6z"/></svg>
+      </button>
+      <span class="spacer"></span>
+      <div class="popwrap">
+        <button id="modelBtn" class="ghost small" type="button" hidden aria-haspopup="dialog">model</button>
+        <div id="modelPop" class="pop up right" hidden>
+          <div class="row provhead"><span class="muted small">Provider</span><button id="provRefresh" class="ghost small" type="button" title="Re-read the providers and models from Axon">↻ Refresh</button></div>
+          <label class="provlabel"><select id="providerSel" aria-label="Provider"></select></label>
+          <div id="provNote" class="muted small" hidden></div>
+          <label>Model<select id="modelSel" aria-label="Model"></select></label>
+          <div class="muted small">Effort</div>
+          <div id="effortRow" class="row"></div>
+        </div>
+      </div>
+      <button id="mic" class="icon" type="button" hidden aria-pressed="false" title="Voice input" aria-label="Voice input">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      </button>
+      <button id="send" type="button" aria-label="Send">Send</button>
+    </div>
+    <input id="fileInput" type="file" hidden multiple>
+  </div>
+</footer>
+<script src="markdown.js"></script>
+<script src="trace.js"></script>
+<script src="sidepanel.js"></script>
+<script src="gif.js"></script>
+<script src="features.js"></script>
+</body>
+</html>

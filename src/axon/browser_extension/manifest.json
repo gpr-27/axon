@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "Axon in Chrome",
+  "version": "0.7.0",
+  "description": "Chat with your local Axon agent in a side panel and let it read and act on your current tabs, with your permission.",
+  "permissions": [
+    "activeTab",
+    "alarms",
+    "contextMenus",
+    "downloads",
+    "nativeMessaging",
+    "notifications",
+    "scripting",
+    "sidePanel",
+    "storage",
+    "tabGroups",
+    "tabs",
+    "webNavigation",
+    "unlimitedStorage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Axon in Chrome",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+E",
+        "mac": "Command+E"
+      },
+      "description": "Open Axon"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuXwhhOhnz9b8s1xRGW/0sstUdKDBmxQk106gr9INNNEH4zbjyL2HzBszdixOX9GO2ZaCnLgbDSlPop7IiJRDepO3lep7lvpoOxOmQFIGTgEq0lJuYIO7ktCIWm8MhuK1frH30pwSJkBum9idz3mSYKtvIDymqi7fc1c21/nf98n25G8/fFcuqJusB+tTfOE7QIPJOF8AmzhpiufbuotcaiUjkmJRc36oD9KzEMuteUdfnRHqyaVMonKR3MXbIiJOmfGbxiqGet5U+kF04RfwJljQ7yBke+2vv41SUfvKZ/VOF2Y+euDCKsd+zDmh7NjHgiXMW6FozAezx35baxYocwIDAQAB"
+}

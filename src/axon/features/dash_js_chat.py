@@ -943,8 +943,13 @@ function questionCard(C, ev) {
   const cur = ensureTurn(C); const picked = new Set();
   const opts = (ev.options || []).map((o, i) => { const inp = h('input', { type: ev.multi ? 'checkbox' : 'radio', name: 'q' + ev.id, onchange: () => { if (!ev.multi) picked.clear(); inp.checked ? picked.add(o.label) : picked.delete(o.label); } }); return h('label', null, inp, h('span', null, h('b', null, o.label), o.description ? h('div', { class: 'muted' }, o.description) : null)); });
   const send = async (labels) => { try { await api('/api/chat/answer', { session: C.sid, id: ev.id, labels }); } catch (e) { toast(e.message); } };
-  const card = h('div', { class: 'approve question', id: 'q-' + ev.id }, h('h4', null, (ev.header ? ev.header + ': ' : '') + ev.question), ...opts,
-    h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: () => send([...picked]) }, 'Answer'), h('button', { class: 'btn', onclick: () => send(null) }, 'Skip')));
+  // your own words: always available, and the only choice when the question has no options
+  const own = h('input', { type: 'text', class: 'q-own', placeholder: (ev.options || []).length ? 'Or type your own answer…' : 'Type your answer…', 'aria-label': 'Your answer', style: 'width:100%;margin:8px 0;padding:8px 10px;border-radius:8px;border:1px solid var(--line,#444);background:var(--panel2,transparent);color:inherit' });
+  const answer = () => { const t = own.value.trim(); const labels = [...picked]; if (t) labels.push(t); if (!labels.length) { own.focus(); return; } send(labels); };
+  own.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); answer(); } });
+  const card = h('div', { class: 'approve question', id: 'q-' + ev.id }, h('h4', null, (ev.header ? ev.header + ': ' : '') + ev.question), ...opts, own,
+    h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: answer }, 'Answer'), h('button', { class: 'btn', onclick: () => send(null) }, 'Skip')));
+  setTimeout(() => { try { own.focus(); } catch (e) { /* ignore */ } }, 50);
   hostOf(C).append(card);
 }
 

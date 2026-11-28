@@ -585,6 +585,14 @@ class OpenAICompatProvider:
             chat_messages = prompt_tools.messages_for_wire(chat_messages, normalize_tools_for_chat(tools))
             tools = []  # nothing is sent in the `tools` field
 
+        try:     # Ollama cuts a prompt longer than its context window without telling anyone: say so
+            from axon.providers import ollama_ctx
+            est = int((len(json.dumps(chat_messages, default=str)) + len(json.dumps(tools, default=str))) / 3.6)
+            self._local.est_tokens = est
+            ollama_ctx.check_once(str(self.settings.base_url), wire_model, est)
+        except Exception:
+            self._local.est_tokens = None
+
         use_responses = self._wants_responses(model) and not prompt_mode
         tried: set[str] = set()
         images_stripped = False
@@ -709,6 +717,7 @@ class OpenAICompatProvider:
             attempt += 1
             outcome.status = None
             outcome.transport_exc = None
+            outcome.complete = False   # an end marker seen by a failed attempt says nothing about this one
             delay: float | None = None
             reason = ""
             try:
@@ -727,7 +736,13 @@ class OpenAICompatProvider:
                             # The connection ended without the model's own end marker: a cut stream, not an answer.
                             if not outcome.events_yielded:
                                 _reset_stream(state, acc, stop)
-                            raise httpx.RemoteProtocolError("the stream ended before the model finished its reply")
+                            extra = ""
+                            try:
+                                from axon.providers import ollama_ctx
+                                extra = ollama_ctx.hint(base_url, str(body.get("model") or ""), getattr(self._local, "est_tokens", None))
+                            except Exception:
+                                extra = ""
+                            raise httpx.RemoteProtocolError("the stream ended before the model finished its reply" + extra)
                         if outcome.stream_error is not None and not outcome.events_yielded:
                             # An error sent in place of the first chunk (OpenRouter / gateways answer 200, then
                             # `{"error": {"code": 502}}`): nothing was shown yet, so it is retried like a 5xx.

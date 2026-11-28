@@ -1,0 +1,2191 @@
+'use strict';
+const $ = (id) => document.getElementById(id);
+const DEFAULT_URL = 'http://127.0.0.1:8799';
+// One Axon per tab: Chrome opens this page as sidepanel.html?tab=<id> for that tab only. Everything below (the page
+// it reads, the clicks it makes, the chat it shows) belongs to that tab, whichever tab you are looking at.
+const boundTabId = (() => { const n = Number(new URLSearchParams(location.search).get('tab')); return Number.isInteger(n) && n > 0 ? n : null; })();
+const panelId = boundTabId ? 'tab' + boundTabId : 'p' + Math.random().toString(36).slice(2, 8);
+let cfg = { url: DEFAULT_URL, token: '' };
+let pollAbort = null;
+let chatAbort = null;
+let newNext = false;
+let connected = false;
+let paused = false;
+let approvalMode = 'auto';
+let showShots = true;
+let observeMode = 'light';   // what Axon sends to the model about the page without being asked: off | light | full
+
+// ---------- storage / settings ----------
+const store = {
+  get: (k) => new Promise((res) => { try { chrome.storage.local.get(k, (v) => res(v || {})); } catch (e) { res({}); } }),
+  set: (o) => new Promise((res) => { try { chrome.storage.local.set(o, () => res()); } catch (e) { res(); } }),
+  remove: (k) => new Promise((res) => { try { chrome.storage.local.remove(k, () => res()); } catch (e) { res(); } }),
+};
+function setConn(on, label) {
+  const was = connected;
+  connected = on;
+  $('dot').classList.toggle('on', on);
+  $('dot').setAttribute('aria-label', on ? 'connected' : 'disconnected');
+  $('connLabel').textContent = label || (on ? 'connected' : 'disconnected');
+  if (on && !was) { loadModels().catch(() => {}); restoreLast().catch(() => {}); checkVersions().catch(() => {}); }
+}
+function base() { return (cfg.url || DEFAULT_URL).replace(/\/+$/, ''); }
+function api(path, opts = {}) {
+  return fetch(base() + path, {
+    ...opts,
+    headers: { 'Authorization': 'Bearer ' + cfg.token, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+  });
+}
+function maskToken(t) { return t ? '•'.repeat(Math.min(t.length, 12)) : ''; }
+
+function setApproval(mode, persist) {
+  approvalMode = mode === 'manual' ? 'manual' : 'auto';
+  $('approval').value = approvalMode;
+  const b = $('approvalBtn');
+  b.setAttribute('aria-pressed', String(approvalMode === 'auto'));
+  b.title = approvalMode === 'auto' ? 'Auto-approve: Axon only asks for risky actions (click to switch to manual)' : 'Manual approve: Axon asks before every action (click to switch to auto)';
+  if (persist) store.set({ approvalMode }).catch(() => {});
+}
+async function loadCfg() {
+  const v = await store.get(['serverUrl', 'token', 'approvalMode', 'chatModel', 'chatEffort', 'chatProvider', 'chatModels', 'showShots', 'observeMode']);
+  showShots = v.showShots !== false;
+  observeMode = ['off', 'light', 'full'].includes(v.observeMode) ? v.observeMode : 'light';
+  if (typeof syncShotsBox === 'function') syncShotsBox();
+  cfg.url = v.serverUrl || DEFAULT_URL;
+  cfg.token = v.token || '';
+  modelSel.model = v.chatModel || '';
+  modelSel.provider = v.chatProvider || '';
+  modelSel.perProvider = (v.chatModels && typeof v.chatModels === 'object') ? v.chatModels : {};
+  modelSel.effort = v.chatEffort || '';
+  $('url').value = cfg.url;
+  $('token').value = '';
+  setApproval(v.approvalMode, false);
+  $('token').placeholder = cfg.token ? maskToken(cfg.token) + ' (saved; type to replace)' : 'paste token';
+}
+async function testConn() {
+  const msg = $('settingsMsg');
+  msg.textContent = 'testing...';
+  try {
+    const r = await api('/browser/health');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    msg.textContent = j && j.ok ? 'ok, server ' + (j.version || '?') : 'unexpected response';
+    return !!(j && j.ok);
+  } catch (e) {
+    msg.textContent = 'failed: ' + (e && e.message ? e.message : e);
+    return false;
+  }
+}
+function toggleSettings(force) {
+  const s = $('settings');
+  s.hidden = force == null ? !s.hidden : !force;
+  $('menuBtn').setAttribute('aria-expanded', 'false');
+}
+$('save').addEventListener('click', async () => {
+  const url = $('url').value.trim() || DEFAULT_URL;
+  const tok = $('token').value.trim();
+  const o = { serverUrl: url, approvalMode: $('approval').value === 'manual' ? 'manual' : 'auto' };
+  if (tok) o.token = tok;
+  await store.set(o);
+  await loadCfg();
+  $('settingsMsg').textContent = 'saved';
+  toggleSettings(false);
+  startPolling();
+});
+$('settingsClose').addEventListener('click', () => toggleSettings(false));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('settings').hidden) toggleSettings(false); });
+$('approval').addEventListener('change', () => setApproval($('approval').value, true));
+$('approvalBtn').addEventListener('click', () => setApproval(approvalMode === 'auto' ? 'manual' : 'auto', true));
+$('test').addEventListener('click', async () => {
+  const tok = $('token').value.trim();
+  if (tok) cfg.token = tok;
+  cfg.url = $('url').value.trim() || DEFAULT_URL;
+  const ok = await testConn();
+  setConn(ok);
+});
+
+// ---------- popups / menus ----------
+const POPS = ['menu', 'plusMenu', 'modelPop'];
+function closePops(except) { for (const id of POPS) if (id !== except) $(id).hidden = true; $('menuBtn').setAttribute('aria-expanded', 'false'); }
+function togglePop(id, btnId) { const h = !$(id).hidden; closePops(id); $(id).hidden = h; if (btnId === 'menuBtn') $('menuBtn').setAttribute('aria-expanded', String(!h)); }
+$('menuBtn').addEventListener('click', (e) => { e.stopPropagation(); togglePop('menu', 'menuBtn'); });
+$('plusBtn').addEventListener('click', (e) => { e.stopPropagation(); togglePop('plusMenu'); });
+$('modelBtn').addEventListener('click', (e) => { e.stopPropagation(); togglePop('modelPop'); });
+document.addEventListener('click', (e) => { if (!e.target.closest || !e.target.closest('.pop')) closePops(); });
+$('mSettings').addEventListener('click', () => { closePops(); toggleSettings(true); $('url').focus(); });
+$('mSites').addEventListener('click', () => { closePops(); if (!$('level').disabled) $('level').focus(); else addStep('Open a web page first to set Axon permission for it.'); });
+$('mActivity').addEventListener('click', () => { closePops(); $('activity').open = true; $('activity').scrollIntoView({ block: 'nearest' }); });
+$('mExport').addEventListener('click', () => { closePops(); exportLog().catch(() => {}); });
+
+// ---------- rendering ----------
+const msgs = $('messages');
+function scrollDown() { msgs.scrollTop = msgs.scrollHeight; }
+function updateEmpty() { $('empty').hidden = msgs.childElementCount > 0 || !$('historyView').hidden; }
+new MutationObserver(updateEmpty).observe(msgs, { childList: true });
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+function renderMd(target, text) {
+  if (window.AxonMd && typeof window.AxonMd.render === 'function') {
+    target.classList.add('md');
+    try { window.AxonMd.render(target, String(text)); return; } catch (e) { /* fall back to the plain renderer */ }
+  }
+  target.textContent = '';
+  const parts = String(text).split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/);
+  for (const p of parts) {
+    if (p.length > 2 && p.startsWith('`') && p.endsWith('`')) target.appendChild(el('code', null, p.slice(1, -1)));
+    else if (p.length > 4 && p.startsWith('**') && p.endsWith('**')) target.appendChild(el('strong', null, p.slice(2, -2)));
+    else target.appendChild(document.createTextNode(p));
+  }
+}
+function addStep(text, full) {
+  const s = el('div', 'step', text.length > 300 ? text.slice(0, 300) + '...' : text);
+  if (full && full !== text) s.title = full.slice(0, 2000);
+  msgs.appendChild(s);
+  scrollDown();
+  return s;
+}
+function addWarnChip(snippets) {
+  const box = el('div', 'step');
+  box.appendChild(el('span', 'chip warn', 'possible prompt injection on page'));
+  box.appendChild(document.createTextNode(' ' + snippets.slice(0, 5).join(' | ').slice(0, 300) + ' (treated as data)'));
+  msgs.appendChild(box);
+  scrollDown();
+}
+function str(v) {
+  if (v == null) return '';
+  if (typeof v === 'string') return v;
+  try { return JSON.stringify(v); } catch (e) { return String(v); }
+}
+
+// ---------- chat history (local) ----------
+let chats = [];
+let curChat = null;
+const MAX_CHATS = 50, MAX_MSGS = 200;
+function recMsg(kind, text) {
+  if (!curChat) return null;
+  const m = { k: kind, text: String(text).slice(0, 4000) };
+  curChat.msgs.push(m);
+  if (curChat.msgs.length > MAX_MSGS) curChat.msgs = curChat.msgs.slice(-MAX_MSGS);
+  return m;
+}
+async function saveChats() {
+  if (curChat && curChat.msgs.length) {
+    const i = chats.findIndex((c) => c.id === curChat.id);
+    curChat.ts = Date.now();
+    if (i >= 0) chats.splice(i, 1);
+    chats.unshift(curChat);
+  }
+  chats = chats.slice(0, MAX_CHATS);
+  await store.set({ chats });
+}
+function renderMsg(m) {
+  if (m.k === 'user') msgs.appendChild(el('div', 'msg user', m.text));
+  else if (m.k === 'assistant') { const b = el('div', 'msg assistant'); renderMd(b, m.text); msgs.appendChild(b); }
+  else if (m.k === 'err') msgs.appendChild(el('div', 'step err', m.text));
+  else addStep(m.text);
+}
+// ---------- full-fidelity chat store ----------
+// Every chat is kept in this browser (IndexedDB) as the same events the live view was built from, plus the
+// pictures, so reopening shows the real thing: every step, tool card, screenshot and the answer. It does not
+// depend on the terminal side being up to date or connected. (The terminal also keeps its own copy on disk.)
+const idb = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      if (this.db) return res(this.db);
+      const r = indexedDB.open('axon-panel', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('chats');
+      r.onsuccess = () => { this.db = r.result; res(this.db); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  async tx(mode, fn) {
+    const db = await this.open();
+    return new Promise((res, rej) => {
+      const t = db.transaction('chats', mode);
+      const out = fn(t.objectStore('chats'));
+      t.oncomplete = () => res(out && out.result !== undefined ? out.result : undefined);
+      t.onerror = () => rej(t.error);
+    });
+  },
+  put(k, v) { return this.tx('readwrite', (s) => s.put(v, k)); },
+  get(k) { return this.tx('readonly', (s) => s.get(k)); },
+  del(k) { return this.tx('readwrite', (s) => s.delete(k)); },
+};
+let chatRecord = null;            // {id, title, events: [...]} for the chat on screen
+let recTimer = null;
+const REC_SKIP = new Set(['llm_request', 'large_input', 'memory_loaded']);
+function recBegin(id, title, events) { chatRecord = { id, title: title || 'Chat', events: Array.isArray(events) ? events : [] }; }
+function recSave() {
+  if (!chatRecord || replaying) return;
+  clearTimeout(recTimer);
+  recTimer = setTimeout(() => {
+    const r = chatRecord;
+    if (r && r.events.length) idb.put(r.id, { id: r.id, title: r.title, ts: Date.now(), events: r.events }).catch(() => {});
+  }, 400);
+}
+function recEvent(ev) {
+  if (!chatRecord || replaying || !ev || !ev.type || REC_SKIP.has(ev.type)) return;
+  const last = chatRecord.events[chatRecord.events.length - 1];
+  if (ev.type === 'text_delta' && last && last.type === 'text_delta') last.text = String(last.text || '') + String(ev.text || '');
+  else {
+    const copy = { ...ev, ts: ev.ts || Date.now() };
+    if (typeof copy.content === 'string' && copy.content.length > 20000) copy.content = copy.content.slice(0, 20000) + '\n… [clipped]';
+    chatRecord.events.push(copy);
+  }
+  recSave();
+}
+function makeUserEl(text, images) {
+  const d = el('div', 'msg user');
+  if (Array.isArray(images) && images.length) {
+    const row = el('div', 'user-imgs');
+    for (const src of images) { const im = el('img', 'user-img'); im.src = src; im.alt = 'attached image'; row.appendChild(im); }
+    d.appendChild(row);
+  }
+  if (text) d.appendChild(el('div', 'user-text', text));
+  return d;
+}
+
+async function showHistory() {
+  const list = $('histList');
+  list.textContent = '';
+  // chats saved on disk by the bridge (full steps and images) join the local list
+  try {
+    const r = await api('/browser/chats');
+    if (r.ok) {
+      const sv = (await r.json()).chats || [];
+      for (const c of sv) {
+        const have = chats.find((x) => x.id === c.id);
+        if (have) have.ts = Math.max(have.ts || 0, c.ts); else chats.push({ id: c.id, title: c.title, ts: c.ts, msgs: [] });
+      }
+      chats.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    }
+  } catch (e) { /* offline: local list only */ }
+  try {
+    const keys = await idb.tx('readonly', (st) => st.getAllKeys());
+    for (const k of keys || []) {
+      if (chats.find((x) => x.id === k)) continue;
+      const rec = await idb.get(k);
+      if (rec) chats.push({ id: rec.id, title: rec.title || 'Chat', ts: rec.ts || 0, msgs: [] });
+    }
+    chats.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  } catch (e) { /* ignore */ }
+  if (!chats.length) list.appendChild(el('div', 'muted small', 'No saved chats yet.'));
+  for (const c of chats) {
+    const row = el('div', 'histitem');
+    const t = el('span', 't', c.title || '(untitled)');
+    t.title = new Date(c.ts).toLocaleString();
+    t.tabIndex = 0;
+    const open = () => openChat(c.id);
+    t.addEventListener('click', open);
+    t.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
+    const when = el('span', 'muted small', new Date(c.ts).toLocaleDateString());
+    const del = el('button', 'ghost', 'Delete');
+    del.addEventListener('click', async () => {
+      chats = chats.filter((x) => x.id !== c.id);
+      if (curChat && curChat.id === c.id) curChat = null;
+      await store.set({ chats });
+      idb.del(c.id).catch(() => {});
+      api('/browser/chats/' + encodeURIComponent(c.id) + '/delete', { method: 'POST', body: '{}' }).catch(() => {});
+      showHistory();
+    });
+    row.append(t, when, del);
+    list.appendChild(row);
+  }
+  $('historyView').hidden = false;
+  updateEmpty();
+}
+// Replays a chat saved by the bridge exactly as it ran: the same step trace, tool cards, screenshots and the
+// answer, with each finished turn folded under its "Worked for ..." row.
+async function fetchServerEvents(id) {
+  try {
+    const r = await api('/browser/chats/' + encodeURIComponent(id));
+    if (!r.ok) return null;
+    const ev = (await r.json()).events;
+    return Array.isArray(ev) && ev.length ? ev : null;
+  } catch (e) { return null; }
+}
+// Draws a chat from its events exactly as it looked live: the same step trace, tool cards, screenshots and answer,
+// each finished turn folded under its "Worked for ..." row.
+async function replayEvents(events, id) {
+  if (!Array.isArray(events) || !events.length) return false;
+  msgs.textContent = '';
+  replaying = true;
+  let userEl = null, trace = null, result = null;
+  const endTurn = () => {
+    if (trace) { try { trace.finish(); } catch (e) { /* ignore */ } }
+    if (userEl) { try { foldTurn(userEl, result); } catch (e) { /* ignore */ } }
+    userEl = null; trace = null; result = null;
+  };
+  try {
+    for (const ev of events) {
+      const t = ev && ev.type;
+      if (t === 'user') {
+        endTurn();
+        userEl = makeUserEl(String(ev.text || ''), ev.images);
+        msgs.appendChild(userEl);
+        trace = window.AxonTrace ? window.AxonTrace.create(msgs, { renderMarkdown: renderMd }) : null;
+      } else if (t === 'axon_image') {
+        let src = ev.dataUrl || '';
+        if (!src && ev.file) {
+          try {
+            const r = await api('/browser/chats/' + encodeURIComponent(id) + '/file/' + encodeURIComponent(ev.file));
+            if (r.ok) src = URL.createObjectURL(await r.blob());
+          } catch (e) { /* image gone */ }
+        }
+        if (src) addShotCard({ src, w: '', h: '', host: '', label: ev.kind === 'action' ? 'What Axon did' : 'Screenshot', caption: ev.caption || 'Screenshot', annotated: ev.kind === 'action', persist: false });
+      } else if (trace && t) {
+        if (t === 'result') result = ev;
+        try { trace.onEvent(t, ev); } catch (e) { /* ignore */ }
+      }
+    }
+    endTurn();
+  } finally { replaying = false; }
+  return true;
+}
+async function openChat(id) {
+  let c = chats.find((x) => x.id === id);
+  if (chatAbort) chatAbort.abort();
+  $('historyView').hidden = true;
+  let events = null, from = '';
+  try { const rec = await idb.get(id); if (rec && Array.isArray(rec.events) && rec.events.length) { events = rec.events; from = 'local'; } } catch (e) { /* no local copy */ }
+  if (!events) { events = await fetchServerEvents(id); from = events ? 'server' : ''; }
+  const ok = events ? await replayEvents(events, id) : false;
+  if (!c) { c = { id, title: 'Chat', ts: Date.now(), msgs: [] }; chats.unshift(c); }
+  curChat = c;
+  rememberTabChat(id);
+  if (ok) {
+    recBegin(id, c.title, events);   // keep appending to the same record when the chat is continued
+    newNext = false;                 // the bridge resumes this chat's own conversation: Axon remembers it
+  } else {
+    chatRecord = null;
+    msgs.textContent = '';
+    for (const m of c.msgs) renderMsg(m);
+    addStep('This chat was saved by an older version, so only its text is available (steps and screenshots were not stored). New chats keep everything.');
+    newNext = true;
+  }
+  updateEmpty();
+  scrollDown();
+}
+// After the panel is reopened, bring back the last chat (from disk) instead of an empty screen.
+let versionWarned = false;
+// If the extension loaded in Chrome and the Axon that is running are not the same version, say so plainly (this
+// is the usual reason a fix "does not work": the old extension or the old terminal session is still running).
+async function checkVersions() {
+  if (versionWarned) return;
+  try {
+    const r = await api('/browser/health');
+    if (!r.ok) return;
+    const h = await r.json();
+    const mine = chrome.runtime.getManifest().version;
+    if (!h.panel_version || !h.saved_chats) {
+      versionWarned = true;
+      addStep('Axon (the terminal side) is running older code than this panel. Restart it: run `axon browser stop`, then `/browser` again, so chats and screenshots are saved.');
+    } else if (h.panel_version !== mine) {
+      versionWarned = true;
+      addStep('This panel is version ' + mine + ' but Axon ships ' + h.panel_version + '. Open chrome://extensions and press Reload on "Axon in Chrome", then reopen this panel.');
+    }
+  } catch (e) { /* ignore */ }
+}
+// Which chat belongs to this tab, kept for the life of the tab (cleared by background.js when the tab closes).
+function tabChatKey() { return boundTabId ? 'tabChat:' + boundTabId : null; }
+function rememberTabChat(id) { const k = tabChatKey(); if (k) chrome.storage.session.set({ [k]: id }).catch(() => {}); }
+function forgetTabChat() { const k = tabChatKey(); if (k) chrome.storage.session.remove(k).catch(() => {}); }
+async function savedTabChat() { const k = tabChatKey(); if (!k) return null; try { return (await chrome.storage.session.get(k))[k] || null; } catch (e) { return null; } }
+let restored = false;
+async function restoreLast() {
+  if (restored || chatAbort || msgs.childElementCount > 0) return;
+  if (boundTabId) {
+    // A tab only ever comes back to its own chat; a fresh tab starts clean.
+    restored = true;
+    const id = await savedTabChat();
+    if (id && msgs.childElementCount === 0 && !chatAbort) await openChat(id);
+    return;
+  }
+  return restoreLastAny();
+}
+async function restoreLastAny() {
+  restored = true;
+  try {
+    let list = [];
+    try { const r = await api('/browser/chats'); if (r.ok) list = (await r.json()).chats || []; } catch (e) { /* offline */ }
+    try {
+      for (const k of (await idb.tx('readonly', (st) => st.getAllKeys())) || []) {
+        const rec = await idb.get(k);
+        if (rec && !list.find((x) => x.id === rec.id)) list.push({ id: rec.id, ts: rec.ts || 0 });
+        else if (rec) { const x = list.find((y) => y.id === rec.id); x.ts = Math.max(x.ts || 0, rec.ts || 0); }
+      }
+    } catch (e) { /* ignore */ }
+    list.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    if (list.length && msgs.childElementCount === 0 && !chatAbort) await openChat(list[0].id);
+  } catch (e) { /* ignore */ }
+}
+$('historyBtn').addEventListener('click', () => { if ($('historyView').hidden) showHistory(); else { $('historyView').hidden = true; updateEmpty(); } });
+$('histClose').addEventListener('click', () => { $('historyView').hidden = true; updateEmpty(); });
+
+// ---------- model / effort ----------
+const modelSel = { providers: [], models: [], efforts: [], provider: '', model: '', effort: '', perProvider: {} };
+function currentProvider() { return modelSel.providers.find((p) => p.id === modelSel.provider) || null; }
+function modelLabel() {
+  const pr = currentProvider();
+  const e = modelSel.effort ? modelSel.effort.charAt(0).toUpperCase() + modelSel.effort.slice(1) : '';
+  return (pr ? pr.name + ' · ' : '') + (modelSel.model || 'model') + (e ? '  ' + e : '');
+}
+function renderModelPicker() {
+  const btn = $('modelBtn');
+  if (!modelSel.models.length && !modelSel.providers.length) { btn.hidden = true; return; }
+  btn.hidden = false;
+  btn.textContent = modelLabel();
+  btn.title = modelLabel();
+  // Provider: every provider Axon knows (built-in and ones you added), ready ones first. Not-set-up ones are listed
+  // but disabled: add their key with /keys in Axon and they become selectable.
+  const psel = $('providerSel');
+  psel.textContent = '';
+  const havePro = modelSel.providers.length > 0;
+  psel.closest('label').hidden = !havePro;
+  const note = $('provNote');
+  note.hidden = havePro || !modelSel.models.length;
+  note.textContent = havePro ? '' : 'Your Axon in the terminal is older and does not send its providers yet. Restart it: run `axon browser stop`, then `/browser`, then press Refresh.';
+  const ready = modelSel.providers.filter((p) => p.linked), other = modelSel.providers.filter((p) => !p.linked);
+  const addGroup = (label, list, disabled) => {
+    if (!list.length) return;
+    const g = document.createElement('optgroup'); g.label = label;
+    for (const p of list) {
+      const o = el('option', null, p.name + (p.custom ? ' (yours)' : '') + (disabled ? ' · add a key with /keys' : ''));
+      o.value = p.id; o.disabled = !!disabled; g.appendChild(o);
+    }
+    psel.appendChild(g);
+  };
+  addGroup('Ready to use', ready, false);
+  addGroup('Not set up', other, true);
+  psel.value = modelSel.provider;
+  // Model: that provider's models only
+  const sel = $('modelSel');
+  sel.textContent = '';
+  const pr = currentProvider();
+  const list = pr ? pr.models : modelSel.models.map((m) => m.id);
+  for (const m of list) { const o = el('option', null, m); o.value = m; sel.appendChild(o); }
+  if (modelSel.model && !list.includes(modelSel.model)) { const o = el('option', null, modelSel.model); o.value = modelSel.model; sel.insertBefore(o, sel.firstChild); }
+  sel.value = modelSel.model;
+  const row = $('effortRow');
+  row.textContent = '';
+  for (const ef of modelSel.efforts) {
+    const b = el('button', ef === modelSel.effort ? '' : 'ghost', ef.charAt(0).toUpperCase() + ef.slice(1));
+    b.type = 'button';
+    b.addEventListener('click', () => { modelSel.effort = ef; store.set({ chatEffort: ef }).catch(() => {}); renderModelPicker(); });
+    row.appendChild(b);
+  }
+}
+function saveModelChoice() {
+  modelSel.perProvider[modelSel.provider] = modelSel.model;
+  store.set({ chatProvider: modelSel.provider, chatModel: modelSel.model, chatModels: modelSel.perProvider }).catch(() => {});
+}
+$('providerSel').addEventListener('change', () => {
+  modelSel.provider = $('providerSel').value;
+  const pr = currentProvider();
+  modelSel.model = modelSel.perProvider[modelSel.provider] || (pr && (pr.default_model || pr.models[0])) || '';
+  saveModelChoice(); renderModelPicker();
+});
+$('modelSel').addEventListener('change', () => { modelSel.model = $('modelSel').value; saveModelChoice(); renderModelPicker(); });
+// Opening the picker re-reads the providers, so one you just added in Axon appears without reloading anything.
+$('modelBtn').addEventListener('click', () => { loadModels().catch(() => {}); });
+$('provRefresh').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const b = $('provRefresh'); b.textContent = 'Refreshing…';
+  loadModels(true).finally(() => { b.textContent = '↻ Refresh'; });
+});
+async function loadModels(force) {
+  try {
+    const r = await api('/browser/models' + (force ? '?refresh=1' : ''));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    const models = Array.isArray(j.models) ? j.models.filter((m) => m && m.id).map((m) => ({ id: String(m.id), label: String(m.label || m.id) })) : [];
+    const providers = Array.isArray(j.providers) ? j.providers.filter((p) => p && p.id).map((p) => ({
+      id: String(p.id), name: String(p.name || p.id), linked: !!p.linked, custom: !!p.custom,
+      models: Array.isArray(p.models) ? p.models.map(String) : [], default_model: String(p.default_model || ''),
+    })) : [];
+    if (!models.length && !providers.length) throw new Error('no models');
+    modelSel.providers = providers;
+    modelSel.models = models;
+    modelSel.efforts = Array.isArray(j.efforts) && j.efforts.length ? j.efforts.map(String) : ['low', 'medium', 'high'];
+    // keep the saved choice if it is still available, otherwise fall back to Axon's own default
+    const saved = providers.find((p) => p.id === modelSel.provider && p.linked);
+    if (!saved) {
+      const dflt = providers.find((p) => p.id === j.default_provider && p.linked);   // Axon's own default, if it is set up
+      modelSel.provider = String((dflt || providers.find((p) => p.linked) || providers[0] || {}).id || '');
+    }
+    const pr = currentProvider();
+    const pool = pr ? pr.models : models.map((m) => m.id);
+    if (!pool.includes(modelSel.model)) modelSel.model = modelSel.perProvider[modelSel.provider] && pool.includes(modelSel.perProvider[modelSel.provider]) ? modelSel.perProvider[modelSel.provider] : String((pr && pr.id === j.default_provider ? j.default : '') || (pr && pr.default_model) || pool[0] || j.default || '');
+    if (!modelSel.efforts.includes(modelSel.effort)) modelSel.effort = modelSel.efforts.includes('medium') ? 'medium' : modelSel.efforts[0];
+    renderModelPicker();
+  } catch (e) { modelSel.models = []; modelSel.providers = []; renderModelPicker(); }
+}
+
+// ---------- attachments ----------
+let attachments = []; // {name, note?, image?}  image = data URL sent to the model as a real picture
+const MAX_ATTACH_IMAGES = 4;
+function renderAttach() {
+  const row = $('attachRow');
+  row.textContent = '';
+  row.hidden = !attachments.length;
+  attachments.forEach((a, i) => {
+    const c = el('span', 'chip' + (a.image ? ' chip-img' : ''));
+    if (a.image) { const t = el('img', 'chip-thumb'); t.src = a.image; t.alt = ''; c.appendChild(t); }
+    c.appendChild(el('span', 'chip-name', a.name));
+    const x = el('button', null, '×');
+    x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + a.name);
+    x.addEventListener('click', () => { attachments.splice(i, 1); renderAttach(); });
+    c.appendChild(x);
+    row.appendChild(c);
+  });
+}
+// One entry point for everything that can be attached: the file picker, drag and drop, and paste.
+async function attachFiles(files) {
+  for (const f of files) {
+    try {
+      const isImage = /^image\/(png|jpe?g|webp|gif)$/.test(f.type || '');
+      if (isImage) {
+        if (attachments.filter((a) => a.image).length >= MAX_ATTACH_IMAGES) { addStep('only ' + MAX_ATTACH_IMAGES + ' images per message'); continue; }
+        if (f.size > 8 * 1024 * 1024) { addStep('skipped ' + f.name + ': larger than 8 MB'); continue; }
+        attachments.push({ name: f.name || 'image', image: await downscaleFileImage(f) });
+        continue;
+      }
+      const isText = /^text\/|json|xml|javascript|csv|markdown/.test(f.type || '') || /\.(txt|md|csv|json|js|ts|py|html|css|log|yml|yaml|xml)$/i.test(f.name);
+      if (isText) { attachments.push({ name: f.name, note: '[Attached file ' + f.name + ']\n' + (await f.text()) + '\n[End of ' + f.name + ']' }); continue; }
+      // PDF, Word, Excel, PowerPoint ...: Axon (terminal side) reads the document and gives the model its text
+      if (f.size > 12 * 1024 * 1024) { addStep('skipped ' + f.name + ': larger than 12 MB'); continue; }
+      const url = await blobToDataUrl(f);
+      attachments.push({ name: f.name, doc: { name: f.name, mime: f.type || '', data_b64: url.replace(/^data:[^,]*,/, '') } });
+    } catch (e) { addStep('could not read ' + (f && f.name ? f.name : 'file')); }
+  }
+  renderAttach();
+}
+// Pictures are shrunk before they go to the model (max 1280px, JPEG) so one attachment never costs a fortune.
+async function downscaleFileImage(file, maxW = 1280) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, maxW / bmp.width);
+  const w = Math.max(1, Math.round(bmp.width * scale)), h = Math.max(1, Math.round(bmp.height * scale));
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(bmp, 0, 0, w, h);
+  return cv.toDataURL('image/jpeg', 0.8);
+}
+$('addFile').addEventListener('click', () => { closePops(); $('fileInput').click(); });
+$('fileInput').addEventListener('change', async () => {
+  const files = Array.from($('fileInput').files || []);
+  $('fileInput').value = '';
+  await attachFiles(files);
+});
+$('addShot').addEventListener('click', async () => {
+  closePops();
+  const ctx = { warn: [], origin: '', tabId: null };
+  try {
+    const out = JSON.parse(await actions.screenshot({ format: 'jpeg', max_width: 1280, quality: 0.8, quiet: true }, ctx));
+    attachments.push({ name: 'Screenshot of ' + (ctx.origin || 'page'), image: 'data:' + (out.mime || 'image/jpeg') + ';base64,' + out.data_b64 });
+    renderAttach();
+  } catch (e) { addStep('screenshot failed: ' + (e && e.message ? e.message : e)); }
+});
+// Drag and drop anywhere on the panel, and paste (Cmd/Ctrl+V) in the composer.
+(function initDrop() {
+  let depth = 0;
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  const on = (v) => document.body.classList.toggle('dropping', v);
+  document.addEventListener('dragenter', (e) => { if (hasFiles(e)) { depth++; on(true); e.preventDefault(); } });
+  document.addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+  document.addEventListener('dragleave', (e) => { if (hasFiles(e)) { depth = Math.max(0, depth - 1); if (!depth) on(false); } });
+  document.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); depth = 0; on(false);
+    attachFiles(Array.from(e.dataTransfer.files || [])).catch(() => {});
+  });
+  $('prompt').addEventListener('paste', (e) => {
+    const files = Array.from((e.clipboardData && e.clipboardData.files) || []);
+    if (files.length) { e.preventDefault(); attachFiles(files).catch(() => {}); }
+  });
+})();
+
+// ---------- chat ----------
+// When a turn ends, only the answer stays in view. Every step, tool card, screenshot and note of that turn moves
+// into a closed "Worked for ..." dropdown above it (open it to see each step, like the dashboard does).
+let lastFold = null;
+let replaying = false;
+function foldTurn(userEl, data) {
+  if (!userEl || !userEl.isConnected) return;
+  const nodes = [];
+  for (let n = userEl.nextSibling; n; n = n.nextSibling) nodes.push(n);
+  if (!nodes.length) return;
+  const answers = [];
+  for (const n of nodes) {
+    if (n.nodeType !== 1) continue;
+    if (n.classList.contains('ax-answer') || n.classList.contains('msg')) answers.push(n);
+    else n.querySelectorAll && n.querySelectorAll('.ax-answer').forEach((a) => answers.push(a));
+  }
+  const answer = answers[answers.length - 1];
+  if (!answer || (data && data.is_error)) return;
+  if (!nodes.some((n) => n.nodeType === 1 && (n.matches('.ax-shot, .step, .confirm') || n.querySelector('.ax-tool, .ax-shot, .step, .ax-think')))) return;   // a plain answer: nothing to fold          // nothing to put first: leave the steps open
+  const fold = document.createElement('details');
+  fold.className = 'ax-steps-fold';
+  const secs = data && data.duration_s != null ? Number(data.duration_s) : null;
+  const calls = data && data.tool_calls != null ? Number(data.tool_calls) : null;
+  const sum = el('summary', null, 'Worked' + (secs != null ? ' for ' + (secs < 60 ? secs.toFixed(1) + 's' : Math.floor(secs / 60) + 'm ' + Math.round(secs % 60) + 's') : '') +
+    (calls ? ' · ' + calls + (calls === 1 ? ' tool call' : ' tool calls') : '') + ' · show steps');
+  const body = el('div', 'ax-steps-body');
+  fold.append(sum, body);
+  userEl.after(fold);
+  for (const n of nodes) body.appendChild(n);
+  const final = el('div', 'ax-final');
+  answer.parentNode && answer.parentNode.removeChild(answer);
+  final.appendChild(answer);
+  fold.after(final);
+  lastFold = { body, final };
+  scrollDown();
+}
+function setBusy(b) {
+  const sb = $('send');
+  sb.disabled = false;
+  sb.textContent = b ? 'Stop' : 'Send';
+  sb.classList.toggle('is-stop', !!b);
+  sb.setAttribute('aria-label', b ? 'Stop Axon' : 'Send');
+  if (!b) setWorking(null);
+}
+// A live "Axon is ..." line so the panel never looks idle while a turn runs.
+let workingEl = null, workingT0 = 0, workingTimer = null;
+function setWorking(label) {
+  if (label == null) {
+    clearInterval(workingTimer); workingTimer = null;
+    if (workingEl) { workingEl.remove(); workingEl = null; }
+    return;
+  }
+  if (!workingEl) {
+    workingEl = el('div', 'working');
+    workingEl.setAttribute('role', 'status');
+    workingEl.appendChild(el('span', 'dots'));
+    workingEl.appendChild(el('span', 'wl'));
+    workingEl.appendChild(el('span', 'wt muted small'));
+    workingT0 = Date.now();
+    workingTimer = setInterval(() => { if (workingEl) workingEl.querySelector('.wt').textContent = Math.floor((Date.now() - workingT0) / 1000) + 's'; }, 500);
+  }
+  workingEl.querySelector('.wl').textContent = label;
+  msgs.appendChild(workingEl); // always the last line
+  scrollDown();
+}
+async function sendPrompt() {
+  const ta = $('prompt');
+  const typed = ta.value.trim();
+  if ((!typed && !attachments.length) || chatAbort) return;
+  const sentImages = attachments.filter((a) => a.image).map((a) => a.image);
+  const sentDocs = attachments.filter((a) => a.doc).map((a) => a.doc);
+  const prompt = (typed + (attachments.some((a) => a.note) ? '\n\n' + attachments.filter((a) => a.note).map((a) => a.note).join('\n\n') : '')).trim() || (sentImages.length ? 'Look at the attached image.' : (sentDocs.length ? 'Read the attached file.' : ''));
+  const shown = typed + (attachments.length ? '\n[' + attachments.map((a) => a.name).join(', ') + ']' : '');
+  ta.value = '';
+  const attNames = attachments.map((a) => a.name);
+  attachments = []; renderAttach();
+  $('historyView').hidden = true;
+  const isNew = newNext;
+  newNext = false;
+  if (!curChat) curChat = { id: 'c' + Date.now() + Math.random().toString(36).slice(2, 6), title: (typed || attNames[0] || 'Chat').slice(0, 60), ts: Date.now(), msgs: [] };
+  rememberTabChat(curChat.id);
+  const userEl = makeUserEl(shown, sentImages);
+  if (!chatRecord || chatRecord.id !== curChat.id) recBegin(curChat.id, curChat.title, []);
+  recEvent({ type: 'user', text: shown, images: sentImages });
+  msgs.appendChild(userEl);
+  recMsg('user', shown);
+  scrollDown();
+  chatAbort = new AbortController();
+  const myAbort = chatAbort;
+  setBusy(true);
+  // Like Claude in Chrome: if the page in front of the user is not allowed yet, ask once now (before the model
+  // runs) so the page can be read and screenshotted automatically for this very message.
+  try {
+    const t = await activeTab();
+    if (t && t.url && actable(t.url) && !paused) {
+      const o = new URL(t.url).origin;
+      if ((await levelFor(o)) === 'off') await ensureLevel(o, 'read this page', 'read', false).catch(() => {});
+    }
+  } catch (e) { /* ignore: the model can still ask later */ }
+  try { const t = await activeTab(); if (t && t.id != null) startTurnOverlay(t.id); } catch (e) { /* ignore */ }
+  setWorking('Starting');
+  try { window.AxonPanel.clearFrames(); } catch (e) { /* ignore */ }
+  let bubble = null, buf = '', gotText = false, rec = null, lastResult = null;
+  try {
+    const body = { prompt, new: isNew, observe: observeMode, chat_id: curChat.id, panel: panelId };
+    if (boundTabId) body.tab_id = boundTabId;
+    if (sentImages.length) body.images = sentImages;
+    if (sentDocs.length) body.files = sentDocs;
+    if (modelSel.model) { body.model = modelSel.model; if (modelSel.provider) body.provider = modelSel.provider; if (modelSel.effort) body.effort = modelSel.effort; }
+    const r = await api('/browser/chat', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: { Accept: 'text/event-stream' },
+      signal: myAbort.signal,
+    });
+    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    setConn(true);
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let pending = '';
+    // Every event goes to the trace view (steps, tool cards, answer, footer) exactly as the terminal and the
+    // dashboard show a turn; the history only keeps the answer text and a one-line note per tool.
+    const trace = window.AxonTrace ? window.AxonTrace.create(msgs, { renderMarkdown: renderMd }) : null;
+    if (trace) trace.scrollHint = scrollDown;
+    const handle = (type, data) => {
+      if (data && typeof data === 'object') recEvent({ ...data, type: data.type || type });
+      if (type === 'axon_status') setWorking(data && data.text ? String(data.text) : 'Working');
+      else if (type === 'llm_call_start') setWorking('Thinking');
+      else if (type === 'tool_use') setWorking('Running ' + (data && data.name || 'tool'));
+      else if (type === 'text_delta') setWorking('Writing');
+      else if (type === 'tool_result') setWorking('Reading the result');
+      if (trace) {
+        try { trace.onEvent(type, data); } catch (e) { /* ignore render errors */ }
+      }
+      if (type === 'text_delta') {
+        const t = data && typeof data.text === 'string' ? data.text : '';
+        if (!t) return;
+        if (!rec) rec = recMsg('assistant', '');
+        buf += t; gotText = true;
+        if (rec) rec.text = buf.slice(0, 4000);
+        if (!trace) {
+          if (!bubble) { bubble = el('div', 'msg assistant'); msgs.appendChild(bubble); }
+          renderMd(bubble, buf);
+        }
+        scrollDown();
+      } else if (type === 'tool_use') {
+        rec = null; buf = ''; bubble = null;
+        recMsg('step', ('→ ' + (data && data.name || 'tool')).slice(0, 300));
+        if (!trace) addStep('→ ' + (data && data.name || 'tool') + ' ' + str(data && data.input));
+      } else if (type === 'result') {
+        lastResult = data;
+        if (data && data.is_error) {
+          const t = 'error: ' + str(data.error || data.result || data.text || data.stop_reason);
+          if (!trace) msgs.appendChild(el('div', 'step err', t));
+          recMsg('err', t);
+        } else if (!gotText && data && (data.result || data.text)) {
+          const fin = str(data.result || data.text);
+          if (!trace) { const bb = el('div', 'msg assistant'); renderMd(bb, fin); msgs.appendChild(bb); }
+          recMsg('assistant', fin);
+        }
+        if (trace) trace.finish();
+        try { for (const cb of window.AxonPanel.turnEnd.slice()) cb(data); } catch (e) { /* ignore */ }
+        endTurnOverlay();
+        scrollDown();
+      }
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      pending += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = pending.search(/\r?\n\r?\n/)) >= 0) {
+        const frame = pending.slice(0, idx);
+        pending = pending.slice(idx).replace(/^\r?\n\r?\n/, '');
+        let type = 'message', dataStr = '';
+        for (const line of frame.split(/\r?\n/)) {
+          if (line.startsWith('event:')) type = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataStr += (dataStr ? '\n' : '') + line.slice(5).replace(/^ /, '');
+        }
+        if (!dataStr) continue;
+        let data;
+        try { data = JSON.parse(dataStr); } catch (e) { data = { text: dataStr }; }
+        try { handle(type, data); } catch (e) { /* ignore render errors */ }
+      }
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') { addStep('stopped'); recMsg('step', 'stopped'); }
+    else { const t = 'chat failed: ' + (e && e.message ? e.message : e); msgs.appendChild(el('div', 'step err', t)); recMsg('err', t); setConn(false); }
+  } finally {
+    endTurnOverlay();
+    if (chatAbort === myAbort) chatAbort = null;
+    setBusy(false);
+    try { foldTurn(userEl, lastResult); } catch (e) { /* ignore */ }
+    scrollDown();
+    saveChats().catch(() => {});
+  }
+}
+$('send').addEventListener('click', () => { if (chatAbort) stopAll(false); else sendPrompt().catch(() => {}); });
+$('newChat').addEventListener('click', async () => {
+  if (chatAbort) chatAbort.abort();
+  await saveChats().catch(() => {});
+  curChat = null;
+  forgetTabChat();
+  chatRecord = null;
+  msgs.textContent = '';
+  $('historyView').hidden = true;
+  newNext = true;
+  updateEmpty();
+});
+$('prompt').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendPrompt().catch(() => {}); }
+});
+
+// ---------- voice input ----------
+(function initVoice() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return;
+  const btn = $('mic');
+  btn.hidden = false;
+  let rec = null, on = false, finalText = '', interim = '', accept = false, micAsked = false;
+  try { chrome.runtime.onMessage.addListener((m) => { if (m && m.type === 'axon-mic-granted') { micAsked = false; addStep('Microphone enabled. Press the mic button to talk.'); } }); } catch (e) { /* ignore */ }
+  let dictBase = '';
+  const liveText = () => { const t = (finalText + ' ' + interim).trim(); return t ? (dictBase && !/\s$/.test(dictBase) ? ' ' : '') + t : ''; };
+  const showLive = () => { const ta = $('prompt'); ta.value = dictBase + liveText(); ta.scrollTop = ta.scrollHeight; };
+  const finish = () => {
+    on = false;
+    btn.setAttribute('aria-pressed', 'false');
+    $('micPill').hidden = true;
+    const ta = $('prompt');
+    if (!accept) ta.value = dictBase;          // cancelled: put the composer back as it was
+    else { ta.value = dictBase + liveText(); ta.focus(); }
+    finalText = ''; interim = ''; accept = false;
+  };
+  const end = (acc) => { accept = acc; try { if (rec) rec.stop(); else finish(); } catch (e) { finish(); } };
+  btn.addEventListener('click', () => {
+    if (on) { end(true); return; }
+    try {
+      rec = new SR();
+      rec.lang = navigator.language || 'en-US';
+      rec.interimResults = true;
+      rec.continuous = true;
+      finalText = ''; interim = ''; accept = false;
+      dictBase = $('prompt').value;
+      rec.onresult = (ev) => {
+        interim = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          if (ev.results[i].isFinal) finalText += (finalText ? ' ' : '') + ev.results[i][0].transcript.trim();
+          else interim += ev.results[i][0].transcript;
+        }
+        showLive();   // the words appear in the prompt as you speak
+      };
+      rec.onerror = (ev) => {
+        accept = false;
+        const code = ev && ev.error ? ev.error : 'error';
+        if (code === 'no-speech' || code === 'aborted') return;
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          // A side panel cannot show the microphone prompt: open a normal extension tab that can, once.
+          if (!micAsked) {
+            micAsked = true;
+            addStep('Voice input needs microphone access. A tab opened to grant it: click "Allow microphone" there, then press the mic here again.');
+            try { chrome.tabs.create({ url: chrome.runtime.getURL('mic.html') }); } catch (e) { /* ignore */ }
+          } else addStep('Microphone is still blocked. Enable it for this extension in chrome://settings/content/microphone.');
+          return;
+        }
+        addStep('voice input: ' + code);
+      };
+      rec.onend = () => finish();
+      rec.start();
+      on = true; btn.setAttribute('aria-pressed', 'true'); $('micPill').hidden = false;
+    } catch (e) { finish(); }
+  });
+  $('micCancel').addEventListener('click', () => end(false));
+  $('micAccept').addEventListener('click', () => end(true));
+})();
+
+// ---------- permission levels ----------
+const RANK = { off: 0, read: 1, fill: 2, full: 3 };
+const NEEDED = {
+  tabs: null, history: null, ask: null,
+  read: 'read', extract: 'read', debug: 'read', screenshot: 'read', wait: 'read', scroll: 'read', hover: 'read',
+  fill: 'fill', upload: 'fill', type: 'fill', key: 'fill', undo: 'fill', highlight_clear: 'fill',
+  click: 'full', click_at: 'full', drag: 'full', navigate: 'full',
+};
+const MANUAL_ACTIONS = new Set(['fill', 'click', 'click_at', 'type', 'key', 'upload', 'navigate', 'drag']);
+const RISKY_ACTIONS = new Set(['click', 'click_at', 'drag', 'navigate']); // always ask on sensitive sites
+const PURCHASE_RE = /(place|complete|confirm) (order|purchase|payment)|buy now|pay now|create account|sign up|trade|wire transfer/i;
+
+// Built-in sensitive-site heuristics: banks, payments, brokerages, crypto exchanges, tax and health portals.
+const SENS_HOST = /(^|\.)(chase|bankofamerica|wellsfargo|citi|citibank|capitalone|usbank|pnc|tdbank|hsbc|barclays|santander|ally|discover|americanexpress|amex|schwab|fidelity|vanguard|etrade|robinhood|merrilledge|interactivebrokers|tdameritrade|paypal|venmo|stripe|squareup|wise|revolut|payoneer|coinbase|binance|kraken|gemini|bitstamp|kucoin|bybit|okx|zerodha|icicibank|hdfcbank|sbi|axisbank|mychart|irs|hmrc|medicare|healthcare|ssa)\./i;
+const SENS_HOST2 = /(^|[.-])(bank|banking|netbanking|onlinebanking|ebanking|payments?|brokerage|trading|exchange|wallet|taxes)([.-]|$)|\.bank$|incometax|efile|patientportal|myhealth/i;
+function sensitiveUrl(url) {
+  const u = parseUrl(url);
+  if (!u) return false;
+  return SENS_HOST.test(u.hostname + '.') || SENS_HOST2.test(u.hostname)
+    || /\/(checkout|payment|billing|wire|trade)/i.test(u.pathname + u.search);
+}
+
+async function siteLevels() { const v = await store.get('siteLevels'); return v.siteLevels && typeof v.siteLevels === 'object' ? v.siteLevels : {}; }
+// New sites default to full control (Claude-in-Chrome style); banks, payments and similar sensitive sites start off
+// and ask. Risky clicks, uploads and purchases still always ask.
+async function levelFor(origin) { const l = (await siteLevels())[origin]; return RANK[l] ? l : (sensitiveUrl(origin) ? 'off' : 'full'); }
+async function migrate() {
+  const v = await store.get(['allowedOrigins', 'siteLevels']);
+  if (Array.isArray(v.allowedOrigins)) {
+    const sl = v.siteLevels && typeof v.siteLevels === 'object' ? v.siteLevels : {};
+    for (const o of v.allowedOrigins) if (!sl[o]) sl[o] = 'full';
+    await store.set({ siteLevels: sl });
+    await store.remove('allowedOrigins');
+  }
+}
+
+// ---------- current tab ----------
+const BLANK = /^(|about:blank|chrome:\/\/newtab\/?|chrome:\/\/new-tab-page\/?|edge:\/\/newtab\/?)$/;
+function isBlank(url) { return BLANK.test(url || ''); }
+function parseUrl(url) { try { return new URL(url); } catch (e) { return null; } }
+function actable(url) {
+  const u = parseUrl(url);
+  if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) return false;
+  if (u.hostname === 'chromewebstore.google.com') return false;
+  if (u.hostname === 'chrome.google.com' && u.pathname.startsWith('/webstore')) return false;
+  return true;
+}
+async function activeTab() {
+  if (boundTabId) { try { return await chrome.tabs.get(boundTabId); } catch (e) { return null; } }
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  const t = tabs[0] || null;
+  // In the real side panel the active tab is the page. If this panel was opened as a normal tab (testing), act on
+  // the most recently used other tab instead of on the panel itself.
+  if (t && t.url && t.url.startsWith(chrome.runtime.getURL(''))) {
+    const all = (await chrome.tabs.query({ currentWindow: true })).filter((x) => x.id !== t.id && x.url && actable(x.url));
+    all.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+    if (all[0]) return all[0];
+  }
+  return t;
+}
+async function refreshSite() {
+  let t = null;
+  try { t = await activeTab(); } catch (e) { /* ignore */ }
+  const sel = $('level');
+  if (!t || !t.url || !actable(t.url)) {
+    $('origin').textContent = t && t.url ? 'not available here' : 'no page';
+    $('origin').title = '';
+    sel.value = 'off'; sel.disabled = true;
+    $('sens').hidden = true;
+    return;
+  }
+  const o = new URL(t.url).origin;
+  $('origin').textContent = o; $('origin').title = o;
+  sel.disabled = false;
+  sel.value = await levelFor(o);
+  $('sens').hidden = !sensitiveUrl(t.url);
+}
+$('level').addEventListener('change', async () => {
+  try {
+    const t = await activeTab();
+    if (!t || !actable(t.url)) return;
+    const o = new URL(t.url).origin;
+    const sl = await siteLevels();
+    const v = $('level').value;
+    if (RANK[v]) sl[o] = v; else delete sl[o];
+    await store.set({ siteLevels: sl });
+  } catch (e) { /* ignore */ }
+});
+chrome.tabs.onActivated.addListener(() => refreshSite().catch(() => {}));
+chrome.tabs.onUpdated.addListener((id, info) => { if (info.url || info.status === 'complete') refreshSite().catch(() => {}); });
+chrome.windows.onFocusChanged.addListener(() => refreshSite().catch(() => {}));
+
+// ---------- activity log ----------
+let log = [];
+let logSeq = 0;
+function summarize(action, p) {
+  p = p || {};
+  const cut = (s, n) => { s = String(s); return s.length > n ? s.slice(0, n) + '...' : s; };
+  switch (action) {
+    case 'fill': return (Array.isArray(p.fields) ? p.fields.length : 0) + ' field(s): ' + cut((p.fields || []).map((f) => f && f.ref).join(','), 80);
+    case 'upload': return cut(String(p.ref || '') + ' <- ' + (Array.isArray(p.files) ? p.files.map((f) => f && f.name).join(', ') : ''), 120);
+    case 'type': return (p.ref ? p.ref + ' ' : '') + String((p.text || '').length) + ' chars';
+    case 'navigate': return cut(p.url || '', 140);
+    case 'click': case 'hover': return String(p.ref || '');
+    case 'click_at': return '(' + p.x + ',' + p.y + ')';
+    case 'key': return (p.modifiers && p.modifiers.length ? p.modifiers.join('+') + '+' : '') + p.key + (p.ref ? ' ' + p.ref : '');
+    case 'drag': return p.from_ref + ' -> ' + p.to_ref;
+    default: {
+      const q = {};
+      for (const k of Object.keys(p)) if (k !== 'tab_id') q[k] = p[k];
+      const s = str(q);
+      return s === '{}' ? '' : cut(s, 120);
+    }
+  }
+}
+function fmtTime(t) { try { return new Date(t).toLocaleTimeString(); } catch (e) { return ''; } }
+function renderLog() {
+  const list = $('logList');
+  list.textContent = '';
+  $('actCount').textContent = log.length ? '(' + log.length + ')' : '';
+  for (const e of log.slice(-60)) {
+    const d = el('div', 'logent' + (e.ok ? '' : ' bad'));
+    d.appendChild(document.createTextNode(fmtTime(e.t) + ' ' + e.action + (e.summary ? ' ' + e.summary : '') + (e.origin ? ' @ ' + e.origin : '') + ' ' + (e.ok ? 'ok' : 'ERR ' + (e.err || '')) + ' ' + e.ms + 'ms'));
+    if (e.warn && e.warn.length) {
+      d.appendChild(document.createTextNode(' '));
+      const c = el('span', 'chip warn', 'injection?');
+      c.title = e.warn.join(' | ').slice(0, 500);
+      d.appendChild(c);
+    }
+    if (e.undoable && !e.undone) {
+      const b = el('button', 'ghost', 'Undo');
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          const out = await undoFrames(e.tabId, e.frames);
+          e.undone = true;
+          addStep('undo: ' + (out || 'nothing to undo'));
+        } catch (er) { addStep('undo failed: ' + (er && er.message ? er.message : er)); }
+        persistLog(); renderLog();
+      });
+      d.appendChild(b);
+    }
+    list.appendChild(d);
+  }
+}
+function persistLog() { store.set({ actionLog: log.slice(-200) }).catch(() => {}); }
+function pushLog(e) { e.id = ++logSeq; log.push(e); if (log.length > 200) log = log.slice(-200); persistLog(); renderLog(); }
+$('clearLog').addEventListener('click', () => { log = []; persistLog(); renderLog(); });
+async function exportLog() {
+  const text = JSON.stringify(log, null, 2);
+  const blob = new Blob([text], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const name = 'axon-activity-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
+  let done = false;
+  try {
+    if (chrome.downloads && chrome.downloads.download) {
+      await new Promise((res, rej) => chrome.downloads.download({ url, filename: name, saveAs: false }, (id) => (chrome.runtime.lastError || id == null) ? rej(new Error('download failed')) : res(id)));
+      done = true;
+    }
+  } catch (e) { /* fall back */ }
+  if (!done) { const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+$('exportLog').addEventListener('click', () => { exportLog().catch(() => {}); });
+
+// ---------- cards ----------
+const openCards = new Set();
+// build(card, finish) populates the card. finish(value) resolves it. Resolves `cancelValue` on stop/timeout.
+function askCard({ label, cls, cancelValue = null, timeoutMs = 60000, build }) {
+  return new Promise((resolve) => {
+    const card = el('div', 'confirm' + (cls ? ' ' + cls : ''));
+    card.setAttribute('role', 'alertdialog');
+    card.setAttribute('aria-label', label);
+    let timer = null;
+    const handle = { finish: null };
+    const finish = (v) => { clearTimeout(timer); openCards.delete(handle); card.remove(); resolve(v); };
+    handle.finish = () => finish(cancelValue);
+    openCards.add(handle);
+    try { build(card, finish); } catch (e) { finish(cancelValue); return; }
+    msgs.appendChild(card);
+    scrollDown();
+    requestAnimationFrame(() => { try { card.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ } });   // the whole card, not just its top
+    timer = setTimeout(() => finish(cancelValue), timeoutMs);
+  });
+}
+function allowDenyRow(card, finish, note) {
+  const row = el('div', 'row');
+  const allow = el('button', null, 'Allow');
+  const deny = el('button', 'ghost', 'Deny');
+  allow.addEventListener('click', () => finish(true));
+  deny.addEventListener('click', () => finish(false));
+  row.append(allow, deny, el('span', 'muted small', note || 'auto-deny in 60s'));
+  card.appendChild(row);
+  deny.focus();
+}
+function confirmCard(title, lines, purchase) {
+  return askCard({
+    label: 'Confirm action', cls: purchase ? 'purchase' : '', cancelValue: false,
+    build: (card, finish) => {
+      card.appendChild(el('div', null, title));
+      if (lines && lines.length) { const ul = el('ul'); for (const l of lines) ul.appendChild(el('li', null, l)); card.appendChild(ul); }
+      allowDenyRow(card, finish);
+    },
+  });
+}
+function reviewCard(ref, value, origin) {
+  const orig = String(value == null ? '' : value);
+  return askCard({
+    label: 'Review drafted text', cancelValue: { skipped: true }, timeoutMs: 300000,
+    build: (card, finish) => {
+      card.appendChild(el('div', null, 'Axon drafted text for ' + ref + ' on ' + origin + '. Edit it if you like, then approve.'));
+      const ta = document.createElement('textarea');
+      ta.value = orig;
+      ta.setAttribute('aria-label', 'Drafted text');
+      card.appendChild(ta);
+      const row = el('div', 'row');
+      const ok = el('button', null, 'Approve');
+      const edit = el('button', 'ghost', 'Edit');
+      const skip = el('button', 'ghost', 'Skip');
+      ok.addEventListener('click', () => finish({ skipped: false, value: ta.value, edited: ta.value !== orig }));
+      edit.addEventListener('click', () => { ta.focus(); ta.select(); });
+      skip.addEventListener('click', () => finish({ skipped: true }));
+      row.append(ok, edit, skip, el('span', 'muted small', 'auto-skip in 5 min'));
+      card.appendChild(row);
+      ta.focus();
+    },
+  });
+}
+
+// ---------- stop / pause ----------
+const queue = [];
+let current = null;
+function setPaused(v) {
+  paused = v;
+  $('resume').hidden = !v;
+  $('pausedBar').hidden = !v;
+  $('stopAll').hidden = v;
+}
+function stopAll(pause) {
+  if (pause !== false) setPaused(true);   // the composer's Stop only ends this turn; the header Stop also pauses
+  endTurnOverlay();
+  try { if (chatAbort) chatAbort.abort(); } catch (e) { /* ignore */ }
+  for (const h of Array.from(openCards)) { try { h.finish(); } catch (e) { /* ignore */ } }
+  const pending = queue.splice(0, queue.length);
+  for (const it of pending) {
+    pushLog({ t: Date.now(), action: it.cmd.action, summary: summarize(it.cmd.action, it.cmd.params), origin: '', ok: false, err: 'stopped by user', ms: 0 });
+    postResult({ id: it.cmd.id, ok: false, result: '', error: 'stopped by user' });
+  }
+  if (current && current.cancel) current.cancel();
+  if (current && current.ctx && current.ctx.tabId != null) overlay(current.ctx.tabId, false).catch(() => {});
+}
+$('stopAll').addEventListener('click', stopAll);
+$('resume').addEventListener('click', () => { setPaused(false); addStep('resumed'); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.isComposing) return;
+  if (POPS.some((id) => !$(id).hidden)) { closePops(); return; }
+  if (!$('historyView').hidden) { $('historyView').hidden = true; updateEmpty(); return; }
+  if (!paused) stopAll();
+});
+try {
+  chrome.runtime.onMessage.addListener((m, sender) => {
+    if (m && m.type === 'axon-stop' && (!sender || sender.id === chrome.runtime.id)) stopAll();
+  });
+} catch (e) { /* ignore */ }
+
+// ---------- frame-aware page access ----------
+class ActionError extends Error {}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const scales = new Map(); // tabId -> scale of last screenshot (screenshot px per CSS px)
+const lastFill = new Map(); // tabId -> frameIds touched by the last fill batch
+
+async function injectAll(tabId) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] });
+  } catch (e) {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+  }
+  // Console/network capture for BrowserDebug: installed only on tabs Axon is allowed to work on (never on every
+  // page you visit). It only buffers short, masked summaries in memory; no bodies, headers or cookies.
+  try { await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', files: ['debug-hook.js'] }); } catch (e) { /* ignore */ }
+}
+async function listFrames(tabId) {
+  try {
+    const fr = await chrome.webNavigation.getAllFrames({ tabId });
+    const out = (fr || []).filter((f) => !f.errorOccurred && /^(https?:|about:blank|about:srcdoc)/.test(f.url || 'about:blank')).map((f) => ({ frameId: f.frameId, url: f.url || '', parentFrameId: f.parentFrameId }));
+    out.sort((a, b) => a.frameId - b.frameId);
+    if (!out.length || out[0].frameId !== 0) out.unshift({ frameId: 0, url: '' });
+    return out.slice(0, 30);
+  } catch (e) { return [{ frameId: 0, url: '' }]; }
+}
+async function runIn(tabId, frameId, action, params) {
+  const res = await chrome.scripting.executeScript({
+    target: { tabId, frameIds: [frameId] },
+    func: (a, p, f) => {
+      if (!window.__axon || !window.__axon.run) return { ok: false, error: 'content script not available in this frame' };
+      return window.__axon.run(a, p, f);
+    },
+    args: [action, params || {}, frameId],
+  });
+  const r = res && res[0] && res[0].result;
+  if (!r) return { ok: false, error: 'no result from frame ' + frameId };
+  return r;
+}
+async function call(ctx, tabId, frameId, action, params) {
+  const r = await runIn(tabId, frameId, action, params);
+  if (r && r.meta && Array.isArray(r.meta.injection)) ctx.warn.push(...r.meta.injection);
+  if (r && r.meta && ctx.metas) {
+    ctx.metas.push({ action, frame: frameId, meta: r.meta });
+    if (r.meta.label && !ctx.label) { ctx.label = String(r.meta.label); if (ctx.refresh) ctx.refresh(); }
+  }
+  if (!r.ok) throw new ActionError(r.error || (action + ' failed'));
+  return r;
+}
+function refFrame(ref) {
+  const m = /^f(\d+)\./.exec(String(ref || ''));
+  return m ? Number(m[1]) : 0;
+}
+async function overlay(tabId, on, label) {
+  try { await runIn(tabId, 0, 'overlay', { on, label: label || '' }); } catch (e) { /* ignore */ }
+}
+// The glow stays on for the whole chat turn, not per command.
+let turnTab = null, turnTimer = null;
+async function turnOverlayOn(tabId) {
+  try {
+    const t = await chrome.tabs.get(tabId);
+    if (!t || !actable(t.url) || (await levelFor(new URL(t.url).origin)) === 'off') return;
+    await injectAll(tabId);
+    if (turnTab === tabId) await overlay(tabId, true, 'Axon is working');
+  } catch (e) { /* ignore */ }
+}
+function startTurnOverlay(tabId) {
+  endTurnOverlay();
+  turnTab = tabId;
+  clearTimeout(turnTimer);
+  turnTimer = setTimeout(endTurnOverlay, 180000);
+  turnOverlayOn(tabId).catch(() => {});
+}
+function endTurnOverlay() {
+  clearTimeout(turnTimer); turnTimer = null;
+  const t = turnTab; turnTab = null;
+  if (t != null) overlay(t, false).catch(() => {});
+}
+function moveTurnOverlay(newTab) {
+  if (turnTab == null || turnTab === newTab) return;
+  const old = turnTab; turnTab = newTab;
+  overlay(old, false).catch(() => {});
+  turnOverlayOn(newTab).catch(() => {});
+}
+chrome.tabs.onActivated.addListener((i) => { if (boundTabId) return; try { moveTurnOverlay(i.tabId); } catch (e) { /* ignore */ } });
+chrome.tabs.onUpdated.addListener((id, info) => { if (turnTab === id && info.status === 'complete') turnOverlayOn(id).catch(() => {}); });
+async function undoFrames(tabId, frameIds) {
+  const ctx = { warn: [] };
+  const ids = frameIds && frameIds.length ? frameIds : (await listFrames(tabId)).map((f) => f.frameId);
+  const out = [];
+  try { await injectAll(tabId); } catch (e) { /* ignore */ }
+  for (const f of ids) {
+    try { const r = await call(ctx, tabId, f, 'undo', {}); if (r.result) out.push(r.result); } catch (e) { /* frame gone */ }
+  }
+  lastFill.delete(tabId);
+  return out.join('\n');
+}
+
+// ---------- gating ----------
+function lvlMsg(origin, level, action, needed) {
+  return 'site ' + origin + ' is ' + (level === 'off' ? 'not allowed' : level) + "; '" + action + "' needs " + needed + ". Ask the user to raise it in the Axon panel.";
+}
+const accessAsks = new Map();
+// Like Claude in Chrome: instead of failing with "site not allowed", ask the user right here. The automatic
+// look at the page (passive) never prompts: it just reports that the site is off.
+async function ensureLevel(origin, action, needed, passive) {
+  const level = await levelFor(origin);
+  if (RANK[level] >= RANK[needed]) return;
+  if (passive) throw new ActionError(lvlMsg(origin, level, action, needed));
+  const key = origin + '|' + needed;
+  if (!accessAsks.has(key)) {
+    const names = { read: 'read this site', fill: 'read and fill forms on this site', full: 'fully control this site (click, navigate, fill)' };
+    const choices = ['fill', 'read', 'full'].filter((l) => RANK[l] >= RANK[needed]);
+    accessAsks.set(key, askCard({
+      label: 'Allow Axon on this site', cancelValue: null, timeoutMs: 120000,
+      build: (card, finish) => {
+        card.appendChild(el('div', null, 'Axon wants to ' + action + ' on ' + origin + '. Allow Axon to:'));
+        const row = el('div', 'row');
+        choices.forEach((l, i) => { const b = el('button', i ? 'ghost' : null, l === 'full' ? 'Full control' : l === 'fill' ? 'Read & fill' : 'Read only'); b.title = names[l]; b.addEventListener('click', () => finish(l)); row.appendChild(b); });
+        const deny = el('button', 'ghost', 'Deny');
+        deny.addEventListener('click', () => finish(null));
+        row.append(deny, el('span', 'muted small', 'you can change this any time under Site permissions'));
+        card.appendChild(row);
+      },
+    }).finally(() => accessAsks.delete(key)));
+  }
+  const choice = await accessAsks.get(key);
+  if (!choice) throw new ActionError('user denied access to ' + origin);
+  const sl = await siteLevels();
+  if (RANK[sl[origin]] < RANK[choice] || !sl[origin]) sl[origin] = choice;
+  await store.set({ siteLevels: sl });
+  refreshSite().catch(() => {});
+}
+async function resolveTab(p, action, ctx) {
+  let tab;
+  if (p.tab_id != null) {
+    try { tab = await chrome.tabs.get(Number(p.tab_id)); } catch (e) { throw new ActionError('no such tab: ' + p.tab_id); }
+  } else tab = await activeTab();
+  if (!tab) throw new ActionError('no active tab');
+  if (!actable(tab.url)) throw new ActionError('cannot act on this page (' + (tab.url || 'unknown') + '); only http(s) pages are supported');
+  const o = new URL(tab.url).origin;
+  const needed = NEEDED[action];
+  if (needed) await ensureLevel(o, action, needed, !!p.passive);
+  ctx.origin = o; ctx.tabId = tab.id;
+  ctx.sensitive = sensitiveUrl(tab.url);
+  return tab;
+}
+// Common approval: manual mode, sensitive sites (click/nav class) or an extra reason always ask.
+async function approve(ctx, action, p, extraLines, force) {
+  const sens = ctx.sensitive && RISKY_ACTIONS.has(action);
+  if (!(force || sens || (approvalMode === 'manual' && MANUAL_ACTIONS.has(action)))) return;
+  const lines = [];
+  if (sens) lines.push('This is a sensitive site (bank, payment, tax or health). Clicks and navigation always ask.');
+  if (approvalMode === 'manual') lines.push('Manual approval mode is on.');
+  for (const l of (extraLines || [])) lines.push(l);
+  const ok = await confirmCard('Axon wants to ' + action + ' ' + summarize(action, p) + ' on ' + (ctx.origin || 'this page'), lines, false);
+  if (!ok) throw new ActionError('user denied');
+}
+async function purchaseGate(ctx, text, what) {
+  if (!PURCHASE_RE.test(text || '')) return false;
+  const ok = await confirmCard('This looks like a purchase, payment, trade or account creation.', ['Element: “' + String(text).slice(0, 120) + '”', 'Action: ' + what + ' on ' + ctx.origin, 'Allow only if you want Axon to do this for you.'], true);
+  if (!ok) throw new ActionError('user denied: purchase / account creation / trade requires explicit approval');
+  return true;
+}
+async function inspect(ctx, tabId, frame, params) {
+  try {
+    const r = await call(ctx, tabId, frame, 'inspect', params);
+    return r.meta || {};
+  } catch (e) {
+    if (e instanceof ActionError && /stale/i.test(e.message)) throw e;
+    return null;
+  }
+}
+
+async function waitComplete(tabId, timeout = 30000) {
+  const start = Date.now();
+  await sleep(300);
+  for (;;) {
+    const t = await chrome.tabs.get(tabId);
+    if (t.status === 'complete') return t;
+    if (Date.now() - start > timeout) throw new ActionError('navigation timed out after 30s');
+    await sleep(250);
+  }
+}
+
+// ---------- screenshots ----------
+function blobToDataUrl(blob) {
+  return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result)); fr.onerror = () => rej(new Error('read failed')); fr.readAsDataURL(blob); });
+}
+async function downscale(dataUrl, maxW, fmt, quality) {
+  const mime = fmt === 'jpeg' ? 'image/jpeg' : 'image/png';
+  const blob = await (await fetch(dataUrl)).blob();
+  const bmp = await createImageBitmap(blob);
+  const w = bmp.width, h = bmp.height;
+  const ow = Math.min(w, maxW), oh = Math.round(h * (ow / w));
+  if (ow === w && mime === 'image/png') { try { bmp.close(); } catch (e) { /* ignore */ } return { dataUrl, width: w, height: h, mime }; }
+  let outBlob;
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const c = new OffscreenCanvas(ow, oh);
+    c.getContext('2d').drawImage(bmp, 0, 0, ow, oh);
+    outBlob = await c.convertToBlob({ type: mime, quality });
+  } else {
+    const c = document.createElement('canvas'); c.width = ow; c.height = oh;
+    c.getContext('2d').drawImage(bmp, 0, 0, ow, oh);
+    outBlob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('encode failed'))), mime, quality));
+  }
+  try { bmp.close(); } catch (e) { /* ignore */ }
+  return { dataUrl: await blobToDataUrl(outBlob), width: ow, height: oh, mime };
+}
+
+// ---------- screenshot cards and annotated action shots (UI only, never sent to the server) ----------
+function hostOf(u) { const x = parseUrl(u); return x ? x.host : ''; }
+const shotCards = []; // cards that still hold an image, oldest first
+const MAX_SHOT_IMGS = 24;
+function dlName() { return 'axon-shot-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png'; }
+function downloadSrc(src) {
+  if (!src) return;
+  const a = document.createElement('a'); a.href = src; a.download = dlName(); document.body.appendChild(a); a.click(); a.remove();
+}
+let lightbox = null;
+function closeLightbox() {
+  if (!lightbox) return;
+  const { root, opener, onKey } = lightbox;
+  document.removeEventListener('keydown', onKey, true);
+  root.remove();
+  lightbox = null;
+  try { if (opener && opener.isConnected) opener.focus(); } catch (e) { /* ignore */ }
+}
+function openLightbox(src, caption, opener) {
+  if (!src) return;
+  closeLightbox();
+  const root = el('div', 'ax-lb');
+  root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-label', caption || 'Screenshot');
+  const img = el('img', 'ax-lb-img'); img.src = src; img.alt = caption || 'Screenshot';
+  img.addEventListener('click', (e) => e.stopPropagation());
+  const bar = el('div', 'ax-lb-bar');
+  bar.addEventListener('click', (e) => e.stopPropagation());
+  bar.appendChild(el('span', 'ax-lb-cap', caption || ''));
+  const dl = el('button', 'ax-lb-btn', 'Download'); dl.type = 'button';
+  dl.addEventListener('click', () => downloadSrc(src));
+  const cl = el('button', 'ax-lb-btn', 'Close'); cl.type = 'button'; cl.setAttribute('aria-label', 'Close screenshot');
+  cl.addEventListener('click', closeLightbox);
+  bar.append(dl, cl);
+  root.append(img, bar);
+  root.addEventListener('click', closeLightbox);
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); closeLightbox(); }
+    else if (e.key === 'Tab') {
+      e.preventDefault();
+      const f = [dl, cl]; const i = f.indexOf(document.activeElement);
+      f[(i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+    }
+  };
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(root);
+  lightbox = { root, opener, onKey };
+  cl.focus();
+}
+function addShotCard({ src, w, h, host, label, caption, after, annotated, persist }) {
+  const card = el('div', 'ax-shot' + (annotated ? ' ax-shot-ann' : ''));
+  card.appendChild(el('div', 'ax-shot-label', label || 'Screenshot'));
+  const btn = el('button', 'ax-shot-open'); btn.type = 'button';
+  const cap = caption || ('Screenshot · ' + (host || 'page') + ' · ' + w + '×' + h);
+  btn.setAttribute('aria-label', 'Open screenshot larger: ' + cap);
+  const img = el('img', 'ax-shot-img'); img.alt = cap; img.src = src; img.decoding = 'async';
+  btn.appendChild(img);
+  btn.addEventListener('click', () => openLightbox(img.getAttribute('src'), cap, btn));
+  card.appendChild(btn);
+  const row = el('div', 'ax-shot-row');
+  row.appendChild(el('span', 'ax-shot-cap', cap));
+  const dl = el('button', 'ax-shot-dl', '↓'); dl.type = 'button'; dl.title = 'Download'; dl.setAttribute('aria-label', 'Download screenshot');
+  dl.addEventListener('click', () => downloadSrc(img.getAttribute('src')));
+  row.appendChild(dl);
+  card.appendChild(row);
+  if (after && after.isConnected) after.after(card); else if (lastFold && lastFold.body.isConnected && !chatAbort) lastFold.body.appendChild(card); else msgs.appendChild(card);
+  shotCards.push({ card, img, dl });
+  while (shotCards.length > MAX_SHOT_IMGS) {
+    const o = shotCards.shift();
+    o.img.removeAttribute('src'); o.card.classList.add('ax-shot-gone'); o.dl.disabled = true;
+    o.card.querySelector('.ax-shot-open').disabled = true;
+  }
+  if (!replaying) recMsg('step', '[screenshot]');
+  if (!replaying && src && String(src).startsWith('data:image/')) recEvent({ type: 'axon_image', dataUrl: src, caption: cap, kind: annotated ? 'action' : 'screenshot' });
+  if (!replaying && persist !== false && curChat && src && String(src).startsWith('data:image/')) {
+    // keep the picture with the chat on disk, so it is there when the panel is reopened
+    api('/browser/chats/' + encodeURIComponent(curChat.id) + '/asset', { method: 'POST', body: JSON.stringify({ kind: annotated ? 'action' : 'screenshot', caption: cap, data_url: src, ts: Date.now() }) }).catch(() => {});
+  }
+  try { if (!replaying && window.AxonPanel && src) window.AxonPanel.frames.push({ kind: annotated ? 'action' : 'screenshot', dataUrl: src, caption: cap, ts: Date.now() }); } catch (e) { /* ignore */ }
+  scrollDown();
+  return card;
+}
+
+function rectOf(r) {
+  if (!r || typeof r !== 'object') return null;
+  const x = Number(r.x != null ? r.x : r.left), y = Number(r.y != null ? r.y : r.top);
+  const w = Number(r.w != null ? r.w : r.width), h = Number(r.h != null ? r.h : r.height);
+  if (![x, y, w, h].every(isFinite) || w <= 0 || h <= 0) return null;
+  return { x, y, w, h };
+}
+let U = 1; // annotation unit: the card shows the image at about half size, so draw about twice as big
+function rrect(c, x, y, w, h, r) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+// dark under-stroke + white stroke: readable on any page colour
+function dualStroke(c, path, wd) {
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  c.strokeStyle = 'rgba(0,0,0,0.75)'; c.lineWidth = (wd + 2.5) * U; path(); c.stroke();
+  c.strokeStyle = '#ffffff'; c.lineWidth = wd * U; path(); c.stroke();
+}
+function drawBox(c, r) {
+  const pad = 2 * U;
+  const path = () => rrect(c, r.x - pad, r.y - pad, r.w + pad * 2, r.h + pad * 2, 4 * U);
+  c.fillStyle = 'rgba(255,255,255,0.20)'; path(); c.fill();
+  dualStroke(c, path, 2);
+}
+function drawBadge(c, n, x, y) {
+  c.beginPath(); c.arc(x, y, 9 * U, 0, Math.PI * 2); c.fillStyle = '#ffffff'; c.fill();
+  c.lineWidth = 1.5 * U; c.strokeStyle = '#111'; c.stroke();
+  c.fillStyle = '#111'; c.font = 'bold ' + Math.round(11 * U) + 'px system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText(String(n), x, y + 0.5);
+}
+function drawCross(c, x, y) {
+  const R = 13 * U, A = 24 * U, B = 7 * U;
+  const ring = () => { c.beginPath(); c.arc(x, y, R, 0, Math.PI * 2); };
+  const lines = () => { c.beginPath(); c.moveTo(x - A, y); c.lineTo(x - B, y); c.moveTo(x + B, y); c.lineTo(x + A, y); c.moveTo(x, y - A); c.lineTo(x, y - B); c.moveTo(x, y + B); c.lineTo(x, y + A); };
+  dualStroke(c, ring, 2); dualStroke(c, lines, 2);
+  c.beginPath(); c.arc(x, y, 3 * U, 0, Math.PI * 2); c.fillStyle = '#fff'; c.fill(); c.lineWidth = U; c.strokeStyle = '#000'; c.stroke();
+}
+function drawArrow(c, a, b) {
+  const ang = Math.atan2(b.y - a.y, b.x - a.x), hd = 11 * U;
+  const path = () => {
+    c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+    c.moveTo(b.x - hd * Math.cos(ang - 0.45), b.y - hd * Math.sin(ang - 0.45)); c.lineTo(b.x, b.y); c.lineTo(b.x - hd * Math.cos(ang + 0.45), b.y - hd * Math.sin(ang + 0.45));
+  };
+  dualStroke(c, path, 2.5);
+}
+function drawChip(c, text, W) {
+  c.font = '600 ' + Math.round(13 * U) + 'px system-ui, sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+  let t = text;
+  while (t.length > 4 && c.measureText(t).width > W - 36 * U) t = t.slice(0, -2) + '…';
+  const w = c.measureText(t).width + 18 * U, h = 24 * U, x = 8 * U, y = 8 * U;
+  rrect(c, x, y, w, h, 12 * U); c.fillStyle = 'rgba(0,0,0,0.82)'; c.fill();
+  c.lineWidth = U; c.strokeStyle = 'rgba(255,255,255,0.7)'; c.stroke();
+  c.fillStyle = '#fff'; c.fillText(t, x + 9 * U, y + h / 2 + 0.5);
+}
+function shotCaption(action, p, ctx) {
+  const L = ctx.label ? ' “' + String(ctx.label).replace(/\s+/g, ' ').slice(0, 40) + '”' : '';
+  switch (action) {
+    case 'click': return 'Clicked' + (L || '');
+    case 'click_at': return 'Clicked' + (L || ' at point');
+    case 'fill': { const n = ctx.fillN || (Array.isArray(p.fields) ? p.fields.length : 0); return 'Filled ' + n + (n === 1 ? ' field' : ' fields'); }
+    case 'hover': return 'Hovered' + (L || '');
+    case 'type': return 'Typed';
+    case 'key': return 'Pressed ' + (p.key || 'key');
+    case 'drag': return 'Dragged';
+    case 'upload': return 'Uploaded ' + (Array.isArray(p.files) ? p.files.length : 1) + ' file(s)';
+    default: return action;
+  }
+}
+let annChain = Promise.resolve();
+// Captures the tab after an action and draws what the content script reported. Needs the tab to be the active
+// one in its window (captureVisibleTab only sees the visible tab); otherwise it silently does nothing.
+function annotatedShot(ctx, action, p) {
+  const run = async () => {
+    if (!showShots || ctx.tabId == null || paused) return;
+    let tab = await chrome.tabs.get(ctx.tabId);
+    if (!tab.active) return;
+    await sleep(250);
+    tab = await chrome.tabs.get(ctx.tabId);
+    if (!tab.active) return;
+    const raw = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    const bmp = await createImageBitmap(await (await fetch(raw)).blob());
+    const ow = Math.min(bmp.width, 720), oh = Math.round(bmp.height * (ow / bmp.width));
+    // gather targets (CSS viewport px)
+    const metas = (ctx.metas || []).filter((m) => m.frame === 0 && m.meta && !m.meta.frame_relative);
+    const own = metas.filter((m) => m.action === action);
+    let targets = [], rect2 = null, vw = 0;
+    if (!ctx.pageChanged) {
+      for (const m of (own.length ? own : metas.filter((x) => x.action === 'inspect'))) {
+        const mt = m.meta;
+        vw = vw || Number(mt.vw) || 0;
+        if (Array.isArray(mt.targets)) for (const t of mt.targets) { const r = t && t.frame_relative ? null : rectOf(t && (t.rect || t)); targets.push({ r, label: t && t.label, ok: t && t.ok }); }
+        else { const r = rectOf(mt.rect); if (r) targets.push({ r, label: mt.label }); }
+        if (!rect2) rect2 = rectOf(mt.rect2);
+      }
+    }
+    if (!vw) { const m = metas.find((x) => x.meta && x.meta.vw); vw = m ? Number(m.meta.vw) : 0; }
+    const point = action === 'click_at' && ctx.point && !ctx.pageChanged ? ctx.point : null;
+    if (!vw && (targets.length || point || rect2)) {
+      try { const res = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => window.innerWidth }); vw = Number(res && res[0] && res[0].result) || 0; } catch (e) { /* ignore */ }
+    }
+    const k = vw > 0 ? ow / vw : 0;
+    const multi = action === 'fill' && targets.length > 0;
+    if (action !== 'fill' || !targets.some((t) => t.r)) { /* keep legend only when there is something to draw */ }
+    const oks = ctx.fillOks || [];
+    const legend = multi ? targets.map((t, i) => (i + 1) + '  ' + String(t.label || ('field ' + (i + 1))).replace(/\s+/g, ' ').slice(0, 44) + '  ' + ((t.ok != null ? t.ok : oks[i] !== false) ? '✓' : '✗')) : [];
+    const shownLegend = legend.length > 8 ? legend.slice(0, 7).concat('+' + (legend.length - 7) + ' more') : legend;
+    U = Math.max(1, ow / 360);
+    const LH = Math.round(17 * U), legendH = shownLegend.length ? shownLegend.length * LH + Math.round(10 * U) : 0;
+    const cv = document.createElement('canvas'); cv.width = ow; cv.height = oh + legendH;
+    const c = cv.getContext('2d');
+    c.drawImage(bmp, 0, 0, ow, oh);
+    try { bmp.close(); } catch (e) { /* ignore */ }
+    if (k > 0) {
+      c.save(); c.beginPath(); c.rect(0, 0, ow, oh); c.clip();
+      const sc = (r) => ({ x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k });
+      targets.forEach((t) => { if (t.r) drawBox(c, sc(t.r)); });
+      if (rect2) drawBox(c, sc(rect2));
+      if (action === 'drag' && targets[0] && targets[0].r && rect2) {
+        const a = sc(targets[0].r), b = sc(rect2);
+        drawArrow(c, { x: a.x + a.w / 2, y: a.y + a.h / 2 }, { x: b.x + b.w / 2, y: b.y + b.h / 2 });
+      }
+      if (action === 'click' && targets[0] && targets[0].r) { const a = sc(targets[0].r); drawCross(c, a.x + a.w / 2, a.y + a.h / 2); }
+      if (point) drawCross(c, point.x * k, point.y * k);
+      if (multi) targets.forEach((t, i) => { if (!t.r) return; const a = sc(t.r); drawBadge(c, i + 1, Math.min(Math.max(a.x - 2 * U, 11 * U), ow - 11 * U), Math.min(Math.max(a.y - 2 * U, 11 * U), oh - 11 * U)); });
+      drawChip(c, shotCaption(action, p, ctx), ow);
+      c.restore();
+    } else drawChip(c, shotCaption(action, p, ctx), ow);
+    if (shownLegend.length) {
+      c.fillStyle = '#1b1b1b'; c.fillRect(0, oh, ow, legendH);
+      c.font = Math.round(12 * U) + 'px ui-monospace, Menlo, monospace'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = '#e4e4e4';
+      shownLegend.forEach((l, i) => c.fillText(l, 10 * U, oh + 5 * U + LH / 2 + i * LH));
+    }
+    const src = cv.toDataURL('image/png');
+    const cur = await chrome.tabs.get(ctx.tabId).catch(() => tab);
+    addShotCard({ src, w: ow, h: oh, host: hostOf(cur.url), label: 'What Axon did', caption: shotCaption(action, p, ctx) + ' · ' + hostOf(cur.url), after: ctx.stepEl, annotated: true });
+  };
+  annChain = annChain.then(run).catch(() => {});
+  return annChain;
+}
+const ANNOT_ACTIONS = new Set(['click', 'click_at', 'fill', 'hover', 'type', 'key', 'drag', 'upload']);
+
+// ---------- live narration ----------
+function qlabel(s) { return '“' + String(s).replace(/\s+/g, ' ').trim().slice(0, 60) + '”'; }
+function narrate(a, p, ctx, done) {
+  const L = ctx.label ? ' ' + qlabel(ctx.label) : '';
+  const D = (run, past) => (done ? past : run);
+  switch (a) {
+    case 'click': return D('Clicking', 'Clicked') + (L || ' ' + (p.ref ? String(p.ref) : 'the element'));
+    case 'click_at': return D('Clicking', 'Clicked') + (L || ' at (' + p.x + ', ' + p.y + ')');
+    case 'hover': return D('Hovering over', 'Hovered over') + (L || ' ' + (p.ref ? String(p.ref) : 'the element'));
+    case 'fill': { const n = Array.isArray(p.fields) ? p.fields.length : 0; return D('Filling ', 'Filled ') + n + (n === 1 ? ' field' : ' fields'); }
+    case 'type': return D('Typing', 'Typed') + (p.text ? ' ' + String(p.text).length + ' characters' : '');
+    case 'key': return D('Pressing ', 'Pressed ') + (p.key || 'a key');
+    case 'drag': return D('Dragging', 'Dragged') + (L || '');
+    case 'upload': return D('Uploading ', 'Uploaded ') + (Array.isArray(p.files) ? p.files.length : 1) + ' file(s)';
+    case 'read': return D('Reading the page', 'Read the page');
+    case 'screenshot': return D('Taking a screenshot', 'Took a screenshot');
+    case 'navigate': return D('Opening ', 'Opened ') + String(p.url || '').slice(0, 90);
+    case 'scroll': { const d = String(p.direction || 'down'); return D('Scrolling ', 'Scrolled ') + d; }
+    case 'wait': return D('Waiting for the page', 'Waited');
+    case 'extract': return D('Extracting data', 'Extracted data');
+    case 'tabs': return D('Listing tabs', 'Listed tabs');
+    case 'history': return D('Checking recent activity', 'Checked recent activity');
+    case 'undo': return D('Undoing the last fill', 'Undid the last fill');
+    case 'highlight_clear': return D('Clearing highlights', 'Cleared highlights');
+    default: return D('Running ', 'Ran ') + a;
+  }
+}
+
+// ---------- settings: show shots ----------
+let shotsBox = null;
+let syncObserveSel = () => {};
+function syncShotsBox() { if (shotsBox) shotsBox.checked = showShots; syncObserveSel(); }
+(function initShotsSetting() {
+  const anchor = $('approval') && $('approval').closest('label');
+  if (!anchor) return;
+  const lab = el('label', 'switch');
+  shotsBox = document.createElement('input'); shotsBox.type = 'checkbox'; shotsBox.id = 'showShots'; shotsBox.checked = true;
+  shotsBox.addEventListener('change', () => { showShots = shotsBox.checked; store.set({ showShots }).catch(() => {}); });
+  lab.append(shotsBox, document.createTextNode(' Show screenshots of what Axon does'));
+  anchor.after(lab);
+  // Page context: the main cost lever. Axon reads the page when the model asks (like Claude in Chrome).
+  const ctxLab = el('label', null, 'Page context sent with each message');
+  const sel = document.createElement('select'); sel.id = 'observeMode'; sel.setAttribute('aria-label', 'Page context');
+  for (const [v, t] of [['light', 'Light: tab title and URL only (cheapest)'], ['full', 'Full: fields, text and a screenshot every time (costly)'], ['off', 'Off: nothing, only what you type']]) {
+    const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o);
+  }
+  sel.value = observeMode;
+  sel.addEventListener('change', () => { observeMode = sel.value; store.set({ observeMode }).catch(() => {}); });
+  ctxLab.appendChild(sel);
+  lab.after(ctxLab);
+  syncObserveSel = () => { sel.value = observeMode; };
+})();
+
+// ---------- questions from the model ----------
+// A card in the chat with the options (single or multiple choice) and a box for the user's own words; Skip dismisses.
+function questionCard(q, index, total) {
+  return askCard({
+    label: 'Axon asks', cls: 'question', cancelValue: null, timeoutMs: 600000,
+    build: (card, finish) => {
+      card.appendChild(el('div', 'q-head', (q.header ? q.header + ' · ' : '') + (total > 1 ? index + '/' + total + ' · ' : '') + 'Axon asks'));
+      card.appendChild(el('div', 'q-text', q.question));
+      const picked = new Set();
+      const own = document.createElement('input');
+      own.type = 'text'; own.className = 'q-own'; own.setAttribute('aria-label', 'Your answer');
+      own.placeholder = (q.options || []).length ? 'Or type your own answer…' : 'Type your answer…';
+      const submit = () => { const t = own.value.trim(); const out = [...picked]; if (t) out.push(t); if (!out.length) { own.focus(); return; } finish(out); };
+      if ((q.options || []).length) {
+        const list = el('div', 'q-opts');
+        for (const o of q.options) {
+          const b = el('button', 'q-opt ghost'); b.type = 'button';
+          b.appendChild(el('span', 'q-label', o.label));
+          if (o.description) b.appendChild(el('span', 'q-desc muted small', o.description));
+          b.addEventListener('click', () => {
+            if (q.multiSelect) { if (picked.has(o.label)) picked.delete(o.label); else picked.add(o.label); b.classList.toggle('on', picked.has(o.label)); }
+            else finish([o.label]);
+          });
+          list.appendChild(b);
+        }
+        card.appendChild(list);
+      }
+      own.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+      card.appendChild(own);
+      const row = el('div', 'row');
+      const send = el('button', null, q.multiSelect || !(q.options || []).length ? 'Answer' : 'Send my answer'); send.type = 'button';
+      send.addEventListener('click', submit);
+      const skip = el('button', 'ghost', 'Skip'); skip.type = 'button';
+      skip.addEventListener('click', () => finish(null));
+      row.append(send, skip);
+      card.appendChild(row);
+      setTimeout(() => { try { (q.options || []).length ? card.querySelector('.q-opt').focus() : own.focus(); } catch (e) { /* ignore */ } }, 30);
+    },
+  });
+}
+
+// ---------- actions ----------
+async function locatePoint(ctx, tabId, x, y) {
+  // Walk down through nested iframes until the point lands on a real element.
+  let frame = 0;
+  const frames = await listFrames(tabId);
+  for (let depth = 0; depth < 5; depth++) {
+    const r = await runIn(tabId, frame, 'click_at', { x, y, dry: true });
+    if (r && r.ok) return { frame, x, y, meta: r.meta || {} };
+    const m = r && r.meta;
+    if (m && m.iframe_rect) {
+      const kids = frames.filter((f) => f.parentFrameId === frame);
+      const kid = kids.find((f) => m.iframe_src && f.url === m.iframe_src) || kids[0];
+      if (!kid) throw new ActionError('point is inside an iframe that Axon cannot reach');
+      x -= m.iframe_rect.x; y -= m.iframe_rect.y; frame = kid.frameId;
+      continue;
+    }
+    throw new ActionError((r && r.error) || 'click_at failed');
+  }
+  throw new ActionError('iframes nested too deeply');
+}
+const actions = {
+  async tabs() {
+    const tabs = await chrome.tabs.query({});
+    return tabs.map((t) => [t.id, t.active ? 'active' : '-', (t.title || '').replace(/\s+/g, ' '), t.url || ''].join(' | ')).join('\n') || '(no tabs)';
+  },
+  async history() {
+    if (!log.length) return '(no activity yet)';
+    return log.slice(-100).map((e) => new Date(e.t).toISOString() + ' ' + e.action + (e.summary ? ' ' + e.summary : '') + (e.origin ? ' @ ' + e.origin : '') + ' ' + (e.ok ? 'ok' : 'ERR ' + (e.err || '')) + ' ' + e.ms + 'ms').join('\n');
+  },
+  async navigate(p, ctx) {
+    const u = parseUrl(p.url);
+    if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) throw new ActionError('only http(s) URLs are allowed');
+    let tab = null;
+    if (p.new_tab) tab = null;
+    else if (p.tab_id != null) {
+      try { tab = await chrome.tabs.get(Number(p.tab_id)); } catch (e) { throw new ActionError('no such tab: ' + p.tab_id); }
+    } else tab = await activeTab();
+    ctx.sensitive = sensitiveUrl(u.href);
+    if (tab && !isBlank(tab.url)) {
+      if (!actable(tab.url)) throw new ActionError('cannot act on this page (' + tab.url + ')');
+      const o = new URL(tab.url).origin;
+      await ensureLevel(o, 'navigate', 'full', !!p.passive);
+      ctx.origin = o;
+      if (sensitiveUrl(tab.url)) ctx.sensitive = true;
+    } else ctx.origin = u.origin;
+    await approve(ctx, 'navigate', p, ['Destination: ' + u.href]);
+    tab = tab ? await chrome.tabs.update(tab.id, { url: u.href }) : await chrome.tabs.create({ url: u.href, active: true });
+    if (p.new_tab && window.AxonPanel && typeof window.AxonPanel.groupTab === 'function') { try { await window.AxonPanel.groupTab(tab.id); } catch (e) { /* ignore */ } }
+    scales.delete(tab.id); lastFill.delete(tab.id);
+    const done = await waitComplete(tab.id);
+    let out = 'Navigated to ' + done.url + '\nTitle: ' + done.title + '\ntab_id: ' + done.id;
+    if (done.url && actable(done.url)) {
+      const o = new URL(done.url).origin;
+      if ((await levelFor(o)) === 'off') out += '\nNOTE: site ' + o + ' is not allowed. Ask the user to raise it in the Axon panel.';
+    }
+    return out;
+  },
+  async read(p, ctx) {
+    const tab = await resolveTab(p, 'read', ctx);
+    const mode = p.mode === 'text' ? 'text' : 'fields';
+    await injectAll(tab.id);
+    const frames = await listFrames(tab.id);
+    const parts = [];
+    for (const f of frames) {
+      try {
+        const r = await call(ctx, tab.id, f.frameId, 'read', { mode });
+        const body = String(r.result == null ? '' : r.result);
+        parts.push(f.frameId === 0 ? body : '\n--- iframe f' + f.frameId + ' (' + (f.url || 'about:blank') + ') ---\n' + body);
+      } catch (e) {
+        if (f.frameId === 0) throw e;
+        parts.push('\n--- iframe f' + f.frameId + ' (' + (f.url || 'about:blank') + ') unreadable: ' + (e && e.message ? e.message : e) + ' ---');
+      }
+    }
+    return parts.join('\n');
+  },
+  async debug(p, ctx) {
+    const tab = await resolveTab(p, 'debug', ctx);
+    await injectAll(tab.id);
+    const kind = p.kind === 'network' ? 'network' : 'console';
+    const parts = [];
+    for (const f of await listFrames(tab.id)) {
+      try {
+        const r = await call(ctx, tab.id, f.frameId, 'debug', { kind, clear: !!p.clear });
+        const body = String(r.result == null ? '' : r.result);
+        if (body.trim()) parts.push(f.frameId === 0 ? body : '--- iframe f' + f.frameId + ' (' + (f.url || 'about:blank') + ') ---\n' + body);
+      } catch (e) { /* frame gone */ }
+    }
+    return parts.join('\n\n') || (kind + ': nothing captured');
+  },
+  async fill(p, ctx) {
+    const tab = await resolveTab(p, 'fill', ctx);
+    const fields = Array.isArray(p.fields) ? p.fields : [];
+    if (!fields.length) throw new ActionError('no fields given');
+    await approve(ctx, 'fill', p, fields.map((f) => (f && f.ref ? f.ref + ' (' + String(f.value == null ? '' : f.value).length + ' chars)' : '?')));
+    await injectAll(tab.id);
+    const lines = new Array(fields.length).fill(null);
+    const groups = new Map();
+    for (let i = 0; i < fields.length; i++) {
+      const f = fields[i];
+      if (!f || !f.ref) { lines[i] = '? ✗ missing ref'; continue; }
+      const ref = String(f.ref);
+      let value = f.value, edited = false;
+      if (f.review) {
+        const d = await reviewCard(ref, value, ctx.origin);
+        if (!d || d.skipped) { lines[i] = ref + ' ✗ skipped by user'; continue; }
+        value = d.value; edited = !!d.edited;
+      }
+      const fr = refFrame(ref);
+      if (!groups.has(fr)) groups.set(fr, []);
+      groups.get(fr).push({ i, ref, value, edited });
+    }
+    const touched = [];
+    const extra = [];
+    for (const [fr, items] of groups) {
+      try {
+        const r = await call(ctx, tab.id, fr, 'fill', { fields: items.map((x) => ({ ref: x.ref, value: x.value })) });
+        touched.push(fr);
+        for (const line of String(r.result || '').split('\n').filter(Boolean)) {
+          const it = items.find((x) => lines[x.i] == null && line.startsWith(x.ref + ' '));
+          if (it) lines[it.i] = it.edited && line.includes('✓') ? line.replace('✓ filled', '✓ filled (user-edited)') : line;
+          else extra.push(line);
+        }
+        for (const it of items) if (lines[it.i] == null) lines[it.i] = it.ref + ' ✗ no result';
+      } catch (e) {
+        for (const it of items) lines[it.i] = it.ref + ' ✗ ' + (e && e.message ? e.message : e);
+      }
+    }
+    if (touched.length) { lastFill.set(tab.id, touched); ctx.undoable = true; ctx.frames = touched; }
+    ctx.fillOks = lines.slice(0, fields.length).map((l) => !!(l && l.includes('✓')));
+    ctx.fillN = fields.length;
+    return lines.filter((l) => l != null).concat(extra).join('\n');
+  },
+  async upload(p, ctx) {
+    const tab = await resolveTab(p, 'upload', ctx);
+    const ref = String(p.ref || '');
+    const files = Array.isArray(p.files) ? p.files : [];
+    if (!ref) throw new ActionError('missing ref');
+    if (!files.length) throw new ActionError('no files given');
+    const sz = (f) => Math.floor(String((f && f.data_b64) || '').length * 3 / 4);
+    if (files.reduce((n, f) => n + sz(f), 0) > 10 * 1024 * 1024) throw new ActionError('files exceed the 10MB limit');
+    await injectAll(tab.id);
+    const fr = refFrame(ref);
+    const meta = await inspect(ctx, tab.id, fr, { ref });
+    const lines = files.map((f) => String((f && f.name) || 'file') + ' (' + String((f && f.mime) || '?') + ', ' + Math.round(sz(f) / 1024) + ' KB)');
+    if (meta && meta.text) lines.push('Target: ' + String(meta.text).slice(0, 100));
+    const ok = await confirmCard('Axon wants to upload ' + files.length + ' file(s) to ' + ctx.origin, lines, false);
+    if (!ok) throw new ActionError('user denied');
+    return (await call(ctx, tab.id, fr, 'upload', { ref, files })).result || 'uploaded';
+  },
+  async click(p, ctx) {
+    const tab = await resolveTab(p, 'click', ctx);
+    const ref = String(p.ref || '');
+    await injectAll(tab.id);
+    const fr = refFrame(ref);
+    const meta = await inspect(ctx, tab.id, fr, { ref });
+    if (meta === null) throw new ActionError(ref + ' could not be inspected; re-read the page to get fresh refs');
+    const text = meta.text || ref;
+    const isPurchase = await purchaseGate(ctx, text, 'click');
+    if (!isPurchase) await approve(ctx, 'click', { ref }, meta.risky ? ['“' + String(text).slice(0, 100) + '” looks like a submit / pay / delete style button.'] : [], !!meta.risky);
+    const before = await chrome.tabs.get(tab.id);
+    const r = await call(ctx, tab.id, fr, 'click', { ref, confirmed: true });
+    await sleep(600);
+    let after;
+    try { after = await chrome.tabs.get(tab.id); } catch (e) { return 'Clicked ' + ref + '; tab closed.'; }
+    const changed = after.url !== before.url || after.title !== before.title;
+    if (changed) { scales.delete(tab.id); ctx.pageChanged = true; }
+    return (r.result || 'Clicked ' + ref + '.') + '\nNow: ' + after.url + '\nTitle: ' + after.title + '\nPage changed: ' + (changed ? 'yes' : 'no/unknown');
+  },
+  async click_at(p, ctx) {
+    const tab = await resolveTab(p, 'click_at', ctx);
+    const s = scales.get(tab.id);
+    if (!s) throw new ActionError('take a screenshot first; click_at uses coordinates of the last screenshot');
+    const x = Math.round(Number(p.x) / s), y = Math.round(Number(p.y) / s);
+    if (!isFinite(x) || !isFinite(y)) throw new ActionError('x and y must be numbers');
+    await injectAll(tab.id);
+    const loc = await locatePoint(ctx, tab.id, x, y);
+    const text = (loc.meta && (loc.meta.text || loc.meta.tag)) || '';
+    const isPurchase = await purchaseGate(ctx, loc.meta && loc.meta.text, 'click at (' + p.x + ',' + p.y + ')');
+    if (!isPurchase) await approve(ctx, 'click_at', p, ['Element at that point: “' + String(text).slice(0, 100) + '”'], !!(loc.meta && loc.meta.risky));
+    ctx.point = loc.frame === 0 ? { x: loc.x, y: loc.y } : null;
+    const r = await call(ctx, tab.id, loc.frame, 'click_at', { x: loc.x, y: loc.y, confirmed: true });
+    await sleep(600);
+    scales.delete(tab.id); ctx.pageChanged = true;
+    return r.result || 'Clicked at (' + p.x + ',' + p.y + ')';
+  },
+  async type(p, ctx) {
+    const tab = await resolveTab(p, 'type', ctx);
+    await approve(ctx, 'type', p, [String((p.text || '').length) + ' characters' + (p.ref ? ' into ' + p.ref : '')]);
+    await injectAll(tab.id);
+    return (await call(ctx, tab.id, refFrame(p.ref), 'type', { text: p.text, ref: p.ref, clear: p.clear })).result || 'typed';
+  },
+  async key(p, ctx) {
+    const tab = await resolveTab(p, 'key', ctx);
+    await injectAll(tab.id);
+    const fr = refFrame(p.ref);
+    let force = false, lines = [];
+    if (String(p.key) === 'Enter') {
+      const meta = await inspect(ctx, tab.id, fr, p.ref ? { ref: p.ref } : {});
+      if (meta && meta.inForm) { force = true; lines = ['Enter inside a form submits it.']; }
+      if (meta && meta.text) await purchaseGate(ctx, meta.text, 'press Enter');
+    }
+    await approve(ctx, 'key', p, lines, force);
+    return (await call(ctx, tab.id, fr, 'key', { key: p.key, ref: p.ref, modifiers: p.modifiers || [], confirmed: true })).result || 'key sent';
+  },
+  async scroll(p, ctx) {
+    const tab = await resolveTab(p, 'scroll', ctx);
+    await injectAll(tab.id);
+    return (await call(ctx, tab.id, refFrame(p.ref), 'scroll', { ref: p.ref, direction: p.direction, amount: p.amount })).result;
+  },
+  async hover(p, ctx) {
+    const tab = await resolveTab(p, 'hover', ctx);
+    await injectAll(tab.id);
+    return (await call(ctx, tab.id, refFrame(p.ref), 'hover', { ref: p.ref })).result || 'hovered';
+  },
+  async ask(p, ctx) {
+    const qs = Array.isArray(p.questions) ? p.questions.slice(0, 4) : [];
+    if (!qs.length) throw new ActionError('no question given');
+    setWorking('Waiting for your answer');
+    const lines = [];
+    for (let i = 0; i < qs.length; i++) {
+      const picked = await questionCard(qs[i], i + 1, qs.length);
+      if (picked == null) throw new ActionError('The user dismissed the question without answering. Ask in plain text or proceed with a stated assumption.');
+      lines.push('- "' + qs[i].question + '" -> ' + picked.join(', '));
+    }
+    return 'The user answered:\n' + lines.join('\n');
+  },
+  async drag(p, ctx) {
+    const tab = await resolveTab(p, 'drag', ctx);
+    await approve(ctx, 'drag', p, []);
+    await injectAll(tab.id);
+    if (p.from_x != null && p.to_x != null) {
+      // by position: pixels of the last screenshot, converted to page pixels (top frame)
+      const sc = scales.get(tab.id);
+      if (!sc) throw new ActionError('take a screenshot first: drag positions are pixels of the latest screenshot');
+      const cv = (v) => Number(v) / sc;
+      return (await call(ctx, tab.id, 0, 'drag', { from_x: cv(p.from_x), from_y: cv(p.from_y), to_x: cv(p.to_x), to_y: cv(p.to_y) })).result || 'dragged';
+    }
+    const a = refFrame(p.from_ref), b = refFrame(p.to_ref);
+    if (a !== b) throw new ActionError('drag between different frames is not supported');
+    return (await call(ctx, tab.id, a, 'drag', { from_ref: p.from_ref, to_ref: p.to_ref })).result || 'dragged';
+  },
+  async wait(p, ctx) {
+    const tab = await resolveTab(p, 'wait', ctx);
+    await injectAll(tab.id);
+    const params = { ref: p.ref, text: p.text, selector: p.selector, ms: p.ms, timeout_ms: p.timeout_ms };
+    if (p.ref || (p.ms != null && !p.text && !p.selector)) {
+      return (await call(ctx, tab.id, refFrame(p.ref), 'wait', params)).result || 'done';
+    }
+    // text / selector may appear in any frame: race all frames, first success wins.
+    const frames = await listFrames(tab.id);
+    return await new Promise((resolve, reject) => {
+      let left = frames.length, firstErr = null, settled = false;
+      for (const f of frames) {
+        runIn(tab.id, f.frameId, 'wait', params).then((r) => {
+          if (settled) return;
+          if (r && r.ok) { settled = true; resolve(r.result || 'done'); return; }
+          if (!firstErr || f.frameId === 0) firstErr = (r && r.error) || 'wait failed';
+          if (--left === 0) reject(new ActionError(firstErr));
+        }).catch((e) => {
+          if (settled) return;
+          if (!firstErr) firstErr = e && e.message ? e.message : String(e);
+          if (--left === 0) reject(new ActionError(firstErr));
+        });
+      }
+    });
+  },
+  async extract(p, ctx) {
+    const tab = await resolveTab(p, 'extract', ctx);
+    await injectAll(tab.id);
+    return (await call(ctx, tab.id, refFrame(p.ref), 'extract', { kind: p.kind, ref: p.ref, selector: p.selector, format: p.format || 'json', max_rows: p.max_rows })).result;
+  },
+  async screenshot(p, ctx) {
+    const tab = await resolveTab(p, 'screenshot', ctx);
+    await chrome.tabs.update(tab.id, { active: true });
+    try { await chrome.windows.update(tab.windowId, { focused: true }); } catch (e) { /* ignore */ }
+    await sleep(150);
+    let raw;
+    try { raw = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }); }
+    catch (e) { throw new ActionError('screenshot failed: ' + (e && e.message ? e.message : e)); }
+    const fmt = p.format === 'jpeg' ? 'jpeg' : 'png';
+    const mw = Math.max(200, Math.min(4096, Math.round(Number(p.max_width)) || 1280));
+    const q = p.quality != null && isFinite(Number(p.quality)) ? Math.max(0.1, Math.min(1, Number(p.quality))) : 0.8;
+    const small = await downscale(raw, mw, fmt, q);
+    let cssW = 0;
+    try {
+      const res = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => window.innerWidth });
+      cssW = Number(res && res[0] && res[0].result) || 0;
+    } catch (e) { /* ignore */ }
+    const scale = cssW > 0 ? small.width / cssW : 1;
+    scales.set(tab.id, scale);
+    const cur = await chrome.tabs.get(tab.id).catch(() => tab);
+    if (!p.quiet) { try { addShotCard({ src: small.dataUrl, w: small.width, h: small.height, host: hostOf(cur.url), label: p.passive ? 'Looking at the page' : 'Screenshot requested by Axon', after: ctx.stepEl }); } catch (e) { /* UI only */ } }
+    return JSON.stringify({ mime: small.mime || 'image/png', data_b64: small.dataUrl.replace(/^data:[^,]*,/, ''), width: small.width, height: small.height, scale, url: cur.url || '' });
+  },
+  async undo(p, ctx) {
+    const tab = await resolveTab(p, 'undo', ctx);
+    return (await undoFrames(tab.id, lastFill.get(tab.id))) || 'nothing to undo';
+  },
+  async highlight_clear(p, ctx) {
+    const tab = await resolveTab(p, 'highlight_clear', ctx);
+    await injectAll(tab.id);
+    for (const f of await listFrames(tab.id)) { try { await call(ctx, tab.id, f.frameId, 'highlight_clear', {}); } catch (e) { /* ignore */ } }
+    return 'highlights cleared';
+  },
+};
+const NO_OVERLAY = new Set(['tabs', 'history', 'screenshot', 'undo', 'highlight_clear']);
+
+// ---------- command execution ----------
+function postResult(body, signal) {
+  return api('/browser/result', { method: 'POST', body: JSON.stringify(body), signal }).catch(() => {});
+}
+async function runItem(item) {
+  const cmd = item.cmd;
+  const p = cmd.params || {};
+  const ctx = { warn: [], origin: '', tabId: null, undoable: false, frames: null, sensitive: false, metas: [], label: '', stepEl: null, refresh: null, finished: false };
+  item.ctx = ctx;
+  const t0 = Date.now();
+  current = item;
+  const cancelP = new Promise((_, rej) => { item.cancel = () => rej(new ActionError('stopped by user')); });
+  cancelP.catch(() => {});
+  let body;
+  let ovTimer = null;
+  try {
+    const fn = actions[cmd.action];
+    if (!fn) throw new ActionError('unknown action: ' + cmd.action);
+    ctx.stepEl = addStep(narrate(cmd.action, p, ctx, false), 'browser: ' + cmd.action + ' ' + summarize(cmd.action, p) + '\n' + str(p).slice(0, 500));
+    ctx.refresh = () => { if (!ctx.finished && ctx.stepEl) ctx.stepEl.textContent = narrate(cmd.action, p, ctx, false); };
+    if (!NO_OVERLAY.has(cmd.action) && cmd.action !== 'navigate') {
+      ovTimer = setTimeout(() => { if (ctx.tabId != null && current === item && turnTab !== ctx.tabId) overlay(ctx.tabId, true, 'Axon is acting: ' + cmd.action).catch(() => {}); }, 300);
+    }
+    const result = await Promise.race([fn(p, ctx), cancelP]);
+    body = { id: cmd.id, ok: true, result: String(result), error: '' };
+    const w = String(result).match(/POSSIBLE PROMPT INJECTION on this page: "([^"]*)"/g);
+    if (w) for (const m of w) ctx.warn.push(m.replace(/^.*?: "/, '').replace(/"$/, ''));
+  } catch (e) {
+    body = { id: cmd.id, ok: false, result: '', error: e && e.message ? e.message : String(e) };
+  }
+  clearTimeout(ovTimer);
+  {
+    // update the narration line in place: what happened, in one sentence
+    ctx.finished = true;
+    const txt = body.ok ? String(body.result || '') : String(body.error || '');
+    const lines = txt.split('\n').filter((l) => l.trim());
+    let head, extra = '';
+    if (!body.ok) head = '✗ ' + (lines[0] || 'failed').slice(0, 200);
+    else {
+      head = '✓ ' + narrate(cmd.action, p, ctx, true);
+      if (cmd.action === 'read') head += ' (' + lines.length + ' lines)';
+      if (cmd.action === 'fill') {
+        const bad = lines.filter((l) => l.includes('✗'));
+        if (bad.length) { head = '✓ Filled ' + (ctx.fillN - bad.length) + ' of ' + ctx.fillN + ' fields'; extra = '\n' + bad.slice(0, 6).join('\n'); }
+      }
+    }
+    const st = ctx.stepEl;
+    if (st) {
+      st.textContent = (head + extra).slice(0, 600);
+      st.title = ((st.title || '') + '\n--\n' + txt.slice(0, 1500)).slice(0, 2000);
+    } else addStep(head + extra, txt.slice(0, 2000));
+  }
+  if (ctx.tabId != null && !NO_OVERLAY.has(cmd.action) && turnTab == null) overlay(ctx.tabId, false).catch(() => {});
+  current = null;
+  if (ctx.warn.length) addWarnChip(ctx.warn);
+  pushLog({
+    t: t0, action: cmd.action, summary: summarize(cmd.action, p), origin: ctx.origin || '', ok: body.ok, err: body.error, ms: Date.now() - t0,
+    warn: ctx.warn.slice(0, 5), undoable: !!ctx.undoable && body.ok, tabId: ctx.tabId, frames: ctx.frames,
+  });
+  await postResult(body);
+  // after the result is on its way: the annotated picture is fire-and-forget
+  if (body.ok && showShots && ANNOT_ACTIONS.has(cmd.action)) annotatedShot(ctx, cmd.action, p).catch(() => {});
+}
+let draining = false;
+async function drain() {
+  if (draining) return;
+  draining = true;
+  try {
+    while (queue.length) {
+      const item = queue.shift();
+      try { await runItem(item); } catch (e) { /* never throw out of the loop */ }
+    }
+  } finally { draining = false; }
+}
+function enqueue(cmd) {
+  if (paused) {
+    const err = 'paused by user: press Resume in the Axon panel';
+    pushLog({ t: Date.now(), action: cmd.action, summary: summarize(cmd.action, cmd.params), origin: '', ok: false, err, ms: 0 });
+    postResult({ id: cmd.id, ok: false, result: '', error: err });
+    return;
+  }
+  queue.push({ cmd, cancel: null, ctx: null });
+  drain().catch(() => {});
+}
+
+// ---------- automatic connection (no token to paste) ----------
+const NATIVE_HOST = 'ai.axon.browser';
+async function ping() {
+  try { const r = await fetch(base() + '/browser/ping', { cache: 'no-store' }); return r.ok; } catch (e) { return false; }
+}
+function nativeStart() {
+  return new Promise((res) => {
+    try {
+      chrome.runtime.sendNativeMessage(NATIVE_HOST, { cmd: 'start' }, (r) => {
+        if (chrome.runtime.lastError) res({ ok: false, error: String(chrome.runtime.lastError.message || 'native host missing') });
+        else res(r || { ok: false, error: 'no answer' });
+      });
+    } catch (e) { res({ ok: false, error: String(e) }); }
+  });
+}
+let connecting = null;
+let hinted = false;
+// Wake Axon if it is not running, then pair: the server hands its token to this extension (and only this
+// extension: the browser stamps our id on the request). Returns true when a token is in place.
+function ensureConnected() {
+  if (connecting) return connecting;
+  connecting = (async () => {
+    setConn(false, 'connecting…');
+    if (!(await ping())) {
+      const n = await nativeStart();
+      if (!n.ok) {
+        setConn(false, 'Axon not running');
+        if (!hinted) { hinted = true; addStep('Axon is not running and could not be started from Chrome (' + (n.error || 'unknown') + '). ' +
+          'Run `axon browser install` once in a terminal (or start `axon browser`), then reopen this panel.'); }
+        return false;
+      }
+      for (let i = 0; i < 24 && !(await ping()); i++) await sleep(500);
+      if (!(await ping())) { setConn(false, 'Axon did not start'); return false; }
+    }
+    try {
+      const r = await fetch(base() + '/browser/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      if (!j || !j.token) throw new Error('no token');
+      cfg.token = j.token;
+      await store.set({ token: j.token });
+      return true;
+    } catch (e) {
+      setConn(false, 'pairing failed');
+      addStep('Pairing with Axon failed (' + (e && e.message ? e.message : e) + '). You can paste the URL and token in Settings instead.');
+      return false;
+    }
+  })().finally(() => { connecting = null; });
+  return connecting;
+}
+
+// ---------- poll loop ----------
+function startPolling() {
+  if (pollAbort) pollAbort.abort();
+  const ctl = new AbortController();
+  pollAbort = ctl;
+  (async () => {
+    if (!cfg.token && !(await ensureConnected())) { await sleep(4000); if (!ctl.signal.aborted && pollAbort === ctl) startPolling(); return; }
+    // Do not wait for the first long-poll answer (up to 25s) to say connected: ask the server right away.
+    try { const h = await api('/browser/health'); if (h.ok) setConn(true); } catch (e) { /* the loop below retries */ }
+    while (!ctl.signal.aborted) {
+      try {
+        const r = await api('/browser/poll', { method: 'POST', body: JSON.stringify({ panel: panelId }), signal: ctl.signal });
+        if (r.status === 204) { setConn(true); continue; }
+        if (r.status === 401 || r.status === 403) {
+          // Token no longer valid (Axon restarted): pair again by itself.
+          cfg.token = ''; await store.remove('token');
+          if (await ensureConnected()) continue;
+          setConn(false, 'bad token'); await sleep(2000); continue;
+        }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        setConn(true);
+        const cmd = await r.json();
+        if (cmd && cmd.id && cmd.action) enqueue(cmd);
+      } catch (e) {
+        if (ctl.signal.aborted) return;
+        setConn(false);
+        await sleep(2000);
+        if (!(await ping())) { cfg.token = ''; if (!(await ensureConnected())) await sleep(3000); }
+      }
+    }
+  })().catch(() => {});
+}
+window.addEventListener('unhandledrejection', (e) => { e.preventDefault(); });
+
+(async () => {
+  await migrate();
+  await loadCfg();
+  const v = await store.get(['actionLog', 'chats']);
+  if (Array.isArray(v.actionLog)) { log = v.actionLog.slice(-200); logSeq = log.reduce((m, e) => Math.max(m, e.id || 0), 0); renderLog(); }
+  if (Array.isArray(v.chats)) chats = v.chats.slice(0, MAX_CHATS);
+  updateEmpty();
+  await refreshSite().catch(() => {});
+  startPolling();
+})().catch(() => {});
+
+
+// ---------- public API for features.js (shortcuts, schedule, recording, replay) ----------
+window.AxonPanel = {
+  frames: [],
+  turnEnd: [],
+  insertText(text, opts) {
+    const ta = $('prompt');
+    if (!ta) return;
+    const t = String(text == null ? '' : text);
+    ta.value = opts && opts.replace ? t : (ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value) + t;
+    ta.focus();
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  },
+  send(prompt) {
+    if (chatAbort) return false;
+    $('prompt').value = String(prompt || '');
+    sendPrompt().catch(() => {});
+    return true;
+  },
+  isBusy() { return !!chatAbort; },
+  clearFrames() { this.frames.length = 0; },
+  activeTab() { return activeTab(); },
+  addNote(text) { addStep(String(text)); },
+  onTurnEnd(cb) { if (typeof cb === 'function') this.turnEnd.push(cb); },
+};
+try { window.dispatchEvent(new Event('axon-panel-ready')); } catch (e) { /* ignore */ }
