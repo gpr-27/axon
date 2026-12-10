@@ -24,9 +24,9 @@ Every menu entry runs the same handler as the typed command (`/cost calls` and t
 The tables below are generated from the command registry by `scripts/gen_docs.py`.
 
 <!-- BEGIN GENERATED: commands-reference -->
-152 built-in commands in 14 groups.
+154 built-in commands in 15 groups.
 
-Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Modes](#model--modes) · [Code & Review](#code--review) · [Agents, Skills & Tools](#agents-skills--tools) · [Memory & Project](#memory--project) · [System](#system) · [Code](#code) · [Features](#features) · [Getting started](#getting-started) · [Git](#git) · [Insight](#insight) · [Integrations](#integrations) · [Solve](#solve)
+Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Modes](#model--modes) · [Code & Review](#code--review) · [Agents, Skills & Tools](#agents-skills--tools) · [Memory & Project](#memory--project) · [System](#system) · [Code](#code) · [Features](#features) · [Getting started](#getting-started) · [Git](#git) · [Insight](#insight) · [Integrations](#integrations) · [Providers](#providers) · [Solve](#solve)
 
 ## Session
 
@@ -1465,9 +1465,18 @@ local copy per content hash. Files uploaded in a session are deleted when it end
 
 | Command | Aliases | Description |
 |---|---|---|
+| `/browser` |  | Axon in Chrome: let the agent fill forms in your Chrome tabs |
 | `/open` | `/dash` `/web` | Open the Axon app in your browser (chat, files, shell, commands, usage) |
 | `/phone` | `/mobile` `/qr` | Continue this chat from your phone: scan a QR code (same Wi-Fi) |
 | `/serve` |  | Show how to run the local Axon HTTP/SSE API (axon serve) |
+
+<details><summary><code>/browser</code> usage</summary>
+
+```text
+/browser [port]
+```
+
+</details>
 
 <details><summary><code>/open</code> usage</summary>
 
@@ -1489,6 +1498,20 @@ local copy per content hash. Files uploaded in a session are deleted when it end
 
 ```text
 /serve [port]
+```
+
+</details>
+
+## Providers
+
+| Command | Aliases | Description |
+|---|---|---|
+| `/freellm` |  | Use FreeLLMAPI (a local router over free-tier providers) with Axon |
+
+<details><summary><code>/freellm</code> usage</summary>
+
+```text
+/freellm [status|test|use [model]|setup]
 ```
 
 </details>

@@ -155,7 +155,8 @@ def test_models_endpoint(server):
 
 def test_fill_observes_page_afterwards(server, monkeypatch, tmp_path):
     """After acting, the tool re-reads the fields and attaches a screenshot for the model to verify."""
-    import base64, time
+    import base64
+    import time
     monkeypatch.setattr(bb, "AUTO_OBSERVE", True)
     monkeypatch.setitem(bb.OBSERVE, "mode", "full")
     monkeypatch.setattr(bb, "POLL_SECONDS", 1.0)
@@ -225,7 +226,8 @@ def test_extra_extension_ids_from_env(server, monkeypatch):
 
 
 def test_manifest_key_matches_pinned_id():
-    import base64, hashlib
+    import base64
+    import hashlib
     m = json.loads((bb.extension_dir() / "manifest.json").read_text())
     der = base64.b64decode(m["key"])
     eid = "".join(chr(ord("a") + int(c, 16)) for c in hashlib.sha256(der).hexdigest()[:32])
@@ -233,7 +235,8 @@ def test_manifest_key_matches_pinned_id():
 
 
 def test_native_host_protocol_and_manifest(monkeypatch, tmp_path):
-    import io, struct
+    import io
+    import struct
     def run(msg):
         raw = json.dumps(msg).encode()
         out = io.BytesIO()
@@ -430,7 +433,7 @@ def test_a_command_goes_only_to_the_panel_of_its_own_tab(server, monkeypatch):
     import time as _t
     _t.sleep(0.4)                                    # both panels are now waiting
     out = bb.get_bridge().call("tabs", {}, timeout=5, owner="p_tabB")
-    tb.join(); 
+    tb.join()
     assert out == "done by p_tabB" and got["B"]["action"] == "tabs"
     assert "A" not in got                            # tab A's panel received nothing
     # let A's long poll finish: an ownerless (terminal) command goes to whoever polls

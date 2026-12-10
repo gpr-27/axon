@@ -16,7 +16,6 @@ import collections
 import hmac
 import json
 import os
-import queue
 import re
 import secrets
 import sys
@@ -1649,7 +1648,7 @@ def browser_main(argv: list[str]) -> int:
     p.add_argument("--verbose", action="store_true")
     p.add_argument("--daemon", action="store_true", help="Background mode (started by the Chrome extension)")
     args = p.parse_args(argv)
-    from axon.features.sdk import AxonOptions, SDKError, build_settings
+    from axon.features.sdk import SDKError, build_settings
     defaults = panel_defaults(Path(args.workspace).expanduser().resolve() if args.workspace else None,
                               args.model, args.mode)
     try:

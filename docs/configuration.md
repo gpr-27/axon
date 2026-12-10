@@ -206,6 +206,7 @@ where one exists), or as the environment variable `AXON_<NAME>`.
 | `session_cost_ceiling` | `AXON_SESSION_COST_CEILING` | – | `0` |
 | `usage_summary` | `AXON_USAGE_SUMMARY` | `usageSummary` | `false` |
 | `compact_at` | `AXON_COMPACT_AT` | `compactAt` | `0.75` |
+| `prune_observations` | `AXON_PRUNE_OBSERVATIONS` | – | `false` |
 | `compact_keep_turns` | `AXON_COMPACT_KEEP_TURNS` | `compactKeepTurns` | `2` |
 | `compact_background` | `AXON_COMPACT_BACKGROUND` | `compactBackground` | `true` |
 | `compact_background_at` | `AXON_COMPACT_BACKGROUND_AT` | `compactBackgroundAt` | `0.8` |

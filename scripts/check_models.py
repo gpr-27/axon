@@ -3,8 +3,8 @@ Model connectivity checker: streams a tiny prompt to each model through Axon's r
 (same routing, auth, retries and error messages as the app) and prints a latency table.
 
 Usage:
-    python check_models.py [--once | -c | N] [--sort file|fail|latency|name] [--timeout SECONDS] [-o results.txt]
-    AXON_AVAILABLE_MODELS="gpt-5,anthropic/claude-sonnet-4-5" python check_models.py --once
+    python scripts/check_models.py [--once | -c | N] [--sort file|fail|latency|name] [--timeout SECONDS] [-o results.txt]
+    AXON_AVAILABLE_MODELS="gpt-5,anthropic/claude-sonnet-4-5" python scripts/check_models.py --once
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parent  # repository root
+_ROOT = Path(__file__).resolve().parent.parent  # repository root (this file lives in scripts/)
 if (_ROOT / "src" / "axon").is_dir() and str(_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(_ROOT / "src"))
 

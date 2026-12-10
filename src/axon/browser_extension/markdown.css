@@ -1,3 +1,4 @@
+/* Axon in Chrome: styles for the safe markdown renderer (markdown.js). */
 .md { color: #e8e8e8; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }

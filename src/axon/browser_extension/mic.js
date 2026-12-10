@@ -1,3 +1,4 @@
+// Axon in Chrome: voice dictation helper (runs in the microphone page, because a side panel cannot ask for the mic).
 (function () {
   'use strict';
   var btn = document.getElementById('allow');

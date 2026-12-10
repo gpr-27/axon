@@ -14,7 +14,7 @@ See every step: every LLM call, tool, token, cache hit and cent.
 [![CI](https://github.com/gpr-27/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/gpr-27/axon/actions/workflows/ci.yml)
 
 <!-- BEGIN GENERATED: counts -->
-152 slash commands · 32 built-in tools · 16 provider presets
+154 slash commands · 32 built-in tools · 17 provider presets
 <!-- END GENERATED: counts -->
 
 </div>
@@ -386,6 +386,7 @@ and key follow the model you select. Keys are read from the environment, then fr
 | `agentrouter` | AgentRouter | `https://agentrouter.org` | `AXON_API_KEY`, `AGENTROUTER_API_KEY` | `deepseek-v4-flash` |
 | `ollama` | Ollama (Local) | `http://localhost:11434/v1` | none (local) | `qwen2.5-coder:7b` |
 | `lmstudio` | LM Studio (Local) | `http://localhost:1234/v1` | none (local) | `qwen/qwen3-coder-30b` |
+| `freellmapi` | FreeLLMAPI (free-tier router) | `http://localhost:3001/v1` | `FREELLMAPI_API_KEY`, `FREELLMAPI_KEY` | `auto` |
 | `gemini` | Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai/` | `GEMINI_API_KEY`, `GOOGLE_API_KEY` | `gemini-2.5-flash` |
 | `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `anthropic/claude-sonnet-4.5` |
 | `openai` | OpenAI | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `gpt-5` |
@@ -432,7 +433,7 @@ Related commands:
 ## Commands
 
 <!-- BEGIN GENERATED: commands-overview -->
-152 built-in commands. Run `/help` for the list or `/help <command>` for details; the full reference is in [docs/commands.md](docs/commands.md).
+154 built-in commands. Run `/help` for the list or `/help <command>` for details; the full reference is in [docs/commands.md](docs/commands.md).
 
 | Group | Commands |
 |---|---|
@@ -448,7 +449,8 @@ Related commands:
 | **Getting started** | `/menu` `/new` `/next` `/setup` `/tips` |
 | **Git** | `/changes` `/commit` `/git` `/pr` |
 | **Insight** | `/budget` `/compare` `/insights` `/report` `/stats` |
-| **Integrations** | `/open` `/phone` `/serve` |
+| **Integrations** | `/browser` `/open` `/phone` `/serve` |
+| **Providers** | `/freellm` |
 | **Solve** | `/autofix` `/fix` `/plan-resume` `/plan-run` `/plans` `/verify` |
 <!-- END GENERATED: commands-overview -->
 
@@ -768,10 +770,10 @@ axon/
 ├── install.sh · install.ps1 · install.bat   installers: one-line remote install or from a clone
 ├── .github/workflows/                       CI (lint, tests on Linux/macOS/Windows, installers) and PyPI release
 ├── pyproject.toml                           package metadata and the only dependency list
-├── check_models.py                          live latency/health check across models
 ├── scripts/
 │   ├── setup_env.py                         installer core used by install.*
 │   ├── axon_run.py                          run from a checkout without installing
+│   ├── check_models.py                      live latency/health check across models
 │   └── gen_docs.py                          regenerates the reference parts of the docs
 ├── src/axon/
 │   ├── cli.py                               argument parsing, print mode, REPL, subcommands

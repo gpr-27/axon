@@ -1,3 +1,4 @@
+// Axon in Chrome: the side panel. One instance per tab: chat, live trace, and the executor for page actions.
 'use strict';
 const $ = (id) => document.getElementById(id);
 const DEFAULT_URL = 'http://127.0.0.1:8799';
