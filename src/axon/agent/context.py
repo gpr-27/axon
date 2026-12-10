@@ -22,6 +22,102 @@ DEFAULT_CONTEXT_WINDOW = 128_000
 TRIM_THRESHOLD_CHARS = 8_000
 STALE_PLACEHOLDER = "[Result cleared to reclaim context. Re-run the tool if needed.]"
 
+# ── side-panel pruning ────────────────────────────────────────────────
+# A browser chat re-sends every earlier page read, observation and screenshot on every model call, though a page
+# read goes stale the moment the page changes. This keeps the newest observations whole and reduces the rest to a
+# one-line stub (the tool_use / tool_result pairing is untouched, so no provider sees a broken history).
+OBSERVATION_STUB = "[Earlier {tool} result cleared: the page may have changed. Run {tool} again if you need it.]"
+KEEP_RECENT_READS = 2                 # newest page reads kept whole inside the current turn
+STUB_ABOVE_CHARS = 600                # shorter results are kept: they are the cheap "clicked X" lines
+_READS = {"BrowserRead", "BrowserExtract", "BrowserDebug"}      # screenshots: tiny text, their picture has its own rule
+OBSERVED_MARK = "[Axon in Chrome observed"
+
+
+def _tool_names(conv: Conversation) -> dict[str, str]:
+    """tool_use id -> tool name, from either message format."""
+    names: dict[str, str] = {}
+    for m in conv.messages:
+        if m.get("role") != "assistant":
+            continue
+        for call in m.get("tool_calls") or []:
+            fn = call.get("function") or {}
+            names[str(call.get("id") or "")] = str(fn.get("name") or call.get("name") or "")
+        if isinstance(m.get("content"), list):
+            for b in m["content"]:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    names[str(b.get("id") or "")] = str(b.get("name") or "")
+    return names
+
+
+def _results(conv: Conversation) -> list[tuple[int, dict[str, Any], str]]:
+    """Every tool result as (message index, the dict holding ``content``/``images``, tool_use id), oldest first."""
+    out: list[tuple[int, dict[str, Any], str]] = []
+    for i, m in enumerate(conv.messages):
+        if m.get("role") == "tool":
+            out.append((i, m, result_id(m)))
+        elif isinstance(m.get("content"), list):
+            out.extend((i, b, result_id(m, b)) for b in m["content"] if isinstance(b, dict) and b.get("type") == "tool_result")
+    return out
+
+
+def _is_browser(name: str) -> bool:
+    return name.startswith("Browser") or name == "WebFetch"
+
+
+def prune_observations(conv: Conversation, pins: Any = ()) -> int:
+    """Shrink stale browser observations in place; returns how many things were cut. Safe to call every model call:
+    a stub is never rewritten, so the history prefix stays byte-identical afterwards (prompt caches keep working)."""
+    msgs = conv.messages
+    starts = [i for i, m in enumerate(msgs) if is_turn_start(m)]
+    current = starts[-1] if starts else 0
+    names = _tool_names(conv)
+    cut = 0
+    reads_seen = 0
+    newest_image_seen = False
+    for idx, holder, tid in reversed(_results(conv)):            # newest first
+        if tid in pins:
+            continue
+        name = names.get(tid, "")
+        old_turn = idx < current
+        text = holder.get("content")
+        is_read = name in _READS
+        stub_it = False
+        if _is_browser(name) and isinstance(text, str) and text != OBSERVATION_STUB.format(tool=name):
+            if old_turn:
+                stub_it = len(text) > STUB_ABOVE_CHARS or is_read
+            elif is_read:
+                reads_seen += 1
+                stub_it = reads_seen > KEEP_RECENT_READS
+        if stub_it:
+            holder["content"] = OBSERVATION_STUB.format(tool=name)
+            holder.pop("images", None)
+            cut += 1
+        elif holder.get("images"):
+            if old_turn or newest_image_seen:                       # only the single newest screenshot stays
+                holder.pop("images", None)
+                cut += 1
+            else:
+                newest_image_seen = True
+    for i, m in enumerate(msgs[:current]):                          # earlier user turns: the auto-observation block + pictures
+        if m.get("role") != "user" or is_tool_result_message(m):
+            continue
+        c = m.get("content")
+        if isinstance(c, str) and OBSERVED_MARK in c:
+            m["content"] = c[:c.index(OBSERVED_MARK)].rstrip() + "\n[earlier page observation removed]"
+            cut += 1
+        elif isinstance(c, list):
+            kept = [b for b in c if not (isinstance(b, dict) and b.get("type") in ("image", "image_url"))]
+            for b in kept:
+                if isinstance(b, dict) and b.get("type") == "text" and OBSERVED_MARK in str(b.get("text")):
+                    t = str(b["text"])
+                    b["text"] = t[:t.index(OBSERVED_MARK)].rstrip() + "\n[earlier page observation removed]"
+                    cut += 1
+            if len(kept) != len(c):
+                cut += len(c) - len(kept)
+                m["content"] = kept or "[earlier picture removed]"
+    return cut
+
+
 SUMMARY_SYSTEM = (
     "You are compacting a coding-assistant conversation so work can continue in a fresh context. "
     "Write a dense, factual summary. Preserve: the user's goals and explicit instructions; key decisions; "
@@ -140,6 +236,8 @@ class ContextManager:
     # ── main entry ──────────────────────────────────────────────────
     def prepare(self, conv: Conversation, system: list[dict[str, Any]], tools: list[dict[str, Any]], model: str | None = None) -> None:
         """Apply sliding window, cheap compaction rungs and prompt-cache breakpoints."""
+        if getattr(self.settings, "prune_observations", False):
+            prune_observations(conv, self.pins)
         before = len(conv.messages)
         self._apply_sliding_window(conv)
         rewritten = len(conv.messages) != before

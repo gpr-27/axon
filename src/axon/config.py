@@ -194,6 +194,7 @@ class Settings(BaseSettings):
     auto_effort: bool = False            # pick the reasoning effort per message / step (low for routine follow-ups) without breaking the cache
     fast_models: dict[str, str] = {}     # provider id -> model /fast switches to where the provider has no native fast mode
     bash_timeout_s: int = 180
+    prune_observations: bool = False    # side-panel chats: replace old page reads and screenshots with one-line stubs
     sandbox_enabled: bool = False        # run Bash under the OS sandbox (macOS sandbox-exec, Linux bwrap)
     sandbox_allow_network: bool = False  # the sandbox blocks network access unless this is true
     lsp_diagnostics_after_edit: bool = True   # append new language-server errors to Edit, Write and MultiEdit results

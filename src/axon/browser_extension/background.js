@@ -23,12 +23,25 @@ function enablePanel() {
   } catch (e) { /* ignore */ }
   enableAllTabs();
 }
+// A closed tab's Axon must stop: its running turn is cancelled and what was waiting on it fails now, not after a timeout.
+async function tellBridgeTabClosed(tabId) {
+  try {
+    const c = await chrome.storage.local.get(['serverUrl', 'token']);
+    if (!c.token) return;
+    await fetch((c.serverUrl || 'http://127.0.0.1:8799').replace(/\/+$/, '') + '/browser/panel_closed', {
+      method: 'POST', headers: { 'Authorization': 'Bearer ' + c.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ panel: 'tab' + tabId }),
+    });
+  } catch (e) { /* the bridge is not running: nothing to clean up */ }
+}
 let lastTabId = null;
 try {
   chrome.tabs.onCreated.addListener((t) => enableTab(t.id));
   chrome.tabs.onActivated.addListener((i) => { lastTabId = i.tabId; enableTab(i.tabId); });
   chrome.tabs.onUpdated.addListener((id, change) => { if (change.status === 'loading' || change.url) enableTab(id); });
-  chrome.tabs.onRemoved.addListener((id) => { try { chrome.storage.session.remove('tabChat:' + id); } catch (e) { /* ignore */ } });
+  chrome.tabs.onRemoved.addListener((id) => {
+    try { chrome.storage.session.remove('tabChat:' + id); } catch (e) { /* ignore */ }
+    tellBridgeTabClosed(id);
+  });
 } catch (e) { /* ignore */ }
 
 // ---------- context menu ----------

@@ -26,7 +26,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from axon.errors import ToolError
 from axon.tools.base import Tool, ToolContext
@@ -100,7 +100,7 @@ PERSONA = (
 
 # Tools the panel's agent keeps besides Browser*. No file or shell access: a web page must not be able to steer
 # the agent into reading local files or running commands.
-PANEL_TOOLS = {"WebFetch", "WebSearch", "TodoWrite"}   # not AskUserQuestion: BrowserAsk asks in the panel instead
+PANEL_TOOLS = {"WebFetch", "WebSearch", "TodoWrite", "Task", "Skill"}   # not AskUserQuestion: BrowserAsk asks in the panel instead
 
 
 def panel_disallowed() -> list[str]:
@@ -418,6 +418,15 @@ class Bridge:
                     return None
                 self._cv.wait(timeout=min(left, 1.0))
 
+    def drop_panel(self, panel: str) -> None:
+        """The tab (and its panel) is gone: forget it and fail what was waiting on it now, not after a 2-minute timeout."""
+        with self._cv:
+            dead = [c for c in self._cmds if c.get("owner") == panel]
+            self._cmds[:] = [c for c in self._cmds if c.get("owner") != panel]
+            self.panel_poll.pop(panel, None)
+        for c in dead:
+            self.deliver(c["id"], False, "", "The Axon panel of this tab was closed.")
+
     def deliver(self, cid: str, ok: bool, result: Any, error: str) -> bool:
         with self._lock:
             slot = self._pending.get(cid)
@@ -434,9 +443,30 @@ _BRIDGE = Bridge()
 OWNERS: dict[int, str] = {}
 
 
-def owner_of(ctx: Any) -> str | None:
+def _chat_attr(ctx: Any, name: str) -> Any:
+    """A per-chat value stored on the chat's agent. A research subagent has no value of its own and reads its parent's."""
     agent = getattr(ctx, "agent", None)
-    return OWNERS.get(id(agent)) if agent is not None else None
+    for _ in range(4):
+        if agent is None:
+            return None
+        val = getattr(agent, name, None)
+        if val:
+            return val
+        if name == "_axon_panel":                      # older callers registered by id()
+            val = OWNERS.get(id(agent))
+            if val:
+                return val
+        agent = getattr(agent, "parent_agent", None)
+    return None
+
+
+def owner_of(ctx: Any) -> str | None:
+    return _chat_attr(ctx, "_axon_panel")
+
+
+def observe_mode_of(ctx: Any) -> str:
+    mode = _chat_attr(ctx, "_axon_observe")
+    return mode if mode in OBSERVE_MODES else OBSERVE["mode"]
 
 
 def get_bridge() -> Bridge:
@@ -515,7 +545,7 @@ def observe(params: dict[str, Any] | None = None, *, shot: bool = True, page_tex
 
 def with_observation(result: str, ctx: Any, params: dict[str, Any] | None = None, *, shot: bool = True) -> str:
     """Append a fresh look at the page to an action result, so the model verifies what it did."""
-    if not AUTO_OBSERVE or OBSERVE["mode"] != "full":
+    if not AUTO_OBSERVE or observe_mode_of(ctx) != "full":
         return result
     text, path = observe(params, shot=shot, owner=owner_of(ctx))
     if path is not None and ctx is not None and hasattr(ctx, "images"):
@@ -562,7 +592,10 @@ class _BrowserTool(Tool):
         return p
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        return get_bridge().call(self.action, self.params(args), owner=owner_of(ctx))
+        out = get_bridge().call(self.action, self.params(args), owner=owner_of(ctx))
+        if isinstance(out, str) and len(out) > MAX_READ_CHARS * 2:     # extract / debug / tabs: stay bounded too
+            out = out[:MAX_READ_CHARS * 2] + f"\n[cut at {MAX_READ_CHARS * 2} of {len(out)} characters; ask for less (max_rows, a ref or a pattern)]"
+        return out
 
 
 class BrowserTabsTool(_BrowserTool):
@@ -593,6 +626,17 @@ class BrowserNavigateTool(_ObservingTool):
         "required": ["url"], "additionalProperties": False}
 
 
+MAX_READ_LINES = 300       # however much the model asks for: every read is re-sent with the history
+MAX_READ_CHARS = 16_000
+
+
+def _int_arg(value: Any, default: int) -> int:
+    try:
+        return int(value) if value else default
+    except (TypeError, ValueError):
+        return default
+
+
 def bound_read(text: str, args: dict[str, Any]) -> str:
     """Keep what the model gets from a page read small: an optional line filter, then a line or character cap with a
     note on how to see the rest. A busy page can produce ~600 field lines (tens of thousands of tokens)."""
@@ -608,14 +652,14 @@ def bound_read(text: str, args: dict[str, Any]) -> str:
     else:
         note = ""
     if mode == "fields":
-        cap = max(10, int(args.get("max_lines") or 120))
+        cap = min(MAX_READ_LINES, max(10, _int_arg(args.get("max_lines"), 120)))
         if len(body) > cap:
             note = (note + " " if note else "") + (f"[showing {cap} of {len(body)} lines; use filter='word' to search, "
                                                     "or max_lines to see more]")
             body = body[:cap]
         return "\n".join(head + body + ([note] if note else []))
     out = "\n".join(body)
-    cap = max(500, int(args.get("max_chars") or 8000))
+    cap = min(MAX_READ_CHARS, max(500, _int_arg(args.get("max_chars"), 8000)))
     if len(out) > cap:
         note = (note + " " if note else "") + f"[showing {cap} of {len(out)} characters; use max_chars to see more]"
         out = out[:cap]
@@ -828,10 +872,15 @@ class BrowserScreenshotTool(_BrowserTool):
     readonly = True
     description = ("Screenshot of the visible part of a tab (returned as an image). Use for custom widgets without a "
                    "readable DOM, then BrowserAct click_at with pixel coordinates from the image.")
-    schema = {"type": "object", "properties": {"tab_id": {"type": "integer"}}, "additionalProperties": False}
+    schema = {"type": "object", "properties": {"tab_id": {"type": "integer"},
+                                               "detail": {"type": "string", "enum": ["normal", "high"],
+                                                          "description": "high = sharper but several times larger; only for small text"}},
+              "additionalProperties": False}
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        path, data = _save_shot(get_bridge().call("screenshot", self.params(args), timeout=CALL_TIMEOUT, limit=MAX_SHOT_RESULT, owner=owner_of(ctx)))
+        # A 1024px JPEG reads the same to a model as the 1280px PNG but is ~10x smaller, and it is re-sent every call.
+        look = {"format": "png", "max_width": 1600} if args.get("detail") == "high" else {"format": "jpeg", "max_width": 1024, "quality": 0.7}
+        path, data = _save_shot(get_bridge().call("screenshot", {**self.params(args), **look}, timeout=CALL_TIMEOUT, limit=MAX_SHOT_RESULT, owner=owner_of(ctx)))
         try:
             from axon.providers.base import ImageRef
             ctx.images.append(ImageRef(str(path), data.get("mime") or "image/png"))
@@ -993,6 +1042,29 @@ class BridgeServer(ThreadingHTTPServer):
     def url(self) -> str:
         return f"http://{self.server_address[0]}:{self.server_address[1]}"
 
+    def set_busy(self, chat_id: str | None, busy: bool) -> bool:
+        """Mark a chat as running a turn. False when it already is (a second tab on the same chat)."""
+        with self.session_lock:
+            entry = self.sessions.get(chat_id or "default")
+            if entry is None:
+                return True
+            if busy and entry.get("busy"):
+                return False
+            entry["busy"] = busy
+            return True
+
+    def cancel_chat(self, chat_id: str | None = None, panel: str | None = None) -> int:
+        """Stop the running turn(s) of one chat, or of every chat that belongs to a panel (its tab was closed)."""
+        with self.session_lock:
+            hits = [e["session"] for k, e in self.sessions.items()
+                    if (chat_id and k == chat_id) or (panel and getattr(e["session"].agent, "_axon_panel", None) == panel)]
+        for sess in hits:
+            try:
+                sess.cancel()
+            except Exception:
+                pass
+        return len(hits)
+
     def chat_session(self, new: bool, model: str | None = None, effort: str | None = None,
                      chat_id: str | None = None, provider: str | None = None) -> Any:
         """One agent session per chat, so chats in different tabs run side by side and never disturb each other."""
@@ -1006,6 +1078,8 @@ class BridgeServer(ThreadingHTTPServer):
         with self.session_lock:
             entry = self.sessions.get(key)
             if entry is not None and (new or entry["choice"] != choice):
+                if entry.get("busy"):
+                    raise ToolError("This chat is still working. Press Stop first, then start a new chat or change the model.")
                 try:
                     entry["session"].close()
                 except Exception:
@@ -1025,7 +1099,10 @@ class BridgeServer(ThreadingHTTPServer):
                 entry = {"session": session, "choice": choice}
                 self.sessions[key] = entry
                 while len(self.sessions) > MAX_LIVE_SESSIONS:
-                    _, old = self.sessions.popitem(last=False)
+                    idle = next((k for k, v in self.sessions.items() if not v.get("busy") and k != key), None)
+                    if idle is None:
+                        break                                   # every other chat is mid-task: allow a few extra, never kill one
+                    old = self.sessions.pop(idle)
                     try:
                         old["session"].close()
                     except Exception:
@@ -1186,6 +1263,9 @@ class _Handler(BaseHTTPRequestHandler):
             if "refresh=1" in (urlsplit(self.path).query or ""):
                 self.server._models_cache = None
             self._json(200, self.server.models())
+        elif route == "/browser/library":
+            self._library(lambda ws, qs: __import__("axon.features.browser_library", fromlist=["x"]).listing(
+                ws, qs.get("tab", "connectors"), qs.get("q", "")))
         elif route == "/browser/chats":
             self._json(200, {"chats": list_chats()})
         elif route.startswith("/browser/chats/"):
@@ -1251,6 +1331,20 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200 if ok else 404, {"ok": ok})
             elif route == "/browser/chat":
                 self._chat(body)
+            elif route in ("/browser/library/install", "/browser/library/remove", "/browser/library/toggle"):
+                self._library(lambda ws, qs: getattr(__import__("axon.features.browser_library", fromlist=["x"]),
+                                                     route.rsplit("/", 1)[1])(ws, body))
+            elif route == "/browser/cancel":
+                cid = str(body.get("chat_id") or "")
+                self._json(200, {"ok": True, "stopped": self.server.cancel_chat(cid) if cid else 0})
+            elif route == "/browser/panel_closed":
+                panel = str(body.get("panel") or "")
+                if not _PANEL_ID.match(panel):
+                    self._json(400, {"ok": False, "error": "bad panel id"})
+                else:
+                    self.server.cancel_chat(panel=panel)
+                    get_bridge().drop_panel(panel)
+                    self._json(200, {"ok": True})
             elif route.startswith("/browser/chats/") and route.endswith("/asset"):
                 cid = route[len("/browser/chats/"):-len("/asset")]
                 try:
@@ -1273,6 +1367,18 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "not found"})
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _library(self, run: Any) -> None:
+        """Connectors, skills and plugins (browser_library.py). A refused request gets plain words, never a traceback."""
+        from axon.features.browser_library import LibraryError
+        qs = dict(parse_qsl(urlsplit(self.path).query))
+        ws = Path(getattr(self.server.defaults, "workspace", None) or Path.home())
+        try:
+            self._json(200, run(ws, qs))
+        except LibraryError as e:
+            self._json(400, {"ok": False, "error": str(e)})
+        except Exception as e:  # noqa: BLE001 - one bad catalog entry must not take the panel down
+            self._json(500, {"ok": False, "error": f"Could not do that ({type(e).__name__}). Try again."})
 
     def _chat(self, body: dict[str, Any]) -> None:
         from axon.features.server import sse_frame
@@ -1323,9 +1429,9 @@ class _Handler(BaseHTTPRequestHandler):
             prompt += "\n\n" + doc_text
         session = None
         gen = None
+        claimed = False
         try:
             mode = body.get("observe") if body.get("observe") in OBSERVE_MODES else OBSERVE["mode"]
-            OBSERVE["mode"] = mode                       # the tools use it for their after-action look
             if AUTO_OBSERVE and mode != "off" and get_bridge().connected:
                 if mode == "full":
                     emit({"type": "axon_status", "text": "Looking at the page"})
@@ -1333,7 +1439,12 @@ class _Handler(BaseHTTPRequestHandler):
             emit({"type": "axon_status", "text": "Starting the model"})
             session = self.server.chat_session(bool(body.get("new")), body.get("model"), body.get("effort"), chat_id or None, body.get("provider"))
             if panel:
-                OWNERS[id(session.agent)] = panel     # this chat's browser tools now talk to this tab's panel
+                session.agent._axon_panel = panel      # this chat's browser tools now talk to this tab's panel
+            session.agent._axon_observe = mode         # and use this chat's own look-after-acting setting
+            if not self.server.set_busy(chat_id or None, True):
+                emit({"type": "result", "result": "This chat is already working in another Axon panel. Press Stop there, or start a new chat here.", "is_error": True})
+                return
+            claimed = True
             gen = session.query(prompt)
             acted = _stream_turn(gen, emit, bool(_ACTION_WORDS.search(prompt.split("[Axon in Chrome observed")[0])))
             if not acted:
@@ -1360,6 +1471,8 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             if gen is not None:
                 gen.close()
+            if claimed:
+                self.server.set_busy(chat_id or None, False)
             if log is not None:
                 log.flush_text()
 
@@ -1428,7 +1541,10 @@ def panel_defaults(workspace: Path | None = None, model: str | None = None, mode
     enable()
     return AxonOptions(workspace=ws, model=model, mode=mode, system_prompt=PERSONA + GUIDANCE,
                        allowed_tools=[t.name for t in (c() for c in BROWSER_TOOLS)],
-                       disallowed_tools=panel_disallowed(), max_turns=30)
+                       disallowed_tools=panel_disallowed(), max_turns=30,
+                       # Keep a browser chat lean: old page reads/screenshots become stubs, and the usual compaction
+                       # ladder starts at ~38k tokens instead of ~750k (a browser task never needs more than that).
+                       settings_overrides={"prune_observations": True, "context_limit": 64_000, "compact_at": 0.6})
 
 
 def make_server(host: str = "127.0.0.1", port: int = DEFAULT_PORT, token: str | None = None,

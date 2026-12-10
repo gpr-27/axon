@@ -53,3 +53,37 @@ Files: `features.js`, `features.css`, `gif.js` (load after `sidepanel.js`; needs
 - **Replay GIF**: after a turn with 2 or more annotated frames, "Save replay (GIF)" renders up to 40 frames with captions (1.2 s each, 2.5 s on the last).
 - **Tab groups**: `AxonPanel.groupTab(tabId)` puts a tab in a grey "Axon" group per window.
 - **Keyboard and context menu**: Ctrl+E / Command+E opens Axon (change at `chrome://extensions/shortcuts`); right-click selected text for "Ask Axon about ...", or the page for "Fill this form with Axon". "Use selected text from the page" is in the `+` menu.
+
+## Connectors, skills and plugins (v0.8.0)
+
+**⋯ → Connectors & skills** (also in the **+** menu) opens the same catalog as the terminal's `/marketplace`:
+connectors (MCP servers), skills and plugins, each with search, **Add**, **Turn off / on** and **Remove**. A connector
+that needs an API key asks for it in a form; the key is saved on this computer only (`~/.axon/.env`, owner-only).
+Everything you add is shared with the terminal, the web dashboard and the phone, because it is the same config.
+Routes (token required): `GET /browser/library?tab=&q=`, `POST /browser/library/{install,remove,toggle}`.
+
+Skills and research subagents (`Skill`, `Task`) are available in the panel. Subagents inherit the panel's restricted
+tool set (no shell, no file tools) and their browser calls go to the tab of the chat that started them.
+
+## Token use (v0.8.0)
+
+A panel chat used to re-send every earlier page read and screenshot on every model call. Now, for panel chats only:
+
+- old `BrowserRead` / `BrowserExtract` / `BrowserDebug` / `WebFetch` results and the automatic page observation of
+  earlier turns become one-line stubs; only the two newest page reads of the current turn stay whole;
+- only the single newest screenshot picture is re-sent;
+- screenshots default to 1024px JPEG (about 10x smaller than the old 1280px PNG; `detail: "high"` for sharp text);
+- a read can never exceed 300 field lines or 16,000 characters, whatever the model asks for;
+- compaction starts at about 38k tokens (it used to start near 750k).
+
+The stubs never change once written, so the model provider's prompt cache keeps working. A reopened chat resumes its
+stored conversation and is pruned the same way.
+
+## One Axon per tab (hardening, v0.8.0)
+
+- A chat that is still working is never closed to make room for another, and cannot be replaced by "new chat" or a
+  model change until you press Stop. Opening the same chat in two tabs: the second one is told to wait.
+- Each chat keeps its own panel owner and its own "look after acting" mode (no global state shared between tabs).
+- Closing a tab cancels its running turn and fails what was waiting on it at once; **Stop** cancels the turn on the
+  server immediately.
+- An Axon may **read** other tabs (compare, summarise) but only **change** its own tab and tabs it opened.

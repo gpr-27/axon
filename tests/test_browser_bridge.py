@@ -502,3 +502,72 @@ def test_attached_documents_are_read_into_text(tmp_path):
     assert "[Attached file resume.txt]" in out and "Ada Lovelace" in out and "[End of resume.txt]" in out
     assert "no readable text" in bb.read_attached_files(cid, [{"name": "x.bin", "data_b64": base64.b64encode(b"\x00\x01\x02").decode()}]) or True
     assert bb.read_attached_files(cid, "nonsense") == "" and bb.read_attached_files("../bad", [{"name": "a", "data_b64": txt}]) == ""
+
+
+# ─── per-tab isolation ──────────────────────────────────────────────────
+
+def test_busy_chat_is_not_evicted_or_replaced(monkeypatch):
+    import dataclasses  # noqa: F401
+    s = bb.make_server(port=0, token="x")
+    closed = []
+
+    class _Sess:
+        def __init__(self, n):
+            self.n = n
+            self.agent = type("A", (), {})()
+
+        def close(self):
+            closed.append(self.n)
+
+        def cancel(self):
+            closed.append(("cancel", self.n))
+
+    monkeypatch.setattr("axon.features.sdk.AxonSession", lambda opts: _Sess(len(s.sessions)))
+    monkeypatch.setattr(bb, "MAX_LIVE_SESSIONS", 2)
+    s.chat_session(False, chat_id="a")
+    s.chat_session(False, chat_id="b")
+    assert s.set_busy("a", True) and not s.set_busy("a", True)          # a second tab cannot claim a running chat
+    s.chat_session(False, chat_id="c")                                   # over the limit: evicts idle "b", never busy "a"
+    assert "a" in s.sessions and "b" not in s.sessions
+    with pytest.raises(ToolError):
+        s.chat_session(True, chat_id="a")                                # "new chat" on a running chat is refused, not fatal
+    assert 0 not in closed
+    s.set_busy("a", False)
+    s.server_close()
+
+
+def test_owner_and_observe_mode_live_on_the_chat_not_in_a_global():
+    parent = type("A", (), {"_axon_panel": "tab5", "_axon_observe": "full"})()
+    other = type("A", (), {"_axon_panel": "tab9", "_axon_observe": "light"})()
+    sub = type("A", (), {"parent_agent": parent})()
+    ctx = lambda a: type("C", (), {"agent": a})()  # noqa: E731
+    assert bb.owner_of(ctx(parent)) == "tab5" and bb.owner_of(ctx(sub)) == "tab5" and bb.owner_of(ctx(other)) == "tab9"
+    assert bb.observe_mode_of(ctx(parent)) == "full" and bb.observe_mode_of(ctx(other)) == "light"
+    assert bb.owner_of(ctx(type("A", (), {})())) is None
+
+
+def test_closed_tab_fails_waiting_commands_immediately_and_cancels_its_chat(server):
+    b = bb.get_bridge()
+    b.panel_poll["tab7"] = __import__("time").time()
+    b.last_poll = __import__("time").time()
+    out = {}
+
+    def waiter():
+        try:
+            b.call("read", {}, owner="tab7", timeout=20)
+        except ToolError as e:
+            out["err"] = str(e)
+
+    t = threading.Thread(target=waiter)
+    t.start()
+    for _ in range(100):
+        if any(c.get("owner") == "tab7" for c in b._cmds):
+            break
+        __import__("time").sleep(0.02)
+    code = json.loads(_req(server, "/browser/panel_closed", {"panel": "tab7"}).read())
+    t.join(5)
+    assert code["ok"] and "closed" in out.get("err", "")
+    assert not b.panel_connected("tab7")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _req(server, "/browser/panel_closed", {"panel": "../x"})
+    assert e.value.code == 400

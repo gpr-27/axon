@@ -25,6 +25,7 @@ EXPECTED_ENDPOINT = {
     "agentrouter": "https://agentrouter.org/v1/chat/completions",
     "ollama": "http://localhost:11434/v1/chat/completions",
     "lmstudio": "http://localhost:1234/v1/chat/completions",
+    "freellmapi": "http://localhost:3001/v1/chat/completions",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     "openrouter": "https://openrouter.ai/api/v1/chat/completions",
     "openai": "https://api.openai.com/v1/chat/completions",
@@ -44,7 +45,7 @@ EXPECTED_KEY_VAR = {
     "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "xai": "XAI_API_KEY", "groq": "GROQ_API_KEY",
     "mistral": "MISTRAL_API_KEY", "deepseek": "DEEPSEEK_API_KEY", "together": "TOGETHER_API_KEY",
     "fireworks": "FIREWORKS_API_KEY", "cerebras": "CEREBRAS_API_KEY", "bizneuro": "BZN_API_KEY", "azure": "AZURE_OPENAI_API_KEY",
-    "ollama": None, "lmstudio": None,
+    "ollama": None, "lmstudio": None, "freellmapi": "FREELLMAPI_API_KEY",
 }
 
 

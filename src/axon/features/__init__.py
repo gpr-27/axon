@@ -19,6 +19,7 @@ FEATURE_MODULES: tuple[str, ...] = (
     "axon.features.sdk",
     "axon.features.server",
     "axon.features.browser_bridge",
+    "axon.features.freellm",
     "axon.features.dashboard",
     "axon.features.insights",
     "axon.features.solver",

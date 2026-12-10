@@ -4,6 +4,11 @@ const DEFAULT_URL = 'http://127.0.0.1:8799';
 // One Axon per tab: Chrome opens this page as sidepanel.html?tab=<id> for that tab only. Everything below (the page
 // it reads, the clicks it makes, the chat it shows) belongs to that tab, whichever tab you are looking at.
 const boundTabId = (() => { const n = Number(new URLSearchParams(location.search).get('tab')); return Number.isInteger(n) && n > 0 ? n : null; })();
+// Tabs this Axon may change: its own tab and any tab it opened. Other tabs can be read (compare, summarise) but another
+// tab's Axon owns what happens on them, so two Axons running at once never click on each other's pages.
+const ownedTabs = new Set();
+function ownsTab(id) { return !boundTabId || id === boundTabId || ownedTabs.has(id); }
+const NOT_YOURS = 'That tab belongs to another Axon. Open Axon in that tab to work there, or read it only.';
 const panelId = boundTabId ? 'tab' + boundTabId : 'p' + Math.random().toString(36).slice(2, 8);
 let cfg = { url: DEFAULT_URL, token: '' };
 let pollAbort = null;
@@ -1125,6 +1130,8 @@ function stopAll(pause) {
   if (pause !== false) setPaused(true);   // the composer's Stop only ends this turn; the header Stop also pauses
   endTurnOverlay();
   try { if (chatAbort) chatAbort.abort(); } catch (e) { /* ignore */ }
+  // Ending the connection is only noticed on the server's next write; tell it now so a thinking model stops paying.
+  try { if (curChat && curChat.id) api('/browser/cancel', { method: 'POST', body: JSON.stringify({ chat_id: curChat.id }), keepalive: true }).catch(() => {}); } catch (e) { /* ignore */ }
   for (const h of Array.from(openCards)) { try { h.finish(); } catch (e) { /* ignore */ } }
   const pending = queue.splice(0, queue.length);
   for (const it of pending) {
@@ -1284,6 +1291,7 @@ async function resolveTab(p, action, ctx) {
   let tab;
   if (p.tab_id != null) {
     try { tab = await chrome.tabs.get(Number(p.tab_id)); } catch (e) { throw new ActionError('no such tab: ' + p.tab_id); }
+    if (NEEDED[action] && NEEDED[action] !== 'read' && !ownsTab(tab.id)) throw new ActionError(NOT_YOURS);
   } else tab = await activeTab();
   if (!tab) throw new ActionError('no active tab');
   if (!actable(tab.url)) throw new ActionError('cannot act on this page (' + (tab.url || 'unknown') + '); only http(s) pages are supported');
@@ -1711,6 +1719,7 @@ const actions = {
     if (p.new_tab) tab = null;
     else if (p.tab_id != null) {
       try { tab = await chrome.tabs.get(Number(p.tab_id)); } catch (e) { throw new ActionError('no such tab: ' + p.tab_id); }
+      if (!ownsTab(tab.id)) throw new ActionError(NOT_YOURS);
     } else tab = await activeTab();
     ctx.sensitive = sensitiveUrl(u.href);
     if (tab && !isBlank(tab.url)) {
@@ -1722,6 +1731,7 @@ const actions = {
     } else ctx.origin = u.origin;
     await approve(ctx, 'navigate', p, ['Destination: ' + u.href]);
     tab = tab ? await chrome.tabs.update(tab.id, { url: u.href }) : await chrome.tabs.create({ url: u.href, active: true });
+    if (p.new_tab) ownedTabs.add(tab.id);
     if (p.new_tab && window.AxonPanel && typeof window.AxonPanel.groupTab === 'function') { try { await window.AxonPanel.groupTab(tab.id); } catch (e) { /* ignore */ } }
     scales.delete(tab.id); lastFill.delete(tab.id);
     const done = await waitComplete(tab.id);
@@ -2185,6 +2195,7 @@ window.AxonPanel = {
   isBusy() { return !!chatAbort; },
   clearFrames() { this.frames.length = 0; },
   activeTab() { return activeTab(); },
+  api(path, opts) { return api(path, opts); },
   addNote(text) { addStep(String(text)); },
   onTurnEnd(cb) { if (typeof cb === 'function') this.turnEnd.push(cb); },
 };
