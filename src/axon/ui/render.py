@@ -728,8 +728,8 @@ def render_patch_box(path_str: str, content: str, max_width: int = 88) -> str:
 
 def render_error_box(tool_name: str, content: str, max_width: int = 88) -> str:
     """Error panel."""
-    rows = [f"{ERROR}{l}{RST}" for l in (content.strip().splitlines() or ["(no details)"])]
-    return box(f"{ERROR}{BOLD}{glyph('fail')} Error{RST} {MUTED}{glyph('dot')} {tool_name}{RST}", rows, max_width,
+    rows = [f"{ERROR}{l}{RST}" for l in (_clean(content).strip().splitlines() or ["(no details)"])]
+    return box(f"{ERROR}{BOLD}{glyph('fail')} Error{RST} {MUTED}{glyph('dot')} {_clean(tool_name)}{RST}", rows, max_width,
                color=ERROR, wrap=True, head=12, tail=4)
 
 
@@ -1640,7 +1640,7 @@ def _summarize_tool_result(name: str, inp: dict[str, Any], content: str, is_erro
                      _locate_line(path, old_s.splitlines()[0] if old_s.strip() else "", 0))   # 0: unknown, no numbers
             body += diff_rows(old_s, new_s, start, width, _lang_for(path), max_rows=max(4, budget - len(body)))
         if not pairs or (not added and not removed):
-            return [text.splitlines()[0] if text else f"Updated {path}"]
+            return [text.splitlines()[0] if text else f"Updated {_clean(path)}"]
         extra = _plural(len(pairs), "edit") if len(pairs) > 1 else ""
         return [_cards.diff_header(path, added, removed, "Edited", extra)] + body
     if name in WRITE_TOOLS:
@@ -4060,7 +4060,7 @@ class Renderer:
                                               ) + (f" · {error}" if failed and error else "")
                 self._t_turn = None
             text = ("" if railed else self._gap_text()) + "\n    ".join(rows) + "\n"
-            detail = str(error or "").strip()
+            detail = _clean(error).strip()      # provider error bodies and model text: no raw escapes
             if failed and detail:
                 err_rows = wrap_ansi(" ".join(detail.split()), max(20, term_width() - 6))
                 if len(err_rows) > 6:
@@ -4202,7 +4202,7 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
                            f"conversation ~{_fmt_tokens(int(req.get('conversation_tokens', 0) or 0))}{RST}")
             thinking = str(d.get("thinking") or "")
             if thinking:
-                rows = wrap_ansi(" ".join(thinking.split()), width - 8) if lvl >= 2 else [_one_line(thinking, width - 14)]
+                rows = wrap_ansi(" ".join(_clean(thinking).split()), width - 8) if lvl >= 2 else [_one_line(thinking, width - 14)]
                 out += [f"{v}    {DIM}{ITALIC}{r}{RST}" for r in rows]
             if d.get("usage") is not None:
                 step_rows.append(step_usage(d.get("iteration") or 0, d.get("model") or model, d.get("duration_s"),
@@ -4834,11 +4834,11 @@ def render_subagent_transcript(task: Any, show_all: bool = True) -> None:
                     elif kind == "text":
                         out += ["  " + r for r in format_markdown(str(b.get("text", "")), max_width=width - 4).splitlines()]
             else:
-                lines = str(content).splitlines()
+                lines = [_clean(l) for l in str(content).splitlines()]     # model text: a "…" in it is no exemption
                 if not show_all and len(lines) > 60:
                     lines = lines[:30] + [f"{MUTED}{glyph('ellipsis')} {len(lines) - 60} lines hidden (/subagents {task.index} all){RST}"] + lines[-30:]
                 for l in lines:
-                    out += _hang(_clean(l) if glyph("ellipsis") not in l else l, width, "    ", "    ")
+                    out += _hang(l, width, "    ", "    ")
     elif timeline:
         out.append(section(f"Activity{dot}{_plural(len(timeline), 'event')}"))
         marks = {"step": (glyph("diamond"), CYAN), "tool": (glyph("tool"), PRIMARY), "result": (glyph("result"), SUBTLE),

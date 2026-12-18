@@ -97,16 +97,6 @@ def parse_json_object(text: str) -> dict[str, Any] | None:
     """The first JSON object in a reply (plain, fenced or surrounded by prose); None when there is none."""
     text = str(text or "").strip()
     cands = [text] + [m.group(1).strip() for m in _FENCE.finditer(text)]
-    start = text.find("{")
-    while start != -1:
-        depth = 0
-        for i in range(start, len(text)):
-            ch = text[i]
-            depth += (ch == "{") - (ch == "}")
-            if depth == 0:
-                cands.append(text[start:i + 1])
-                break
-        start = text.find("{", start + 1)
     for c in cands:
         try:
             v = json.loads(c)
@@ -114,6 +104,17 @@ def parse_json_object(text: str) -> dict[str, Any] | None:
             continue
         if isinstance(v, dict):
             return v
+    # An object inside prose: decode from each "{" (a JSON decoder, so braces inside strings do not count).
+    decoder = json.JSONDecoder()
+    start = text.find("{")
+    while start != -1:
+        try:
+            v, _end = decoder.raw_decode(text, start)
+        except ValueError:
+            v = None
+        if isinstance(v, dict):
+            return v
+        start = text.find("{", start + 1)
     return None
 
 

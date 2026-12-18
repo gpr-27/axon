@@ -52,6 +52,9 @@ PLAN_MODE_ALLOWED = frozenset({"ExitPlanMode", "TodoWrite", "Task", "ScheduleWak
 PLAN_MODE_ASK = frozenset({"WebFetch", "WebSearch"})  # network reads: allowed to ask in plan mode
 READONLY_GIT = frozenset({"status", "diff", "log", "show", "branch", "blame", "remote", "describe", "rev-parse", "ls-files", "shortlog", "tag"})
 LOCAL_SETTINGS = Path(".axon") / "settings.local.json"
+# git branch flags that change something even without a branch name (they act on the current branch).
+_BRANCH_WRITE_FLAGS = frozenset({"-u", "--set-upstream-to", "--unset-upstream", "--edit-description", "-c", "-C", "--copy",
+                                 "--move", "-f", "--force", "-t", "--track", "--no-track", "--create-reflog"})
 
 
 @dataclass(frozen=True)
@@ -637,6 +640,9 @@ class PermissionEngine:
             mode = "default"  # bypass is locked off by settings
         name = getattr(tool, "name", str(tool))
         args = args if isinstance(args, dict) else {}
+        from axon.tools.registry import AliasTool
+        if isinstance(tool, AliasTool):
+            args = tool.canonical_args(args)       # a legacy alias renames arguments (AbsolutePath -> path) before it runs
         ws = self.workspace
         readonly = bool(getattr(tool, "readonly", False))
         default_perm = getattr(tool, "default_permission", "ask")
@@ -815,6 +821,8 @@ class PermissionEngine:
             return False
         if sub in ("branch", "tag", "remote") and any(not a.startswith("-") or a in ("-d", "-D", "--delete", "-m", "-M") for a in extra):
             return sub == "remote" and all(a in ("-v", "--verbose") for a in extra)
+        if sub == "branch" and any(a.split("=", 1)[0] in _BRANCH_WRITE_FLAGS or a.startswith("-u") for a in extra):
+            return False        # `git branch --set-upstream-to=x` / `--unset-upstream` change the repository's config
         return True
 
     def _inside_or_allowlisted(self, raw: str, tool_name: str) -> bool:

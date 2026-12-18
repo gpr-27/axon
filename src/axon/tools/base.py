@@ -142,15 +142,8 @@ def resolve_path(ctx: ToolContext, raw: str | Path, *, allow_git_read: bool = Fa
         raise ToolError("Invalid path: it contains a NUL character.")
     if not raw_s:
         raw_s = "."
-    # Models sometimes send quoted paths or file:// URIs.
-    if len(raw_s) >= 2 and raw_s[0] == raw_s[-1] and raw_s[0] in "\"'":
-        raw_s = raw_s[1:-1]
-    if raw_s.startswith("file://"):
-        from urllib.parse import unquote, urlparse
-        parsed = urlparse(raw_s)
-        raw_s = unquote(parsed.path)
-        if os.name == "nt" and len(raw_s) >= 3 and raw_s[0] == "/" and raw_s[2] == ":":
-            raw_s = raw_s[1:]
+    # Models sometimes send quoted paths or file:// URIs; the permission engine reads them the same way.
+    raw_s = _paths.clean_path_arg(raw_s)
     return _call_resolver(_paths.resolve_in_workspace, ctx.workspace, raw_s, allow_git_read)
 
 

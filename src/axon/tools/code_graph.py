@@ -391,7 +391,7 @@ def _source_files(root: Path, limit: int = MAX_INDEX_FILES) -> list[Path]:
     for fp in iter_files(root, include_hidden=False):
         if fp.suffix.lower() in exts:
             try:
-                if fp.stat().st_size > MAX_SOURCE_BYTES:
+                if fp.is_symlink() or fp.stat().st_size > MAX_SOURCE_BYTES:   # links may leave the workspace
                     continue
             except OSError:
                 continue
@@ -458,9 +458,8 @@ class CodeSearchTool(Tool):
         action = str(args.get("action") or "").strip().lower()
         if not action:
             action = "definition" if query else "symbols"
-        raw_path = args.get("path") or args.get("file_hint") or "."
-        if action == "definition" and args.get("file_hint") and not args.get("path"):
-            raw_path = "."  # file_hint only prioritises; scope stays the workspace
+        # file_hint only prioritises files; it never sets the scope, since the permission checks read `path` alone.
+        raw_path = args.get("path") or "."
         root = resolve_path(ctx, raw_path, allow_git_read=True)
         if not root.exists():
             raise ToolError(f"Path not found: {raw_path}")

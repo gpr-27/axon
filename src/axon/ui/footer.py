@@ -248,6 +248,7 @@ class PinnedFooter:
         if size[1] < 12:                       # too short a window: leave the terminal alone
             self._remove()
             return
+        rows = rows[:max(3, size[1] // 2)]     # the scroll region above must keep rows: never a region of <= 0 rows
         if self._height and self._widths and size[0] < self._size[0] and _xterm_js():
             self._pending_drift = sum(max(0, -(-w // size[0]) - 1) for w in self._widths)
         if len(rows) != self._height or size != self._size:

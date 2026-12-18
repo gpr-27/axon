@@ -448,6 +448,12 @@ class _Revealed(Tool):
     def requires_user_interaction(self) -> bool:
         return getattr(self.target, "requires_user_interaction", False) is True
 
+    @property
+    def server_name(self) -> str | None:
+        """The MCP server of the revealed tool: an allow rule ``mcp__a`` must not approve server ``a__b``'s tools."""
+        server = getattr(self.target, "server_name", None)
+        return server if isinstance(server, str) else None
+
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
         return self.target.run(args, ctx)
 

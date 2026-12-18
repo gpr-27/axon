@@ -442,6 +442,8 @@ class GrepTool(Tool):
         results: list[str] = []
         files_hit: list[str] = []
         for fp in iter_files(target, include_hidden=True):
+            if fp.is_symlink():
+                continue    # like ripgrep: a link found in a folder is not followed (it may point at ~/.ssh/id_rsa)
             if exts and fp.suffix.lower() not in exts:
                 continue
             if glob_re and target.is_dir():

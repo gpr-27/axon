@@ -465,7 +465,7 @@ NEXT_STEPS: dict[str, list[Step]] = {
             step("Backups", "/faq backup"), step("Credit", "/faq credit"), step("Pricing", "/faq pricing")],
     "goal": [step("Set a goal", "/goal {}", "the model keeps working toward it", "Goal"),
              step("Clear the goal", "/goal clear"), step("Status", "/status")],
-    "history": [step("Last N turns", "/history {}", "", "Number of turns"), step("Every record", "/history all"),
+    "history": [step("Only the sliding window", "/history window"), step("Every record", "/history all"),
                 step("Resume a session", "/resume"), step("Transcript viewer", "/transcript")],
     "library": [step(name.capitalize(), f"/library {name}") for name in
                 ("sessions", "subagents", "skills", "agents", "commands", "memory", "hooks", "plans", "todos",

@@ -57,6 +57,8 @@ from axon.ui.theme import (
     hard_wrap_ansi,
     hyperlink,
     pad,
+    sanitize,
+    strip_ansi,
     truncate,
 )
 
@@ -99,7 +101,7 @@ def lang_badge(path: str) -> str:
     if not label:
         return ""
     chip = glyph("chip")
-    return f"{color}{chip + ' ' if chip else ''}{BOLD}{label}{RST}"
+    return f"{color}{chip + ' ' if chip else ''}{BOLD}{_safe(label)}{RST}"
 
 
 # ─── Small helpers ─────────────────────────────────────────────────────────
@@ -122,8 +124,13 @@ def more_row(n: int, hint: str, indent: str = "", unit: str = "line") -> str:
     return f"{indent}{SUBTLE}{glyph('ellipsis')} +{n} more {unit if n == 1 else unit + 's'}{tail}{RST}"
 
 
+def _safe(text: str) -> str:
+    """Model / tool text (file contents, paths) without terminal escapes or control characters."""
+    return sanitize(strip_ansi(str(text or "")))
+
+
 def _path_link(path: str, label: str | None = None) -> str:
-    return hyperlink(file_uri(path), label if label is not None else path) if path else (label or "")
+    return hyperlink(file_uri(path), label if label is not None else _safe(path)) if path else (label or "")
 
 
 def _with_bg(styled: str, bg: str) -> str:
@@ -143,7 +150,7 @@ def numbered_rows(lines: list[str], lang: str, width: int, start: int = 1, num_w
     text_w = max(8, width - num_w - 3)
     mark = glyph("wrap") + " "
     out: list[str] = []
-    for i, hl in enumerate(highlight_block([ln.expandtabs(4) for ln in lines], lang)):
+    for i, hl in enumerate(highlight_block([_safe(ln).expandtabs(4) for ln in lines], lang)):
         parts = hard_wrap_ansi(hl, max(4, text_w - display_width(mark)), first_width=text_w) if hl else [""]
         for j, part in enumerate(parts):
             num = f"{start + i:>{num_w}}" if j == 0 else " " * num_w
@@ -319,6 +326,7 @@ def diff_rows(old_text: str, new_text: str, start_line: int = 1, width: int = 80
     word highlights; long lines wrap with the gutter kept."""
     if _dv.is_binary(old_text) or _dv.is_binary(new_text):
         return [_dv.binary_row(3, len((new_text or old_text).encode("utf-8", errors="replace")))]
+    old_text, new_text = _safe(old_text), _safe(new_text)     # the model's old_string / new_string: no raw escapes
     old_lines = old_text.splitlines()
     new_lines = new_text.splitlines()
     numbered = start_line > 0          # 0: where the change sits is unknown - leave the number gutter blank
@@ -429,7 +437,7 @@ def file_change_rows(changes: list[Any], width: int = 80, max_rows: int = 60, hi
     for c in own:
         verb, mark, color = _CHANGE_KINDS.get(c.kind, _CHANGE_KINDS["modified"])
         col = cols[color]
-        shown = truncate(c.path, path_w)
+        shown = truncate(_safe(c.path), path_w)
         if c.kind == "renamed":
             same = c.old is not None and c.old == c.new
             side = max(8, (width - verb_w - 12 - (14 if same else 0)) // 2)
@@ -460,7 +468,7 @@ def file_change_rows(changes: list[Any], width: int = 80, max_rows: int = 60, hi
         body = diff_rows(old, new, 1, width, lang_for_path(c.path), max_rows=max(4, budget - 1), hint=hint,
                          eof_notes=c.kind == "modified")
         if len(changes) > 1:                  # which file the diff below belongs to
-            rows.append(f"{SUBTLE}{glyph('hunk') * 3}{RST} {MUTED}{c.path}{RST}")
+            rows.append(f"{SUBTLE}{glyph('hunk') * 3}{RST} {MUTED}{_safe(c.path)}{RST}")
             budget -= 1
         rows += body
         budget -= len(body)
@@ -549,7 +557,7 @@ def hunk_rows(old_start: int, new_start: int, lines: list[str], width: int, lang
 
 def patch_rows(patch: str, width: int, max_rows: int = 60, hint: str = "") -> tuple[list[dict[str, Any]], list[str]]:
     """(parsed files, rows) for a unified diff: per file a 'path +a −r' row, then its hunks."""
-    files = parse_unified_diff(patch)
+    files = parse_unified_diff(_safe(patch))
     rows: list[str] = []
     for f in files:
         lang = lang_for_path(f["path"])

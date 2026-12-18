@@ -366,15 +366,18 @@ def run_with_overrides(agent: Any, prompt: str, *, model: str | None = None, all
     try:
         return agent.run_turn(prompt)
     finally:
+        # Put back only the overridden fields: the turn may have changed other settings (a mode switch from
+        # EnterPlanMode or an approval), and restoring the whole snapshot would silently undo them.
         if old_effort is not None:
-            agent.settings = old_effort
+            agent.settings = agent.settings.model_copy(update={"effort": old_effort.effort})
         for kind, spec in added:
             try:
                 perms.remove_session_rule(kind, spec)
             except Exception:
                 pass
         if old_settings is not None:
-            agent.settings, agent.provider = old_settings, old_provider
+            agent.settings = agent.settings.model_copy(update={"model": old_settings.model})
+            agent.provider = old_provider
 
 
 def run_forked(agent: Any, prompt: str, *, label: str, agent_type: str | None = None, background: bool = True) -> str | None:

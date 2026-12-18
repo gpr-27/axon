@@ -249,7 +249,7 @@ def _same_words(a: str, b: str) -> bool:
 def real_reason(c: CardCall) -> str:
     """The model's own reason for the call; '' for Axon's filler or a sentence that only repeats the
     shell call's description."""
-    why = " ".join(str(c.why or "").split())
+    why = " ".join(sanitize(strip_ansi(str(c.why or ""))).split())     # the model's words: no raw escapes
     if not why or c.why_source not in _REAL_WHY_SOURCES:
         return ""
     description = c.inp.get("description") if isinstance(c.inp, dict) else None
@@ -271,9 +271,10 @@ def choose_text(c: CardCall, with_name: bool = False) -> str:
 
 
 def _option_text(key: str, value: Any) -> str:
+    key = sanitize(strip_ansi(key))           # model-written arguments: no raw escapes on the card
     if value is True:
         return key
-    return f"{key}={' '.join(str(value).split())[:24]}"
+    return f"{key}={' '.join(sanitize(strip_ansi(str(value))).split())[:24]}"
 
 
 def input_options(name: str, inp: dict[str, Any]) -> list[str]:
@@ -876,7 +877,7 @@ def batch_mode(names: list[str], registry: Any = None) -> str:
 
 def thinking_line(seconds: float | None, text: str, width: int) -> str:
     """'✻ THINKING  0.1s · first ~100 characters of the thought…' (one row, never wider than *width*)."""
-    flat = " ".join(str(text or "").split())
+    flat = " ".join(sanitize(strip_ansi(str(text or ""))).split())
     cut = flat[:THINK_PREVIEW_CHARS].rstrip()
     preview = cut + (glyph("ellipsis") if len(flat) > len(cut) else "")
     head = f"{SUBTLE}{glyph('star')} THINKING{RST}"
@@ -892,7 +893,7 @@ def thinking_rows(seconds: float | None, text: str, width: int, hint: str = "/tr
     """The thought as it was written: '✻ THINKING  0.1s' then the text wrapped and indented, dim italic, at most
     *max_rows* rows and then a pointer to the rest. A thought with no text is just the header."""
     head = f"{PRIMARY}{BOLD}{glyph('star')} THINKING{RST}" + (f"  {MUTED}{seconds:.1f}s{RST}" if seconds is not None else "")
-    flat = " ".join(str(text or "").split())
+    flat = " ".join(sanitize(strip_ansi(str(text or ""))).split())    # restored thinking is raw model text
     if not flat:
         return [truncate(head, width)]
     body = _wrap_plain(flat, max(20, width - len(indent)), 10_000)

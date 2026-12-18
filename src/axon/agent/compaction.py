@@ -188,7 +188,8 @@ class BackgroundCompaction:
     # -- state --
     @property
     def running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        th = self._thread          # one read: cancel() may clear it from another thread
+        return th is not None and th.is_alive()
 
     @property
     def ready(self) -> bool:
@@ -243,9 +244,10 @@ class BackgroundCompaction:
         conv = agent.conversation
         if self.ready:
             return self._swap()
-        if self.running:
+        th = self._thread
+        if th is not None and th.is_alive():
             if conv.messages and agent.context.needs_compaction(conv, system, tools, model=agent.settings.model):
-                self._thread.join(WAIT_FOR_SUMMARY_S)     # type: ignore[union-attr]
+                th.join(WAIT_FOR_SUMMARY_S)
                 return self._swap() if self.ready else False
             return False
         if not self.enabled() or len(conv.messages) <= 4 or len(conv.messages) < self._retry_after:
@@ -301,8 +303,9 @@ class BackgroundCompaction:
 
     def finish(self, timeout: float = WAIT_FOR_SUMMARY_S) -> bool:
         """Wait for a running summary and swap it in (a caller that needs the room now). True when compacted."""
-        if self.running:
-            self._thread.join(timeout)         # type: ignore[union-attr]
+        th = self._thread
+        if th is not None and th.is_alive():
+            th.join(timeout)
         return self._swap() if self.ready else False
 
     def cancel(self, announce: bool = True) -> bool:

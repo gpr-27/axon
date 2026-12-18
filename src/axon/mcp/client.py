@@ -358,9 +358,11 @@ class MCPClient:
                 return  # late reply to a cancelled/timed-out request
             if "error" in msg and msg["error"] is not None:
                 err = msg["error"] if isinstance(msg["error"], dict) else {"message": str(msg["error"])}
-                fut.set_exception(MCPError(str(err.get("message", "unknown error")),
-                                           int(err.get("code", INTERNAL_ERROR) or INTERNAL_ERROR),
-                                           err.get("data")))
+                try:   # a server sending a non-numeric code must still fail the request, not leave it waiting
+                    code = int(err.get("code", INTERNAL_ERROR) or INTERNAL_ERROR)
+                except (TypeError, ValueError):
+                    code = INTERNAL_ERROR
+                fut.set_exception(MCPError(str(err.get("message", "unknown error")), code, err.get("data")))
             else:
                 fut.set_result(msg.get("result"))
             return

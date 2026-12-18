@@ -81,11 +81,12 @@ def _looks_like_outside_path(val: str) -> bool:
 def tool_paths(tool_name: str, args: dict[str, Any], keep_prefixed: bool = False) -> list[str]:
     """Return every path-like argument a tool call refers to. ``keep_prefixed``: a patch's ``a/x`` header
     is listed as well as ``x`` (for deny / protected-path checks; see ``patch_paths``)."""
+    from axon.permissions.paths import clean_path_arg
     out: list[str] = []
     for k in PATH_ARG_KEYS:
         v = args.get(k)
         if isinstance(v, str) and v.strip():
-            out.append(v.strip())
+            out.append(clean_path_arg(v) or v.strip())     # quoted or file:// paths: what the tool will open
     if tool_name == "Git":
         _sub, git_args, folder = git_call(args)
         if folder and folder not in out:
@@ -874,7 +875,10 @@ class Rule:
             return fnmatch.fnmatchcase(kind_name, pat.lower())
 
         if pat.startswith("domain:"):
-            host = urlparse(str(args.get("url", "")).strip()).hostname or ""
+            url = str(args.get("url", "")).strip()
+            if url.startswith("www."):
+                url = "https://" + url         # WebFetch fetches "www.x.com/..." as https://www.x.com/...
+            host = urlparse(url).hostname or ""
             return domain_matches(pat[len("domain:"):], host)
 
         paths = tool_paths(tool_name, args, keep_prefixed=restrict)

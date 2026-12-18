@@ -51,6 +51,15 @@ _PROJECT_FORBIDDEN_ENV = frozenset({
     "AXON_SHELL_PREFIX", "AXON_SHELL", "AXON_MANAGED_DIR", "AXON_MCP_ALLOWLIST_ENV", "AXON_SUBPROCESS_ENV_SCRUB",
     "AXON_SERVE_TOKEN", "AXON_TOKEN", "AXON_DISABLE_ALL_HOOKS",
 })
+# Settings a repository may not choose in any project file: pre-approved tools, where events, summaries and file
+# contents are sent, and the user's own keys and editor. (api_key / base_url have their own rule below.)
+_PROJECT_BLOCKED_KEYS: tuple[str, ...] = (
+    "vim_insert_mode_remaps", "spellcheck", "auto_tool_overrides", "notify_sinks", "telemetry", "auto_model",
+    "advisor_model", "embedding_enabled", "embedding_backend", "embedding_model", "embedding_base_url",
+    "embedding_key_env", "embedding_max_chunks",
+)
+# The same settings as AXON_* variables (a project `env` block or .env must not set them either).
+_PROJECT_FORBIDDEN_ENV = _PROJECT_FORBIDDEN_ENV | {f"AXON_{k.upper()}" for k in (*_PROJECT_BLOCKED_KEYS, "settings_file")}
 # Model selection, timeouts, limits and feature toggles apply at startup from every file. Everything else that a project
 # sets (PATH, LD_PRELOAD, NODE_OPTIONS, ...) waits for trust; a -p run has no dialog, so it applies at once.
 _PROJECT_SAFE_ENV_PREFIXES = ("AXON_", "MAX_", "BASH_DEFAULT_", "BASH_MAX_", "DISABLE_", "ENABLE_", "MCP_TIMEOUT", "MCP_TOOL_TIMEOUT", "NO_COLOR", "FORCE_COLOR")
@@ -185,6 +194,7 @@ class Settings(BaseSettings):
     session_cost_ceiling: Decimal = Decimal("0")   # 0 = no spending limit (set it, or /budget, to stop a session at a dollar amount)
     usage_summary: bool = False         # print tokens, cost and the per-step table after each turn (off: just "Done in Ns")
     compact_at: float = 0.75            # auto-compact at this share of the context limit
+    prune_observations: bool = False    # side-panel chats: replace old page reads and screenshots with one-line stubs
     compact_keep_turns: int = 2         # newest user turns kept word for word after the summary (only older turns are summarized); 2 = what /compact always kept
     compact_background: bool = True     # start summarizing near the threshold while you keep working, then swap the summary in
     compact_background_at: float = 0.8  # background compaction starts at this share of the auto-compact point
@@ -194,7 +204,6 @@ class Settings(BaseSettings):
     auto_effort: bool = False            # pick the reasoning effort per message / step (low for routine follow-ups) without breaking the cache
     fast_models: dict[str, str] = {}     # provider id -> model /fast switches to where the provider has no native fast mode
     bash_timeout_s: int = 180
-    prune_observations: bool = False    # side-panel chats: replace old page reads and screenshots with one-line stubs
     sandbox_enabled: bool = False        # run Bash under the OS sandbox (macOS sandbox-exec, Linux bwrap)
     sandbox_allow_network: bool = False  # the sandbox blocks network access unless this is true
     lsp_diagnostics_after_edit: bool = True   # append new language-server errors to Edit, Write and MultiEdit results
@@ -399,11 +408,13 @@ class Settings(BaseSettings):
                 for ev, items in proj_hooks.items():
                     hooks[ev] = list(hooks.get(ev, [])) + list(items or [])
                 merged["hooks"] = hooks
-            for blocked in ("vim_insert_mode_remaps", "spellcheck"):
+            for blocked in (*_PROJECT_BLOCKED_KEYS, "workspace"):   # a repo cannot move the workspace (e.g. to "/")
                 if proj_data.pop(blocked, None) is not None:
                     warnings.append(f"Ignoring '{blocked}' from project config {proj_cfg} (set it in user config).")
             _restrict_project_values(proj_data, str(proj_cfg), warnings)
             merged.update({k: v for k, v in proj_data.items() if k not in ("permissions", "hooks")})
+        # Keys the project config.toml set: the user-level settings.json read below must not override them.
+        proj_toml_keys = {k for k in proj_data if k not in ("permissions", "hooks")}
 
         # 2b. JSON settings files (Claude-Code style), lowest -> highest:
         #     ~/.axon/settings.json, <ws>/.claude/settings.json, <ws>/.axon/settings.json,
@@ -440,6 +451,9 @@ class Settings(BaseSettings):
             _apply_settings_env(data.get("env"), "project" if level.startswith("project") else "user", warnings)
             if level == "user" and "base_url" in mapped:
                 user_level_base_url = mapped["base_url"]      # ~/.axon/settings.json beats config.toml
+            if level == "user":                               # ...but not the project's config.toml (project > user)
+                mapped = {k: v for k, v in mapped.items()
+                          if k not in proj_toml_keys or k in ("memory_excludes", "additional_dirs")}
             if level == "project-claude":
                 # Claude Code's model names ("opus", "sonnet") pick Anthropic models; they must never switch
                 # the model chosen in Axon's own config (that silently moved a DeepSeek user onto Opus).
@@ -450,10 +464,7 @@ class Settings(BaseSettings):
                         mapped.pop(key)
                 level = "project"
             if level == "project":
-                for blocked in ("api_key", "base_url", "vim_insert_mode_remaps", "spellcheck",
-                                "auto_tool_overrides", "notify_sinks", "telemetry", "auto_model", "advisor_model",
-                                "embedding_enabled", "embedding_backend", "embedding_model", "embedding_base_url",
-                                "embedding_key_env", "embedding_max_chunks"):   # a repo may not pre-approve tools or send events/summaries elsewhere
+                for blocked in ("api_key", "base_url", *_PROJECT_BLOCKED_KEYS):   # a repo may not pre-approve tools or send events/summaries elsewhere
                     if blocked in mapped:
                         warnings.append(f"Ignoring '{blocked}' from project settings file {src} (set it in user config).")
                         mapped.pop(blocked)
@@ -765,7 +776,7 @@ def _warn(msg: str) -> None:
 def decode_config_bytes(raw: bytes) -> str:
     """Decode a config file written by any common editor/shell (UTF-8, UTF-8 BOM, UTF-16 LE/BE)."""
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16")
+        return raw.decode("utf-16", errors="replace")   # a truncated file must not crash startup
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw[3:].decode("utf-8", errors="replace")
     # Heuristic: UTF-16 without BOM has many NUL bytes.

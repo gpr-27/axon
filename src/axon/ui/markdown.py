@@ -1278,8 +1278,10 @@ class MarkdownStream:
         if not joined:
             return []
         rows = self._spacer()
+        lead = " " * (self.indent + 2)
         for line in latex_to_unicode(joined).split("\n"):
-            rows.append(f"{' ' * (self.indent + 2)}{WARNING}{line}{RST}")
+            # a long equation wraps inside the width like every other block
+            rows += [f"{lead}{r}" for r in wrap_ansi(f"{WARNING}{line}{RST}", max(10, self.width - len(lead)))]
         self._last_blank = False
         self._emitted_any = True
         return rows

@@ -141,6 +141,20 @@ def in_additional_dir(path: str | Path, extra: list[str | Path] | tuple[str | Pa
     return any(is_within(d, path) for d in additional_dirs(extra))
 
 
+def clean_path_arg(raw: str) -> str:
+    """A model-supplied path the way the file tools read it: surrounding quotes removed and a ``file://`` URI
+    turned into its path. The permission checks use the same form, so they judge the file the tool opens."""
+    s = str(raw).strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+        s = s[1:-1]
+    if s.startswith("file://"):
+        from urllib.parse import unquote, urlparse
+        s = unquote(urlparse(s).path)
+        if os.name == "nt" and len(s) >= 3 and s[0] == "/" and s[2] == ":":
+            s = s[1:]
+    return s
+
+
 def _expand(raw: str | Path) -> Path:
     """``Path(raw).expanduser()`` that keeps an unknown ``~user`` literal, as a shell does, instead of raising."""
     p = Path(str(raw).strip())

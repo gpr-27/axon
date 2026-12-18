@@ -2911,8 +2911,14 @@ class Agent:
                     self._last_call_window = (started, time.time())
                     text = "".join(partial_text).rstrip()
                     self._after_steer = True
+                    steer_usage = Usage()
+                    try:    # the cut call was still processed (and billed) up to here: keep what the provider reported
+                        with lock:
+                            steer_usage = getattr(self.provider.finalize(), "usage", None) or Usage()
+                    except BaseException:
+                        pass
                     return AssistantTurn(blocks=[TextBlock(text=text)] if text else [], stop_reason="end_turn",
-                                         usage=Usage()), "steered", None
+                                         usage=steer_usage), "steered", None
                 text = ""
                 usage = Usage()
                 try:

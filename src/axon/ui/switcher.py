@@ -122,7 +122,12 @@ def run_session_dashboard(agent: Agent) -> str | None:
     def load() -> list[DashboardSession]:
         raw = load_dashboard_sessions(workspace, state["active"])
         found = next((s for s in raw if s.id == state["active"]), None)
-        return [_current_entry(agent, found)] + [s for s in raw if s.id != state["active"]]
+        out = [_current_entry(agent, found)] + [s for s in raw if s.id != state["active"]]
+        for s in out:      # titles and last messages are model / prompt text: no raw escapes in the list
+            s.title = sanitize(s.title or "")
+            s.last_message = sanitize(s.last_message or "")
+            s.tags = [sanitize(str(t)) for t in (s.tags or [])]
+        return out
 
     sessions = load()
 

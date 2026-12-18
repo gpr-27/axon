@@ -220,6 +220,17 @@ class OAuthManager:
     def _client(self) -> httpx.Client:
         return self._http or httpx.Client(timeout=httpx.Timeout(20.0, connect=10.0), follow_redirects=True)
 
+    def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        """One request; a client made for it (no shared ``http`` given) is closed afterwards."""
+        client = self._client()
+        try:
+            r = client.request(method, url, **kwargs)
+            r.read()
+            return r
+        finally:
+            if client is not self._http:
+                client.close()
+
     def _own_headers(self, url: str) -> dict[str, str]:
         """Configured headers (except Authorization) go to the server's own origin (gateways)."""
         if _origin(url) != _origin(self.spec.url):
@@ -271,7 +282,7 @@ class OAuthManager:
     # ── discovery ───────────────────────────────────────────────────────
     def _get_json(self, url: str) -> dict[str, Any] | None:
         try:
-            r = self._client().get(url, headers={"Accept": "application/json", **self._own_headers(url)})
+            r = self._request("GET", url, headers={"Accept": "application/json", **self._own_headers(url)})
         except httpx.HTTPError:
             return None
         if r.status_code != 200:
@@ -348,7 +359,7 @@ class OAuthManager:
                 "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
                 "token_endpoint_auth_method": "none"}
         try:
-            r = self._client().post(endpoint, json=body, headers=self._own_headers(endpoint))
+            r = self._request("POST", endpoint, json=body, headers=self._own_headers(endpoint))
         except httpx.HTTPError as e:
             raise OAuthError(f"client registration failed: {e}") from e
         if r.status_code >= 400:
@@ -381,7 +392,7 @@ class OAuthManager:
             else:
                 auth = httpx.BasicAuth(client["client_id"], client["client_secret"])
         try:
-            r = self._client().post(endpoint, data=form, headers=headers, auth=auth)
+            r = self._request("POST", endpoint, data=form, headers=headers, auth=auth)
         except httpx.HTTPError as e:
             raise OAuthError(f"token request failed: {e}", retryable=True) from e
         try:
@@ -535,8 +546,8 @@ class OAuthManager:
                 client = rec.get("client") if isinstance(rec.get("client"), dict) else {}
                 if endpoint and _is_secure_endpoint(str(endpoint)) and client.get("client_id"):
                     token = t.get("refresh_token") or t["access_token"]
-                    self._client().post(str(endpoint), data={"token": token, "client_id": client["client_id"]},
-                                        headers=self._own_headers(str(endpoint)))
+                    self._request("POST", str(endpoint), data={"token": token, "client_id": client["client_id"]},
+                                  headers=self._own_headers(str(endpoint)))
             except (OAuthError, httpx.HTTPError):
                 pass
         client = rec.get("client") if isinstance(rec.get("client"), dict) else {}

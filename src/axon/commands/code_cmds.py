@@ -146,6 +146,10 @@ def handle_diff(agent: Any, arg: str) -> CommandResult:
     if in_repo != 0:       # outside a repo `git diff --cached` fails with a confusing "unknown option" message
         err("Not a git repository.")
         return CommandResult(handled=True)
+    if target is not None and target[0] in ("commit", "branch"):
+        # the text diff below only knows the working tree and the index: list the files of the asked-for target
+        wb.print_changes(agent, *target, width=min(100, max(48, term_width() - 4)))
+        return CommandResult(handled=True)
     args = ["diff", "--cached"] if a.lower() in ("staged", "cached", "--cached") else ["diff"]
     code, stat = git(ws, *args, "--stat")
     if code != 0:

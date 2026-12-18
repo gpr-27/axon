@@ -365,7 +365,7 @@ class Row:
 
 def _wrap_plain(text: str, width: int) -> list[str]:
     rows: list[str] = []
-    for ln in (text or "").split("\n"):
+    for ln in sanitize(strip_ansi(text or "")).split("\n"):      # thinking is recorded as the model wrote it
         rows.extend(wrap_ansi(ln.expandtabs(4), max(4, width)) if ln else [""])
     return rows
 

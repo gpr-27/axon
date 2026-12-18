@@ -202,7 +202,7 @@ def handle_context_limit(agent: Any, arg: str) -> CommandResult:
     else:
         try:
             limit = parse_token_count(value)
-        except ValueError as e:
+        except (ValueError, OverflowError) as e:   # "inf" / "1e999" overflow int()
             usage(f"/context limit auto | 128k | 256k | 1m   ({e})")
             return CommandResult(handled=True)
     update_settings(agent, context_limit=limit)

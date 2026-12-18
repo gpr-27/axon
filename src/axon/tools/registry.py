@@ -73,11 +73,16 @@ class AliasTool(Tool):
     def default_permission(self) -> str:  # type: ignore[override]
         return self.target.default_permission
 
-    def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
+    def canonical_args(self, args: dict[str, Any] | None) -> dict[str, Any]:
+        """The arguments the target tool receives (preset values, legacy names renamed). The permission engine
+        judges these, so ``view_file(AbsolutePath=...)`` is checked as the path Read opens."""
         merged = dict(self.preset)
         for k, v in (args or {}).items():
             merged[self.renames.get(k, k)] = v
-        return self.target.run(merged, ctx)
+        return merged
+
+    def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        return self.target.run(self.canonical_args(args), ctx)
 
     def render_call(self, args: dict[str, Any]) -> str:
         return self.target.render_call(args)

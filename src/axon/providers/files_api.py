@@ -54,25 +54,32 @@ def is_missing_file_error(status: Any, text: str) -> bool:
 # ─── HTTP ─────────────────────────────────────────────────────────────────
 class FilesClient:
     def __init__(self, base_url: str, api_key: str, transport: Any = None, timeout: float = 120.0) -> None:
-        import httpx
         from axon.providers.anthropic_wire import api_version
         self.base = base_url.rstrip("/").removesuffix("/v1") + "/v1/files"
-        self.client = httpx.Client(transport=transport, timeout=timeout,
-                                   headers={"x-api-key": api_key, "anthropic-version": api_version(base_url)})
+        self._transport, self._timeout = transport, timeout
+        self._headers = {"x-api-key": api_key, "anthropic-version": api_version(base_url)}
+
+    def _http(self) -> Any:
+        """A client for one call, closed by the ``with`` around it (nothing stays open between calls)."""
+        import httpx
+        return httpx.Client(transport=self._transport, timeout=self._timeout, headers=self._headers)
 
     def upload(self, name: str, data: bytes, mime: str, expires_in: int | None = EXPIRES_IN_S) -> dict[str, Any]:
         form = {"expires_in_seconds": str(expires_in)} if expires_in else {}
-        r = self.client.post(self.base, files={"file": (name, data, mime)}, data=form)
+        with self._http() as client:
+            r = client.post(self.base, files={"file": (name, data, mime)}, data=form)
         r.raise_for_status()
         return r.json()
 
     def list(self, limit: int = 100) -> list[dict[str, Any]]:
-        r = self.client.get(self.base, params={"limit": limit})
+        with self._http() as client:
+            r = client.get(self.base, params={"limit": limit})
         r.raise_for_status()
         return r.json().get("data", [])
 
     def delete(self, file_id: str) -> bool:
-        r = self.client.delete(f"{self.base}/{file_id}")
+        with self._http() as client:
+            r = client.delete(f"{self.base}/{file_id}")
         return r.status_code < 300 or r.status_code == 404
 
 
