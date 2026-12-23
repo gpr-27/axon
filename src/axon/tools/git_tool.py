@@ -9,9 +9,13 @@ import subprocess
 from pathlib import Path
 from typing import Any, ClassVar
 
+from axon import interruptible
+from axon import platform as plat
 from axon.errors import ToolError
+from axon.permissions import sandbox
 from axon.permissions.rules import git_call
 from axon.tools.base import Tool, ToolContext, cap_text, output_cap, resolve_path
+from axon.tools.shell import _child_env, _session_of
 
 READ_SUBCOMMANDS = ("status", "diff", "log", "blame", "show", "branch", "tag", "remote", "rev-parse", "ls-files",
                     "describe", "shortlog")
@@ -98,24 +102,27 @@ class GitTool(Tool):
             argv += ["--max-count=50"]
         argv += extra
 
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_EXTERNAL_DIFF")}
+        # The same environment, sandbox and process group as Bash: git runs the repository's hooks and helper programs.
+        env = {k: v for k, v in _child_env(ctx.workspace, _session_of(ctx)[1]).items() if not k.startswith("GIT_EXTERNAL_DIFF")}
         env.update({"GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "true", "GIT_OPTIONAL_LOCKS": "0",
                     "GIT_ASKPASS": "true", "LC_ALL": "C.UTF-8" if os.name != "nt" else env.get("LC_ALL", "")})
         timeout = 120 if sub in ("fetch", "pull", "push") else 60
         try:
-            proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            proc = subprocess.Popen(sandbox.wrap_argv(argv, ctx.settings), cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **plat.new_process_group_kwargs())
             try:
-                out, _ = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
-                raise ToolError(f"git {sub} timed out after {timeout}s.") from None
+                out, _ = interruptible.communicate(proc, timeout=timeout)
+            except BaseException as e:      # a timeout, or Esc: git and what it started must not outlive the call
+                plat.kill_process_tree(proc)
+                if isinstance(e, subprocess.TimeoutExpired):
+                    raise ToolError(f"git {sub} timed out after {timeout}s.") from None
+                raise
         except OSError as e:
             raise ToolError(f"Could not run git: {e}") from e
         text = out.decode("utf-8", errors="replace").strip("\n")
         if proc.returncode != 0:
-            raise ToolError(f"git {sub} failed (exit {proc.returncode}):\n{cap_text(text, 4000)}")
+            note = sandbox.denial_note(text, proc.returncode) if sandbox.enabled(ctx.settings) else ""
+            raise ToolError(f"git {sub} failed (exit {proc.returncode}):\n{cap_text(text, 4000)}" + (f"\n{note}" if note else ""))
         text = cap_text(text, output_cap(ctx, 30_000), "Narrow it with paths, -n, or --stat.")
         return text or f"(git {sub}: no output)"
 
