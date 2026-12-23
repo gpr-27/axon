@@ -792,9 +792,10 @@ class BackgroundShell:
         self._end_lock = threading.Lock()
         self._ended = False
         if log_path is not None:
+            from axon import storage
             try:
-                log_path.parent.mkdir(parents=True, exist_ok=True)
-                self._log = open(log_path, "a", encoding="utf-8", errors="replace", newline="")
+                storage.make_dirs(log_path.parent)
+                self._log = open(log_path, "a", encoding="utf-8", errors="replace", newline="", opener=storage.private_opener)
                 self._log.write(f"$ {command}\n")
                 self._log.flush()
                 self.logged = True

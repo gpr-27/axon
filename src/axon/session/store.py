@@ -74,7 +74,7 @@ def _retry(fn: Any) -> Any:
 def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8") -> None:
     """Write ``text`` atomically: temp file in the same dir, fsync, ``os.replace``."""
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    storage.make_dirs(target.parent)
     fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
         with os.fdopen(fd, "w", encoding=encoding, newline="") as f:
@@ -407,7 +407,7 @@ class SessionStore:
     def __init__(self, workspace: Path, session_dir: Path | None = None) -> None:
         self.workspace = Path(workspace)
         self.session_dir = Path(session_dir) if session_dir is not None else default_session_dir(self.workspace)
-        self.session_dir.mkdir(parents=True, exist_ok=True)
+        storage.make_dirs(self.session_dir)
         self._explicit_dir = session_dir is not None
         self.legacy_dirs: list[Path] = [] if session_dir is not None else [
             d for d in legacy_session_dirs(self.workspace) if d != self.session_dir and d.is_dir()
@@ -590,7 +590,7 @@ class SessionStore:
         return line
 
     def _write_record(self, target: Path, record_type: str, data: Any) -> None:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        storage.make_dirs(target.parent)
         if record_type in _LABEL_TYPES:
             if target == self.active_file:
                 self._ensure_lease()
@@ -1122,7 +1122,7 @@ class SessionStore:
             n += 1
         moved: list[dict[str, str]] = []
         try:
-            dest.mkdir(parents=True, exist_ok=False)
+            dest.mkdir(mode=0o700, parents=True, exist_ok=False)
         except OSError:
             return False
         self.last_trash = dest               # callers that need the folder name must not rescan every trashed session
@@ -1199,7 +1199,7 @@ class SessionStore:
                 if dst.exists() and not (dst.is_dir() and src.is_dir()):
                     left.append(it)
                     continue
-                dst.parent.mkdir(parents=True, exist_ok=True)
+                storage.make_dirs(dst.parent)
                 if dst.is_dir():  # the session folder was re-created meanwhile (a log was still being written)
                     from axon.session.relayout import _move
                     _move(src, dst, dst)
