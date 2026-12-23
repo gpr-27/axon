@@ -355,6 +355,7 @@ def build(messages: list[dict[str, Any]], cut: int, *, held: int | None = None, 
 # ── the version the model reads ─────────────────────────────────────────────
 
 def _quoted(text: str, tag: str, attrs: str) -> str:
+    text = text.replace(f"</{tag}", f"<\\/{tag}")          # tool output cannot close its own block and go on as Axon's text
     return f"<{tag}{attrs}>\n{text}\n</{tag}>"
 
 
