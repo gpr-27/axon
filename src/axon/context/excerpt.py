@@ -5,6 +5,9 @@ import re
 
 _ERROR = re.compile(r"\b(?:error|errors|exception|traceback|fail|failed|failure|failures|fatal|panic|denied|refused|not found|"
                     r"undefined|cannot|can't|segfault|aborted|timed out)\b|\b\w*(?:Error|Exception)\b|^E\s|\bassert\b", re.I)
+# Every match of _ERROR except "E " at the start of a line contains one of these: a plain search for them is far cheaper.
+_STEMS = ("error", "exception", "traceback", "fail", "fatal", "panic", "denied", "refused", "not found", "undefined", "cannot",
+          "can't", "segfault", "aborted", "timed out", "assert")
 _REQUIREMENT = re.compile(r"\b(?:never|always|must|mustn't|do not|don't|dont|cannot|can't|only|avoid|make sure|ensure|required|"
                           r"important|without|should|shouldn't|no longer)\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -12,7 +15,10 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 def error_lines(text: str, limit: int, max_line: int = 300) -> str:
     """Lines that report an error, first and last ones first, within *limit* characters and in their original order."""
-    hits = [ln.rstrip()[:max_line] for ln in text.splitlines() if _ERROR.search(ln[:2000])]
+    low = text.lower()
+    stems = [s for s in _STEMS if s in low]
+    hits = [ln.rstrip()[:max_line] for ln in text.splitlines()
+            if (ln[:1] in "Ee" or any(s in ln.lower() for s in stems)) and _ERROR.search(ln[:2000])]
     if not hits:
         return ""
     order: list[int] = []

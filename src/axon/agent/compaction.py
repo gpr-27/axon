@@ -129,7 +129,7 @@ def apply_server_compaction(agent: Any, turn: Any, model: str, cost: float = 0.0
     conv = agent.conversation
     block = find_compaction_block(turn)
     summary = str((block or {}).get("content") or "").strip()
-    if not summary:
+    if block is None or not summary:
         provider = getattr(agent, "provider", None)
         if provider is not None:
             provider._compact_off = True

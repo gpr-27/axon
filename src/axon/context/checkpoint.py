@@ -174,8 +174,13 @@ def _resolves(ex: Exchange, workspace: str) -> set[str]:
 
 
 def _last_lines(text: str, n: int = 3) -> str:
-    lines = [ln.rstrip()[:200] for ln in text.splitlines() if ln.strip()]
-    return "\n".join(lines[-n:])
+    lines: list[str] = []
+    for ln in reversed(text.splitlines()):
+        if ln.strip():
+            lines.append(ln.rstrip()[:200])
+            if len(lines) == n:
+                break
+    return "\n".join(reversed(lines))
 
 
 # ── user messages ───────────────────────────────────────────────────────────
@@ -283,8 +288,9 @@ def build(messages: list[dict[str, Any]], cut: int, *, held: int | None = None, 
                 constraints.append(_user_entry(ex.result.strip(), index.result(ex.id)))
             # Typed while a turn ran: the text sits in a tool result. Only what the transcript recorded as typed counts,
             # so a file or a page that contains the marker cannot pose as the user.
-            for said, n in index.steers if ex.result and STEER_PREFIX in ex.result else []:
-                if f"{STEER_PREFIX} {said}" in ex.result:
+            answer = ex.result or ""
+            for said, n in index.steers if STEER_PREFIX in answer else []:
+                if f"{STEER_PREFIX} {said}" in answer:
                     constraints.append(_user_entry(said, index.record(n)))
     old_goal = prev.get("objective")
     if old_goal and old_goal.get("text") and not any(old_goal["text"] == c.get("text") for c in [*constraints, objective or {}]) and \

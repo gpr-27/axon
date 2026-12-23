@@ -94,12 +94,14 @@ def _calls(m: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
     content = m.get("content")
     for b in content if isinstance(content, list) else []:
         if isinstance(b, dict) and b.get("type") == "tool_use":
-            out.append((str(b.get("id") or ""), str(b.get("name") or ""), b.get("input") if isinstance(b.get("input"), dict) else {}))
+            args = b.get("input")
+            out.append((str(b.get("id") or ""), str(b.get("name") or ""), args if isinstance(args, dict) else {}))
     seen = {i for i, _, _ in out}
     for tc in m.get("tool_calls") or []:
         if not isinstance(tc, dict) or str(tc.get("id") or "") in seen:
             continue
-        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        fn = tc.get("function")
+        fn = fn if isinstance(fn, dict) else {}
         try:
             args = json.loads(fn.get("arguments") or "{}")
         except (TypeError, ValueError):
@@ -129,9 +131,8 @@ def exchanges(messages: list[dict[str, Any]]) -> list[Exchange]:
             out.append(ex)
             by_id[tid] = ex
         for tid, text, bad in _answers(m):
-            ex = by_id.get(tid)
-            if ex is not None:
-                ex.result, ex.is_error, ex.result_index = text, bad, i
+            if tid in by_id:
+                by_id[tid].result, by_id[tid].is_error, by_id[tid].result_index = text, bad, i
     return out
 
 

@@ -432,7 +432,13 @@ class ContextManager:
         starts = prompt_starts(messages)
         cuts = exchange_cuts(messages, starts[-1] if starts else lead(messages))
         room = int(self.threshold() * TAIL)
-        return next((c for c in cuts if total_tokens(messages[c:]) <= room), cuts[-1] if cuts else 0)
+        best, end = 0, len(messages)
+        for cut in reversed(cuts):            # from the last exchange back, as long as the kept part fits
+            room -= total_tokens(messages[cut:end])
+            if best and room < 0:
+                break
+            best, end = cut, cut
+        return best
 
     def split_point(self, conv: Conversation, keep_turns: int | None = None) -> int:
         """Index of the first message to keep: the start of the ``keep_turns``-th last user turn, or of a later one when
@@ -547,7 +553,7 @@ class ContextManager:
         if not old_msgs:
             return False
         ckpt = self._checkpoint(conv, cut, summary_text)
-        summary_msg = {"role": "user", "content": self._summary_text(ckpt, old_msgs)}
+        summary_msg: dict[str, Any] = {"role": "user", "content": self._summary_text(ckpt, old_msgs)}
         if recent and recent[0].get("role") == "user":
             # Keep strict user/assistant alternation: an assistant ack between two user messages.
             conv.messages = [summary_msg, {"role": "assistant", "content": [{"type": "text", "text": ACK_TEXT}]}] + recent
