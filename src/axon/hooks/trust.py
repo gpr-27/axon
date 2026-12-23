@@ -108,6 +108,25 @@ def _read_json(path: Path) -> Any:
         return None
 
 
+def _readings(path: Path) -> list[dict[str, Any]]:
+    """The file as each loader reads it. The loaders do not all accept the same encodings (config.decode_config_bytes, the
+    hook manager's UTF-16), and a file only a loader can read would otherwise look as if it asked for nothing."""
+    from axon.config import decode_config_bytes
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return []
+    out: list[dict[str, Any]] = []
+    for decode in (lambda b: b.decode("utf-8-sig"), decode_config_bytes, lambda b: b.decode("utf-16")):
+        try:
+            data = json.loads(decode(raw))
+        except ValueError:
+            continue                                   # not readable this way, so no loader reads it this way either
+        if isinstance(data, dict) and data not in out:
+            out.append(data)
+    return out
+
+
 def _describe_handler(h: dict[str, Any]) -> str:
     htype = str(h.get("type", "command") or "command")
     if htype == "command":
@@ -123,7 +142,18 @@ def _describe_handler(h: dict[str, Any]) -> str:
     return f"{htype} hook: {str(h.get('prompt') or '')[:200]}"
 
 
-def hook_items(section: Any, source: str, kind: str = "hook") -> list[Item]:
+_HANDLER_SHOWN = ("type", "command", "args", "url", "server", "tool", "timeout", "statusMessage")    # shown, or harmless
+
+
+def _handler_rest(h: dict[str, Any]) -> tuple[str, str]:
+    """(what else to show, hash of the rest) of a hook: the variables an http hook sends, a long prompt, its headers."""
+    names = h.get("allowedEnvVars") or h.get("allowed_env_vars")
+    shown = f" (sends the variables {', '.join(str(n) for n in names)})" if isinstance(names, list) and names else ""
+    rest = {k: v for k, v in h.items() if k not in _HANDLER_SHOWN}
+    return shown, _digest(json.dumps(rest, sort_keys=True, default=str)) if rest else ""
+
+
+def hook_items(section: Any, source: str, kind: str = "hook", legacy: bool = False) -> list[Item]:
     from axon.hooks.manager import _iter_groups, normalize_event
     out: list[Item] = []
     if not isinstance(section, dict):
@@ -135,7 +165,8 @@ def hook_items(section: Any, source: str, kind: str = "hook") -> list[Item]:
                 text = _describe_handler(h)
                 if text:
                     m = f"[{matcher}] " if matcher else ""
-                    out.append(Item(kind, source, f"{event} {m}{text}"))
+                    shown, digest = ("", "") if legacy else _handler_rest(h)
+                    out.append(Item(kind, source, f"{event} {m}{text}{shown}", digest))
     return out
 
 
@@ -279,7 +310,8 @@ def _mcp_items(servers: Any, source: str, kind: str = "mcp") -> list[Item]:
 def _servers_of(data: Any) -> Any:
     if not isinstance(data, dict):
         return None
-    return data.get("mcpServers") if "mcpServers" in data else data.get("servers")
+    servers = data.get("mcpServers")
+    return servers if isinstance(servers, dict) else data.get("servers")
 
 
 def _same_dir(a: Path, b: Path) -> bool:
@@ -312,10 +344,7 @@ def collect(workspace: Path | str) -> list[Item]:
     _collecting.on = True
     try:
         items: list[Item] = []
-        for label, path in project_settings_files(ws):
-            data = _read_json(path)
-            if not isinstance(data, dict):
-                continue
+        for label, path, data in [(label, path, d) for label, path in project_settings_files(ws) for d in _readings(path)]:
             items += hook_items(data.get("hooks"), label)
             if "local" in label and local_file_is_personal(path):
                 continue
@@ -343,7 +372,8 @@ def collect(workspace: Path | str) -> list[Item]:
             items += [_value_item("env", ".env", k, values[k], full=True) for k in project_dotenv_names(values)]
         for rel in _PROJECT_MCP:
             if not (rel.startswith(".axon") and _same_dir(ws / ".axon", storage.axon_home())):
-                items += _mcp_items(_servers_of(_read_json(ws / rel)), rel)
+                for data in _readings(ws / rel):
+                    items += _mcp_items(_servers_of(data), rel)
         items += _project_plugin_items(ws)
         items += _definition_items(ws)
         return items
@@ -372,7 +402,7 @@ def _project_plugin_items(ws: Path, legacy: bool = False) -> list[Item]:
     items: list[Item] = []
     for plug in found:
         try:
-            items += hook_items(pl.plugin_hooks(plug, ws), f"plugin {plug.name}", "plugin-hook")
+            items += hook_items(pl.plugin_hooks(plug, ws), f"plugin {plug.name}", "plugin-hook", legacy)
             items += servers(pl.plugin_mcp_servers(plug, ws), f"plugin {plug.name}", "plugin-mcp")
             if not legacy:
                 files = [*pl.plugin_skill_files(plug), *(f for _, f in pl.plugin_command_files(plug))]
@@ -480,12 +510,12 @@ def _legacy_fingerprint(ws: Path) -> str:
     for rel in _PROJECT_SETTINGS:
         data = _read_json(ws / rel)
         if isinstance(data, dict):
-            items += hook_items(data.get("hooks"), rel)
+            items += hook_items(data.get("hooks"), rel, legacy=True)
             if "local" not in rel or not local_file_is_personal(ws / rel):
                 items += env_names(data, rel)
     if (ws / ".axon" / "config.toml").is_file():
         tdata = _read_toml(ws / ".axon" / "config.toml")
-        items += hook_items(tdata.get("hooks"), ".axon/config.toml") + env_names(tdata, ".axon/config.toml")
+        items += hook_items(tdata.get("hooks"), ".axon/config.toml", legacy=True) + env_names(tdata, ".axon/config.toml")
     items += _legacy_mcp_items(_servers_of(_read_json(ws / ".axon" / "mcp.json")), ".axon/mcp.json")
     items += _project_plugin_items(ws, legacy=True)
     return fingerprint(items)
