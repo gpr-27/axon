@@ -2061,7 +2061,7 @@ const actions = {
     await openFrames(ctx, tab, 'click', refFrame(ref));
     const fr = refFrame(ref);
     const meta = await inspect(ctx, tab.id, fr, { ref });
-    if (meta === null) throw new ActionError(ref + ' could not be inspected; re-read the page to get fresh refs');
+    if (meta === null) throw new ActionError(ref + ' could not be inspected; read the page again');
     const approved = await confirmEffect(ctx, 'click', { ref }, meta, 'click');
     const before = await chrome.tabs.get(tab.id);
     const r = await act(ctx, tab.id, fr, 'click', { ref, approved });

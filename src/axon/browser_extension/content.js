@@ -4,13 +4,17 @@
 // Entry point: window.__axon.run(action, params, frameId) -> Promise<{ok,result?,error?,meta?}>
 (() => {
   'use strict';
-  if (window.__axon && window.__axon.version === 3) return;
+  if (window.__axon && window.__axon.version === 4) return;
 
   const S = {
     frame: 0,
     refs: new Map(),          // 'eN' -> element
     rev: new WeakMap(),       // element -> 'eN'
+    shown: new WeakMap(),     // element -> what the model was told it is (see identity)
     counter: 0,
+    // The mark of this document. It is part of every reference, so one from another page (or from before a reload)
+    // can never name an element here, although the numbers start again.
+    mark: Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => 'abcdfghjkmnpqrstvwxyz23456789012'[b & 31]).join(''),
     undo: [],                 // batches: [{el, restore:()=>Promise|void}]
     marks: new Map(),         // el -> {outline, prio, off, offPrio, marker}
     markHost: null,
@@ -106,16 +110,44 @@
   // ---------- refs ----------
   function refFor(el) {
     let r = S.rev.get(el);
-    if (!r) { r = 'e' + (++S.counter); S.rev.set(el, r); S.refs.set(r, el); }
-    return S.frame ? 'f' + S.frame + '.' + r : r;
+    if (!r) { r = 'e' + (++S.counter); S.rev.set(el, r); S.refs.set(r, el); note(el); }
+    return (S.frame ? 'f' + S.frame + '.' : '') + r + '_' + S.mark;
   }
-  function getEl(ref) {
-    const m = /^(?:f(\d+)\.)?e(\d+)$/i.exec(String(ref == null ? '' : ref).trim());
-    if (!m) return null;
-    if (m[1] != null && Number(m[1]) !== S.frame) return null;
-    const el = S.refs.get('e' + m[2]);
-    return el && el.isConnected ? el : null;
+  const AGAIN = 'nothing was done. Read the page again with BrowserRead and use the new references';
+  // The element of a reference, or why there is none: {el} or {err}. Pages reuse their elements (a list that scrolls, an
+  // app that changes its view), so one that now shows something else than the model was told counts as gone too.
+  function findRef(ref) {
+    ref = String(ref == null ? '' : ref).trim();
+    const m = /^(?:f(\d+)\.)?(e\d+)(?:_([a-z0-9]+))?$/i.exec(ref);
+    if (!m) return { err: 'stale ref: "' + one(ref, 30) + '" is not a reference from BrowserRead; ' + AGAIN };
+    if (Number(m[1] || 0) !== S.frame || lc(m[3]) !== S.mark) return { err: 'stale ref: ' + ref + ' does not belong to the page that is open now; ' + AGAIN };
+    const el = S.refs.get(lc(m[2]));
+    if (!el || !el.isConnected) return { err: 'stale ref: ' + ref + ' is no longer on the page; ' + AGAIN };
+    if (S.shown.get(el) !== identity(el)) return { err: 'stale ref: ' + ref + ': the page changed and it shows something else now; ' + AGAIN };
+    return { el };
   }
+  function getEl(ref) { return findRef(ref).el || null; }
+  // What an element stands for: its own name, and the row it is in ("Delete" beside another person is another button).
+  // Clocks and countdowns do not make it another element.
+  function identity(el) {
+    const still = (t) => clean(t).replace(/\d+:\d\d(:\d\d)?|\b\d+ ?(s|sec|secs|seconds?|m|min|mins|minutes?|h|hours?)\b/gi, '').slice(0, 300);
+    const field = isTextControl(el) || el.tagName === 'SELECT' || isEditable(el) || el === document.body;
+    const own = field ? [el.name, el.id, attr(el, 'aria-label')].join('|') : label(el);
+    const row = el.closest('tr,li,[role=row],[role=listitem]');
+    // Without what is typed or switched in the row: that changes while a form is filled.
+    return still(own) + '\n' + (row && row !== el ? still(rowWords(row)) : '');
+  }
+  function rowWords(row) {
+    const out = [];
+    const tw = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let n = tw.nextNode(), i = 0; n && i < 40; n = tw.nextNode()) {
+      if (!clean(n.nodeValue) || n.parentElement.closest('button,select,option,script,style,textarea,[role=button],[role=switch],[contenteditable]')) continue;
+      out.push(n.nodeValue); i++;
+    }
+    return out.join(' ');
+  }
+  // The model is told about this element now.
+  function note(el) { try { S.shown.set(el, identity(el)); } catch (e) { S.shown.delete(el); } }
 
   // ---------- labelling ----------
   function label(el) {
@@ -200,6 +232,7 @@
       extra = (extra ? extra + '; ' : '') + 'autocomplete';
     }
     value = String(value).slice(0, 100);
+    note(el);
     const lab = kind === 'radio' ? (label((members || [el])[0]).replace(/:.*$/, '') || el.name) : label(el);
     return [refFor(el), kind, one(lab, 80), type || '-', req, value || '-', extra || '-', dis].join(' | ');
   }
@@ -935,12 +968,13 @@
     if (!fields.length) return { ok: false, error: 'fill needs fields:[{ref,value}]' };
     const lines = [], results = [], batch = [], targets = [];
     let animLeft = 3000, stopped = false;
-    for (const f of fields) {
+    const found = fields.map((f) => findRef(f.ref));       // first of all: filling one field may change what is written beside the next
+    for (const [i, f] of fields.entries()) {
       const ref = String(f.ref == null ? '' : f.ref);
       if (stopped || S.cancelled.has(p.__job)) { stopped = true; lines.push(ref + ' ✗ not filled'); continue; }
-      const el = getEl(ref);
+      const el = found[i].el, err = el && !el.isConnected ? findRef(ref).err : found[i].err;
       let r;
-      if (!el) r = { ok: false, msg: '✗ stale ref (element is gone); re-read the page to get fresh refs' };
+      if (err) r = { ok: false, msg: '✗ ' + err };
       else {
         try {
           if (!isRefused(el) && !el.disabled) {
@@ -1099,10 +1133,7 @@
     return null;
   }
   function resolveTarget(p, allowActive) {
-    if (p.ref != null && p.ref !== '') {
-      const el = getEl(p.ref);
-      return el ? { el } : { err: 'stale ref' };
-    }
+    if (p.ref != null && p.ref !== '') return findRef(p.ref);
     if (p.x != null && p.y != null) {
       const el = deepFromPoint(Number(p.x), Number(p.y));
       return el ? { el } : { err: 'no element at (' + p.x + ',' + p.y + ')' };
@@ -1134,8 +1165,8 @@
 
   // ---------- click / click_at ----------
   async function doClick(p) {
-    const el = getEl(p.ref);
-    if (!el) return { ok: false, error: 'stale ref' };
+    const { el, err } = findRef(p.ref);
+    if (err) return { ok: false, error: err };
     if (el.disabled || attr(el, 'aria-disabled') === 'true') return { ok: false, error: 'element is disabled' };
     await ensureVisible(el);
     const m = info(el);
@@ -1149,6 +1180,7 @@
     const late = barred(effect(el, 'click'), p);        // the page may have changed while the pointer moved
     if (late) return late;
     clickSeq(el);
+    note(el);
     return { ok: true, result: 'clicked ' + m.ref + ' "' + m.text + '"' + (m.covered_by ? ' (note: another element, ' + m.covered_by + ', was on top at that point)' : ''), meta: m };
   }
   async function doClickAt(p) {
@@ -1277,7 +1309,7 @@
   // ---------- scroll / hover / drag ----------
   async function doScroll(p) {
     let el = null;
-    if (p.ref) { el = getEl(p.ref); if (!el) return { ok: false, error: 'stale ref' }; }
+    if (p.ref) { const f = findRef(p.ref); if (f.err) return { ok: false, error: f.err }; el = f.el; }
     const dir = lc(p.direction || '');
     const root = document.scrollingElement || document.documentElement;
     const sm = reducedMotion() ? 'instant' : 'smooth';
@@ -1300,8 +1332,8 @@
     return { ok: true, result: 'scrollY=' + y + ' scrollHeight=' + h + ' viewport=' + vw + 'x' + vh + (meta.atBottom ? ' (at bottom)' : meta.atTop ? ' (at top)' : ''), meta };
   }
   async function doHover(p) {
-    const el = getEl(p.ref);
-    if (!el) return { ok: false, error: 'stale ref' };
+    const { el, err } = findRef(p.ref);
+    if (err) return { ok: false, error: err };
     await ensureVisible(el);
     const hmeta = {};
     try { const ri = addRect(hmeta, el); if (ri) await showAction({ rect: ri.local, label: 'Hovering' + nm(hmeta.label), kind: 'hover' }); } catch (e) { /* ignore */ }
@@ -1313,9 +1345,9 @@
   }
   function dragEnds(p) {
     const at = (x, y) => document.elementFromPoint(Number(x), Number(y)) || null;
-    const a = p.from_ref ? getEl(p.from_ref) : (p.from_x != null ? at(p.from_x, p.from_y) : null);
-    const b = p.to_ref ? getEl(p.to_ref) : (p.to_x != null ? at(p.to_x, p.to_y) : null);
-    return a && b ? { a, b } : { err: (p.from_ref || p.to_ref) ? 'stale ref' : 'nothing at those coordinates' };
+    const end = (ref, x, y) => (ref ? findRef(ref) : x != null && at(x, y) ? { el: at(x, y) } : { err: 'nothing at those coordinates' });
+    const a = end(p.from_ref, p.from_x, p.from_y), b = end(p.to_ref, p.to_x, p.to_y);
+    return a.err || b.err ? { err: a.err || b.err } : { a: a.el, b: b.el };
   }
   // Dropping something on "Trash" or "Delete" has that effect. A large area with a lot of text says nothing.
   function dragEffect(el) {
@@ -1379,7 +1411,11 @@
     for (;;) {
       stopIf(p);
       let ok = false, found = '';
-      if (p.ref) { const el = getEl(p.ref); ok = !!el && visible(el); found = 'element ' + p.ref; }
+      if (p.ref) {
+        const f = findRef(p.ref);                 // it may not be shown yet, but one that is gone never comes back
+        if (f.err) return { ok: false, error: f.err };
+        ok = visible(f.el); found = 'element ' + p.ref;
+      }
       else if (p.selector) {
         let el = null;
         try { el = deepQuery(document, p.selector).find(visible) || null; } catch (e) { return { ok: false, error: 'bad selector' }; }
@@ -1447,7 +1483,7 @@
     return out;
   }
   function resolveRoot(p) {
-    if (p.ref) { const el = getEl(p.ref); return el ? { el } : { err: 'stale ref' }; }
+    if (p.ref) return findRef(p.ref);
     if (p.selector) {
       let el = null;
       try { el = deepQuery(document, p.selector)[0] || null; } catch (e) { return { err: 'bad selector' }; }
@@ -1549,8 +1585,8 @@
     return out;
   }
   async function doUpload(p) {
-    const el = getEl(p.ref);
-    if (!el) return { ok: false, error: 'stale ref' };
+    const { el, err } = findRef(p.ref);
+    if (err) return { ok: false, error: err };
     const input = resolveFileInput(el);
     if (!input) return { ok: false, error: 'not a file input (and none found nearby)' };
     if (input.disabled) return { ok: false, error: 'file input is disabled' };
@@ -1923,5 +1959,5 @@
     }
   }
 
-  window.__axon = { run, cancel, version: 3 };
+  window.__axon = { run, cancel, version: 4 };
 })();
