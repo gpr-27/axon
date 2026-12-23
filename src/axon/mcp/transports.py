@@ -20,6 +20,8 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from axon import childenv, envvars
+
 OnMessage = Callable[[dict[str, Any]], None]
 OnClose = Callable[[str], None]
 HeaderProvider = Callable[[], dict[str, str]]       # extra request headers, asked for on every request
@@ -28,10 +30,29 @@ IS_WINDOWS = os.name == "nt"
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024               # one JSON body or one event of an event stream
 STOP_SIGNAL_WAITS = ((signal.SIGINT, 0.1), (signal.SIGTERM, 0.4))     # then SIGKILL (POSIX)
 GRACEFUL_STOP_WAIT = 1.5                                             # stdin closed, server exits by itself
-# What a stdio server keeps under CLAUDE_CODE_MCP_ALLOWLIST_ENV / AXON_MCP_ALLOWLIST_ENV.
-_SAFE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TEMP",
-             "TMP", "TZ", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA",
-             "LOCALAPPDATA", "PROGRAMFILES", "PROGRAMDATA")
+_ENV_NAME = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
+_ENV_MISSING = re.compile(r"\b(?:not set|unset|missing|required|requires|undefined|must be set|must set|not found|not provided|please set|"
+                          r"environment variable|env var|is empty)\b", re.IGNORECASE)
+
+
+def inherit_everything() -> bool:
+    """AXON_MCP_ALLOWLIST_ENV=0: local servers inherit your whole environment, as before (Axon's own secrets excepted).
+    Only the AXON_ name counts here, because a repository's settings cannot set that one."""
+    return envvars.off("AXON_MCP_ALLOWLIST_ENV") and os.environ.get("CLAUDE_CODE_MCP_ALLOWLIST_ENV") != "1"
+
+
+def missing_variable_hint(said: str, passed: dict[str, str]) -> str:
+    """When a server's last words name a variable it was not given: which one, and where to put it. Never its value."""
+    named = [n for n in dict.fromkeys(_ENV_NAME.findall(said)) if n not in passed]
+    withheld = [n for n in named if n in os.environ]
+    unset = [n for n in named if n not in os.environ] if _ENV_MISSING.search(said) else []
+    if withheld:
+        name = withheld[0]
+        return (f"{name} is set in your environment, but local servers only get the variables their configuration lists. "
+                f'Add "env": {{"{name}": "${{{name}}}"}} to this server')
+    if unset:
+        return f'{unset[0]} looks to be missing. Set it, and add "env": {{"{unset[0]}": "${{{unset[0]}}}"}} to this server'
+    return ""
 
 
 class TransportError(Exception):
@@ -213,6 +234,11 @@ class StdioTransport(Transport):
 
     def last_stderr(self, limit: int = 200) -> str:
         """The last line this run of the server wrote to stderr: usually the reason it exited."""
+        text = self._stderr_text()
+        return text.rpartition("\n")[2][:limit]
+
+    def _stderr_text(self) -> str:
+        """The end of what this run of the server wrote to stderr."""
         try:
             with open(self.log_path, "rb") as f:
                 f.seek(getattr(self, "_log_offset", 0))
@@ -220,8 +246,7 @@ class StdioTransport(Transport):
         except OSError:
             return ""
         lines = [ln.strip() for ln in text.splitlines()]
-        lines = [ln for ln in lines if ln and not ln.startswith(("===", "[non-JSON stdout]", "[dispatch error]"))]
-        return lines[-1][:limit] if lines else ""
+        return "\n".join(ln for ln in lines if ln and not ln.startswith(("===", "[non-JSON stdout]", "[dispatch error]")))
 
     def _log(self, text: str) -> None:
         try:
@@ -240,9 +265,7 @@ class StdioTransport(Transport):
             self._log_file = None
 
     def start(self, on_message: OnMessage, on_close: OnClose) -> None:
-        full_env = dict(os.environ)
-        if any(os.environ.get(v) == "1" for v in ("CLAUDE_CODE_MCP_ALLOWLIST_ENV", "AXON_MCP_ALLOWLIST_ENV")):
-            full_env = {k: v for k, v in full_env.items() if k.upper() in _SAFE_ENV}
+        full_env = childenv.without_axon_secrets() if inherit_everything() else childenv.short_list()
         if self.project_dir:  # the stable project root, whatever directory the server runs in
             full_env["AXON_PROJECT_DIR"] = self.project_dir
             full_env["CLAUDE_PROJECT_DIR"] = self.project_dir
@@ -305,8 +328,9 @@ class StdioTransport(Transport):
             if not self._closing:
                 self._log(f"=== process exited (code {code}) ===\n")
             said = self.last_stderr()
+            hint = missing_variable_hint(self._stderr_text(), full_env)
             on_close(f"server process exited (code {code})" + (f": {said}" if said else "")
-                     + f"; see {self.log_path}")
+                     + (f". {hint}" if hint else "") + f"; see {self.log_path}")
 
         self._reader = threading.Thread(target=_read, name=f"mcp-{self.name}-reader", daemon=True)
         self._reader.start()
