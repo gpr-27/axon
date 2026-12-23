@@ -62,11 +62,14 @@ version = { attr = "axon.__version__" }
 where = ["src"]
 include = ["axon*"]
 
+# Every data file by folder and extension: no wildcard that would ship a stray note or key file.
+# scripts/check_release.py holds the matching allow-list; add a new kind of file to both.
 [tool.setuptools.package-data]
-"*" = ["*.md", "*.json", "*.toml", "*.txt", "py.typed"]
+"axon" = ["CHANGELOG.md", "py.typed"]
+"axon.browser_extension" = ["*.js", "*.css", "*.html", "*.json", "*.md", "icons/*.png", "icons/*.svg"]
 "axon.evals" = ["*.jsonl"]
-"axon.browser_extension" = ["*", "icons/*"]
 "axon.features" = ["templates/*/template.json", "templates/**/*.tmpl", "agents/*.md", "i18n/*.json"]
+"axon.marketplace" = ["data/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
