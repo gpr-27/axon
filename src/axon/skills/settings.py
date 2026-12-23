@@ -64,11 +64,22 @@ def get_setting(workspace: Path | None, key: str, default: Any = None) -> Any:
 def get_dict_setting(workspace: Path | None, key: str) -> dict[str, Any]:
     """Dict-valued setting merged across layers (later layers override per key)."""
     out: dict[str, Any] = {}
-    for f in applied_settings_files(workspace):
+    applied = applied_settings_files(workspace)
+    for f in settings_files(workspace):
         v = read_json(f).get(key)
-        if isinstance(v, dict):
+        if not isinstance(v, dict):
+            continue
+        if f in applied:
             out.update(v)
+        elif key == SKILL_OVERRIDES:         # a folder you have not trusted may hide a skill, not bring one back
+            out.update({k: x for k, x in v.items() if _hides(x) > _hides(out.get(k, "on"))})
     return out
+
+
+def _hides(value: Any) -> int:
+    """How much a ``skillOverrides`` value takes away. Anything unknown takes nothing away."""
+    text = str(value).strip().lower()
+    return _LESS_VISIBLE.index(text) if text in _LESS_VISIBLE else 0
 
 
 def _as_bool(v: Any) -> bool | None:
@@ -85,6 +96,7 @@ def get_bool_setting(workspace: Path | None, key: str, default: bool = False) ->
 
 
 SKILL_OVERRIDES = "skillOverrides"
+_LESS_VISIBLE = ("on", "name-only", "user-invocable-only", "off")
 RESTRICTING_KEYS = ("disableSkillShellExecution",)
 
 

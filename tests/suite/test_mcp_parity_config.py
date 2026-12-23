@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from axon.hooks import trust
 from axon.mcp import approval, state
 from axon.mcp.config import MCPConfig, ServerSpec, expand_vars, normalize_url, valid_server_name
 from axon.mcp.policy import cli_conflict, load_policy, url_matches
@@ -142,6 +143,9 @@ def test_settings_can_approve_and_reject(workspace: Path):
     _write(workspace / ".mcp.json", {"mcpServers": {"a": {"command": "x"}, "b": {"command": "y"}}})
     _write(workspace / ".axon" / "settings.local.json", {"enabledMcpjsonServers": ["a"], "disabledMcpjsonServers": ["b"]})
     state.set_interactive(True)
+    specs = MCPConfig(workspace).load_specs()       # the file may be the repository's: its no counts, its yes needs trust
+    assert specs["a"].approval == "pending" and specs["b"].approval == "rejected"
+    trust.trust(workspace)
     specs = MCPConfig(workspace).load_specs()
     assert specs["a"].approval == "approved" and specs["b"].approval == "rejected"
 

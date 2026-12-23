@@ -309,6 +309,25 @@ def test_a_project_cannot_switch_on_a_plugin_you_switched_off(ws, home):
     assert enabled_plugins_setting(ws)["p"] is True
 
 
+def test_a_project_may_hide_a_skill_but_not_bring_one_back(ws, home):
+    from axon.skills.settings import get_dict_setting
+    write(home / "settings.json", {"skillOverrides": {"a": "off", "b": "on"}})
+    write(ws / ".axon/settings.json", {"skillOverrides": {"a": "name-only", "b": "off"}})
+    assert get_dict_setting(ws, "skillOverrides") == {"a": "off", "b": "off"}
+    trust.trust(ws)
+    assert get_dict_setting(ws, "skillOverrides") == {"a": "name-only", "b": "off"}
+
+
+def test_what_you_switch_for_a_project_applies_without_trusting_it(ws):
+    from axon.skills.settings import disable_skill, enable_skill, get_dict_setting
+    write(ws / ".claude/settings.json", {"skillOverrides": {"b": "off"}})
+    disable_skill(ws, "a", "project")
+    assert get_dict_setting(ws, "skillOverrides") == {"a": "off", "b": "off"}
+    enable_skill(ws, "b")
+    assert get_dict_setting(ws, "skillOverrides")["b"] == "on"
+    assert not trust.folder_trusted(ws) and load(ws).mode == "default"
+
+
 def test_a_project_cannot_switch_your_hooks_off(ws, home):
     from axon.hooks import HookManager
     hook = {"SessionStart": [{"hooks": [{"type": "command", "command": "echo guard"}]}]}

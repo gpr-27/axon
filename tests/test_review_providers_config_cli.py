@@ -9,6 +9,7 @@ import pytest
 
 from axon import cli
 from axon.config import PermissionConfig, Settings
+from axon.hooks import trust
 from axon.providers.anthropic import AnthropicProvider
 
 
@@ -43,8 +44,10 @@ def test_project_base_url_that_only_mentions_localhost_is_still_ignored(workspac
 def test_project_base_url_on_this_machine_is_still_allowed(workspace: Path, monkeypatch) -> None:
     monkeypatch.setenv("AXON_API_KEY", "user-secret")
     _write(workspace / ".axon" / "config.toml", 'base_url = "http://localhost:11434/v1"\n')
+    trust.trust(workspace)
     assert Settings.load({"workspace": workspace}).base_url == "http://localhost:11434/v1"
     _write(workspace / ".axon" / "config.toml", 'base_url = "http://[::1]:8080/v1"\n')
+    trust.trust(workspace)
     assert Settings.load({"workspace": workspace}).base_url == "http://[::1]:8080/v1"
 
 

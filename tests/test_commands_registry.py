@@ -11,6 +11,7 @@ from axon.agent.loop import Agent
 from axon.commands import list_command_names
 from axon.commands.builtin import ALIASES, COMMANDS, CommandResult, dispatch_command
 from axon.config import Settings
+from axon.hooks import trust
 from axon.permissions.engine import PermissionEngine
 from axon.providers.base import AssistantTurn, TextBlock, Usage
 from axon.session.ledger import Ledger
@@ -90,6 +91,7 @@ def test_custom_command_shell_injection_needs_permission(agent: Agent, workspace
     before = len(agent.conversation.messages)
     dispatch_command("/ctx", agent)  # default mode, no TTY -> not approved -> the command is aborted
     assert len(agent.conversation.messages) == before
+    trust.trust(workspace)
     dispatch_command("/ctx2", agent)
     assert "Python" in _last_user(agent)
 

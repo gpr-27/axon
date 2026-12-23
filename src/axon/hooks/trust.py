@@ -95,6 +95,7 @@ def full_access_everywhere() -> bool:
 
 
 def reset_session() -> None:
+    _personal_cache.clear()
     _session_granted.clear()
     _said.clear()
 
@@ -183,7 +184,29 @@ def _file_hash(path: Path) -> str:
         return ""
 
 
+_personal_cache: dict[tuple[str, int, int, int], tuple[float, bool]] = {}
+
+
 def local_file_is_personal(path: Path) -> bool:
+    """:func:`_is_personal`, remembered for two seconds per version of the file: one start asks a dozen times, and each
+    answer runs git twice."""
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    key = (str(path), info.st_ino, info.st_mtime_ns, info.st_size)
+    written = _own_files().get(_key(path))
+    if written and written == _file_hash(path) and not path.parent.is_symlink():
+        return True
+    known = _personal_cache.get(key)
+    if known is None or time.monotonic() - known[0] > 2:
+        if len(_personal_cache) > 200:
+            _personal_cache.clear()
+        known = _personal_cache[key] = (time.monotonic(), _is_personal(path))
+    return known[1]
+
+
+def _is_personal(path: Path) -> bool:
     """True when a settings.local.json (or .env) is the user's own: Axon wrote exactly this content for them, or its folder
     is no symlink and git doesn't track it. fsmonitor is switched off for this one call, so asking git cannot run a program
     the repository configured."""
@@ -191,9 +214,6 @@ def local_file_is_personal(path: Path) -> bool:
     try:
         if path.parent.is_symlink():
             return False
-        written = _own_files().get(_key(path))
-        if written and written == _file_hash(path):
-            return True
         root = subprocess.run(["git", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"],
                               cwd=str(path.parent), capture_output=True, timeout=5)
         if root.returncode != 0:
@@ -282,6 +302,8 @@ def _direct_items(data: dict[str, Any], source: str) -> list[Item]:
             continue
         if key == "enabledPlugins" and isinstance(data[key], dict) and not any(data[key].values()):
             continue                                   # switching plugins off needs no trust
+        if key == "skillOverrides" and isinstance(data[key], dict) and all(str(v).strip().lower() == "off" for v in data[key].values()):
+            continue                                   # nor does switching skills off
         if key == "verify":
             out.append(_value_item("command", source, "checks", data[key], full=True))
         else:
@@ -696,9 +718,9 @@ def own_write(path: Path | str) -> Iterator[None]:
         _save_store(load_store(), own_files=own)
     after = collect(ws)
     if after != before:
-        if trusted or (not before and after and folder_trusted(ws, "none")):
-            trust(ws, after, install_only=True)          # keeps a full yes, and does not turn a review into one
-        elif declined:
+        if after and (trusted or not before):            # all it asks for is what you accepted, or just asked for yourself
+            trust(ws, after, install_only=True)          # keeps a full yes, and gives none
+        if declined:
             _decline(ws, after)
 
 
