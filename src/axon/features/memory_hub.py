@@ -24,7 +24,9 @@ from axon.features import memory_files as mf
 
 KEYS = ("global", "project", "local", "repo", "auto")
 FILE_KEYS = ("global", "project", "local")
-LABELS = {"global": "Global", "project": "Project", "local": "Local", "repo": "Repo notes", "auto": "Auto memory"}
+LABELS = {"global": "Global", "project": "Project", "local": "Local", "repo": "Repo notes", "auto": "Auto memory",
+          "global-notes": "Global notes"}         # not a scope of its own here: what "forget" found in ~/.axon/memory
+_NOTES_SCOPE = {"auto": "project", "repo": "repo", "global-notes": "global"}
 BLURB = {
     "global": "your instructions for every project (private, ~/.axon/AXON.md)",
     "project": "this project's instructions, shared through git (AXON.md)",
@@ -301,7 +303,7 @@ def _norm_text(s: str) -> str:
 
 
 def forget_matches(ws: Path, text: str) -> list[dict[str, Any]]:
-    """Lines in the file scopes and in the auto / repo notes that contain ``text`` (case-insensitive)."""
+    """Lines in the file scopes and in the global, auto and repo notes that contain ``text`` (case-insensitive)."""
     q = _norm_text(text)
     if len(q) < 3:
         return []
@@ -313,8 +315,8 @@ def forget_matches(ws: Path, text: str) -> list[dict[str, Any]]:
         for n, ln in enumerate(read_scope(ws, key).splitlines(), 1):
             if ln.strip() and not ln.lstrip().startswith("#") and q in _norm_text(ln):
                 hits.append({"key": key, "path": str(p), "line_no": n, "line": ln.strip()})
-    for key in ("auto", "repo"):
-        for m in mf.list_memories(ws, ("repo",) if key == "repo" else ("project",)):
+    for key, scope in _NOTES_SCOPE.items():
+        for m in mf.list_memories(ws, (scope,)):
             for n, ln in enumerate(m.body.splitlines(), 1):
                 if ln.strip() and not ln.lstrip().startswith("#") and q in _norm_text(ln):
                     hits.append({"key": key, "path": str(m.path), "line_no": n, "line": ln.strip(), "memory": m.file})
@@ -336,7 +338,7 @@ def forget(ws: Path, hits: list[dict[str, Any]]) -> int:
             removed += len(cur) - len(keep)
             write_scope(ws, key, "\n".join(keep))
             continue
-        m = mf.find_memory(ws, f"{'repo' if key == 'repo' else 'project'}:{Path(path).stem}")
+        m = next((x for x in mf.list_memories(ws, (_NOTES_SCOPE[key],)) if str(x.path) == path), None)
         if m is None:
             continue
         cur = m.body.splitlines()

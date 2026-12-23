@@ -131,7 +131,7 @@ class _Queue(list):
 def test_double_semicolons_inside_a_mentioned_file_are_not_follow_ups(workspace: Path, monkeypatch) -> None:
     (workspace / "case.sh").write_text('case "$1" in\n  a) echo a ;;\n  b) echo b ;;\nesac\n', encoding="utf-8")
     sent: list[str] = []
-    monkeypatch.setattr(cli, "_run_agent_turn", lambda agent, renderer, text, label: sent.append(text))
+    monkeypatch.setattr(cli, "_run_agent_turn", lambda agent, renderer, text, label, typed=None: sent.append(text))
     monkeypatch.setattr(cli, "_journal", lambda *a, **k: None)
     agent = SimpleNamespace(settings=SimpleNamespace(workspace=workspace), message_queue=_Queue(), busy=False)
     assert cli.process_line(agent, MagicMock(), "explain @case.sh") is True
@@ -141,7 +141,7 @@ def test_double_semicolons_inside_a_mentioned_file_are_not_follow_ups(workspace:
 
 def test_double_semicolons_you_type_still_queue_follow_ups(workspace: Path, monkeypatch) -> None:
     sent: list[str] = []
-    monkeypatch.setattr(cli, "_run_agent_turn", lambda agent, renderer, text, label: sent.append(text))
+    monkeypatch.setattr(cli, "_run_agent_turn", lambda agent, renderer, text, label, typed=None: sent.append(text))
     monkeypatch.setattr(cli, "_journal", lambda *a, **k: None)
     agent = SimpleNamespace(settings=SimpleNamespace(workspace=workspace), message_queue=_Queue(), busy=False)
     cli.process_line(agent, MagicMock(), "first ;; second ;; third")

@@ -593,8 +593,9 @@ hooks to the main session (an explicit `--mode` wins over `permissionMode`).
 
 ### Background, forks, messages and resuming
 
-- `run_in_background` on the Task call (or `background: true` in the definition) starts the subagent and
-  returns at once; its report arrives later as a message that wakes the main agent. Foreground is the default.
+- In the terminal and the web app a subagent runs in the background: you can go on talking to the main agent, and
+  the report arrives later as a message that wakes it. `run_in_background: false` waits for the report instead.
+  In `-p` runs, pipes and the SDK waiting is the default.
 - `subagent_type: "fork"` (or `/subtask`) hands the subagent the conversation so far, with the main agent's
   tools and model; forks run in the background. `Agent(fork)` in `permissions.deny` stops the model from forking.
 - Give a subagent a `name`. `SendMessage(to, message)` then steers it while it runs (it reads the message

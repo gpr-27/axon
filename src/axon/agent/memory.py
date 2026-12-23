@@ -452,6 +452,7 @@ class MemoryLoader:
                     self.loaded.append(InstructionFile(path=idx, scope=scope, content=text))
         if self.auto_memory:
             idx = auto_memory_dir(self.workspace) / "MEMORY.md"
+            self._note_unclaimed_memory(idx.parent)
             text = load_auto_memory_index(self.workspace)
             if text:
                 node = InstructionFile(path=idx, scope="auto", content=text)
@@ -465,6 +466,13 @@ class MemoryLoader:
             except Exception:
                 pass
         return self.loaded[start:]
+
+    def _note_unclaimed_memory(self, now: Path) -> None:
+        from axon import storage
+        old = storage.unclaimed_project_dir(self.workspace)
+        if old is not None and any((old / "memory").glob("*.md")):
+            self.warnings.append(f"Older notes in {old / 'memory'} were not loaded: another project may have used that folder too. "
+                                 f"They are unchanged. Copy the ones that belong to this project into {now}")
 
     def on_file_access(self, file_path: Path | str) -> list[InstructionFile]:
         """Nested AXON.md files below the workspace and path-scoped rules triggered by a file access."""
@@ -907,7 +915,11 @@ def distill_and_learn(
     ledger: Any = None,
     model: str | None = None,
 ) -> MemoryItem:
-    """Use an LLM call to turn conversational input into a clean structured memory."""
+    """Use an LLM call to turn conversational input into a clean structured memory.
+    Secrets are removed before the text goes to the model, not only before it is saved."""
+    from axon.features import memory_files as mf
+    labels = mf.scan_secrets(text)
+    text = mf.redact(text)
     prompt = f"""You are a memory distillation module for an AI coding assistant.
 Given the following user statement, extract the core rule, preference, or fact into a clean structured format.
 
@@ -961,9 +973,11 @@ Respond ONLY with valid JSON:
             pass
 
     store = MemoryStore(workspace)
-    return store.learn(
+    item = store.learn(
         text=content or text,
         category=category or "conventions",
         scope=scope,
         custom_title=title or None,
     )
+    item.redaction = sorted({*labels, *getattr(item, "redaction", [])})    # type: ignore[attr-defined]
+    return item

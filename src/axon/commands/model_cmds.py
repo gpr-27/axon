@@ -325,7 +325,7 @@ def handle_plan(agent: Any, arg: str) -> CommandResult:
     elif not a:
         info("Plan mode is already on." + typed_only(" '/plan off' to leave it."))
     if a and a.lower() not in ("on", "mode", "enable"):
-        agent.run_turn(a)
+        agent.run_turn(a, typed_text=a, origin="user")
     return CommandResult(handled=True)
 
 

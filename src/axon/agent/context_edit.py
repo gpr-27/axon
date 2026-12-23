@@ -23,7 +23,7 @@ from typing import Any
 EDIT_TYPE = "clear_tool_uses_20250919"
 
 # Tool results that are never cleared (name is what the API matches on).
-EXCLUDE_TOOLS = ("Edit", "Write", "MultiEdit", "Patch", "NotebookEdit", "Task", "TodoWrite", "SendMessage",
+EXCLUDE_TOOLS = ("Edit", "Write", "MultiEdit", "Patch", "NotebookEdit", "Task", "TodoWrite", "SendMessage", "StopSubagent",
                  "AskUserQuestion", "Skill", "ToolSearch", "CheckpointUndo", "EnterPlanMode", "ExitPlanMode")
 
 # Models the docs list as supporting context editing (a dated suffix such as -20251001 also matches).

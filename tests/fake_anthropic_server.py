@@ -23,11 +23,18 @@ class FakeAnthropic:
         self.plans = plans or [{}]
         self.requests: list[dict[str, Any]] = []     # {"n", "conn", "body"}
         self.connections: set[int] = set()
+        self._accepted = 0
         self.lock = threading.Lock()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+
+            def setup(self) -> None:         # once per connection; id(socket) will not do: Python reuses it after a close
+                with outer.lock:
+                    outer._accepted += 1
+                    self.conn = outer._accepted
+                super().setup()
 
             def log_message(self, *a: Any) -> None:
                 pass
@@ -62,8 +69,8 @@ class FakeAnthropic:
                 body = json.loads(self.rfile.read(length) or b"{}")
                 with outer.lock:
                     n = len(outer.requests)
-                    outer.requests.append({"n": n, "conn": id(self.connection), "body": body})
-                    outer.connections.add(id(self.connection))
+                    outer.requests.append({"n": n, "conn": self.conn, "body": body})
+                    outer.connections.add(self.conn)
                 plan = outer.plans[min(n, len(outer.plans) - 1)]
                 if plan.get("drop"):
                     self.close_connection = True

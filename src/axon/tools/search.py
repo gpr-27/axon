@@ -173,6 +173,8 @@ class GlobTool(Tool):
             cmd = [rg, "--files", "--no-config", "--no-require-git", "-g", "!.git", "--no-messages"]
             cmd += ["--hidden"] if hidden else []
             cmd += ["--no-ignore"] if no_ignore else []
+            from axon.permissions.paths import search_exclusions
+            cmd += search_exclusions(root)
             try:
                 res = subprocess.run(
                     cmd + ["."], cwd=str(root), capture_output=True, timeout=search_timeout(),
@@ -336,6 +338,9 @@ class GrepTool(Tool):
             cmd += ["-g", opts["glob"]]
         if opts["type"]:
             cmd += ["-t", opts["type"]]
+        if target.is_dir():
+            from axon.permissions.paths import search_exclusions
+            cmd += search_exclusions(target)       # after the caller's glob: the last matching glob wins
         cmd.append("--with-filename")
         if mode == "files_with_matches":
             cmd.append("-l")

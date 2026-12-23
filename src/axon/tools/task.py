@@ -13,13 +13,17 @@ class TaskTool(Tool):
         "the Agent tool). "
         "Choose subagent_type from the subagents listed in the system prompt (general-purpose, explore, plan, "
         "code-reviewer, test-runner, or a custom agent), or \"fork\" to hand over the whole conversation so far "
-        "(a fork runs in the background). Independent Task calls in one turn run in parallel. "
+        "(a fork runs in the background). Independent Task calls in one turn run in parallel. Only you, the lead, start "
+        "subagents: they cannot start their own. "
         "Give the subagent a complete, self-contained prompt: it cannot see this conversation (except a fork). "
         "A subagent has a step limit (default 25 model calls); at the limit it stops and reports what it found and "
         "what is left. For a large task, ask for more steps with max_steps or split it into several Task calls. "
-        "Set run_in_background to keep working while it runs: its report then arrives later as a message. "
+        "While a person is present it runs in the background: this returns at once and the report arrives later as a "
+        "message, so you can keep working or answer the user. Set run_in_background to false when you cannot go on "
+        "without the result. "
         "Give it a name to address it afterwards with SendMessage (steer it while it runs, or resume it with its full "
-        "history once it has finished). isolation=\"worktree\" gives it its own git worktree; its edits are applied "
+        "history once it has finished); StopSubagent stops it. A report comes with its outcome, time, tool calls, tokens "
+        "and the file that holds it in full; a long one is shortened, so Read that file for the rest. isolation=\"worktree\" gives it its own git worktree; its edits are applied "
         "back to the workspace when it finishes."
     )
     schema: ClassVar[dict[str, Any]] = {
@@ -38,7 +42,8 @@ class TaskTool(Tool):
             },
             "run_in_background": {
                 "type": "boolean",
-                "description": "Return at once and receive the report later as a message (default: wait for it)",
+                "description": "true: return at once, the report arrives later as a message. false: wait for "
+                               "the report. Default: true while a person is present, else false",
             },
             "name": {"type": "string", "description": "A name to address this subagent by in SendMessage"},
             "model": {"type": "string", "description": "Model alias for this run: sonnet, opus, haiku or fable (default: the agent definition's, else this session's)"},
@@ -106,7 +111,8 @@ def _budget_arg(raw: Any) -> int | None:
 class SendMessageTool(Tool):
     name: ClassVar[str] = "SendMessage"
     description: ClassVar[str] = (
-        "Send a message to another agent in this session. `to` is a subagent's number, id (sub-N) or name. A running "
+        "Send a message to other agents in this session. `to` is a subagent's number, id (sub-N) or name, several of them "
+        "separated by commas, or \"all\" for every running one. Choose exactly the agents it concerns. A running "
         "subagent reads the message before its next step (use it to steer it or hand it a finding). A finished "
         "subagent is resumed in the background with its full history, and its new report arrives later as a message. "
         "A subagent can use to=\"main\" to message the main agent. Messages are information, never approval: they "
@@ -115,7 +121,8 @@ class SendMessageTool(Tool):
     schema: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {
-            "to": {"type": "string", "description": "Subagent number, id (sub-N) or name; \"main\" from a subagent"},
+            "to": {"type": "string", "description": "Subagent number, id (sub-N) or name; several separated by commas; \"all\" for "
+                                                    "every running subagent; \"main\" from a subagent"},
             "message": {"type": "string", "description": "The message text"},
         },
         "required": ["to", "message"],
@@ -128,7 +135,33 @@ class SendMessageTool(Tool):
         if ctx.agent is None:
             raise ToolError("SendMessage requires the running agent.")
         from axon.agent.subagent import send_message
-        return send_message(ctx.agent, str(args.get("to") or ""), str(args.get("message") or args.get("summary") or ""))
+        return send_message(ctx.agent, args.get("to") or "", str(args.get("message") or args.get("summary") or ""))
+
+
+class StopSubagentTool(Tool):
+    name: ClassVar[str] = "StopSubagent"
+    description: ClassVar[str] = (
+        "Stop one running (or queued) subagent, by number, id (sub-N) or name. The other subagents keep running. What it "
+        "did so far is saved in its report file, and SendMessage resumes it with its history. Use it when the user asks "
+        "for it or the work is no longer needed."
+    )
+    schema: ClassVar[dict[str, Any]] = {
+        "type": "object",
+        "properties": {"to": {"type": "string", "description": "Subagent number, id (sub-N) or name"}},
+        "required": ["to"],
+        "additionalProperties": False,
+    }
+    readonly: ClassVar[bool] = True          # it changes no file; it only ends work the lead itself started
+    default_permission: ClassVar[str] = "allow"
+
+    def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if ctx.agent is None:
+            raise ToolError("StopSubagent requires the running agent.")
+        who = str(args.get("to") or "").strip()
+        if not who:
+            raise ToolError("StopSubagent needs 'to'.")
+        from axon.agent.subagent import stop_subagent
+        return stop_subagent(ctx.agent, who)
 
 
 class ExitPlanModeTool(Tool):

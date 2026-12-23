@@ -7,7 +7,6 @@ Nothing is guessed: a field that is not recorded is reported as not recorded."""
 from __future__ import annotations
 
 import os
-import re
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -17,8 +16,8 @@ from axon.features.dash_common import DashError
 if TYPE_CHECKING:
     from axon.features.dashboard import DashServer
 
-RESULT_RE = re.compile(r"^\[Subagent #(\d+)\b")
 STEP_LIMIT = 400
+REPORT_LIMIT = 2_000_000       # characters of a report file sent to the page; the rest is in the file, and the page says so
 
 # What a subagent transcript holds, and what it does not (shown on the page so a partial view is never read as complete).
 NOT_RECORDED = [
@@ -58,6 +57,7 @@ def _results(path: Path) -> dict[int, list[dict[str, Any]]]:
 
 def _task_calls(path: Path) -> list[dict[str, Any]]:
     """Every Task call of the parent transcript: entry number, tool number, call id, subagent number (when its result says)."""
+    from axon.agent.subagent import _subagent_number
     from axon.features.dashboard import load_transcript, tool_summary
     out: list[dict[str, Any]] = []
     for e in load_transcript(path).entries:
@@ -66,8 +66,7 @@ def _task_calls(path: Path) -> list[dict[str, Any]]:
         for n, tool in enumerate(e["tools"]):
             if tool["name"] != "Task":
                 continue
-            m = RESULT_RE.match(tool.get("result") or "")
-            out.append({"entry": e["i"], "tool": n, "id": tool["id"], "index": int(m.group(1)) if m else None,
+            out.append({"entry": e["i"], "tool": n, "id": tool["id"], "index": _subagent_number(tool.get("result")),
                         "label": tool_summary("Task", tool["input"]) or "Task", "done": tool.get("result") is not None})
     return out
 
@@ -116,6 +115,28 @@ def _link_parents(rows: list[dict[str, Any]], calls: list[dict[str, Any]], live:
         r.setdefault("parent_step", None)
 
 
+def _add_facts(rows: list[dict[str, Any]], folder: Path | None, live: dict[int, Any]) -> None:
+    """The facts every other view of a finished subagent shows (its line in the terminal, the lead's copy of the report,
+    ``INDEX.md``): outcome, time, tool calls and tokens over all its runs, and the report file."""
+    from axon.agent.subagent import _read_agent_meta, outcome_of
+    saved = _read_agent_meta(folder / "subagents") if folder is not None else {}
+    for r in rows:
+        m, t = saved.get(r["index"]), live.get(r["index"])
+        r["stopped_by"] = str(getattr(t, "stopped_by", "") or (m or {}).get("stoppedBy") or "")
+        if m and not r.get("live") and not r.get("queued"):
+            ended = ("completed", "exhausted", "error", "cancelled")
+            if r["status"] not in ended and m.get("status") in ended:       # else it never finished: say what is known
+                r["status"] = m["status"]
+            r["tool_calls"] = int(m.get("toolCalls") or 0) or r.get("tool_calls", 0)
+            r["tokens"] = int(m.get("tokens") or 0) or r.get("tokens", 0)
+            r["elapsed"] = float(m.get("totalS") or 0) or r.get("elapsed", 0)
+            r["runs"] = max(int(m.get("runs") or 1), r.get("runs", 1))
+            r["type"], r["name"] = r.get("type") or str(m.get("agentType") or ""), r.get("name") or str(m.get("name") or "")
+        r["outcome"] = outcome_of(str(r.get("status") or ""))
+        report = folder / "subagents" / f"{r['index']}.report.md" if folder is not None else None
+        r["report_path"] = str(report) if report is not None and report.is_file() else ""
+
+
 _FINAL_WORDS = {"completed": "Finished", "finished": "Finished", "failed": "Failed", "error": "Failed",
                 "stopped": "Stopped", "cancelled": "Stopped", "interrupted": "Stopped"}
 
@@ -143,7 +164,8 @@ def roster(srv: "DashServer", sid: str) -> dict[str, Any]:
             calls = _task_calls(path)
         except Exception:
             notes.append("The parent session's record could not be read, so types, durations and parent steps may be missing.")
-    held = _holder(path.parent if path is not None else None)
+    folder = path.parent if path is not None else None
+    held = _holder(folder)
     now = time.time()
     rows = base["subagents"]
     for r in rows:
@@ -177,7 +199,9 @@ def roster(srv: "DashServer", sid: str) -> dict[str, Any]:
             r["status"] = "unrecorded"      # a transcript exists but the parent never saved a result for it
             if held is not None:
                 r["status"] = "running elsewhere"
-        r["held_elsewhere"] = bool(held) and not r.get("live") and not last
+    _add_facts(rows, folder, live)
+    for r in rows:
+        r["held_elsewhere"] = bool(held) and not r.get("live") and not recs.get(r["index"])
         r.setdefault("cost", None)
         if not r.get("live") and (r.get("activity") or r.get("status") in _FINAL_WORDS):
             r["activity"] = _final_line(r)             # never leave "waiting for <model>" on a run that is over
@@ -243,7 +267,7 @@ def detail(srv: "DashServer", sid: str, n: int) -> dict[str, Any]:
     folder = path.parent if path is not None else None
     sub_file = (folder / "subagents" / f"{n}.jsonl") if folder is not None else None
     out: dict[str, Any] = {"subagent": row, "session": sid, "notes": data["notes"], "lease": data["lease"],
-                           "not_recorded": list(NOT_RECORDED), "records": {}, "permissions": [], "result": "", "prompt": row.get("prompt", ""), "timeline": []}
+                           "not_recorded": list(NOT_RECORDED), "records": {}, "permissions": [], "result": "", "report": "", "report_cut": False, "prompt": row.get("prompt", ""), "timeline": []}
     if path is not None and path.exists():
         runs = _results(path).get(n, [])
         if runs:
@@ -256,6 +280,13 @@ def detail(srv: "DashServer", sid: str, n: int) -> dict[str, Any]:
         out["prompt"] = str(getattr(t, "prompt", "") or out["prompt"])
         if getattr(t, "worktree_note", ""):
             out["worktree_note"] = t.worktree_note
+    if row["report_path"]:
+        try:
+            text = Path(row["report_path"]).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            out["notes"] = [*out["notes"], f"Subagent {n}: its report file could not be read."]
+        else:
+            out["report"], out["report_cut"] = text[:REPORT_LIMIT], len(text) > REPORT_LIMIT
     if sub_file is not None and sub_file.exists():
         rec = _sub_records(sub_file)
         out["permissions"], out["records"] = rec["permissions"], rec["counts"]

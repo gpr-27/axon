@@ -662,9 +662,11 @@ def handle_queue(agent: Any, arg: str) -> CommandResult:
             from axon.commands.registry import dispatch_command
             dispatch_command(text, agent)
         else:
-            agent.run_turn(text)
+            words = getattr(nxt, "typed_text", None)
+            agent.run_turn(text, **({"typed_text": words, "origin": "user"} if words else {}))
         return CommandResult(handled=True)
     item = q.push(a)
+    item.typed_text = a
     print(f"\n  {MINT}✓ Queued #{item.id}{RST} {SLATE}({len(q)} pending){RST} {WHITE}{item.text}{RST}\n")
     return CommandResult(handled=True)
 

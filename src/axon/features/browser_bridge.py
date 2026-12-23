@@ -1801,6 +1801,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             seq[0] += 1
 
+        typed = prompt          # before attachments, the tab's title and page text are added below: those are not the user's words
         # Pictures the user attached (screenshot of the page, dropped or pasted images) go to the model as real images.
         imgs = [d for d in (body.get("images") or [])[:4] if isinstance(d, str) and d.startswith("data:image/")]
         for d in imgs:
@@ -1836,7 +1837,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.set_busy(chat_id or None, True)
             if turn.stopped.is_set():
                 raise _Stopped
-            gen = session.query(prompt)
+            # The origin says "browser" and not "user", so nothing typed here is saved to memory by itself: every site
+            # shares one workspace, and a fact stated on one of them would follow the user to all the others.
+            gen = session.query(prompt, typed_text=typed, origin="browser")
             acted = _stream_turn(gen, emit, bool(_ACTION_WORDS.search(prompt.split("[Axon in Chrome observed")[0])), turn)
             if not acted and not turn.stopped.is_set():
                 # Some models end a turn with no tool call and no text (or only a plan). Give them one firm nudge.

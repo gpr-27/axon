@@ -490,7 +490,8 @@ Subcommands run outside the REPL: `axon setup`, `axon doctor`, `axon mcp …`, `
 | `WebFetch` | ask | Fetch a URL (http/https) and return its content as readable text: HTML is converted to markdown-like text (headings, lists, code blocks, links), JSON is pretty-printed. |
 | `WebSearch` | ask | Search the web for current information: documentation, error messages, release notes, library versions. |
 | `Task` | allow | Delegate a task to a subagent with its own isolated context and returns only its final report (also known as the Agent tool). |
-| `SendMessage` | allow | Send a message to another agent in this session. |
+| `SendMessage` | allow | Send a message to one, several or all subagents of this session; a finished one resumes with its history. |
+| `StopSubagent` | allow | Stop one subagent; the others keep running. |
 | `EnterPlanMode` | allow | Switch to read-only 'plan' mode for a non-trivial or risky task: explore, then present the plan with ExitPlanMode. |
 | `ExitPlanMode` | ask | Propose a concrete plan and exit 'plan' mode. |
 | `Skill` | allow | Load the full instructions of a skill listed under 'Available Skills' in the system prompt. |

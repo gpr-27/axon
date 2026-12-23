@@ -45,11 +45,18 @@ A session never spreads over several folders. Older layouts (flat ``sessions/<id
 ``traces/ outputs/ checkpoints/ todos/ screen/ exports/ debug/`` next to it) are still read and are
 moved into the session folder once (see :mod:`axon.session.relayout`).
 
+Everything here is private to the owner of the account: folders are 0700 and files 0600. That is what protects a
+transcript (``session.jsonl``): it keeps the original text, secrets you typed included, because a resumed session
+needs it. The journal is redacted.
+
 Nothing is deleted automatically: ``cleanup_period_days`` defaults to 0 (keep forever).
 
 ``project_key`` is the resolved git root (or workspace) with every
-non-alphanumeric character replaced by ``-`` (Claude-Code style), so it is
-stable, human-readable and safe on Windows, macOS and Linux.
+non-alphanumeric character replaced by ``-`` (Claude-Code style), plus a short
+hash of the path, so it is stable, human-readable, safe on Windows, macOS and
+Linux, and different for ``my-app`` and ``my app``. Folders made before the hash
+was added keep their name while they clearly belong to one project (see
+:func:`project_key`).
 """
 from __future__ import annotations
 
@@ -57,6 +64,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import threading
 import time
 from datetime import datetime, timezone
@@ -66,60 +74,178 @@ from typing import Any
 _LOCK = threading.RLock()
 
 
+_PRIVATE_HOMES: set[str] = set()      # homes whose own mode was checked by this process
+_SECURED_HOMES: set[str] = set()      # homes secure_home() ran on in this process
+
+
 def axon_home() -> Path:
     """Root directory for all Axon state (``AXON_HOME`` overrides ``~/.axon``)."""
     override = os.environ.get("AXON_HOME", "").strip()
-    if override:
-        return Path(os.path.expanduser(override))
-    return Path.home() / ".axon"
+    home = Path(os.path.expanduser(override)) if override else Path.home() / ".axon"
+    if os.name != "nt" and str(home) not in _PRIVATE_HOMES:
+        try:                               # whatever created it, and from every entry point
+            if home.stat().st_mode & 0o077 and not _is_home_or_above(home):
+                os.chmod(home, 0o700)
+            _PRIVATE_HOMES.add(str(home))
+        except FileNotFoundError:
+            pass                           # not created yet: look again next time
+        except OSError:
+            _PRIVATE_HOMES.add(str(home))  # someone else's folder: its mode is not ours to change
+    return home
+
+
+def _in_home(path: Path) -> bool:
+    home, p = axon_home(), Path(os.path.abspath(path))
+    return any(p == h or h in p.parents for h in (Path(os.path.abspath(home)), Path(os.path.realpath(home))))
+
+
+def make_dirs(path: Path) -> None:
+    """Create a folder and its parents; below the Axon home they are private (0700). Raises OSError."""
+    if _in_home(path):
+        for d in reversed(path.parents):
+            if not d.exists():
+                d.mkdir(mode=0o700, exist_ok=True)
+        path.mkdir(mode=0o700, exist_ok=True)
+    else:
+        path.mkdir(parents=True, exist_ok=True)
 
 
 def ensure_dir(path: Path) -> Path:
+    """:func:`make_dirs`, best effort."""
     try:
-        path.mkdir(parents=True, exist_ok=True)
+        make_dirs(path)
     except OSError:
         pass
     return path
 
 
+def private_opener(path: str, flags: int) -> int:
+    """``open(..., opener=private_opener)``: a file this creates below the Axon home is readable by its owner only."""
+    return os.open(path, flags, 0o600 if _in_home(Path(path)) else 0o666)
+
+
 def find_git_root(start: Path) -> Path | None:
+    """The git repository ``start`` is in. A repository in your home folder or above it (dotfiles) is not a project:
+    every folder below it would count as the same one."""
     try:
         cur = Path(start).resolve()
     except OSError:
         cur = Path(start)
     for d in (cur, *cur.parents):
         if (d / ".git").exists():
-            return d
+            return None if _is_home_or_above(d) else d
     return None
 
 
-def project_key(workspace: Path) -> str:
-    """Stable directory name for a workspace (git root if inside a repo)."""
+def _project_root(workspace: Path) -> Path:
     root = find_git_root(workspace) or Path(workspace)
     try:
-        root = root.resolve()
+        return root.resolve()
     except OSError:
-        pass
+        return root
+
+
+def _plain_key(root: Path) -> str:
+    """The folder name older versions used. Different paths can share it."""
     key = re.sub(r"[^A-Za-z0-9]", "-", str(root))
     if len(key) > 200:
         key = key[:200] + "-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
     return key
 
 
+def _read_object(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _recorded_workspaces(folder: Path) -> set[str]:
+    """The workspaces an older project folder was used from: project.json, the first line of each transcript (deleted
+    sessions too) and the usage log."""
+    found = {str(_read_object(folder / "project.json").get("workspace") or "")}
+    for pattern in (f"sessions/*/{SESSION_FILE}", "sessions/*.jsonl", f"trash/*/{SESSION_FILE}"):
+        for path in folder.glob(pattern):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    data = json.loads(f.readline(65536)).get("data")
+                found.add(str(data.get("workspace") or ""))
+            except (OSError, ValueError, AttributeError):
+                continue                     # encrypted or damaged: it does not say
+    try:
+        with open(user_file("usage.jsonl"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if f'"{folder.name}"' in line:
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(rec, dict) and rec.get("project") == folder.name:
+                        found.add(str(rec.get("workspace") or ""))
+    except OSError:
+        pass                                 # no usage log yet
+    return found - {""}
+
+
+def _belongs_to(folder: Path, root: Path) -> bool:
+    """True when an older project folder is known to be ``root``'s alone. Once it is, project.json says so ("root")."""
+    owner = _read_object(folder / "project.json").get("root")
+    if owner:
+        return owner == str(root)
+    if not folder.is_dir():
+        return False
+    ours = False
+    for recorded in map(Path, _recorded_workspaces(folder)):
+        inside = recorded == root or (root in recorded.parents and not _is_home_or_above(root))
+        if inside:
+            ours = True
+        elif any(_plain_key(p) == folder.name for p in (recorded, *recorded.parents)):
+            return False                     # two projects wrote here
+    return ours
+
+
+def project_key(workspace: Path) -> str:
+    """Stable directory name for a workspace (git root if inside a repo). Every project has its own: the readable path
+    plus a hash of it. A folder from before the hash is still used by the one project it belongs to; when it was shared,
+    or does not say whose it is, nobody takes it over (see :func:`unclaimed_project_dir`)."""
+    root = _project_root(workspace)
+    plain = _plain_key(root)
+    own = f"{plain[:200]}-{hashlib.sha256(str(root).encode('utf-8', 'surrogatepass')).hexdigest()[:10]}"
+    projects = axon_home() / "projects"
+    if not (projects / own).is_dir() and _belongs_to(projects / plain, root):
+        return plain
+    return own
+
+
+def unclaimed_project_dir(workspace: Path) -> Path | None:
+    """The older folder that may hold data of this project and of another one, so it was left alone; else None."""
+    root = _project_root(workspace)
+    folder = axon_home() / "projects" / _plain_key(root)
+    if project_key(workspace) == folder.name or not folder.is_dir() or _read_object(folder / "project.json").get("root"):
+        return None
+    recorded = {Path(w) for w in _recorded_workspaces(folder)}
+    return folder if not recorded or any(w == root or root in w.parents for w in recorded) else None
+
+
 def project_dir(workspace: Path, create: bool = True) -> Path:
     d = axon_home() / "projects" / project_key(workspace)
     if create:
+        if str(axon_home()) not in _SECURED_HOMES:
+            secure_home()
         ensure_dir(d)
         meta = d / "project.json"
-        if not meta.exists():
+        known = _read_object(meta)
+        if not known.get("root"):
+            root = str(_project_root(workspace))
+            known = {"workspace": root, "created": _now(), **known, "root": root}
+            tmp = meta.with_name(f".{meta.name}.{os.getpid()}.{threading.get_ident()}.tmp")
             try:
-                meta.write_text(
-                    json.dumps({"workspace": str(Path(workspace).resolve()),
-                                "created": _now()}, indent=2),
-                    encoding="utf-8",
-                )
+                with open(tmp, "w", encoding="utf-8", opener=private_opener) as f:
+                    f.write(json.dumps(known, indent=2, ensure_ascii=False))
+                os.replace(tmp, meta)
             except OSError:
-                pass
+                tmp.unlink(missing_ok=True)
     return d
 
 
@@ -263,7 +389,7 @@ def save_full_output(workspace: Path, session_id: str, name: str, text: str) -> 
         while path.exists():
             path = d / f"{base}-{n}.txt"
             n += 1
-        with open(path, "w", encoding="utf-8", errors="replace", newline="") as f:
+        with open(path, "w", encoding="utf-8", errors="replace", newline="", opener=private_opener) as f:
             f.write(text)
             f.flush()
             try:
@@ -320,7 +446,7 @@ def append_line(path: Path, line: str, *, fsync: bool = True) -> None:
     If the file does not end with a newline (a writer crashed mid-line), a newline is written
     first so the torn line stays isolated and this record is not glued onto it. Raises OSError."""
     data = line.rstrip("\n").encode("utf-8", errors="replace") + b"\n"
-    with open(path, "a+b") as f:
+    with open(path, "a+b", opener=private_opener) as f:
         try:
             end = f.seek(0, os.SEEK_END)
             if end > 0:
@@ -397,13 +523,9 @@ def history_project(path: Path | str) -> Path:
     """The folder a prompt belongs to: its git root, else the folder itself. Prompts typed in any chat
     of a project, from the root or from a subfolder, share one history.
 
-    A git repository that sits in your home folder (or above it) is not a project: every folder below it
-    would share one history. Such folders count as their own project."""
+    Without a project repository (see :func:`find_git_root`) a folder counts as its own project."""
     start = Path(path)
-    root = find_git_root(start)
-    if root is None or _is_home_or_above(root):
-        return start
-    return root
+    return find_git_root(start) or start
 
 
 def _is_home_or_above(folder: Path) -> bool:
@@ -499,7 +621,99 @@ SESSION_ENTRIES: dict[str, str] = {
     "todos.json": "todo list", "exports": "/export files", "debug.log": "--debug log",
     "legacy": "files kept by relayout when names clashed",
 }
-SECRET_HOME_FILES = (".env", "mcp-auth.json", "settings.local.json", "browser_token")
+# Every file Axon keeps a key, token or sign-in in, relative to the home folder. This is the only such list: the path
+# checks, the search tools, the sandbox and the file modes all read it, so add a new secret file here and nowhere else.
+SECRET_HOME_FILES = (".env", "mcp-auth.json", "settings.local.json", "browser_token", "dashboard-secret.json",
+                     "vault.json", "vault.enc", "browser_profile.json", "plugins/secrets.json")
+SECRET_HOME_DIRS = ("vault-backup",)
+# Settings the agent may need to read or change. They count as secret only while a key is written in them.
+KEYED_HOME_FILES = ("settings.json", "config.toml", "mcp.json")
+_SECRET_TMP_STEMS = (".dash-secret", "browser_profile")      # temporary names that do not start with the file's own name
+
+# Key and token formats that are recognisable on their own.
+SECRET_FORMATS = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|\b(?:sk-[A-Za-z0-9_\-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9+/=]{16,}|npm_[A-Za-z0-9]{30,}"
+    r"|ya29\.[A-Za-z0-9_\-]{20,}|pypi-[A-Za-z0-9_\-]{16,}|xapp-[A-Za-z0-9\-]{10,}|xox[abeprs]-[A-Za-z0-9\-]{10,}|gsk_[A-Za-z0-9]{20,}"
+    r"|AIza[0-9A-Za-z_\-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,}"
+    r"|AKIA[0-9A-Z]{16}\b|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})")
+_KEY_NAME = r"(?:api|access|private|secret|signing)[_-]?key|secret|token|passwo?r?d|passphrase|credential|authorization|cookie"
+_KEY_FIELD = re.compile(rf"(?i)(?:{_KEY_NAME}|[_-]key$|^key$|^auth$)")
+_KEY_FIELD_NOT = re.compile(r"(?i)(?:helper|_?env|_?var|_?file|_?path|_?url)$")        # apiKeyHelper, key_env: where a key is, not a key
+_KEY_IN_TEXT = re.compile(rf"(?i)(?:{_KEY_NAME})[\"']?\s*[=:]\s*[\"']?(?!\$|vault:)[^\s\"'$&,}}]{{6,}}|\bbearer\s+(?!\$)\S{{8,}}|://[^/\s:@$]+:[^@\s/$]{{3,}}@")
+_KEY_REFERENCE = re.compile(r"(?i)^\s*(?:bearer\s+|basic\s+|token\s+)?(?:\$\{[^}]*\}|\$\w+|vault:\S+)?\s*$")
+
+
+def secret_home_kind(rel: str) -> str:
+    """"always", "keyed" (secret only while it holds a key) or "" for a path relative to the home folder, with ``/``
+    separators. Temporary and backup copies (``.env.x1y2``, ``.vault.json.x.tmp``, ``mcp-auth.json~``) count as the file."""
+    rel = rel.strip("/")
+    if any(rel == d or rel.startswith(d + "/") for d in SECRET_HOME_DIRS):
+        return "always"
+    folder, _, name = rel.rpartition("/")
+    if not folder and name.startswith(tuple(f"{stem}." for stem in _SECRET_TMP_STEMS)):
+        return "always"
+    for kind, files in (("always", SECRET_HOME_FILES), ("keyed", KEYED_HOME_FILES)):
+        for f in files:
+            in_folder, _, base = f.rpartition("/")
+            if folder == in_folder and (name == base or name.startswith((f"{base}.", f".{base}.", f"{base}~"))):
+                return kind
+    return ""
+
+
+def secret_home_regexes() -> list[str]:
+    """The always-secret names of :func:`secret_home_kind` as regular expressions relative to the home folder."""
+    out = [re.escape(d) + "(/.*)?" for d in SECRET_HOME_DIRS]
+    out += [re.escape(stem) + r"\.[^/]*" for stem in _SECRET_TMP_STEMS]
+    for f in SECRET_HOME_FILES:
+        folder, _, base = f.rpartition("/")
+        lead = re.escape(folder) + "/" if folder else ""
+        out += [lead + re.escape(base) + "([.~][^/]*)?", lead + r"\." + re.escape(base) + r"\.[^/]*"]
+    return out
+
+
+def _value_holds_key(value: Any, field: str = "") -> bool:
+    if isinstance(value, dict):
+        return any(_value_holds_key(v, str(k)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        after_flag = ""
+        for v in value:                  # ["--api-key", "abc"]: the flag names what follows it
+            if _value_holds_key(v, field) or (after_flag and _value_holds_key(v, after_flag)):
+                return True
+            after_flag = v.lstrip("-") if isinstance(v, str) and v.startswith("-") and "=" not in v else ""
+        return False
+    if not isinstance(value, str) or _KEY_REFERENCE.match(value):
+        return False
+    if SECRET_FORMATS.search(value) or _KEY_IN_TEXT.search(value):
+        return True
+    return len(value.strip()) >= 6 and bool(_KEY_FIELD.search(field)) and not _KEY_FIELD_NOT.search(field)
+
+
+def holds_key(path: Path) -> bool:
+    """True when a settings file has a key, token or password written in it (a ``${VAR}`` or ``vault:`` reference is not
+    one). A file that exists and cannot be read or is very large counts as holding one."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(4_000_001)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    if len(raw) > 4_000_000:
+        return True
+    text = raw.decode("utf-8-sig", errors="replace")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        try:
+            try:
+                import tomllib  # type: ignore[import-not-found]
+            except ModuleNotFoundError:  # Python 3.10
+                import tomli as tomllib  # type: ignore[no-redef]
+            data = tomllib.loads(text)
+        except ValueError:               # half-written or broken: judge it as plain text
+            return bool(SECRET_FORMATS.search(text) or _KEY_IN_TEXT.search(text))
+    return _value_holds_key(data)
 
 
 def state_dir() -> Path:
@@ -520,7 +734,8 @@ def write_state(name: str, value: Any) -> bool:
     path = state_dir() / f"{_safe_name(name)}.json"
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8", opener=private_opener) as f:
+            f.write(json.dumps(value, ensure_ascii=False, indent=2))
         os.replace(tmp, path)
         return True
     except (OSError, TypeError, ValueError):
@@ -528,22 +743,67 @@ def write_state(name: str, value: Any) -> bool:
         return False
 
 
+_PRIVATE_MARKER = "private-files-v1.done"
+
+
+def _tighten_tree(home: Path) -> list[str]:
+    """Take group and other permissions off everything below ``home``; the owner's own bits stay. Symlinks are not
+    followed and hard links are left alone, because both can lead to a file outside. Git worktrees keep their modes: they
+    are your code, and the folder above them is closed."""
+    changed: list[str] = []
+    for folder, dirs, files, fd in os.fwalk(home, follow_symlinks=False):
+        mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        if mode & 0o077:
+            os.fchmod(fd, mode & ~0o077)
+            changed.append(folder)
+        rel = Path(folder).relative_to(home).parts
+        dirs[:] = [d for d in dirs if not (d == "wt" and not rel) and not (d == "worktrees" and rel[:1] == ("projects",) and len(rel) == 2)]
+        for name in files:
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o077 or st.st_nlink > 1:
+                    continue
+                f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                try:
+                    if os.path.samestat(os.fstat(f), st):
+                        os.fchmod(f, stat.S_IMODE(st.st_mode) & ~0o077)
+                        changed.append(os.path.join(folder, name))
+                finally:
+                    os.close(f)
+            except OSError:
+                continue                 # gone, or not ours: the closed home folder still covers it
+    return changed
+
+
 def secure_home() -> list[str]:
-    """Owner-only permissions where secrets can live: the home folder 0700 and key/token files
-    0600. Returns what was changed. No-op on Windows; never raises."""
+    """Owner-only permissions for the home folder: itself and the secret files at every start, everything below it once
+    (new files are created private). Returns what was changed. No-op on Windows; never raises."""
     changed: list[str] = []
     if os.name == "nt":
         return changed
     home = axon_home()
-    targets: list[tuple[Path, int]] = [(home, 0o700)]
-    targets += [(home / n, 0o600) for n in SECRET_HOME_FILES]
+    _SECURED_HOMES.add(str(home))
+    whole = not _is_home_or_above(home)        # AXON_HOME=~ : only our own files, not your home folder
+    targets: list[tuple[Path, int]] = [(home, 0o700)] if whole else []
+    targets += [(home / n, 0o600) for n in (*SECRET_HOME_FILES, *KEYED_HOME_FILES)]
     for p, mode in targets:
         try:
+            if p.is_symlink() and p != home:
+                continue                       # the file it leads to is yours; `/storage` still says when others can read it
             if p.exists() and p.stat().st_mode & 0o077:  # only ever tighten, never loosen
                 os.chmod(p, mode)
                 changed.append(str(p))
         except OSError:
             pass
+    marker = home / "migrations" / _PRIVATE_MARKER
+    if whole and home.is_dir() and not marker.exists():
+        try:
+            changed += [p for p in _tighten_tree(home) if p not in changed]
+            ensure_dir(marker.parent)
+            marker.write_text(_now(), encoding="utf-8")
+            os.chmod(marker, 0o600)
+        except OSError:
+            pass                               # tried again at the next start
     return changed
 
 
@@ -787,14 +1047,14 @@ def prune_on_startup(days: int = 0, min_interval_s: float = 86400.0) -> int:
 
 
 __all__ = [
-    "axon_home", "ensure_dir", "find_git_root", "project_key", "project_dir", "sessions_dir",
+    "axon_home", "ensure_dir", "find_git_root", "project_key", "project_dir", "unclaimed_project_dir", "sessions_dir",
     "session_dir", "session_subdir", "session_file", "transcript_path", "split_subagent_id",
     "set_active_session", "active_session_id", "active_session_subdir", "trace_path", "todos_path",
     "SESSION_FILE", "UNATTACHED", "checkpoints_dir", "memory_dir", "logs_dir", "cache_dir",
     "user_file", "user_ext_dir", "append_jsonl", "append_line", "read_jsonl", "record_usage",
     "project_subdir", "outputs_dir", "trash_dir", "activity_path", "save_full_output",
     "record_history", "storage_summary", "prune_old", "prune_on_startup",
-    "HOME_ENTRIES", "LEGACY_HOME_ENTRIES", "PROJECT_ENTRIES", "SESSION_ENTRIES", "SECRET_HOME_FILES",
+    "HOME_ENTRIES", "LEGACY_HOME_ENTRIES", "PROJECT_ENTRIES", "SESSION_ENTRIES", "SECRET_HOME_FILES", "make_dirs", "private_opener",
     "state_dir", "read_state", "write_state", "secure_home", "ensure_home_layout", "storage_tree",
     "render_storage_tree",
 ]

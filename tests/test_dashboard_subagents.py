@@ -197,3 +197,35 @@ def test_a_fan_out_is_drawn_as_lanes_and_survives_a_reload():
     assert "S.seen.has(ev.seq)" in js                                              # the same event twice draws one row
     assert "saReplayDone(C)" in "".join(v for v in vars(dash_js_chat).values() if isinstance(v, str))
     assert "function saReplayDone(" in js and ".fo-grid{" in dash_css.APP_LAYOUT_CSS
+
+
+def test_the_list_and_the_detail_show_the_saved_facts_and_the_whole_report(c, parent):
+    """After a restart: outcome, time, tool calls, tokens and the report come from the files the run left behind."""
+    long = "line of the report\n" * 5000
+    (parent.sub / "2.report.md").write_text("# Subagent #2\n\n" + long + "END-OF-REPORT\n", encoding="utf-8")
+    (parent.sub / "agent-sub-2.meta.json").write_text(json.dumps({
+        "agentId": "sub-2", "index": 2, "agentType": "general-purpose", "name": "scribe", "status": "cancelled", "stoppedBy": "lead",
+        "toolCalls": 7, "tokens": 4321, "totalS": 62.5, "runs": 2, "report": "2.report.md"}), encoding="utf-8")
+    row = next(r for r in c.json(f"/api/subagents?session={parent.sid}")["subagents"] if r["index"] == 2)
+    assert (row["outcome"], row["stopped_by"], row["tool_calls"], row["tokens"], row["elapsed"], row["runs"]) == ("stopped", "lead", 7, 4321, 62.5, 2)
+    assert row["report_path"].endswith("2.report.md") and row["type"] == "general-purpose"
+    d = c.json(f"/api/subagent/detail?session={parent.sid}&n=2")
+    assert d["report"].endswith("END-OF-REPORT\n") and len(d["report"]) > 90_000 and d["report_cut"] is False
+    first = c.json(f"/api/subagent/detail?session={parent.sid}&n=1")
+    assert first["subagent"]["outcome"] == "done" and first["report"] == "" and first["result"] == "all done, 3 files"     # an older session
+
+
+def test_a_task_call_that_went_to_the_background_is_linked_to_its_subagent(c, parent):
+    _append(parent.folder / "session.jsonl", [
+        {"type": "assistant_turn", "timestamp": 80, "data": {"text": "", "tool_uses": [{"id": "bg", "name": "Task", "input": {"description": "write notes"}}]}},
+        {"type": "tool_results", "timestamp": 81, "data": [{"tool_use_id": "bg", "content": "Started subagent #2 (write notes) in the background (sub-2)."}]}])
+    row = next(r for r in c.json(f"/api/subagents?session={parent.sid}")["subagents"] if r["index"] == 2)
+    assert row["parent_step"]["label"] == "write notes" and row["parent_step"]["inferred"] is False
+
+
+def test_the_page_offers_the_report_and_resume_and_hides_cost_by_default():
+    from axon.features.dash_js_subagents import JS_SUBAGENTS as mine
+    for word in ("'Report'", "'Resume'", "'Message'", "'Full report'", "/api/subagent/say", "/api/subagent/stop"):
+        assert word in mine
+    for line in mine.splitlines():
+        assert "usd(" not in line or "COST_ON" in line, line[:200]

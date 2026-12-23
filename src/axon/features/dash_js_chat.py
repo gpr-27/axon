@@ -107,8 +107,9 @@ async function viewChat(sid) {
   // Attached to a terminal, opening a chat continues it there: one conversation, shown in both. If the terminal is busy, the chat opens to read.
   // A tab restored in the background after a reload neither moves the terminal nor takes the page from the tab being opened.
   if (sid && state.ws && state.ws.live && !UI.bg) { try { await api('/api/live/switch', { session: sid }); } catch (e) { /* busy, or no longer there */ } }
-  // The plain chat address means the terminal's chat: open that conversation (its history included) rather than an empty one.
-  if (!sid && state.ws && state.ws.live && !UI.bg) { try { const st = await api('/api/chat/state?create=0'); if (st.session) { location.hash = '#/chat/' + encodeURIComponent(st.session); return; } } catch (e) { /* opens below */ } }
+  // The plain chat address means the terminal's chat, or the one that is open here: go to that conversation, history included.
+  // Without one the page is a new chat, and it stays one: it gets its own session with the first message (ensureChat).
+  if (!sid && !UI.bg) { try { const st = await api('/api/chat/state?create=0'); if (st.session) { location.hash = '#/chat/' + encodeURIComponent(st.session); return; } } catch (e) { /* opens below */ } }
   const C = { sid: sid || '', st: null, es: null, seq: 0, cur: null, steps: [], subs: [], chips: {}, closed: false, lastIdx: -1, first: 0,
     cmds: null, runtime: false, meta: null, atBottom: true, hist: [], hpos: -1, files: [], shellMode: false };
   return shell('chat', async (main, tab) => {
@@ -149,38 +150,83 @@ function emptyChat(C) {
       h('div', null, 'Type while Axon works to steer it; ', h('span', { class: 'kbd' }, 'Stop'), ' interrupts the turn.')));
 }
 
-async function loadHistory(C) {
+// ----- what is saved, and where the live events go on -----
+// A chat is drawn from its record, newest turns first, and the reply says which event number comes next. The stream starts
+// there, so nothing is drawn twice and nothing is skipped. Live events that arrive while the record is read wait until it is drawn.
+const sessPath = (C, rest) => '/api/session/' + encodeURIComponent(C.sid) + rest;
+async function loadHistory(C, redraw) {
   if (!C.sid) return;
-  let log = null;
-  try { const r = await api('/api/session/' + encodeURIComponent(C.sid) + '/events?limit=20000'); if (r.events && r.events.length) log = r; } catch (e) { /* no record yet */ }
-  try {
-    const page = await api('/api/session/' + encodeURIComponent(C.sid) + '?limit=30' + (log ? '&before_ts=' + log.first_ts : ''));
-    C.meta = page.meta; C.first = page.first;
-    const frag = document.createDocumentFragment();
-    if (page.has_before) frag.append(h('button', { class: 'btn earlier', onclick: async (e) => {
-      const p = await api('/api/session/' + encodeURIComponent(C.sid) + '?limit=30&before=' + C.first + (log ? '&before_ts=' + log.first_ts : ''));
-      const f = document.createDocumentFragment(); historyNodes(p.entries, C).forEach(x => f.append(x)); e.target.after(f); C.first = p.first; e.target.hidden = !p.has_before; } }, 'Load earlier messages'));
-    historyNodes(page.entries, C).forEach(x => frag.append(x));
-    C.feed.append(frag);
+  const held = C.loading = [];
+  try { await drawSaved(C, redraw); }
+  finally { if (C.loading === held) { C.loading = null; for (const [id, ev] of held) liveEvent(C, id, ev); } }
+}
+async function drawSaved(C, redraw) {
+  let log = null, page = null, fail = null;
+  try { log = await api(sessPath(C, '/events?tail=1')); } catch (e) { if (redraw && !e.status) throw e; }   // no record yet; without a server a page keeps what it shows
+  const evs = (log && log.events) || [];
+  const old = !!(log && log.has_before);           // the record itself goes further back: the transcript before it comes later
+  try { page = await api(sessPath(C, '?limit=' + (old ? 1 : 30) + (evs.length ? '&before_ts=' + (old ? evs[0].ts : log.first_ts) : ''))); } catch (e) { fail = e; if (redraw && !e.status) throw e; }
+  if (redraw) clearFeed(C);
+  if (log) { C.epoch = log.epoch || ''; C.lastSeq = log.seq || 0; C.streamed = true; }
+  C.logFrom = old ? evs[0].seq : 0; C.logTs = evs.length ? log.first_ts : null;
+  if (page) {
+    C.meta = page.meta;
+    if (old || page.has_before) C.feed.append(h('button', { class: 'btn earlier', onclick: (e) => loadEarlier(C, e.target) }, 'Load earlier messages'));
+    if (old) C.first = nextIndex(page);
+    else { C.first = page.first; C.feed.append(...historyNodes(page.entries, C)); }
     if (page.entries.length) C.lastIdx = page.entries[page.entries.length - 1].i;
     wireHistory(C);
-  } catch (e) { if (/not found/i.test(e.message)) C.missing = true; else C.feed.append(errorBox(e.message)); }
-  if (log) replayLog(C, log.events);
-  // transcript entries written after the log (a turn the page did not see): fill the gap so nothing is missing
-  if (log) { try { const t = await api('/api/session/' + encodeURIComponent(C.sid) + '?limit=1'); C.lastIdx = t.total - 1; } catch (e) { /* ignore */ } }
+  } else if (/not found/i.test(fail.message)) C.missing = true; else C.feed.append(errorBox(fail.message));
+  if (evs.length) {
+    replayLog(C, evs);
+    // the transcript entries of these turns are on the page already: later reads start after them
+    try { const t = await api(sessPath(C, '?limit=1')); C.lastIdx = t.total - 1; } catch (e) { /* the next read starts a little earlier */ }
+  }
+}
+function clearFeed(C) { C.feed.replaceChildren(); Object.assign(C, { first: 0, lastIdx: -1, cur: null, steps: [], uses: {}, aps: {}, subBoard: {}, subLive: {} }); }
+const nextIndex = (page) => page.entries.length ? page.entries[page.entries.length - 1].i + 1 : 0;   // C.first: the oldest transcript entry on the page
+// Older messages: first the rest of the record, then the transcript from before the record began.
+async function loadEarlier(C, btn) {
+  if (btn.disabled) return; btn.disabled = true;
+  try {
+    let nodes = [];
+    if (C.logFrom) {
+      const r = await api(sessPath(C, '/events?before=' + C.logFrom)), evs = r.events;
+      const page = await api(sessPath(C, '?limit=1&before_ts=' + (r.has_before && evs.length ? evs[0].ts : r.first_ts)));
+      const F = { sid: C.sid, feed: h('div'), replaying: true, steps: [], uses: {}, touched: C.touched || {}, cur: null };
+      replayLog(F, evs); settleSpinners(F, false); nodes = [...F.feed.childNodes]; F.feed = C.feed;
+      C.logFrom = r.has_before && evs.length ? evs[0].seq : 0; C.first = nextIndex(page); btn.hidden = !C.logFrom && !page.entries.length;
+    } else {
+      const p = await api(sessPath(C, '?limit=30&before=' + C.first + (C.logTs != null ? '&before_ts=' + C.logTs : '')));
+      nodes = historyNodes(p.entries, C); C.first = p.first; btn.hidden = !p.has_before;
+    }
+    btn.after(...nodes);
+  } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+}
+// Draw the chat again from its record and go on from there: after a restart of the server, or when events were missed.
+// The feed is only replaced once the record is here, and the message box is not touched.
+async function resync(C) {
+  if (C.resyncing || C.closed) return; C.resyncing = true;
+  const bottom = C.atBottom;
+  try {
+    if (C.es) { C.es.close(); C.es = null; }
+    await loadHistory(C, true);
+    if (!C.feed.children.length) C.feed.append(emptyChat(C));
+    if (bottom) { C.atBottom = true; C.feed.scrollTop = C.feed.scrollHeight; }
+  } catch (e) { console.warn('resync', e); } finally { C.resyncing = false; }      // no answer: the state poll finds out again
+  await refreshState(C, true);
 }
 function replayLog(C, events) {
   C.replaying = true;
   try {
     for (const rec of events) {
-      C.replayTs = Math.max(C.replayTs || 0, rec.ts || 0);
       const d = Object.assign({}, rec.data, { type: rec.type, ts: rec.ts, seq: rec.seq, parent: rec.parent });
       for (const k of Object.keys(d)) { const v = d[k]; if (v && typeof v === 'object' && v.$blob) { d[k] = v.head; d['blob_' + k] = { id: v.$blob, len: v.len }; } }
       try { applyEvent(C, d); } catch (e) { console.warn('replay', rec.type, e); }
     }
   } finally {
     try { if (typeof saReplayDone === 'function') saReplayDone(C); } catch (e) { console.warn('subagent lanes', e); }
-    C.replaying = false; if (C.cur && C.cur.running) { for (const ap of Object.values(C.aps || {})) { if (ap.row && ap.row.dataset.state === 'wait') { try { buildApproval(C, ap.ev, ap.row); } catch (e) { /* the page shows it after the next state read */ } } } } else C.cur = null; C.steps = [];
+    C.replaying = false; if (!(C.cur && C.cur.running)) C.cur = null; C.steps = [];
   }
 }
 function historyEntry(e) {
@@ -253,12 +299,13 @@ function wireHistory(C) {
 const MAX_STREAMS = 4;
 function openStreamCount(except) { return (UI.tabs || []).filter(t => t.C && t.C !== except && t.C.es && t.C.es.readyState !== 2).length; }
 async function refreshState(C, quiet) {
+  if (C.resyncing || !C.sid) return;                   // a new chat has no state; asking for "the current one" would show another chat's
   try {
     const st = await api('/api/chat/state?session=' + encodeURIComponent(C.sid) + '&create=0');
-    if (st.none) { C.runtime = false; C.st = null; return; }
-    C.st = st; const first = !C.runtime;
+    if (st.none) { C.runtime = false; C.st = null; syncAsks(C, { asks: [], seq: Infinity }); settleSpinners(C, false); return; }
+    if (C.epoch && st.epoch && st.epoch !== C.epoch) { resync(C); return; }      // another server process (or a reopened chat) counts anew
+    C.epoch = st.epoch || C.epoch; C.st = st; const first = !C.runtime;
     C.runtime = true;
-    if (!C.sid) C.sid = st.session;
     settleSpinners(C, !!st.busy);
     // A browser keeps about six connections per site, and every open stream takes one: with a handful of chat tabs open,
     // every other request (even Send) waits forever. A tab that is hidden and idle lets its stream go; it is picked up
@@ -270,38 +317,42 @@ async function refreshState(C, quiet) {
     else if (hiddenTab && openStreamCount(C) >= MAX_STREAMS) { if (C.es) { C.es.close(); C.es = null; } }
     else if (first || !C.es) connectEvents(C, st);
     if (!quiet) { drawHead(C); }
+    syncAsks(C, st);
     drawRail(C); drawHeadStatus(C); if (UI.chat === C || !UI.chat) { UI.chat = C; setStatus(st); }
   } catch (e) { if (!quiet) toast(e.message); }
 }
 
+function liveEvent(C, id, ev) {
+  if (id && id <= C.lastSeq) return;
+  if (id) { C.lastSeq = id; ev.seq = id; }
+  try { if (ev.type === 'session_changed') liveMoved(C, ev); else applyEvent(C, ev); } catch (e) { console.warn('bad event', e); }
+}
 function connectEvents(C, st) {
   if (C.closed) return;
   if (C.es) C.es.close();
-  // The first connection starts from now (history was loaded from the transcript). A later one, after the stream was let go of,
-  // resumes after the last event this page applied, so a turn that ended in the meantime is not skipped.
+  // The record was drawn up to event C.lastSeq: go on after it. Without a record it starts from now, or with the running turn.
   const since = C.streamed ? (C.lastSeq || 0) : (st && st.busy ? 0 : (st ? st.seq : 0));
   C.streamed = true;
   C.lastSeq = Math.max(C.lastSeq || 0, since);        // the newest event applied: a reconnect resumes after it, never replays it
-  const es = new EventSource('/api/events?session=' + encodeURIComponent(C.sid) + '&since=' + C.lastSeq);
+  const es = new EventSource('/api/events?session=' + encodeURIComponent(C.sid) + '&since=' + C.lastSeq + '&epoch=' + encodeURIComponent(C.epoch || (st && st.epoch) || ''));
   C.es = es;
   es.onmessage = (m) => {
-    const id = Number(m.lastEventId) || 0; if (id && id <= C.lastSeq) return;
-    if (id) C.lastSeq = id;
-    try { const ev = JSON.parse(m.data); if (ev.type === 'session_changed') liveMoved(C, ev); else applyEvent(C, ev); } catch (e) { console.warn('bad event', e); }
+    if (C.es !== es) return;
+    try { const id = Number(m.lastEventId) || 0, ev = JSON.parse(m.data); if (C.loading) C.loading.push([id, ev]); else liveEvent(C, id, ev); } catch (e) { console.warn('bad event', e); }
   };
-  es.addEventListener('gap', () => { refreshState(C); tailHistory(C); });
+  es.addEventListener('gap', () => { if (C.es === es) resync(C); });
   es.onerror = async () => {
     if (C.closed) return;
     if (es.readyState === 2 && C.es === es) setTimeout(async () => {   // the browser gave up: resume from the last event id
       if (C.closed || C.es !== es) return;
       // the server may have restarted and forgotten this chat: stop asking (each try is a logged 404) until a message wakes it
-      try { const s = await api('/api/chat/state?session=' + encodeURIComponent(C.sid) + '&create=0'); if (s.none) { C.es = null; C.runtime = false; C.st = null; C.offline = false; C.offlineSince = 0; drawHeadStatus(C); return; } } catch (e) { /* server down: keep trying */ }
+      try { const s = await api('/api/chat/state?session=' + encodeURIComponent(C.sid) + '&create=0'); if (s.none) { C.es = null; C.runtime = false; C.st = null; C.offline = false; C.offlineSince = 0; C.epoch = ''; drawHeadStatus(C); resync(C); return; } } catch (e) { /* server down: keep trying */ }
       if (!C.closed && C.es === es) connectEvents(C, C.st || { busy: false, seq: C.lastSeq });
     }, 1500);
     C.offline = true; C.offlineSince = C.offlineSince || Date.now(); drawHeadStatus(C);
     try { const r = await fetch('/api/info', { credentials: 'same-origin' }); if (r.status === 401) authLost(); } catch (e) { /* server down: the pill says so */ }
   };
-  es.onopen = () => { if (C.offline) { C.offline = false; C.offlineSince = 0; drawHeadStatus(C); refreshState(C, true); } };   // missed events arrive by id; only a 'gap' reloads history
+  es.onopen = () => { if (C.offline) { C.offline = false; C.offlineSince = 0; drawHeadStatus(C); refreshState(C, true); } };   // missed events arrive by number; only a 'gap' reads the record again
 }
 
 function drawHeadStatus(C) {
@@ -352,9 +403,22 @@ function lockNote(C) {
   C.feed.before(note); C.locked = true;
   const ta = document.getElementById('msg'); if (ta) { ta.disabled = true; ta.placeholder = 'Read-only: held by another terminal'; }
 }
+// The session of this page. A new chat gets its own the first time something needs it: a message, a command or a file.
+function ensureChat(C) {
+  if (C.sid) return Promise.resolve(C.sid);
+  return C.making = C.making || api('/api/chat/new', {}).then((st) => {
+    C.sid = st.session; C.st = st; C.runtime = true; C.epoch = st.epoch || ''; C.lastSeq = st.seq || 0; C.streamed = true;
+    const hash = '#/chat/' + encodeURIComponent(C.sid), here = !location.hash || /^#\/chat\/?$/.test(location.hash);
+    if (C.tab) { C.tab.hash = hash; C.tab.key = 'chat:' + C.sid; }
+    if (here) history.replaceState(null, '', hash);
+    savePrefs(); connectEvents(C, st); drawHead(C);
+    return C.sid;
+  }).finally(() => { C.making = null; });
+}
 async function runCmd(C, line) {
+  await ensureChat(C);
   const r = await api('/api/commands/run', { session: C.sid, line });
-  if (r.state) { C.st = r.state; C.runtime = true; if (!C.sid) C.sid = r.state.session; if (!C.es) connectEvents(C, r.state); drawHead(C); drawRail(C); }
+  if (r.state) { C.st = r.state; C.runtime = true; if (!C.es) connectEvents(C, r.state); drawHead(C); drawRail(C); }
   return r;
 }
 function modelPicker(C) {
@@ -568,7 +632,6 @@ function finishThink(C, cur, ts) {
 
 function applyEvent(C, ev) {
   const t = ev.type; const ts = evT(C, ev);
-  if (!C.replaying && C.replayTs && typeof ev.ts === 'number' && ev.ts <= C.replayTs) return;   // already drawn from the record
   if (!C.replaying) { C.lastEv = Date.now(); if (C.skew == null && typeof ev.ts === 'number') C.skew = Date.now() / 1000 - ev.ts; }
   if (typeof axOnEvent === 'function') axOnEvent(C, ev);
   if (C.cur && C.cur.live && t !== 'text_delta' && t !== 'thinking_delta') liveFlush(C, C.cur);   // show every word before the next card, the end or Stop
@@ -593,10 +656,10 @@ function applyEvent(C, ev) {
     case 'permission': { const cur = C.cur; const card = cur && cur.tools[ev.id]; if (card) permInfo(card, ev); break; }
     case 'approval_request': approvalCard(C, ev, ts); break;
     case 'approval_resolved': approvalDone(C, ev, ts); break;
-    case 'question_request': if (C.replaying) { hostOf(C).append(notice('Asked: ' + ev.question)); break; } questionCard(C, ev); break;
-    case 'elicit_request': if (C.replaying) { hostOf(C).append(notice('MCP server ' + ev.server + ' asked: ' + ev.message)); break; } elicitCard(C, ev); break;
-    case 'elicit_resolved': document.getElementById('el-' + ev.id)?.replaceWith(notice('Answered the MCP request: ' + ev.action, ev.action === 'accept' ? 'ok' : '')); break;
-    case 'question_resolved': document.getElementById('q-' + ev.id)?.replaceWith(notice('Answered: ' + (ev.labels ? ev.labels.join(', ') : 'skipped'), 'ok')); break;
+    case 'question_request': if (askCard(C, ev)) break; askSeen(C, ev, ts); if (C.replaying) { hostOf(C).append(notice('Asked: ' + ev.question)); break; } questionCard(C, ev); break;
+    case 'elicit_request': if (askCard(C, ev)) break; askSeen(C, ev, ts); if (C.replaying) { hostOf(C).append(notice('MCP server ' + ev.server + ' asked: ' + ev.message)); break; } elicitCard(C, ev); break;
+    case 'elicit_resolved': askDone(C, ev); document.getElementById('el-' + ev.id)?.replaceWith(notice(ASK_ENDED[ev.by] || 'Answered the MCP request: ' + ev.action, ev.action === 'accept' ? 'ok' : '')); break;
+    case 'question_resolved': askDone(C, ev); document.getElementById('q-' + ev.id)?.replaceWith(notice(ASK_ENDED[ev.by] || 'Answered: ' + (ev.labels ? ev.labels.join(', ') : 'skipped'), ASK_ENDED[ev.by] ? '' : 'ok')); break;
     case 'llm_call_end': { const cur = ensureTurn(C, ts); finishThink(C, cur, ts); const u = ev.usage || {};
       const st = cur.step || newStep(C, cur, { iteration: ev.iteration, model: ev.model }, ts);
       st.ended = true; st.expect = ev.stop_reason === 'tool_use'; st.modelDur = ev.duration_s != null ? ev.duration_s : null;
@@ -867,10 +930,41 @@ function narrowRule(tool, a) {
   if (path && ['Read', 'Ls', 'Glob', 'Grep'].includes(tool)) return 'Read(' + relPath(path) + ')';
   return tool + ' (every call)';
 }
+// Requests that wait for an answer: a permission, a question, an MCP server's form. C.aps knows every one this page has drawn.
+const ASK_ID = { approval_request: 'ap-', question_request: 'q-', elicit_request: 'el-' };
+function askCard(C, ev) { return C.feed && C.feed.querySelector('#' + (ASK_ID[ev.type] || 'ap-') + CSS.escape(ev.id)); }
+function askSeen(C, ev, ts) { (C.aps = C.aps || {})[ev.id] = { row: null, ev, ts }; }
+// What waits is what the server says waits. A card for anything else goes away, and a request without a card gets one.
+// The state may be older than the newest event: a card that came after it (a higher number) is left alone.
+function syncAsks(C, st) {
+  const open = new Map((st.asks || []).map(a => [a.id, a]));
+  for (const [id, ap] of Object.entries(C.aps || {})) {
+    if (open.has(id) || ap.done || (ap.ev.seq || 0) > st.seq) continue;
+    ap.done = true; const c = askCard(C, ap.ev); if (c) c.remove();
+    if (ap.row && ap.row.dataset.state === 'wait') { ap.row.classList.remove('hp'); setToolState(ap.row, 'stop'); permNote(ap.row, 'Not answered', true); }
+  }
+  for (const a of open.values()) {
+    const known = C.aps && C.aps[a.id];
+    if ((known && known.done) || askCard(C, a) || !(known || a.seq <= (C.lastSeq || 0))) continue;   // its event is still on its way
+    try {
+      if (a.type === 'approval_request') { if (known) buildApproval(C, a, known.row); else approvalCard(C, a, a.ts); }
+      else (a.type === 'question_request' ? questionCard : elicitCard)(C, a);
+    } catch (e) { console.warn('request card', e); }
+  }
+}
+async function answerAsk(C, card, path, body) {
+  const off = (v) => card.querySelectorAll('button').forEach(b => { b.disabled = v; });
+  off(true);
+  try { await api(path, Object.assign({ session: C.sid }, body)); }
+  catch (e) { toast(e.message); if (e.status === 409 || e.status === 404) refreshState(C, true); else off(false); }   // 409: answered somewhere else
+}
+function askDone(C, ev) { const ap = C.aps && C.aps[ev.id]; if (ap) ap.done = true; }
+const ASK_ENDED = { stop: 'Stopped before an answer', timeout: 'No answer in time, so it was refused' };
 // Permission: a request waits on its own tool row (pending ones stay prominent); the decision becomes a small note on that row.
 function waitingRow(cur, tool) { return Object.values(cur.tools).reverse().find(c => c.axName === tool && c.axWaitAt == null && c.dataset.state === 'run'); }
 function approvalCard(C, ev, ts) {
   const cur = ensureTurn(C, ts);
+  if (askCard(C, ev)) return;
   const row = waitingRow(cur, ev.tool);
   (C.aps = C.aps || {})[ev.id] = { row: row || null, ev, ts };
   if (row) {
@@ -882,14 +976,13 @@ function approvalCard(C, ev, ts) {
   if (!C.replaying) buildApproval(C, ev, row);
 }
 function buildApproval(C, ev, row) {
-  const cur = ensureTurn(C);
   const a = ev.args || {};
   const body = [];
   if (ev.tool === 'ExitPlanMode' && a.plan) { const pm = h('div', { class: 'md' }); pm.append(pagedPre(String(a.plan), 'out')); body.push(h('div', { class: 'lbl' }, 'Plan'), pm); }
   else body.push(pagedPre(ev.input, 'out'));
   const card = h('div', { class: 'approve', id: 'ap-' + ev.id, role: 'alertdialog', 'aria-label': 'Permission needed' },
     h('h4', null, 'Axon wants to use ', h('code', null, ev.tool)), h('div', { class: 'why' }, (EXPLAIN[ev.tool] || 'This tool is not covered by your current permission rules.') + (ev.reason ? ' ' + ev.reason : '')), ...body);
-  const decide = async (choice) => { card.querySelectorAll('button').forEach(b => b.disabled = true); try { await api('/api/chat/approval', { session: C.sid, id: ev.id, choice }); } catch (e) { toast(e.message); card.querySelectorAll('button').forEach(b => b.disabled = false); } };
+  const decide = (choice) => answerAsk(C, card, '/api/chat/approval', { id: ev.id, choice });
   card.append(h('div', { class: 'acts' },
     h('button', { class: 'btn primary', onclick: () => decide('once') }, ev.tool === 'ExitPlanMode' ? 'Approve plan' : 'Allow once'),
     ev.tool === 'ExitPlanMode' ? null : h('button', { class: 'btn', title: 'Allow this tool for the rest of this session', onclick: () => decide('always') }, 'Always this session'),
@@ -900,13 +993,13 @@ function buildApproval(C, ev, row) {
 }
 function approvalDone(C, ev, ts) {
   const cur = C.cur; const ap = C.aps && C.aps[ev.id]; const row = ap && ap.row;
-  document.getElementById('ap-' + ev.id)?.remove();
+  document.getElementById('ap-' + ev.id)?.remove(); if (ap) { if (ap.done) return; ap.done = true; }
   if (cur && cur.waitStart && ts != null) { cur.waited += Math.max(0, ts - cur.waitStart); }
   if (cur) { cur.waitStart = 0; if (cur.running) cur.title.textContent = 'Working'; }
-  if (!row) { if (!ap) (cur ? hostOf(C) : C.feed).append(notice((ev.choice === 'deny' ? 'Denied ' : 'Allowed ') + ev.tool + ' (' + ev.choice + ')', ev.choice === 'deny' ? 'bad' : 'ok')); return; }
+  if (!row) { if (!ap) (cur ? hostOf(C) : C.feed).append(notice(ASK_ENDED[ev.by] || (ev.choice === 'deny' ? 'Denied ' : 'Allowed ') + ev.tool + ' (' + ev.choice + ')', ev.choice === 'deny' ? 'bad' : 'ok')); return; }
   row.classList.remove('hp'); row.axApproved = ts;
   const st = row.axStep; if (st) { st.waiting = Math.max(0, st.waiting - 1); if (!st.waiting) { st.hp = false; st.el.classList.remove('hp'); delete st.time.dataset.paused; if (ts != null && ap.ts != null) st.time.dataset.sub = String((+st.time.dataset.sub || 0) + Math.max(0, ts - ap.ts)); } }
-  permNote(row, CHOICE_NOTE[ev.choice] || 'You answered', ev.choice === 'deny');
+  permNote(row, ASK_ENDED[ev.by] || (CHOICE_NOTE[ev.choice] || 'You answered') + (ev.by === 'a phone' ? ' on a phone' : ''), ev.choice === 'deny');
   if (ev.choice === 'deny') { row.classList.add('denied'); setToolState(row, 'bad'); }
   else { setToolState(row, 'run'); if (ts != null) row.querySelector('.td').dataset.t0 = ts; }
 }
@@ -930,10 +1023,10 @@ function elicitCard(C, ev) {
     }
     return out;
   };
-  const send = async (action, content) => { try { await api('/api/chat/elicit', { session: C.sid, id: ev.id, action, content }); } catch (e) { toast(e.message); } };
+  const send = (action, content) => answerAsk(C, card, '/api/chat/elicit', { id: ev.id, action, content });
   const msg = h('p', null, ev.message || 'The server needs more information.');
   const link = ev.url ? h('p', null, h('a', { href: ev.url, target: '_blank', rel: 'noopener noreferrer' }, ev.url)) : null;
-  const card = h('div', { class: 'approve question', id: 'el-' + ev.id }, h('h4', null, 'MCP server ' + ev.server + ' asks for input'), msg, link, ...rows,
+  const card = h('div', { class: 'approve question', id: 'el-' + ev.id, role: 'alertdialog', 'aria-label': 'An MCP server asks for input' }, h('h4', null, 'MCP server ' + ev.server + ' asks for input'), msg, link, ...rows,
     h('div', { class: 'acts' },
       h('button', { class: 'btn primary', onclick: () => { try { send('accept', ev.fields && ev.fields.length ? read() : undefined); } catch (e) { toast(e.message); } } }, ev.mode === 'url' ? 'I opened it' : 'Submit'),
       h('button', { class: 'btn', onclick: () => send('decline') }, 'Decline'), h('button', { class: 'btn', onclick: () => send('cancel') }, 'Cancel')));
@@ -942,14 +1035,13 @@ function elicitCard(C, ev) {
 function questionCard(C, ev) {
   const cur = ensureTurn(C); const picked = new Set();
   const opts = (ev.options || []).map((o, i) => { const inp = h('input', { type: ev.multi ? 'checkbox' : 'radio', name: 'q' + ev.id, onchange: () => { if (!ev.multi) picked.clear(); inp.checked ? picked.add(o.label) : picked.delete(o.label); } }); return h('label', null, inp, h('span', null, h('b', null, o.label), o.description ? h('div', { class: 'muted' }, o.description) : null)); });
-  const send = async (labels) => { try { await api('/api/chat/answer', { session: C.sid, id: ev.id, labels }); } catch (e) { toast(e.message); } };
+  const send = (labels) => answerAsk(C, card, '/api/chat/answer', { id: ev.id, labels });
   // your own words: always available, and the only choice when the question has no options
   const own = h('input', { type: 'text', class: 'q-own', placeholder: (ev.options || []).length ? 'Or type your own answer…' : 'Type your answer…', 'aria-label': 'Your answer', style: 'width:100%;margin:8px 0;padding:8px 10px;border-radius:8px;border:1px solid var(--line,#444);background:var(--panel2,transparent);color:inherit' });
   const answer = () => { const t = own.value.trim(); const labels = [...picked]; if (t) labels.push(t); if (!labels.length) { own.focus(); return; } send(labels); };
   own.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); answer(); } });
-  const card = h('div', { class: 'approve question', id: 'q-' + ev.id }, h('h4', null, (ev.header ? ev.header + ': ' : '') + ev.question), ...opts, own,
+  const card = h('div', { class: 'approve question', id: 'q-' + ev.id, role: 'alertdialog', 'aria-label': 'Axon has a question' }, h('h4', null, (ev.header ? ev.header + ': ' : '') + ev.question), ...opts, own,
     h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: answer }, 'Answer'), h('button', { class: 'btn', onclick: () => send(null) }, 'Skip')));
-  setTimeout(() => { try { own.focus(); } catch (e) { /* ignore */ } }, 50);
   hostOf(C).append(card);
 }
 
@@ -1062,6 +1154,7 @@ function buildComposer(C) {
     const tag = h('span', { class: 'chip' }, h('span', { class: 'spin' }), file.name); chips.append(tag);
     try {
       if (file.size > 64 * 1024 * 1024) throw new Error(file.name + ' is over 64 MB; reference it by path instead');
+      await ensureChat(C);
       const r = await fetch('/api/attach?name=' + encodeURIComponent(file.name || 'pasted') + '&session=' + encodeURIComponent(C.sid), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
       const j = await r.json(); if (!r.ok) throw new Error(j.error || 'upload failed');
       tag.remove(); addChip(j);
@@ -1149,8 +1242,8 @@ function buildComposer(C) {
     C.atBottom = true;                       // sending is a reason to look at the newest reply
     send.disabled = true;
     try {
+      await ensureChat(C);
       const r = await api('/api/chat/send', { session: C.sid, text, steer, cards: true });
-      if (r.session && !C.sid) { C.sid = r.session; }
       if (r.queued) { (C.qtext = C.qtext || {})[r.id] = text; C.lastQueued = r.id; }
       if (r.command) { commandResultCard(C, text, r); if (r.state) { C.st = r.state; C.runtime = true; if (!C.es) connectEvents(C, r.state); drawHead(C); drawRail(C); } }
       else {
@@ -1163,7 +1256,7 @@ function buildComposer(C) {
       else if (e.status === 412) { checkReady(); C.feed.append(errorBox(e.message)); }
       else if (e.status !== 401) C.feed.append(errorBox('Could not send this message: ' + e.message));
       stick(C); toast(e.status === 412 ? 'Chat is not set up: open Providers' : e.message);
-    } finally { send.disabled = false; ta.focus(); }
+    } finally { send.disabled = false; const ae = document.activeElement; if (!ae || ae === document.body || root.contains(ae)) ta.focus(); }   // not out of a card or a dialog opened meanwhile
   }
   send.addEventListener('click', () => go(true));
   queueBtn.addEventListener('click', () => go(false));

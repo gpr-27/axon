@@ -131,9 +131,8 @@ def handle_subtask(agent: Any, arg: str) -> CommandResult:
     if not task:
         usage("/subtask <task>")
         return CommandResult(handled=True)
-    from axon.agent.subagent import run_subagent
+    from axon.agent.subagent import _push_to, run_subagent, scan_report
     from axon.commands.code_cmds import session_context
-    from axon.ui.in_flight import push_queued
     context_text, n_ctx = session_context(agent)
     prompt = (f"<conversation_so_far>\n{context_text}\n</conversation_so_far>\n\nYou are a fork of the conversation above. "
               f"Do only this task and report back concisely:\n{task}") if n_ctx else task
@@ -143,10 +142,8 @@ def handle_subtask(agent: Any, arg: str) -> CommandResult:
             report = run_subagent(prompt, agent, description=clip(task, 60), unlimited=True)
             note = f"[Subtask finished: {clip(task, 80)}]\n{report}"
         except Exception as e:
-            note = f"[Subtask failed: {clip(task, 80)}] {type(e).__name__}: {e}"
-        queue = getattr(agent, "message_queue", None)
-        if queue is not None:
-            push_queued(queue, note, steer=True)
+            note = f"[Subtask failed: {clip(task, 80)}] {scan_report(f'{type(e).__name__}: {e}')}"
+        _push_to(agent, note, sender="subtask")             # an agent's words, never the user's
 
     threading.Thread(target=work, daemon=True, name="subtask").start()
     ok(f"Subtask started in the background: {clip(task, 70)}{typed_only('  (see /list-agents, /stop)')}")

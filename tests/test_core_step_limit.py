@@ -259,7 +259,7 @@ def test_interrupted_fan_out_cancels_its_subagents(workspace: Path, monkeypatch:
     prov = FakeProvider(scripted([("Task", {"prompt": "a"}), ("Task", {"prompt": "b"})]))
     agent = make_agent(prov, workspace)
     called: list[int] = []
-    monkeypatch.setattr(agent.subagents, "cancel_all", lambda: called.append(1) or 0)
+    monkeypatch.setattr(agent.subagents, "cancel_all", lambda **_kw: called.append(1) or 0)
 
     def boom(_tu: Any) -> Any:
         raise KeyboardInterrupt

@@ -21,7 +21,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from axon.features.dash_ansi import ansi_to_html, strip_ansi
 from axon.features.dash_common import DashError
@@ -29,35 +29,69 @@ from axon.features.dash_common import DashError
 APPROVAL_TIMEOUT_S = 600
 MAX_EVENT_TEXT = 100_000
 APPROVAL_CHOICES = ("once", "always", "rule", "deny")
+CHOICE_WORDS = {"once": "allowed once", "always": "allowed for this session", "rule": "always allowed", "deny": "denied",
+                "accept": "accepted", "decline": "declined", "cancel": "cancelled", "skip": "skipped"}
+THIS_COMPUTER = "this computer"
 
 
 # ─── events ─────────────────────────────────────────────────────────────────
 
 class EventHub:
-    """Numbered ring buffer with blocking reads (one per runtime / shell job)."""
+    """Numbered ring buffer with blocking reads (one per runtime / shell job).
+
+    ``epoch`` names this buffer: numbers only compare within one epoch, so a page that comes back after the server was
+    restarted is told to read the record again. For a chat the numbers are also those of its record (see Runtime)."""
 
     def __init__(self, cap: int = 6000) -> None:
+        self.epoch = secrets.token_hex(6)
         self.seq = 0
-        self.buf: deque[tuple[int, dict[str, Any]]] = deque(maxlen=cap)
+        self.cap = cap
+        self.dropped = 0                  # the highest number that is not in the buffer any more
+        self.buf: deque[tuple[int, dict[str, Any]]] = deque()
+        self.order = threading.RLock()    # an event gets its number and its place in the record in one step
         self.cond = threading.Condition()
         self.closed = False
-        self.sink: Callable[[str, dict[str, Any]], None] | None = None
+        self.prepare: Callable[[], None] | None = None
+        self.sink: Callable[[str, dict[str, Any], int], None] | None = None
 
     def emit(self, kind: str, data: dict[str, Any] | None = None) -> int:
         d = dict(data or {})
         d["type"] = kind
         d.setdefault("ts", time.time())
+        with self.order:
+            self._prepare()
+            with self.cond:
+                self.seq += 1
+                n = self.seq
+                self.buf.append((n, d))
+                while len(self.buf) > self.cap:
+                    self.dropped = self.buf.popleft()[0]
+                self.cond.notify_all()
+            if self.sink is not None:
+                try:
+                    self.sink(kind, d, n)
+                except Exception:
+                    pass                  # the record is a convenience: a full disk must not stop the turn
+        return n
+
+    def _prepare(self) -> None:
+        if self.prepare is not None:
+            try:
+                self.prepare()
+            except Exception:
+                pass                      # no record can be opened: events are numbered without it
+
+    def take(self) -> int:
+        """A number for an event that goes to the record only."""
         with self.cond:
             self.seq += 1
-            self.buf.append((self.seq, d))
-            self.cond.notify_all()
-            n = self.seq
-        if self.sink is not None:
-            try:
-                self.sink(kind, d)
-            except Exception:
-                pass
-        return n
+            return self.seq
+
+    def start_at(self, seq: int) -> None:
+        """Go on from a record that already holds *seq* events; those are not in the buffer."""
+        with self.cond:
+            if seq > self.seq:
+                self.seq = self.dropped = seq
 
     def close(self) -> None:
         with self.cond:
@@ -65,15 +99,11 @@ class EventHub:
             self.cond.notify_all()
 
     def read(self, since: int, timeout: float = 15.0) -> tuple[list[tuple[int, dict[str, Any]]], bool]:
-        """(events after *since*, gap). ``gap`` means older events were dropped from the buffer."""
+        """(events after *since*, gap). ``gap`` means some events after *since* are not in the buffer any more."""
         with self.cond:
             if self.seq <= since and not self.closed:
                 self.cond.wait(timeout)
-            if not self.buf:
-                return [], False
-            first = self.buf[0][0]
-            gap = since + 1 < first and since < self.seq
-            return [e for e in self.buf if e[0] > since], gap
+            return [e for e in self.buf if e[0] > since], since < self.dropped
 
 
 class EventLog:
@@ -96,21 +126,84 @@ class EventLog:
         self.parent = ""
 
     def _last_seq(self) -> int:
+        import json
+        for line in self._lines_back():
+            try:
+                return int(json.loads(line).get("seq", 0))
+            except (ValueError, TypeError, AttributeError):
+                continue
+        return 0
+
+    def _lines_back(self, size: int | None = None) -> Iterator[bytes]:
+        """The lines of the record, last one first, without reading the whole file."""
         try:
             with open(self.path, "rb") as f:
-                f.seek(0, 2)
-                size = f.tell()
-                f.seek(max(0, size - 65536))
-                tail = f.read().decode("utf-8", "replace").splitlines()
-            import json
-            for line in reversed(tail):
-                try:
-                    return int(json.loads(line).get("seq", 0))
-                except (ValueError, TypeError, AttributeError):
-                    continue
+                pos = f.seek(0, 2) if size is None else size
+                rest: list[bytes] = []            # pieces of the line whose start is not read yet, last piece first
+                while pos > 0:
+                    step = min(262_144, pos)
+                    pos -= step
+                    f.seek(pos)
+                    parts = f.read(step).split(b"\n")
+                    if len(parts) == 1:
+                        rest.append(parts[0])
+                        continue
+                    tail = b"".join([parts[-1], *reversed(rest)])
+                    if tail.strip():
+                        yield tail
+                    for part in reversed(parts[1:-1]):
+                        if part.strip():
+                            yield part
+                    rest = [parts[0]]
+                last = b"".join(reversed(rest))
+                if last.strip():
+                    yield last
         except OSError:
-            pass
-        return 0
+            return                                # no record yet
+
+    def _first_ts(self) -> float | None:
+        import json
+        try:
+            with open(self.path, "rb") as f:
+                for line in f:
+                    try:
+                        return float(json.loads(line)["ts"])
+                    except (ValueError, TypeError, KeyError):
+                        continue
+        except OSError:
+            pass                                  # no record yet
+        return None
+
+    def page(self, before: int = 0, limit: int = 3000, max_bytes: int = 4_000_000, size: int | None = None) -> dict[str, Any]:
+        """The newest events (older than *before*), as whole turns: about *limit* events or *max_bytes*, going back to the
+        start of a turn. Turns that a rewind took back are left out, wherever in the record the rewind is."""
+        import json
+        if size is None:
+            self.flush()
+        out: list[dict[str, Any]] = []
+        cuts: list[tuple[int, int]] = []
+        used, more = 0, False
+        for raw in self._lines_back(size):
+            rewound = b'"rewound"' in raw[:400]
+            if before and not rewound and (m := re.match(rb'\{"seq": (\d+)', raw)) and int(m.group(1)) >= before:
+                continue
+            try:
+                rec = json.loads(raw)
+                seq = int(rec.get("seq", 0))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if rec.get("type") == "rewound" and isinstance((rec.get("data") or {}).get("cut_seq"), int):
+                cuts.append((rec["data"]["cut_seq"], seq))
+            if (before and seq >= before) or any(a <= seq < b for a, b in cuts):
+                continue
+            full = len(out) >= limit or used >= max_bytes
+            if full and (out[-1].get("type") == "user" or len(out) >= 4 * limit or used >= 4 * max_bytes):
+                more = True
+                break
+            out.append(rec)
+            used += len(raw)
+        out.reverse()
+        return {"events": out, "has_before": more, "first_ts": self._first_ts()}
 
     @staticmethod
     def _clean(value: Any) -> Any:
@@ -156,19 +249,26 @@ class EventLog:
                 self._write(self._pending)
                 self._pending = None
 
-    def append(self, etype: str, data: dict[str, Any], ts: float | None = None) -> None:
+    ROLL_S = 3.0          # a long answer goes to the disk at least this often, so a crash loses no more than that
+
+    def append(self, etype: str, data: dict[str, Any], ts: float | None = None, seq: int | None = None) -> None:
+        """Add an event. *seq* is its number in the live stream; without one the record counts on by itself."""
         with self.lock:
             if etype == "tool_write":                         # live progress only: the tool card is the record
                 return
             if etype in ("text_delta", "thinking_delta"):      # one line per burst of text, not per fragment
-                p = self._pending
-                if p is not None and p["type"] == etype and len(p["data"].get("text", "")) < 8000:
+                p, now = self._pending, ts or time.time()
+                self.seq = seq or self.seq + (p is None or p["type"] != etype)
+                if p is not None and p["type"] == etype:
                     p["data"]["text"] += str(data.get("text", ""))
+                    p["seq"] = self.seq                        # a burst has the number of its last fragment
+                    if len(p["data"]["text"]) >= 8000 or now - p["ts"] >= self.ROLL_S:
+                        self._write(p)
+                        self._pending = None
                     return
                 if p is not None:
                     self._write(p)
-                self.seq += 1
-                self._pending = {"seq": self.seq, "ts": ts or time.time(), "type": etype, "parent": self.parent,
+                self._pending = {"seq": self.seq, "ts": now, "type": etype, "parent": self.parent,
                                  "data": {"text": str(data.get("text", ""))}}
                 return
             if self._pending is not None:
@@ -177,7 +277,7 @@ class EventLog:
             if etype == "llm_call_start":
                 self.parent = f"call:{data.get('iteration', '')}"
             parent = data.get("tool_use_id") or data.get("id") if etype in ("tool_result", "tool_timing", "permission") else self.parent
-            self.seq += 1
+            self.seq = seq or self.seq + 1
             body = {k: v for k, v in data.items() if k not in ("type", "ts")}
             rec = {"seq": self.seq, "ts": ts or data.get("ts") or time.time(), "type": etype, "parent": parent or "",
                    "data": self._spill(self._clean(body))}
@@ -244,10 +344,24 @@ def web_event(ev: Any) -> dict[str, Any] | None:
 # ─── runtimes ───────────────────────────────────────────────────────────────
 
 class _Slot:
-    def __init__(self) -> None:
+    """One request that waits for the person. ``ask`` is the event the page drew its card from."""
+
+    def __init__(self, kind: str, ask: dict[str, Any]) -> None:
+        self.kind = kind                  # approval, question or elicit
+        self.ask = ask
         self.event = threading.Event()
-        self.choice = "deny"
-        self.value: Any = None
+        self.value: Any = None            # the answer, once there is one
+
+
+class AlreadySettled(DashError):
+    """A second answer to a request. ``data`` goes to the page: what was chosen, and by whom."""
+
+    def __init__(self, done: dict[str, Any]) -> None:
+        by, choice = done["by"], done["choice"]
+        text = {"stop": "This request ended when the turn was stopped.",
+                "timeout": "Nobody answered this request in time, so it was refused."}.get(by)
+        super().__init__(text or f"This was already answered on {by}: {CHOICE_WORDS.get(choice, choice)}.", 409)
+        self.data = dict(done)
 
 
 class Runtime:
@@ -261,6 +375,8 @@ class Runtime:
         self.external = external
         self.hub = EventHub()
         self.pending: dict[str, _Slot] = {}
+        self.settled: dict[str, dict[str, Any]] = {}     # the last answers, so that a second one can say what happened
+        self.ask_lock = threading.RLock()                # a request and its announcement change together
         self.lock = threading.Lock()
         self.turn_active = False          # a web-started turn loop is running
         self.cmd_thread: threading.Thread | None = None
@@ -271,10 +387,12 @@ class Runtime:
         self._started = False
         self._close = close
         self.attached = False
+        self._waking = False
         self._log: EventLog | None = None
         self._log_sid = ""
         self._next_display: str | None = None
         self._run_turn_orig: Any = None
+        self.hub.prepare = self._number_from_log
         self.hub.sink = self._to_log
         self._notify_fn: Callable[[dict[str, Any]], None] | None = None
 
@@ -309,16 +427,37 @@ class Runtime:
             self._log, self._log_sid = EventLog(folder), sid
         return self._log
 
-    def _to_log(self, kind: str, d: dict[str, Any]) -> None:
+    def _number_from_log(self) -> None:
+        """The live numbers go on from the record of the session the agent is in now."""
+        before = self._log
+        log = self.event_log()
+        if log is not None and log is not before:
+            self.hub.start_at(log.seq)
+
+    def _to_log(self, kind: str, d: dict[str, Any], seq: int) -> None:
         log = self.event_log()
         if log is not None:
-            log.append(kind, {k: v for k, v in d.items() if k not in ("type",)}, d.get("ts"))
+            log.append(kind, {k: v for k, v in d.items() if k not in ("type",)}, d.get("ts"), seq)
 
     def record(self, kind: str, data: dict[str, Any]) -> None:
         """Add an event to the record without sending it to the page (shell commands run from the Shell panel)."""
-        log = self.event_log()
-        if log is not None:
-            log.append(kind, data)
+        with self.hub.order:
+            self.hub._prepare()
+            log = self.event_log()
+            if log is not None:
+                log.append(kind, data, None, self.hub.take())
+
+    def snapshot(self, before: int = 0, limit: int = 3000) -> dict[str, Any]:
+        """A page of the record, and the number the live stream goes on from after it."""
+        with self.hub.order:                       # nothing gets a number between the flush and the reading of the size
+            self.hub._prepare()
+            log, seq, size = self.event_log(), self.hub.seq, 0
+            if log is not None:
+                log.flush()
+                with contextlib.suppress(OSError):  # no record yet
+                    size = log.path.stat().st_size
+        page = log.page(before, limit, size=size) if log is not None else {"events": [], "has_before": False, "first_ts": None}
+        return {**page, "seq": seq, "epoch": self.hub.epoch}
 
     # ── wiring ──
     def attach(self) -> None:
@@ -349,14 +488,17 @@ class Runtime:
             return
         self._run_turn_orig = orig
 
-        def run_turn(user_input: str) -> Any:
-            shown = self._next_display if self._next_display is not None else user_input
-            self._next_display = None
-            self.hub.emit("user", {"text": shown[:20000], "chars": len(shown)})
+        def run_turn(user_input: str, **typed: Any) -> Any:          # typed_text and origin pass through
+            shown, self._next_display = self._next_display, None
+            if self.agent.__dict__.get("_turn_origin") == "agent":      # started by subagents: nobody typed it
+                self.hub.emit("note", {"message": shown or "Reading messages from subagents"})
+            else:
+                shown = user_input if shown is None else shown
+                self.hub.emit("user", {"text": shown[:20000], "chars": len(shown)})
             self.hub.emit("turn_start", {})
             t0 = time.time()
             try:
-                res = orig(user_input)
+                res = orig(user_input, **typed)
             except KeyboardInterrupt:
                 self.last_result = {"stop": "interrupted"}
                 self.hub.emit("interrupted", {"message": "Stopped."})
@@ -379,6 +521,9 @@ class Runtime:
                 self.hub.emit("idle", {"queue": len(getattr(self.agent, "message_queue", []) or [])})
 
         self.agent.run_turn = run_turn
+        if not self.external:                         # the terminal wakes its own lead; here the page is the person
+            self.agent.person_present = True
+            self.agent.on_agent_message = self.wake
 
     def unhook_turns(self) -> None:
         orig = getattr(self, "_run_turn_orig", None)
@@ -388,6 +533,8 @@ class Runtime:
             except AttributeError:
                 pass
             self._run_turn_orig = None
+        if getattr(self.agent, "on_agent_message", None) == self.wake:
+            self.agent.on_agent_message, self.agent.person_present = None, False
 
     def detach(self) -> None:
         if self.attached and getattr(self.agent, "on_event", None) == self._tee:
@@ -505,10 +652,15 @@ class Runtime:
                   for b in shell_mod.BACKGROUND.all()]
         except Exception:
             pass
+        with self.ask_lock:             # together: a page compares the number of a card it shows with this one
+            with self.hub.order:
+                self.hub._prepare()
+                seq = self.hub.seq
+            asks = self.asks_state()
         return {"key": self.key, "session": self.session_id, "busy": self.busy, "external": self.external,
                 "mode": s.mode, "model": s.model, "effort": getattr(s, "effort", ""), "workspace": str(self.workspace),
-                "queue": queue, "todos": todos, "context": self.context, "cost": cost, "seq": self.hub.seq,
-                "pending": [k for k in self.pending], "background": bg,
+                "queue": queue, "todos": todos, "context": self.context, "cost": cost, "seq": seq, "epoch": self.hub.epoch,
+                **asks, "background": bg,
                 "thinking": bool(getattr(s, "thinking", False)), "last": self.last_result,
                 "sandbox": bool(getattr(s, "sandbox_enabled", False)),
                 "goal": self._goal_state(), "budget": self._budget_state(),
@@ -536,57 +688,82 @@ class Runtime:
         except Exception:
             return None
 
-    # ── approvals ──
+    # ── requests that wait for the person ──
+    SETTLED_KEPT = 500
+    WAIT_SLICE_S = 0.5
+
+    def asks_state(self) -> dict[str, Any]:
+        """What waits for an answer right now: the ids, and the events a page needs to draw the cards again."""
+        with self.ask_lock:
+            return {"pending": list(self.pending), "asks": [dict(s.ask) for s in self.pending.values()]}
+
+    def _wait_for(self, kind: str, data: dict[str, Any], refusal: Any) -> Any:
+        """Show a request and wait until someone settles it. However the wait ends, nothing stays pending."""
+        aid, by = secrets.token_hex(6), "stop"
+        try:
+            with self.ask_lock:
+                slot = _Slot(kind, {**data, "id": aid, "type": kind + "_request"})
+                self.pending[aid] = slot
+                slot.ask["seq"] = self.hub.emit(kind + "_request", {"id": aid, **data})
+            end = time.monotonic() + APPROVAL_TIMEOUT_S
+            # In short waits: an interrupt sent to this thread is only raised between them.
+            while not slot.event.wait(min(self.WAIT_SLICE_S, max(0.0, end - time.monotonic()))):
+                if time.monotonic() >= end:
+                    by = "timeout"
+                    break
+        finally:
+            with contextlib.suppress(DashError):          # normally it is settled already, and this does nothing
+                self._settle(aid, kind, refusal, by)
+        return slot.value
+
+    def _settle(self, aid: str, kind: str, value: Any, by: str) -> None:
+        """Answer a request. The first answer counts and is announced; every later one gets a 409 that names it."""
+        with self.ask_lock:
+            slot = self.pending.get(aid)
+            if slot is None:
+                if aid in self.settled:
+                    raise AlreadySettled(self.settled[aid])
+                raise DashError("no pending request with that id", 404)
+            if slot.kind != kind:
+                raise DashError(f"that request does not take this kind of answer ({slot.kind})", 409)
+            del self.pending[aid]
+            slot.value = value
+            if kind == "approval":
+                choice, out = value, {"choice": value, "tool": slot.ask.get("tool")}
+            elif kind == "question":
+                choice, out = ", ".join(value) if value else "skip", {"labels": value}
+            else:
+                choice, out = value["action"], {"action": value["action"]}
+            self.settled[aid] = {"choice": choice, "by": by}
+            while len(self.settled) > self.SETTLED_KEPT:
+                del self.settled[next(iter(self.settled))]
+            self.hub.emit(kind + "_resolved", {"id": aid, **out, "by": by})
+            slot.event.set()
+
     def approver(self, tool: str, args: dict[str, Any], decision: Any) -> str:
-        aid = secrets.token_hex(6)
-        slot = _Slot()
-        self.pending[aid] = slot
         import json
         shown, total = _cap(json.dumps(args, ensure_ascii=False, default=str), 6000)
-        self.hub.emit("approval_request", {"id": aid, "tool": tool, "input": shown, "truncated": total > 6000,
-                                           "reason": str(getattr(decision, "reason", "") or ""),
-                                           "args": _small_args(args)})
-        ok = slot.event.wait(APPROVAL_TIMEOUT_S)
-        self.pending.pop(aid, None)
-        choice = slot.choice if ok else "deny"
-        self.hub.emit("approval_resolved", {"id": aid, "choice": choice, "tool": tool})
-        return choice
+        return str(self._wait_for("approval", {"tool": tool, "input": shown, "truncated": total > 6000,
+                                               "reason": str(getattr(decision, "reason", "") or ""),
+                                               "args": _small_args(args)}, "deny"))
 
-    def answer(self, aid: str, choice: str) -> None:
+    def answer(self, aid: str, choice: str, by: str = THIS_COMPUTER) -> None:
         if choice not in APPROVAL_CHOICES:
             raise DashError("choice must be once, always, rule or deny")
-        slot = self.pending.get(aid)
-        if slot is None:
-            raise DashError("no pending approval with that id", 404)
-        slot.choice = choice
-        slot.event.set()
+        self._settle(aid, "approval", choice, by)
 
     def ask(self, q: dict[str, Any], index: int, total: int) -> list[str] | None:
         """AskUserQuestion for a page-driven session: the question card in the page answers it."""
-        qid = secrets.token_hex(6)
-        slot = _Slot()
-        self.pending[qid] = slot
-        self.hub.emit("question_request", {"id": qid, "question": q.get("question", ""), "header": q.get("header", ""),
-                                           "options": q.get("options", []), "multi": bool(q.get("multiSelect")),
-                                           "index": index, "total": total})
-        ok = slot.event.wait(APPROVAL_TIMEOUT_S)
-        self.pending.pop(qid, None)
-        picked = slot.value if ok else None
-        self.hub.emit("question_resolved", {"id": qid, "labels": picked})
+        picked = self._wait_for("question", {"question": q.get("question", ""), "header": q.get("header", ""),
+                                             "options": q.get("options", []), "multi": bool(q.get("multiSelect")),
+                                             "index": index, "total": total}, None)
         return picked if isinstance(picked, list) else None
 
-    def answer_question(self, qid: str, labels: list[str] | None) -> None:
-        slot = self.pending.get(qid)
-        if slot is None:
-            raise DashError("no pending question with that id", 404)
-        slot.value = labels
-        slot.event.set()
+    def answer_question(self, qid: str, labels: list[str] | None, by: str = THIS_COMPUTER) -> None:
+        self._settle(qid, "question", labels, by)
 
     def elicit(self, server: str, params: dict[str, Any]) -> dict[str, Any]:
         """An MCP server asks for input mid-task: the page shows a form (or a link to open) and waits for the answer."""
-        eid = secrets.token_hex(6)
-        slot = _Slot()
-        self.pending[eid] = slot
         schema = params.get("requestedSchema") if isinstance(params.get("requestedSchema"), dict) else {}
         required = set(schema.get("required") or [])
         fields = []
@@ -596,25 +773,24 @@ class Runtime:
                            "description": str(f.get("description") or "")[:300], "enum": [str(e) for e in (f.get("enum") or [])][:50],
                            "default": f.get("default"), "required": key in required})
         url = str(params.get("url") or "")
-        self.hub.emit("elicit_request", {"id": eid, "server": server, "message": str(params.get("message") or "")[:2000],
-                                         "mode": str(params.get("mode") or "form"), "url": url if url.startswith(("http://", "https://")) else "",
-                                         "fields": fields})
-        ok = slot.event.wait(APPROVAL_TIMEOUT_S)
-        self.pending.pop(eid, None)
-        val = slot.value if ok and isinstance(slot.value, dict) else {"action": "cancel"}
-        action = val.get("action") if val.get("action") in ("accept", "decline", "cancel") else "cancel"
-        self.hub.emit("elicit_resolved", {"id": eid, "action": action})
-        out: dict[str, Any] = {"action": action}
-        if action == "accept" and fields and isinstance(val.get("content"), dict):
+        val = self._wait_for("elicit", {"server": server, "message": str(params.get("message") or "")[:2000],
+                                        "mode": str(params.get("mode") or "form"), "url": url if url.startswith(("http://", "https://")) else "",
+                                        "fields": fields}, {"action": "cancel"})
+        out: dict[str, Any] = {"action": val["action"]}
+        if val["action"] == "accept" and fields and isinstance(val.get("content"), dict):
             out["content"] = {k: v for k, v in val["content"].items() if k in {f["key"] for f in fields}}
         return out
 
-    def answer_elicit(self, eid: str, action: str, content: Any) -> None:
-        slot = self.pending.get(eid)
-        if slot is None:
-            raise DashError("no pending request with that id", 404)
-        slot.value = {"action": action, "content": content}
-        slot.event.set()
+    def answer_elicit(self, eid: str, action: str, content: Any, by: str = THIS_COMPUTER) -> None:
+        if action not in ("accept", "decline", "cancel"):
+            raise DashError("action must be accept, decline or cancel")
+        self._settle(eid, "elicit", {"action": action, "content": content}, by)
+
+    def _refuse_waiting(self) -> None:
+        """Stop: everything that waits for an answer is refused."""
+        with self.ask_lock:
+            for aid, slot in list(self.pending.items()):
+                self._settle(aid, slot.kind, {"approval": "deny", "question": None, "elicit": {"action": "cancel"}}[slot.kind], "stop")
 
     def install_web_tools(self) -> None:
         """Interactive tools ask through the page instead of the terminal's pickers."""
@@ -626,14 +802,20 @@ class Runtime:
             pass
 
     # ── turns ──
-    def send(self, line: str, display: str | None = None, steer: bool = True) -> dict[str, Any]:
-        """Start a turn, or queue the message when one is running (like typing during a turn in the terminal)."""
+    def send(self, line: str, display: str | None = None, steer: bool = True, typed: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Start a turn, or queue the message when one is running (like typing during a turn in the terminal).
+        ``display`` is what the person typed, before mentions and attachments became part of ``line``; it is also what
+        automatic memory reads, unless ``typed`` (run_turn's ``typed_text`` and ``origin``) says otherwise."""
+        if typed is None:
+            typed = {"typed_text": display, "origin": "user"} if display else {}
         agent = self.agent
         with self.lock:
             if self.busy:
                 from axon.ui.in_flight import push_queued
                 item = push_queued(agent.message_queue, line, steer=steer)
                 from axon.agent.loop import STEER_STATE_TEXT
+                if typed.get("origin") == "user":
+                    item.typed_text = typed.get("typed_text")     # read when the queue is drained after the turn
                 try:
                     item.shown = True     # the page shows it as soon as it is queued: delivery does not repeat it
                 except Exception:
@@ -646,10 +828,10 @@ class Runtime:
         if self.external:
             from axon.ui.repl_inbox import INBOX
             if INBOX.active:         # the terminal's main loop runs it: that thread owns the screen
-                req = INBOX.post(lambda ctx: self._turn_on_terminal(ctx, line, display), cancel=self._turn_cancelled)
+                req = INBOX.post(lambda ctx: self._turn_on_terminal(ctx, line, display, typed), cancel=self._turn_cancelled)
                 threading.Thread(target=self._note_if_terminal_holds, args=(req,), name="axon-dash-wait", daemon=True).start()
                 return {"queued": False}
-        threading.Thread(target=self._turn_loop, args=(line, display), name="axon-dash-turn", daemon=True).start()
+        threading.Thread(target=self._turn_loop, args=(line, display, typed), name="axon-dash-turn", daemon=True).start()
         return {"queued": False}
 
     WAIT_NOTE_S = 2.0
@@ -664,7 +846,7 @@ class Runtime:
     def _turn_cancelled(self) -> None:
         self.turn_active = False
 
-    def _turn_on_terminal(self, ctx: Any, line: str, display: str | None) -> None:
+    def _turn_on_terminal(self, ctx: Any, line: str, display: str | None, typed: dict[str, Any] | None = None) -> None:
         """A turn sent from the page, shown in the terminal like a typed one. The page still answers its approvals."""
         agent = self.agent
         prev_approval = agent.on_approval
@@ -677,12 +859,46 @@ class Runtime:
         self._next_display = display
         print("\n  From the web page:", flush=True)
         try:
-            ctx.run_turn(line)
+            ctx.run_turn(line, **(typed or {}))
         finally:
             agent.on_approval = prev_approval
             self.turn_active = False
 
-    def _turn_loop(self, line: str, display: str | None) -> None:
+    def wake(self) -> None:
+        """A subagent's message waits: start a turn that reads it, as soon as nothing else runs here. Runs on the
+        caller's own thread. A running turn may read the message first; then there is nothing left to do."""
+        with self.lock:
+            if self._waking:
+                return
+            self._waking = True
+        while True:
+            with self.lock:
+                if not self.attached or not self.agent.message_queue.has_agent_items():
+                    self._waking = False
+                    return
+                if not self.busy:
+                    self._waking, self.turn_active = False, True
+                    break
+            time.sleep(0.1)
+        self._turn_loop(None, None)
+
+    def _next_queued(self) -> tuple[str | None, str | None, dict[str, Any]]:
+        """(text, what the page shows, what of it was typed: run_turn's arguments) of the next queued turn, or no text."""
+        if self.external:                              # the REPL drains its own queue
+            return None, None, {}
+        from axon.agent.state import agents_heard, queued_turn_text
+        items = self.agent.message_queue.pop_turn()
+        if not items or not items[0].text.strip():
+            return None, None, {}
+        if items[0].plain:
+            self.agent._model_written_prompt = True
+        words = getattr(items[0], "typed_text", None)
+        said = {"typed_text": words, "origin": "user"} if words else {}
+        return queued_turn_text(self.agent, items), agents_heard(items) if items[0].origin == "agent" else None, said
+
+    def _turn_loop(self, line: str | None, display: str | None, typed: dict[str, Any] | None = None) -> None:
+        """Run *line* (nothing for a wake), then what is queued."""
+        from axon.agent.loop import TurnBusyError
         agent = self.agent
         swapped = False
         prev_approval = agent.on_approval
@@ -695,36 +911,48 @@ class Runtime:
                 agent.start_session("startup")
             except Exception:
                 pass
+        ended = False
+
+        def end_turns() -> None:
+            nonlocal ended
+            if swapped and not ended:
+                agent.on_approval = prev_approval
+            if not ended:
+                self.turn_active = False
+            ended = True
+
         try:
-            text: str | None = line
-            shown = display
-            while text is not None:
+            text, shown, said = line, display, dict(typed or {})
+            while True:
+                if text is None:
+                    with self.lock:                    # a message sent now is either seen here or starts its own turn
+                        text, shown, said = self._next_queued()
+                        if text is None:
+                            end_turns()
+                            break
                 self._next_display = shown
                 try:
-                    res = agent.run_turn_threaded(text)
+                    res = agent.run_turn_threaded(text, **said)
                 except KeyboardInterrupt:
                     pass                                   # the wrapper already announced it
+                except TurnBusyError:                      # nothing was run: the same text again once it is free
+                    while getattr(agent, "busy", False):
+                        time.sleep(0.05)
+                    continue
                 except Exception as exc:                   # a turn that crashed must say so, or the page just stops
                     self.hub.emit("error", {"message": f"The turn stopped because of an error: {type(exc).__name__}: {str(exc)[:500]}"})
                 else:
                     if res is None:
                         self.hub.emit("note", {"message": "The turn moved to the background."})
-                text = shown = None
-                if not self.external:                      # the REPL drains its own queue
-                    nxt = agent.message_queue.pop()
-                    if nxt is not None and nxt.text.strip():
-                        text = nxt.text
+                        while getattr(agent, "busy", False):       # what is queued waits for it
+                            time.sleep(0.1)
+                text = None
         finally:
-            if swapped:
-                agent.on_approval = prev_approval
-            self.turn_active = False
+            end_turns()
 
     def cancel(self) -> bool:
         """Interrupt the running turn (or the slash command that is running a turn). Pending approvals are denied."""
-        for slot in list(self.pending.values()):
-            slot.choice = "deny"
-            slot.value = None
-            slot.event.set()
+        self._refuse_waiting()
         agent = self.agent
         if getattr(agent, "busy", False):
             try:
@@ -948,7 +1176,7 @@ class CommandRunner:
             t0 = time.time()
             buf = _PageOut()
             ok, message, exit_req = True, "", False
-            captured: list[str] = []
+            captured: list[tuple[str, dict[str, Any]]] = []       # prompts the command wanted to run, and what of them was typed
             if not _RUN_LOCK.acquire(timeout=5):
                 job.finish({"ok": False, "html": "", "message": "Another command is still running. Wait for it to finish, or press Stop.", "ms": 0})
                 return
@@ -963,7 +1191,7 @@ class CommandRunner:
 
             def capture(user_input: str, *a: Any, **k: Any) -> Any:
                 if threading.current_thread() is me:
-                    captured.append(user_input)
+                    captured.append((user_input, k))
                     return None
                 return (orig_turn or type(agent).run_turn.__get__(agent))(user_input, *a, **k)
 
@@ -1049,9 +1277,9 @@ class CommandRunner:
                 rt.cmd_thread = None
             if captured:
                 try:
-                    rt.send(captured[0], display=line)
-                    for extra in captured[1:]:
-                        rt.send(extra, steer=False)
+                    rt.send(captured[0][0], display=line, typed=captured[0][1])
+                    for extra, typed in captured[1:]:
+                        rt.send(extra, steer=False, typed=typed)
                 except Exception as e:  # noqa: BLE001
                     rt.hub.emit("error", {"message": f"{type(e).__name__}: {e}"})
 

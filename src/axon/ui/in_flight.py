@@ -389,11 +389,10 @@ class InFlightInputListener:
     def _pull_back_queued(self) -> None:
         """Up on an empty draft: take the most recently queued message back into the editor."""
         queue = getattr(self.agent, "message_queue", None)
-        items = getattr(queue, "items", None)
-        if not items:
-            return
-        item = items.pop()
-        self._ed.set_text(getattr(item, "text", "") or "")
+        take = getattr(queue, "pop_last_typed", None)
+        item = take() if callable(take) else None
+        if item is not None:
+            self._ed.set_text(getattr(item, "text", "") or "")
 
     def _send_now(self) -> None:
         """Queue the draft (if any) and interrupt the turn so the queue runs immediately."""
@@ -474,6 +473,7 @@ class InFlightInputListener:
         queue = getattr(self.agent, "message_queue", None)
         if queue is not None:
             item = push_queued(queue, line, steer=steer)
+            item.typed_text = line              # typed by a person: automatic memory may read it
             from axon.agent.loop import STEER_STATE_TEXT
             state = STEER_STATE_TEXT.get(self._steer_state(), "") if steer else "runs after this answer"
             if footer is not None and footer.height():
@@ -538,6 +538,7 @@ class InFlightInputListener:
         else:
             text = line.split(maxsplit=1)[1].strip()
             item = queue.push(text)
+            item.typed_text = text
             _say(f"\n  {CYAN}📥 Queued #{item.id} ({len(queue)} pending):{RST} {WHITE}{text}{RST}\n")
 
     def _run_async_btw(self, question: str) -> None:

@@ -384,7 +384,7 @@ def run_forked(agent: Any, prompt: str, *, label: str, agent_type: str | None = 
     """``context: fork``: run ``prompt`` as a fresh subagent (``agent_type``, default general-purpose).
     In the background the report arrives as a steering message when it finishes; with
     ``background=False`` the report is printed and returned."""
-    from axon.agent.subagent import run_subagent
+    from axon.agent.subagent import _push_to, run_subagent, scan_report
     kind = agent_type or "general-purpose"
 
     def work() -> str:
@@ -395,16 +395,13 @@ def run_forked(agent: Any, prompt: str, *, label: str, agent_type: str | None = 
         print(f"\n{report}\n")
         return report
     import threading
-    from axon.ui.in_flight import push_queued
 
     def runner() -> None:
         try:
             note = f"[Skill {label} finished]\n{work()}"
         except Exception as e:  # noqa: BLE001
-            note = f"[Skill {label} failed] {type(e).__name__}: {e}"
-        queue = getattr(agent, "message_queue", None)
-        if queue is not None:
-            push_queued(queue, note, steer=True)
+            note = f"[Skill {label} failed] {scan_report(f'{type(e).__name__}: {e}')}"
+        _push_to(agent, note, sender=f"skill {label}")      # an agent's words, never the user's
 
     threading.Thread(target=runner, daemon=True, name=f"fork-{label}").start()
     print(f"  {SLATE}{label} is running in a subagent ({kind}) in the background; its result will arrive here (/list-agents, /stop).{RST}")
