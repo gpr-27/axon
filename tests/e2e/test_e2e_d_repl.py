@@ -1181,6 +1181,9 @@ def test_narrow_pty_turn_fits_width(axon_env: AxonEnv) -> None:
         body = out[i:out.find("✓ Done", i) + 80]
         # A spinner frame can be captured just before its erase code, glued to the next row: measure the row after it.
         # (The spinner row itself is kept narrower than the window by Renderer._live_rows.)
+        # The pinned prompt is drawn between "save cursor" and "restore cursor", at its own place on the screen: it is not
+        # part of the row that the cursor returns to.
+        body = re.sub(r"\x1b7.*?\x1b8", "", body, flags=re.S)
         rows = [ln.split("esc to interrupt")[-1] for ln in body.splitlines()]
         too_wide = [ln for ln in rows if display_width(ln) > 60]
         assert not too_wide, too_wide
