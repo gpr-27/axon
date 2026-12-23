@@ -380,9 +380,9 @@ def _read_toml(path: Path) -> dict[str, Any]:
 
 def _perm_list(data: dict[str, Any], key: str) -> list[str]:
     perms = data.get("permissions") if isinstance(data, dict) else None
-    if not isinstance(perms, dict) or not isinstance(perms.get(key), list):
-        return []
-    return [s for s in perms[key] if isinstance(s, str) and s.strip()]
+    value = perms.get(key) if isinstance(perms, dict) else None
+    items = [value] if isinstance(value, str) else value if isinstance(value, list) else []    # one rule may be a plain string
+    return [s for s in items if isinstance(s, str) and s.strip()]
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -893,7 +893,9 @@ class PermissionEngine:
             lst.append(spec_s)
         path.parent.mkdir(parents=True, exist_ok=True)
         created = not path.exists()
-        _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        from axon.hooks.trust import own_write
+        with own_write(path):
+            _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         if created:
             _exclude_local_settings_from_git(path)
         if not any(e.kind == kind and str(e.rule) == spec_s for e in self.entries):
@@ -902,6 +904,7 @@ class PermissionEngine:
 
     def remove_rule(self, kind: RuleKind, spec: str) -> list[str]:
         """Remove a rule from every writable source. Returns the labels it was removed from."""
+        from axon.hooks.trust import own_write
         target = str(parse_rule(spec))
         removed: list[str] = []
         if self.remove_session_rule(kind, spec):
@@ -916,7 +919,8 @@ class PermissionEngine:
                     new = [s for s in perms[kind] if not (isinstance(s, str) and str(parse_rule(s)) == target)]
                     if len(new) != len(perms[kind]):
                         perms[kind] = new
-                        _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+                        with own_write(path):
+                            _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
                         removed.append(label)
             else:
                 data = _read_toml(path)
@@ -927,7 +931,8 @@ class PermissionEngine:
                         perms[kind] = new
                         try:
                             import tomli_w
-                            _atomic_write(path, tomli_w.dumps(data))
+                            with own_write(path):
+                                _atomic_write(path, tomli_w.dumps(data))
                             removed.append(label)
                         except Exception:
                             pass

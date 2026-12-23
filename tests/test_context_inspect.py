@@ -182,6 +182,8 @@ def test_permissions_list_mode_rules_with_their_source_and_meaning(c, env):
     cfg = Path(env.ws, ".axon")
     cfg.mkdir(exist_ok=True)
     (cfg / "settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(git status)"], "deny": ["Read(./secrets/**)"], "ask": ["Bash(rm *)"]}}), encoding="utf-8")
+    from axon.hooks import trust
+    trust.trust(env.ws)                          # a project's allow rule counts only in a trusted folder
     agent = _agent(c, sid)
     agent.permissions.reload()
     d = _inspect(c, sid, "permissions")

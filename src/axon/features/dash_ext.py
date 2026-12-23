@@ -1,4 +1,4 @@
-"""Extensions page: folder trust for project hooks, plugins and MCP servers (the page's /trust)."""
+"""Extensions page: folder trust for what a project's own files ask for (the page's /trust)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -28,11 +28,11 @@ def trust_post(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
     if action == "trust":
         items = trust.collect(ws)
         if not items:
-            return {"ok": True, "message": "Nothing in this folder runs code, so there is nothing to trust."}
+            return {"ok": True, "message": "The files in this folder ask for nothing, so there is nothing to trust."}
         if body.get("sha") != trust.fingerprint(items):
             raise DashError("The list changed since you looked at it. Reload the page and read it again.", 409)
         trust.trust(ws, items)
-        msg = f"Trusted {ws}. Its project hooks, plugins and MCP servers are loaded now."
+        msg = f"Trusted {ws}. Its hooks, servers and allow rules are active now; its settings apply to the next chat."
     elif action == "revoke":
         msg = (f"Stopped trusting {ws}. Project hooks stop now; project MCP servers stay connected until you restart."
                if trust.revoke(ws) else "This folder was not trusted.")
@@ -45,6 +45,9 @@ def trust_post(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
                 hooks.reload()
             except Exception:
                 pass
+        rules = getattr(getattr(rt.agent, "permissions", None), "reload", None)
+        if callable(rules):
+            rules()
     try:
         from axon.mcp import bridge as bridge_mod
         from axon.mcp.config import MCPConfig

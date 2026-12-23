@@ -633,10 +633,10 @@ def undo_on_failure(workspace: Path, scope: str, dest: Path) -> Iterator[list[Pa
             else:
                 atomic_write_text(path, before)
         if was_ok and trust.collect(workspace):
-            trust.trust(workspace)
+            trust.trust(workspace, install_only=True)
         raise
     if was_ok and trust.collect(workspace):      # the user just reviewed this install: the folder stays trusted
-        trust.trust(workspace)
+        trust.trust(workspace, install_only=True)
 
 
 def installed_at(folder: Path, name: str, workspace: Path) -> pl.Plugin | None:
@@ -844,4 +844,4 @@ def _replace_plugin(plugin: pl.Plugin, new_files: Path, record: dict[str, Any], 
         raise
     _rmtree(backup, ignore_errors=True)
     if was_ok:
-        trust.trust(workspace)
+        trust.trust(workspace, install_only=True)

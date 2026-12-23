@@ -41,6 +41,29 @@ def isolate_user_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pyt
     return fake_home
 
 @pytest.fixture(autouse=True)
+def _trust_opt_outs(monkeypatch: pytest.MonkeyPatch):
+    """Tests write project files into a new folder and look at what those files do, so they run as a user who opted out of
+    the two trust defaults that would get in the way: project hooks and servers load without a question, and a session starts
+    in the user's default mode. Allow rules, settings and variables still need ``trust.trust(folder)``.
+    ``shipped_trust`` puts the shipped defaults back; the trust tests use it."""
+    from axon.hooks import trust
+    monkeypatch.setenv("AXON_TRUST_REQUIRE", "0")
+    monkeypatch.setenv("AXON_TRUST_FULL_ACCESS", "1")
+    trust.configure(False)
+    trust.reset_session()
+    yield
+    trust.configure(False)
+    trust.reset_session()
+
+
+@pytest.fixture
+def shipped_trust(_trust_opt_outs, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Folder trust exactly as a new user gets it."""
+    monkeypatch.delenv("AXON_TRUST_REQUIRE", raising=False)
+    monkeypatch.delenv("AXON_TRUST_FULL_ACCESS", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_tip_engine():
     """The tips engine is a process-wide singleton (footer/spinner state): start each test clean."""
     try:

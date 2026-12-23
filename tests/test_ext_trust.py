@@ -15,6 +15,7 @@ def _axon_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("AXON_HOME", str(home))
     monkeypatch.delenv("AXON_TRUST_REQUIRE", raising=False)
+    monkeypatch.delenv("AXON_TRUST_FULL_ACCESS", raising=False)
     trust.configure(False, None)
     trust.reset_session()
     yield home
@@ -106,20 +107,20 @@ def test_prompt_no_keeps_everything_off(tmp_path):
     assert _cmds(ws) == []
 
 
-def test_non_interactive_default_keeps_loading(tmp_path):
+def test_a_run_that_cannot_ask_needs_trust(tmp_path):
     ws = tmp_path / "ws"
     _project_hook(ws, "echo hi")
     trust.configure(False)
+    assert _cmds(ws) == []
+    trust.trust(ws)
     assert _cmds(ws) == ["echo hi"]
 
 
-def test_require_for_non_interactive_setting_refuses(tmp_path, _axon_home):
+def test_your_own_setting_lets_scripts_run_project_hooks_without_trust(tmp_path, _axon_home):
     ws = tmp_path / "ws"
     _project_hook(ws, "echo hi")
-    _write(_axon_home / "settings.json", {"trust": {"requireForNonInteractive": True}})
+    _write(_axon_home / "settings.json", {"trust": {"requireForNonInteractive": False}})
     trust.configure(False, None)
-    assert _cmds(ws) == []
-    trust.trust(ws)
     assert _cmds(ws) == ["echo hi"]
 
 
