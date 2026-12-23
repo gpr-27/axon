@@ -19,6 +19,9 @@ Every event is a JSON-serializable dict with a ``type`` key:
 Approvals are non-interactive: the permission mode decides (``bypass`` / ``acceptEdits`` auto-allow
 what they cover); anything that would need a human ("ask") is denied unless ``can_use_tool`` is given
 and returns True for it. Nothing here reads stdin or prints.
+
+A session another live process has open (a terminal, the web app) is never written: resuming it raises
+:class:`SessionInUseError`, or continues in a copy with ``fork_if_busy=True`` (the result carries the new session id).
 """
 from __future__ import annotations
 
@@ -39,12 +42,22 @@ _FAILED_STOPS = {"error", "blocked", "interrupted", "budget_exceeded", "token_bu
 JSON_OPTION_FIELDS = (
     "model", "provider", "base_url", "workspace", "mode", "effort", "thinking", "allowed_tools",
     "disallowed_tools", "system_prompt", "append_system_prompt", "max_turns", "trace_level",
-    "resume", "continue_session", "connect_mcp", "max_budget_usd",
+    "resume", "continue_session", "fork_if_busy", "connect_mcp", "max_budget_usd",
 )
 
 
 class SDKError(Exception):
     """Invalid SDK options or a failure to assemble the agent."""
+
+
+class SessionInUseError(SDKError):
+    """The session to resume is open in another live process. ``holder`` has its pid, host and owner."""
+
+    def __init__(self, session_id: str, holder: dict[str, Any]) -> None:
+        from axon.session.lease import describe
+        self.session_id, self.holder = session_id, holder
+        super().__init__(f"session {session_id} is open in {describe(holder)}. Close it there, "
+                         "or set fork_if_busy to continue in a copy.")
 
 
 @dataclass
@@ -66,6 +79,7 @@ class AxonOptions:
     max_budget_usd: float | None = None
     resume: str | None = None                  # session id (or name) to continue
     continue_session: bool = False             # resume the latest session of the workspace
+    fork_if_busy: bool = False                 # continue in a copy when another process has the session open
     connect_mcp: bool = False                  # connect configured MCP servers (slow; off by default)
     can_use_tool: Callable[[str, dict[str, Any]], bool] | None = None
     provider_instance: Any = None              # pre-built Provider (tests, custom backends)
@@ -83,7 +97,7 @@ class AxonOptions:
                    "systemPrompt": "system_prompt", "appendSystemPrompt": "append_system_prompt",
                    "maxTurns": "max_turns", "permissionMode": "mode", "permission_mode": "mode",
                    "cwd": "workspace", "traceLevel": "trace_level", "baseUrl": "base_url",
-                   "continue": "continue_session", "maxBudgetUsd": "max_budget_usd"}
+                   "continue": "continue_session", "forkIfBusy": "fork_if_busy", "maxBudgetUsd": "max_budget_usd"}
         for key, value in data.items():
             name = aliases.get(key, key)
             if name not in JSON_OPTION_FIELDS:
@@ -323,12 +337,43 @@ def _resume(agent: Any, options: AxonOptions) -> None:
                            else f"no session found: {options.resume}")
     if not target:
         return
+    holder = agent.session.held_by(target)      # asked first, so a refused session is not touched at all
+    if holder is None:
+        _load_session(agent, target)
+        holder = agent.session.conflict         # somebody opened it in between
+    if holder is not None:
+        if not options.fork_if_busy:
+            raise SessionInUseError(target, holder)
+        agent.session.open(target)
+        fork_session(agent)
+
+
+def fork_session(agent: Any) -> str:
+    """Move the agent from its active session to a copy of it; the original is not written. Returns the new id."""
+    from axon.cli import fork_session as cli_fork
+    old = agent.session.active_session_id
+    problems: list[str] = []
+    new_id = cli_fork(agent, problems.append)   # also reports success, so only a missing copy counts as a failure
+    if not agent.session.exists(new_id):
+        raise SDKError(f"could not copy session {old}: {problems[0] if problems else 'no transcript'}")
+    _load_session(agent, new_id)
+    return str(new_id)
+
+
+def refresh_session(agent: Any) -> None:
+    """Read the active session again if something was added to it since it was loaded."""
+    if agent.session.changed():
+        _load_session(agent, agent.session.active_session_id)
+
+
+def _load_session(agent: Any, target: str) -> None:
     try:
         agent.session.open(target)
         agent.conversation = agent.session.load(target)
         agent.conversation.repair()
         agent.ledger = agent.session.load_ledger(target, agent.settings.model)
     except Exception as e:
+        agent.session.release()
         raise SDKError(f"could not resume session {target}: {e}") from e
     try:
         from axon.agent.trace import load_traces
@@ -374,6 +419,7 @@ def build_agent(options: AxonOptions | None = None, *, on_event: Callable[[Any],
         if extra:
             blocks.append({"type": "text", "text": extra})
         agent.system_blocks = lambda: [dict(b) for b in blocks]
+    agent.session.lease_owner = "SDK"
     _resume(agent, options)
     return agent
 
@@ -410,6 +456,15 @@ class Result:
 
 
 _DONE = object()
+CLOSE_WAIT_S = 10.0           # how long close() waits for a cancelled turn
+_CANCEL_AGAIN_S = 3.0         # a turn still running this long after a cancel is interrupted once more
+
+
+def _interrupted_result() -> Any:
+    from axon.agent.loop import TurnResult
+    from axon.providers.base import Usage
+    return TurnResult(final_text=INTERRUPTED_TEXT, stop_reason="interrupted", iterations=0, tool_calls_count=0,
+                      usage=Usage())
 
 
 class AxonSession:
@@ -420,6 +475,8 @@ class AxonSession:
         self._queue: queue.Queue[Any] | None = None
         self._worker: threading.Thread | None = None
         self._cancel = threading.Event()
+        self._interrupted = False        # this turn already got its interrupt: a second one would hit its clean-up
+        self._closed = False
         self._lock = threading.Lock()
         self._turn_cost = 0.0
         self._started = False
@@ -429,7 +486,8 @@ class AxonSession:
 
     # Called from the worker thread and from tool threads.
     def _on_event(self, ev: Any) -> None:
-        if self._cancel.is_set() and threading.current_thread() is self._worker:
+        if self._cancel.is_set() and not self._interrupted and threading.current_thread() is self._worker:
+            self._interrupted = True
             raise KeyboardInterrupt  # handled by the agent loop as a user interrupt
         q = self._queue
         if q is None:
@@ -468,24 +526,43 @@ class AxonSession:
                 "max_turns": s.max_iterations, "axon_version": version}
 
     def cancel(self) -> None:
-        """Interrupt the running turn (takes effect at the next streamed event)."""
+        """Interrupt the running turn, also while it is silent: a running command is killed and a model call aborted."""
         self._cancel.set()
+        worker = self._worker
+        stop = getattr(self.agent, "cancel_current_turn", None)
+        if callable(stop) and worker is not None and worker.is_alive() and worker is not threading.current_thread():
+            before, self._interrupted = self._interrupted, True
+            if not stop():
+                self._interrupted = before       # not delivered: the next event stops the turn
 
     def _work(self, prompt: str, q: queue.Queue[Any]) -> None:
         t0 = time.time()
+        result: Any = None
         try:
-            result = self.agent.run_turn(prompt)
-        except KeyboardInterrupt:
-            from axon.agent.loop import TurnResult
-            from axon.providers.base import Usage
-            result = TurnResult(final_text=INTERRUPTED_TEXT, stop_reason="interrupted", iterations=0,
-                                tool_calls_count=0, usage=Usage())
-        except BaseException as e:  # surfaced as a result event, never lost in the thread
-            from axon.agent.loop import TurnResult
-            from axon.providers.base import Usage
-            result = TurnResult(final_text=f"Axon error: {type(e).__name__}: {e}", stop_reason="error",
-                                iterations=0, tool_calls_count=0, usage=Usage(), error=str(e))
-        q.put((_DONE, result, time.time() - t0))
+            try:
+                result = self.agent.run_turn(prompt)
+            except KeyboardInterrupt:
+                result = _interrupted_result()
+            except BaseException as e:  # surfaced as a result event, never lost in the thread
+                from axon.agent.loop import TurnResult
+                from axon.providers.base import Usage
+                result = TurnResult(final_text=f"Axon error: {type(e).__name__}: {e}", stop_reason="error",
+                                    iterations=0, tool_calls_count=0, usage=Usage(), error=str(e))
+            q.put((_DONE, result, time.time() - t0))
+        except KeyboardInterrupt:       # a cancel that landed just after the turn: its result still counts
+            q.put((_DONE, result or _interrupted_result(), time.time() - t0))
+        if self._closed:                # close() gave up waiting for this turn: the session is free only now
+            self._release()
+
+    def _next(self, q: queue.Queue[Any], started: float) -> Any:
+        """The next event. A cancel can end the worker before it reports: that counts as interrupted, not as a wait."""
+        while True:
+            alive = self._worker is not None and self._worker.is_alive()
+            try:
+                return q.get(timeout=0.5 if alive else 0)
+            except queue.Empty:
+                if not alive:
+                    return (_DONE, _interrupted_result(), time.time() - started)
 
     def query(self, prompt: str) -> Iterator[dict[str, Any]]:
         """Run one turn, yielding events as they happen; the last one has ``type == "result"``."""
@@ -497,6 +574,7 @@ class AxonSession:
             q: queue.Queue[Any] = queue.Queue()
             self._queue = q
             self._cancel.clear()
+            self._interrupted = self._closed = False
             self._turn_cost = 0.0
             if not self._started:
                 self._started = True
@@ -506,11 +584,17 @@ class AxonSession:
                     pass
             self._worker = threading.Thread(target=self._work, args=(prompt, q), name="axon-sdk-turn", daemon=True)
         yield self.init_event()
+        started = time.time()
+        if self._cancel.is_set():       # stopped before it began
+            yield result_to_dict(self.agent, _interrupted_result(), 0.0, cost_usd=0.0)
+            return
+        # What Agent.run_turn_threaded does for its own thread: cancel_current_turn stops the turn that runs here.
+        self.agent._turn_thread, self.agent._last_cancel_at = self._worker, 0.0
         self._worker.start()
         finished = False
         try:
             while True:
-                item = q.get()
+                item = self._next(q, started)
                 if isinstance(item, tuple) and item and item[0] is _DONE:
                     _, result, elapsed = item
                     finished = True
@@ -527,15 +611,27 @@ class AxonSession:
         return Result.from_event(events[-1], events)
 
     def close(self, reason: str = "exit") -> None:
+        """Stop a running turn, wait for it (at most CLOSE_WAIT_S), end the session and let other processes open it."""
         self.cancel()
-        if self._worker is not None:
-            self._worker.join(timeout=10)
+        worker, deadline = self._worker, time.monotonic() + CLOSE_WAIT_S
+        while worker is not None and worker.is_alive() and time.monotonic() < deadline:
+            worker.join(timeout=min(_CANCEL_AGAIN_S, max(0.0, deadline - time.monotonic())))
+            if worker.is_alive():
+                self.cancel()
         if self._started:
             try:
                 self.agent.end_session(reason)
             except Exception:
                 pass
             self._started = False
+        self._closed = True
+        if worker is None or not worker.is_alive():
+            self._release()
+
+    def _release(self) -> None:
+        release = getattr(getattr(self.agent, "session", None), "release", None)
+        if callable(release):
+            release()
 
     def __enter__(self) -> AxonSession:
         return self
@@ -559,5 +655,5 @@ def run(prompt: str, options: AxonOptions | None = None) -> Result:
     return Result.from_event(events[-1], events)
 
 
-__all__ = ["AxonOptions", "AxonSession", "Result", "SDKError", "build_agent", "build_settings",
+__all__ = ["AxonOptions", "AxonSession", "Result", "SDKError", "SessionInUseError", "build_agent", "build_settings",
            "event_to_dict", "result_to_dict", "usage_to_dict", "query", "run"]

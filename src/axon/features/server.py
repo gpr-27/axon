@@ -13,26 +13,37 @@ Endpoints
   POST /v1/query               {"prompt": str, "options": {...}, "stream": true}
                                stream=true  -> text/event-stream of SDK events (`event: <type>`)
                                stream=false -> JSON {"result": {...}, "events": [...]?}
+                               409 when the session to resume is in use: retry later, or set the option
+                               "fork_if_busy": true to continue in a copy (the result has its session_id)
+
+A stream carries a comment line every KEEPALIVE_S seconds. When the client leaves, its turn is cancelled.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hmac
 import ipaddress
 import json
 import secrets
+import selectors
+import socket
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 MAX_BODY_BYTES = 4 * 1024 * 1024
+KEEPALIVE_S = 10.0
+KEEPALIVE = b": keepalive\n\n"          # an SSE comment: clients ignore it
+WATCH_S = 0.25                         # how often a running query looks whether its client is still there
 _LOOPBACK_NAMES = {"localhost", "localhost.localdomain", "ip6-localhost"}
 
 
@@ -66,8 +77,9 @@ class AxonServer(ThreadingHTTPServer):
         self.verbose = verbose
         self.slots = threading.BoundedSemaphore(max(1, int(max_concurrent)))
         self.started_at = time.time()
+        self._running: set[str] = set()          # sessions with a query in progress (one process, so one lease)
+        self._running_lock = threading.Lock()
         if ":" in address[0]:
-            import socket
             self.address_family = socket.AF_INET6
         super().__init__(address, _Handler)
 
@@ -76,6 +88,18 @@ class AxonServer(ThreadingHTTPServer):
         host, port = self.server_address[0], self.server_address[1]
         host_s = f"[{host}]" if ":" in str(host) else str(host)
         return f"http://{host_s}:{port}"
+
+    def claim(self, session_id: str) -> bool:
+        """Reserve a session for one query. False when another query of this server is using it."""
+        with self._running_lock:
+            if session_id in self._running:
+                return False
+            self._running.add(session_id)
+            return True
+
+    def unclaim(self, session_id: str) -> None:
+        with self._running_lock:
+            self._running.discard(session_id)
 
     def workspace(self) -> Path:
         ws = getattr(self.defaults, "workspace", None)
@@ -167,7 +191,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(prompt, str) or not prompt.strip():
             self._error(400, "'prompt' must be a non-empty string")
             return
-        from axon.features.sdk import AxonOptions, AxonSession, SDKError
+        from axon.features.sdk import AxonOptions, AxonSession, SDKError, SessionInUseError, fork_session, refresh_session
         try:
             options = AxonOptions.from_dict(body.get("options"), base=self.server.defaults)
         except SDKError as e:
@@ -179,24 +203,86 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             try:
                 session = AxonSession(options)
+            except SessionInUseError as e:
+                self._busy(str(e), e.session_id, {k: e.holder.get(k) for k in ("pid", "host", "owner")})
+                return
             except SDKError as e:
                 self._error(400, str(e))
                 return
+            claimed = ""
             try:
+                sid = session.session_id
+                if not self.server.claim(sid):
+                    if not options.fork_if_busy:
+                        self._busy(f"session {sid} is answering another request. Wait for it, or set fork_if_busy "
+                                   "to continue in a copy.", sid, None)
+                        return
+                    try:
+                        sid = fork_session(session.agent)
+                    except SDKError as e:
+                        self._error(500, str(e))
+                        return
+                    self.server.claim(sid)
+                claimed = sid
+                try:
+                    refresh_session(session.agent)      # the query before this one may have ended after it was loaded
+                except SDKError as e:
+                    self._error(500, str(e))
+                    return
                 if body.get("stream", True):
                     self._stream(session, prompt)
                 else:
-                    events = list(session.query(prompt))
+                    with self._watch_client(session.cancel):
+                        events = list(session.query(prompt))
                     payload: dict[str, Any] = {"result": events[-1]}
                     if body.get("include_events"):
                         payload["events"] = events
                     self._send_json(200, payload)
             finally:
                 session.close()
+                if claimed:
+                    self.server.unclaim(claimed)
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
             self.server.slots.release()
+
+    def _busy(self, message: str, session_id: str, holder: dict[str, Any] | None) -> None:
+        self._send_json(409, {"error": {"status": 409, "message": message, "session_id": session_id, "holder": holder}})
+
+    @contextlib.contextmanager
+    def _watch_client(self, on_gone: Callable[[], None], write: Callable[[bytes], None] | None = None) -> Iterator[None]:
+        """Call ``on_gone`` once when the client leaves while the block runs. ``write`` (a stream) also sends the
+        keepalives. A client that only closed its sending side still waits for the answer, and looks the same from
+        here: on a stream a few extra keepalives tell them apart, since writing to a client that left fails. A plain
+        JSON answer has nothing to write yet, so there the closed side counts as gone."""
+        done = threading.Event()
+
+        def watch() -> None:
+            beat, probes = time.monotonic(), 8
+            with selectors.DefaultSelector() as sel:
+                sel.register(self.connection, selectors.EVENT_READ)
+                while not done.wait(WATCH_S):
+                    try:
+                        closed = probes > 0 and bool(sel.select(0)) and not self.connection.recv(1, socket.MSG_PEEK)
+                        if closed and write is None:
+                            raise ConnectionResetError
+                        probes -= closed
+                        if write is not None and (closed or time.monotonic() - beat >= KEEPALIVE_S):
+                            write(KEEPALIVE)
+                            beat = time.monotonic()
+                    except (OSError, ValueError):       # ValueError: the connection object was closed
+                        if not done.is_set():
+                            on_gone()
+                        return
+
+        watcher = threading.Thread(target=watch, name="axon-serve-watch", daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            done.set()
+            watcher.join(timeout=5)
 
     def _read_json(self) -> dict[str, Any] | None:
         try:
@@ -225,11 +311,18 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.close_connection = True
+        lock = threading.Lock()         # events and keepalives come from two threads
+
+        def write(data: bytes) -> None:
+            with lock:
+                self.wfile.write(data)
+                self.wfile.flush()
+
         gen = session.query(prompt)
         try:
-            for i, ev in enumerate(gen):
-                self.wfile.write(sse_frame(ev, i).encode("utf-8"))
-                self.wfile.flush()
+            with self._watch_client(session.cancel, write):
+                for i, ev in enumerate(gen):
+                    write(sse_frame(ev, i).encode("utf-8"))
         except (BrokenPipeError, ConnectionResetError, OSError):
             session.cancel()  # client went away: interrupt the turn
         finally:
