@@ -387,6 +387,7 @@ class Runtime:
         self._started = False
         self._close = close
         self.attached = False
+        self._waking = False
         self._log: EventLog | None = None
         self._log_sid = ""
         self._next_display: str | None = None
@@ -488,9 +489,12 @@ class Runtime:
         self._run_turn_orig = orig
 
         def run_turn(user_input: str, **typed: Any) -> Any:          # typed_text and origin pass through
-            shown = self._next_display if self._next_display is not None else user_input
-            self._next_display = None
-            self.hub.emit("user", {"text": shown[:20000], "chars": len(shown)})
+            shown, self._next_display = self._next_display, None
+            if self.agent.__dict__.get("_turn_origin") == "agent":      # started by subagents: nobody typed it
+                self.hub.emit("note", {"message": shown or "Reading messages from subagents"})
+            else:
+                shown = user_input if shown is None else shown
+                self.hub.emit("user", {"text": shown[:20000], "chars": len(shown)})
             self.hub.emit("turn_start", {})
             t0 = time.time()
             try:
@@ -517,6 +521,9 @@ class Runtime:
                 self.hub.emit("idle", {"queue": len(getattr(self.agent, "message_queue", []) or [])})
 
         self.agent.run_turn = run_turn
+        if not self.external:                         # the terminal wakes its own lead; here the page is the person
+            self.agent.person_present = True
+            self.agent.on_agent_message = self.wake
 
     def unhook_turns(self) -> None:
         orig = getattr(self, "_run_turn_orig", None)
@@ -526,6 +533,8 @@ class Runtime:
             except AttributeError:
                 pass
             self._run_turn_orig = None
+        if getattr(self.agent, "on_agent_message", None) == self.wake:
+            self.agent.on_agent_message, self.agent.person_present = None, False
 
     def detach(self) -> None:
         if self.attached and getattr(self.agent, "on_event", None) == self._tee:
@@ -855,7 +864,40 @@ class Runtime:
             agent.on_approval = prev_approval
             self.turn_active = False
 
-    def _turn_loop(self, line: str, display: str | None, typed: dict[str, Any] | None = None) -> None:
+    def wake(self) -> None:
+        """A subagent's message waits: start a turn that reads it, as soon as nothing else runs here. Runs on the
+        caller's own thread. A running turn may read the message first; then there is nothing left to do."""
+        with self.lock:
+            if self._waking:
+                return
+            self._waking = True
+        while True:
+            with self.lock:
+                if not self.attached or not self.agent.message_queue.has_agent_items():
+                    self._waking = False
+                    return
+                if not self.busy:
+                    self._waking, self.turn_active = False, True
+                    break
+            time.sleep(0.1)
+        self._turn_loop(None, None)
+
+    def _next_queued(self) -> tuple[str | None, str | None, dict[str, Any]]:
+        """(text, what the page shows, what of it was typed: run_turn's arguments) of the next queued turn, or no text."""
+        if self.external:                              # the REPL drains its own queue
+            return None, None, {}
+        from axon.agent.state import agents_heard, queued_turn_text
+        items = self.agent.message_queue.pop_turn()
+        if not items or not items[0].text.strip():
+            return None, None, {}
+        if items[0].plain:
+            self.agent._model_written_prompt = True
+        words = getattr(items[0], "typed_text", None)
+        said = {"typed_text": words, "origin": "user"} if words else {}
+        return queued_turn_text(self.agent, items), agents_heard(items) if items[0].origin == "agent" else None, said
+
+    def _turn_loop(self, line: str | None, display: str | None, typed: dict[str, Any] | None = None) -> None:
+        """Run *line* (nothing for a wake), then what is queued."""
         agent = self.agent
         swapped = False
         prev_approval = agent.on_approval
@@ -868,11 +910,25 @@ class Runtime:
                 agent.start_session("startup")
             except Exception:
                 pass
+        ended = False
+
+        def end_turns() -> None:
+            nonlocal ended
+            if swapped and not ended:
+                agent.on_approval = prev_approval
+            if not ended:
+                self.turn_active = False
+            ended = True
+
         try:
-            text: str | None = line
-            shown = display
-            said = dict(typed or {})
-            while text is not None:
+            text, shown, said = line, display, dict(typed or {})
+            while True:
+                if text is None:
+                    with self.lock:                    # a message sent now is either seen here or starts its own turn
+                        text, shown, said = self._next_queued()
+                        if text is None:
+                            end_turns()
+                            break
                 self._next_display = shown
                 try:
                     res = agent.run_turn_threaded(text, **said)
@@ -883,18 +939,11 @@ class Runtime:
                 else:
                     if res is None:
                         self.hub.emit("note", {"message": "The turn moved to the background."})
-                text = shown = None
-                said = {}
-                if not self.external:                      # the REPL drains its own queue
-                    nxt = agent.message_queue.pop()
-                    if nxt is not None and nxt.text.strip():
-                        text = nxt.text
-                        words = getattr(nxt, "typed_text", None)
-                        said = {"typed_text": words, "origin": "user"} if words else {}
+                        while getattr(agent, "busy", False):       # what is queued waits for it
+                            time.sleep(0.1)
+                text = None
         finally:
-            if swapped:
-                agent.on_approval = prev_approval
-            self.turn_active = False
+            end_turns()
 
     def cancel(self) -> bool:
         """Interrupt the running turn (or the slash command that is running a turn). Pending approvals are denied."""

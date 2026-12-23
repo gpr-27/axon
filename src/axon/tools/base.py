@@ -4,7 +4,6 @@ Tool base class, execution context and small helpers shared by every tool.
 from __future__ import annotations
 
 import inspect
-import os
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field

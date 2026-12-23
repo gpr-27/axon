@@ -8,7 +8,9 @@ JS_SUBAGENTS = r"""
 // ---------- subagents: list, one subagent in full, links to and from the Task step ----------
 const SA = { cache: {} };
 const saId = (sid, n) => sid + '_sub_' + n;
-const saStatusLabel = (r) => r.live ? 'running' + (r.max_steps ? ' (' + r.steps + '/' + r.max_steps + ')' : '') : (r.status || 'unknown');
+const saStatusLabel = (r) => r.live ? 'running' + (r.max_steps ? ' (' + r.steps + '/' + r.max_steps + ')' : '') : saOutcome(r);
+// done, step limit, failed or stopped (and by whom): the same words as the terminal and INDEX.md
+const saOutcome = (r) => (r.outcome || r.status || 'unknown') + (r.outcome === 'stopped' && r.stopped_by === 'lead' ? ' by the lead' : r.outcome === 'stopped' && r.stopped_by === 'axon' ? ' with the session' : '');
 const saDot = (r) => h('span', { class: 'dot ' + (r.live ? 'running' : (r.status === 'completed' ? 'completed' : r.status === 'error' || r.status === 'cancelled' ? 'error' : r.status)) });
 async function saRoster(sid, fresh) {
   const c = SA.cache[sid]; if (c && !fresh && Date.now() - c.t < 2000) return c.d;
@@ -18,15 +20,16 @@ function saStop(sid, r, again) {
   if (!confirm('Stop subagent ' + r.index + ' (' + r.title + ')? Work it already did is kept.')) return;
   api('/api/subagent/stop', { session: sid, task: r.task }).then(() => { toast('Stopping ' + r.title); again(); }).catch(e => toast(e.message));
 }
-function saTell(sid, r) {
-  const t = prompt('Tell subagent ' + r.index + ' (' + r.title + '). It reads this before its next step:'); if (!t) return;
-  api('/api/subagent/tell', { session: sid, task: r.task, text: t }).then(() => toast('Sent')).catch(e => toast(e.message));
+function saTell(sid, r, again) {
+  const t = prompt((r.live || r.queued ? 'Message subagent ' : 'Resume subagent ') + r.index + ' (' + r.title + '). ' + (r.live || r.queued ? 'It reads this before its next step:' : 'It goes on with its full history:')); if (!t || !t.trim()) return;
+  api('/api/subagent/say', { session: sid, n: r.index, text: t }).then(d => { toast(d.kind === 'resumed' ? 'Resumed subagent ' + r.index : 'Sent to subagent ' + r.index); again(); }).catch(e => toast(e.message));
 }
 function saActions(sid, r, again) {
   return h('div', { class: 'formrow', style: 'margin:0' },
     r.session_id ? h('a', { class: 'btn', href: '#/agent/' + encodeURIComponent(r.session_id) }, 'Open') : h('span', { class: 'muted' }, 'no transcript'),
-    r.live ? h('button', { class: 'btn danger', onclick: () => saStop(sid, r, again) }, 'Stop') : null,
-    r.live ? h('button', { class: 'btn', onclick: () => saTell(sid, r) }, 'Tell') : null,
+    r.report_path ? h('a', { class: 'btn', href: '#/agent/' + encodeURIComponent(saId(sid, r.index)), title: r.report_path, onclick: () => { SA.report = saId(sid, r.index); } }, 'Report') : null,
+    r.live || r.queued ? h('button', { class: 'btn danger', onclick: () => saStop(sid, r, again) }, 'Stop') : null,
+    r.held_elsewhere || !(r.live || r.queued || r.session_id) ? null : h('button', { class: 'btn', onclick: () => saTell(sid, r, again) }, r.live || r.queued ? 'Message' : 'Resume'),
     r.held_elsewhere ? h('span', { class: 'muted', title: 'Held by another process: stop or tell it from there' }, 'terminal') : null);
 }
 function saParentLink(parent, r) {
@@ -68,20 +71,21 @@ async function viewAgents(sid) {
 function saPageBoard(sid, rows, again) {
   const now = Date.now() / 1000; const run = rows.filter(r => r.live).length, wait = rows.filter(r => r.queued).length;
   const tokens = rows.reduce((a, r) => a + (r.tokens || 0), 0), cost = rows.reduce((a, r) => a + (r.cost || 0), 0);
-  const head = h('h5', null, rows.length + (rows.length === 1 ? ' subagent' : ' subagents') + ' · ' + ([run ? run + ' running' : '', wait ? wait + ' queued' : ''].filter(Boolean).join(' · ') || 'all finished') + (tokens ? ' · ' + tok(tokens) + ' tokens' : '') + (cost ? ' · ' + usd(cost) : ''));
+  const head = h('h5', null, rows.length + (rows.length === 1 ? ' subagent' : ' subagents') + ' · ' + ([run ? run + ' running' : '', wait ? wait + ' queued' : ''].filter(Boolean).join(' · ') || 'all finished') + (tokens ? ' · ' + tok(tokens) + ' tokens' : '') + (cost && COST_ON ? ' · ' + usd(cost) : ''));
   const tl = h('div', { class: 'fo-tl' }); const grid = h('div', { class: 'fo-grid' });
   saTimeline(tl, rows.map(r => ({ n: r.index, state: r.live ? 'run' : r.queued ? 'wait' : (r.status === 'completed' || r.status === 'finished') ? 'ok' : (r.status === 'error' || r.status === 'cancelled' || r.status === 'failed') ? 'bad' : 'stop', t0: r.queued ? null : (r.started_at != null ? r.started_at : null), t1: r.live ? null : (r.ended_at != null ? r.ended_at : (r.started_at != null ? r.started_at + (r.elapsed || 0) : null)) })).sort((a, b) => a.n - b.n), now);
   for (const r of rows) {
     const state = r.live ? 'run' : r.queued ? 'wait' : (r.status === 'completed' || r.status === 'finished') ? 'ok' : (r.status === 'error' || r.status === 'cancelled' || r.status === 'failed') ? 'bad' : 'stop';
-    const meta = [r.type, r.tokens ? tok(r.tokens) + ' tokens' : '', COST_ON && r.cost != null && r.cost > 0 ? usd(r.cost) : '', r.tool_calls ? axPlural(r.tool_calls, 'call') : ''].filter(Boolean);
-    const word = r.live ? 'running' + (r.max_steps ? ' ' + r.steps + '/' + r.max_steps : '') : r.queued ? 'queued' : (r.status || 'unknown');
+    const meta = [r.type, r.tokens ? tok(r.tokens) + ' tokens' : '', COST_ON && r.cost != null && r.cost > 0 ? usd(r.cost) : '', r.tool_calls || !(r.live || r.queued) ? axPlural(r.tool_calls || 0, 'tool call') : '', r.runs > 1 ? r.runs + ' runs' : ''].filter(Boolean);
+    const word = r.live ? 'running' + (r.max_steps ? ' ' + r.steps + '/' + r.max_steps : '') : r.queued ? 'queued' : saOutcome(r);
     const task = String(r.prompt || r.title || '').split('\n').find(x => x.trim()) || '';
     const link = r.session_id ? '#/agent/' + encodeURIComponent(r.session_id) : null;
     const act = r.parent_step ? saParentLink(sid, r) : null;
     grid.append(h('div', { class: 'fo-lane', 'data-state': state, 'data-n': r.index },
       h('div', { class: 'fo-lh' }, h('div', { class: 'fo-t' }, mkEl(state === 'wait' || state === 'stop' ? 'stop' : state), h('a', { href: link, title: 'Open the full subagent chat' }, '#' + r.index + ' ' + (r.title || 'Subagent')), h('span', { class: 'fo-stat' }, word), h('span', { class: 'fo-time' }, r.elapsed ? dur(r.elapsed) : '')),
         h('div', { class: 'fo-meta' }, meta.map(x => h('span', null, x))), task && task !== r.title ? h('div', { class: 'fo-task', title: task }, task) : null,
-        r.activity ? h('div', { class: 'fo-last', title: r.activity }, r.activity) : null),
+        r.activity ? h('div', { class: 'fo-last', title: r.activity }, r.activity) : null,
+        r.report_path ? h('div', { class: 'fo-last', title: r.report_path }, r.report_path) : null),
       h('div', { class: 'fo-acts' }, saActions(sid, r, again), act ? h('span', { class: 'muted' }, 'from ', act) : null)));
   }
   return h('div', { class: 'fanout page', 'data-n': rows.length, 'data-state': run ? 'run' : 'ok' }, head, tl, grid);
@@ -120,21 +124,27 @@ async function viewAgent(subSid) {
       const ro = !!(D && D.lease);
       box.disabled = ro; sendBtn.disabled = ro;
       box.placeholder = ro ? 'Held by another process: message it from there' : st === 'running' ? 'Steer subagent ' + num + ' (it reads this before its next step)' : 'Continue subagent ' + num + ' (resumes it with its full history)';
-      facts.replaceChildren(saFact('status', status), ' ', saFact('type', (r && r.type) || 'not recorded'), ' ', saFact('model', m.model || (r && r.model) || '?'), ' ', saFact('cost', usd(m.cost)), ' ', saFact('tokens', tok(m.tokens)), ' ',
+      facts.replaceChildren(saFact('status', status), ' ', saFact('type', (r && r.type) || 'not recorded'), ' ', saFact('model', m.model || (r && r.model) || '?'), COST_ON ? [' ', saFact('cost', usd(m.cost))] : null, ' ', saFact('tokens', tok((r && r.tokens) || m.tokens)), ' ', saFact('tool calls', String((r && r.tool_calls) || 0)), ' ',
         saFact('duration', r && r.elapsed ? dur(r.elapsed) : 'not recorded'), ' ', saFact('model calls', r && r.iterations ? String(r.iterations) : (r && r.live ? String(r.steps) : 'not recorded')), ' ', saFact('entries', String(m.messages)),
         r && r.parent_step ? [' ', h('span', { class: 'pill' }, 'parent ', h('a', { href: '#/chat/' + encodeURIComponent(parent), onclick: (e) => { e.preventDefault(); saGoto(parent, r.parent_step); } }, 'Task step ' + (r.parent_step.entry + 1) + (r.parent_step.inferred ? ' (by order)' : '')))] : null);
       controls.replaceChildren(h('a', { class: 'btn', href: '#/agents/' + encodeURIComponent(parent) }, 'All subagents'), h('a', { class: 'btn', href: '#/chat/' + encodeURIComponent(parent) }, 'Parent session'),
         r && r.live ? h('button', { class: 'btn danger', onclick: () => saStop(parent, r, tick) }, 'Stop') : null,
         h('button', { class: 'btn', onclick: () => toggleAll(feed, true) }, 'Expand all'), h('button', { class: 'btn', onclick: () => toggleAll(feed, false) }, 'Collapse all'), h('button', { class: 'btn', onclick: () => shareModal({ kind: 'session', id: subSid }) }, 'Share'));
     }
+    let drawn = '';
     function drawPanels() {
+      const now = D ? JSON.stringify([D.prompt, D.report || D.result, D.permissions, D.records, D.lease, D.step_note, D.worktree_note, saStatusLabel(D.subagent)]) : '-';
+      if (now === drawn) return; drawn = now;                    // nothing new: an open report stays where it was scrolled to
+      const open = new Set([...panels.querySelectorAll('details[open] > summary .tn')].map(x => x.textContent)); setTimeout(() => {
+        for (const x of panels.querySelectorAll('details > summary .tn')) if (open.has(x.textContent)) x.closest('details').open = true; });
       if (!D) { panels.replaceChildren(notice('The detail of this subagent could not be loaded; its messages below are complete as saved.', 'warn')); return; }
       const perms = D.permissions || [];
       const rec = Object.entries(D.records || {}).map(([k, v]) => k + ' ×' + v).join(', ');
       panels.replaceChildren(
         D.lease ? notice('This session is held by another process (' + (D.lease.owner || 'terminal') + ', pid ' + D.lease.pid + '). This page only reads the subagent; stop or tell it from there.', 'warn') : null,
         h('details', { class: 'tool' }, h('summary', null, h('span', { class: 'tn' }, 'Task given'), h('span', { class: 'ta' }, (D.prompt || '').split('\n')[0].slice(0, 120))), h('pre', { class: 'out' }, D.prompt || 'not recorded')),
-        D.result ? h('details', { class: 'tool' }, h('summary', null, h('span', { class: 'tn' }, 'Final report'), h('span', { class: 'ta' }, 'what it handed back to the parent'), h('span', { class: 'ts' }, D.subagent && D.subagent.status)), h('pre', { class: 'out' }, D.result)) : null,
+        D.report || D.result ? h('details', { class: 'tool', open: SA.report === subSid }, h('summary', null, h('span', { class: 'tn' }, 'Full report'), h('span', { class: 'ta', title: D.subagent && D.subagent.report_path }, (D.subagent && D.subagent.report_path) || 'what it handed back to the parent'), h('span', { class: 'ts' }, D.subagent && saOutcome(D.subagent))), h('pre', { class: 'out' }, D.report || D.result),
+          D.report_cut ? h('p', { class: 'muted' }, 'Only the first part is shown. The file above has all of it.') : null) : null,
         h('details', { class: 'tool' }, h('summary', null, h('span', { class: 'tn' }, 'Permission decisions'), h('span', { class: 'ta' }, perms.length + ' recorded')),
           perms.length ? h('div', null, ...perms.map(p => h('div', { class: 'steprow dtl' + (/^(den|block|reject)/i.test(p.outcome) ? ' bad' : '') }, h('span', null, p.tool || 'tool'), h('span', null, p.outcome), h('span', { class: 'muted' }, [p.source, p.approval, p.reason].filter(Boolean).join(' · '))))) : h('p', { class: 'muted' }, 'No permission decision was recorded for this subagent.')),
         h('details', { class: 'tool' }, h('summary', null, h('span', { class: 'tn' }, 'What is recorded'), h('span', { class: 'ta' }, 'and what is not')),
@@ -158,7 +168,7 @@ async function viewAgent(subSid) {
         return !!(D && D.subagent && D.subagent.live);
       } catch (e) { return false; } finally { busy = false; if (again) { again = false; setTimeout(tick, 300); } }
     }
-    drawHead(); drawPanels(); drawLive();
+    drawHead(); drawPanels(); drawLive(); if (SA.report === subSid) SA.report = '';
     let burst = 0;
     const follow = () => { burst = Date.now() + 120000; const loop = async () => { if (C.closed || Date.now() > burst) return; const live = await tick(); if (live || Date.now() < burst - 110000) setTimeout(loop, 1000); else burst = 0; }; loop(); };
     composer.addEventListener('submit', async (e) => {
@@ -248,13 +258,14 @@ function saRow(s) {
     h('span', { class: 'sd' }, s.duration_s ? dur(s.duration_s) : ''));
 }
 function saSecs(C, S) { return S.dur != null ? S.dur : Math.max(0, (S.state === 'run' ? nowS(C) : (S.last || S.t0)) - S.t0); }
+const SA_END_WORD = { completed: 'done', exhausted: 'stopped at the step limit', error: 'failed', cancelled: 'stopped' };
 const SA_STATE_WORD = { run: 'running', wait: 'queued', ok: 'done', stop: 'no end recorded', bad: 'failed' };
 function saLaneHead(C, S) {
   const L = S.lane; if (!L) return;
   L.el.dataset.state = S.state; setMk(L.mk, S.state === 'wait' ? 'stop' : S.state);
-  L.stat.textContent = SA_STATE_WORD[S.state] || 'failed';
+  L.stat.textContent = S.end || SA_STATE_WORD[S.state] || 'failed';
   L.time.textContent = S.state === 'wait' ? '' : dur(saSecs(C, S));
-  L.meta.replaceChildren(...[S.type, S.tokens ? tok(S.tokens) + ' tokens' : '', COST_ON && S.usd ? usd(S.usd) : ''].filter(Boolean).map(x => h('span', null, x)));
+  L.meta.replaceChildren(...[S.type, S.tools ? axPlural(S.tools, 'tool call') : '', S.tokens ? tok(S.tokens) + ' tokens' : '', COST_ON && S.usd ? usd(S.usd) : ''].filter(Boolean).map(x => h('span', null, x)));
   const st = S.step; const last = S.state === 'run' && st ? (st.kind === 'llm' ? 'thinking' : (st.name || 'tool') + (st.summary ? ' · ' + st.summary : '')) : '';
   L.last.textContent = last; L.last.hidden = !last; L.last.title = last;
 }
@@ -288,7 +299,7 @@ function saTlOf(C, all) { const now = nowS(C); return all.map(S => ({ n: S.n, st
 function subagentStep(C, ev) {
   const n = Number(String(ev.task_id || '').replace(/^sub-/, '')) || 0; if (!n) return;
   const S = saBoard(C, n, ev);
-  if (S.state !== 'run' && !C.replaying) { S.state = 'run'; S.dur = null; }   // a resumed subagent works again
+  if (S.state !== 'run' && !C.replaying) { S.state = 'run'; S.end = ''; S.dur = null; }   // a resumed subagent works again
   if (!saAddStep(S, ev)) return;
   if (S.lane) {
     const L = S.lane; if (L.list.querySelector('.sa-empty')) L.list.replaceChildren();
@@ -317,7 +328,7 @@ function saLiveEnd(C, n, ev) {
   const L = C.subLive && C.subLive[n]; if (!L) return;
   const bad = ev.status === 'error' || ev.status === 'cancelled';
   L.panel.dataset.state = bad ? 'bad' : 'ok'; if (L.ctl) L.ctl.hidden = true;
-  L.stat.textContent = bad ? ev.status : 'finished in ' + dur(ev.duration_s);
+  L.stat.textContent = bad ? (SA_END_WORD[ev.status] || ev.status) : 'finished in ' + dur(ev.duration_s);
   if (L.first) { L.list.replaceChildren(h('div', { class: 'sa-empty' }, 'No steps were reported.')); L.first = false; }
   if (bad && ev.detail) L.list.append(h('div', { class: 'sa-row err' }, h('span', { class: 'sk' }, '✕'), h('span', { class: 'sn' }, 'error'), h('span', { class: 'ss', title: ev.detail }, ev.detail)));
 }
@@ -370,6 +381,10 @@ function saReplayDone(C) {
     if (S.state === 'run' && running && S.turn === C.cur) { const L = saLive(C, S.n); if (L) { L.steps = S.steps.length; L.tools = S.tools; L.usd = S.usd; } }
   }
   for (const t of turns) fanoutDraw(C, t);
+  // the turn is over, but a background subagent may still work: the roster knows which
+  if (Object.values(C.subBoard || {}).some(S => S.state === 'stop')) saRoster(C.sid, true).then(d => {
+    for (const r of d.subagents) { const S = (C.subBoard || {})[r.index]; if (S && S.state === 'stop' && r.live) { S.state = 'run'; fanoutDraw(C, S.turn); } }
+  }).catch(() => { /* the lanes then keep saying that no end is recorded */ });
 }
 
 // A saved Task card: the subagent's recorded steps and final report, loaded when opened (the same rows as the live panel).
@@ -390,7 +405,7 @@ function saHistory(sid, r) {
           list.append(h('div', { class: 'sa-row ' + (llm ? 'llm' : 'tool') + (s.is_error ? ' err' : ''), title: sum }, h('span', { class: 'sk' }, llm ? '◆' : (s.is_error ? '✕' : '▸')), h('span', { class: 'sn' }, llm ? 'model call' : (s.name || 'tool')), h('span', { class: 'ss' }, sum), h('span', { class: 'sd' }, s.duration_s ? dur(s.duration_s) : ''))); }
         kids.push(list);
       } else kids.push(h('div', { class: 'sa-empty' }, D.step_note || 'No steps were recorded.'));
-      if (D.result) kids.push(h('div', { class: 'sa-sect' }, 'Final report'), h('pre', { class: 'out sa-pre' }, D.result));
+      if (D.report || D.result) kids.push(h('div', { class: 'sa-sect' }, 'Full report'), h('pre', { class: 'out sa-pre' }, D.report || D.result));
       kids.push(h('div', { class: 'sa-empty' }, h('a', { class: 'plink', href: '#/agent/' + encodeURIComponent(r.session_id) }, 'Open the full transcript')));
       body.replaceChildren(...kids);
     } catch (e) { loaded = false; body.replaceChildren(h('div', { class: 'sa-empty bad' }, e.message)); }
@@ -402,7 +417,7 @@ function subagentEvent(C, ev) {
   const n = Number(String(ev.task_id || '').replace(/^sub-/, '')) || 0;
   const href = n ? '#/agent/' + encodeURIComponent(saId(C.sid, n)) : '#/agents/' + encodeURIComponent(C.sid);
   const cur = C.cur;
-  const line = (ev.phase === 'start' ? 'Subagent started: ' : 'Subagent ' + ev.status + ': ') + ev.agent_type + ' · ' + ev.title + (ev.phase === 'queued' && ev.detail ? ' · ' + ev.detail : '') + (ev.phase === 'end' && !C.replaying ? ' · ' + usd(ev.cost) + ' · ' + tok((ev.input_tokens || 0) + (ev.output_tokens || 0)) + ' tokens · ' + dur(ev.duration_s) : '');
+  const line = (ev.phase === 'start' ? 'Subagent started: ' : 'Subagent ' + (SA_END_WORD[ev.status] || ev.status || ev.phase) + ': ') + ev.agent_type + ' · ' + ev.title + (ev.phase === 'queued' && ev.detail ? ' · ' + ev.detail : '') + (ev.phase === 'end' && !C.replaying ? (COST_ON && ev.cost ? ' · ' + usd(ev.cost) : '') + ' · ' + tok((ev.input_tokens || 0) + (ev.output_tokens || 0)) + ' tokens · ' + dur(ev.duration_s) : '');
   const note = notice('', ev.status === 'error' ? 'bad' : '');
   note.append(h('a', { class: 'plink', href }, line));
   (cur ? cur.body : C.feed).append(note);
@@ -416,10 +431,10 @@ function subagentEvent(C, ev) {
     if (!S.notice) S.notice = note;
     (S.notes = S.notes || []).push(note);
     S.type = ev.agent_type || S.type; S.title = ev.title || S.title; S.model = ev.model || S.model;
-    if (ev.phase === 'start') { S.state = 'run'; S.dur = null; if (typeof ev.ts === 'number') S.t0 = ev.ts; }
+    if (ev.phase === 'start') { S.state = 'run'; S.end = ''; S.dur = null; if (typeof ev.ts === 'number') S.t0 = ev.ts; }
     else if (ev.phase === 'queued') { S.state = 'wait'; S.dur = null; }
     else {
-      S.state = ev.status === 'error' || ev.status === 'cancelled' ? 'bad' : 'ok'; S.dur = ev.duration_s || 0; S.detail = ev.detail || '';
+      S.state = ev.status === 'error' || ev.status === 'cancelled' ? 'bad' : 'ok'; S.end = SA_END_WORD[ev.status] || ''; S.dur = ev.duration_s || 0; S.detail = ev.detail || '';
       if (ev.cost) S.usd = ev.cost; if ((ev.input_tokens || 0) + (ev.output_tokens || 0)) S.tokens = (ev.input_tokens || 0) + (ev.output_tokens || 0);
       if (S.lane) { S.lane.now.remove(); if (S.state === 'bad' && S.detail) S.lane.list.append(h('div', { class: 'sa-row err' }, h('span', { class: 'sk' }, '✕'), h('span', { class: 'sn' }, 'error'), h('span', { class: 'ss', title: S.detail }, S.detail))); }
       if (S.lane && S.lane.list.querySelector('.sa-empty')) S.lane.list.replaceChildren(h('div', { class: 'sa-empty' }, 'No steps were reported.'));

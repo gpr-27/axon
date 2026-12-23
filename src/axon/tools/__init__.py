@@ -25,7 +25,7 @@ from axon.tools.todo import TodoWriteTool
 from axon.tools.advisor_tool import AdvisorTool
 from axon.tools.web import WebFetchTool
 from axon.tools.web_search import WebSearchTool
-from axon.tools.task import TaskTool, SendMessageTool, ExitPlanModeTool, EnterPlanModeTool
+from axon.tools.task import TaskTool, SendMessageTool, StopSubagentTool, ExitPlanModeTool, EnterPlanModeTool
 from axon.tools.doctor import DoctorTool
 from axon.tools.interactive import AskUserQuestionTool, SkillTool, ToolSearchTool
 
@@ -126,6 +126,7 @@ def create_default_registry() -> ToolRegistry:
         WebSearchTool(),
         TaskTool(),
         SendMessageTool(),
+        StopSubagentTool(),
         EnterPlanModeTool(),
         ExitPlanModeTool(),
         SkillTool(),
@@ -161,6 +162,7 @@ __all__ = [
     "WebSearchTool",
     "TaskTool",
     "SendMessageTool",
+    "StopSubagentTool",
     "ExitPlanModeTool",
     "EnterPlanModeTool",
     "DoctorTool",

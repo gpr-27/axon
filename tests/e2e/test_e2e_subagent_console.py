@@ -20,8 +20,8 @@ def _rule(req: Any) -> Any:
     is_main = "Task" in req.tool_names
     if is_main:
         if "fan out" in (req.last_user_text() or "") and not req.tool_results():
-            return [{"tool": "Task", "args": {"description": "Survey the docs", "prompt": "job one", "subagent_type": "general-purpose"}},
-                    {"tool": "Task", "args": {"description": "Check the tests", "prompt": "job two", "subagent_type": "general-purpose"}}]
+            return [{"tool": "Task", "args": {"description": "Survey the docs", "prompt": "job one", "subagent_type": "general-purpose", "run_in_background": False}},
+                    {"tool": "Task", "args": {"description": "Check the tests", "prompt": "job two", "subagent_type": "general-purpose", "run_in_background": False}}]
         return [{"text": "main done"}]
     n = len(req.tool_results())
     if n < 2:
@@ -136,7 +136,7 @@ def test_subagents_send_addresses_by_title_and_says_when_it_cannot(repl) -> None
 def _late_rule(req: Any) -> Any:
     if "Task" in req.tool_names:
         if "late please" in (req.last_user_text() or "") and not req.tool_results():
-            return [{"tool": "Task", "args": {"description": "One call", "prompt": "job late", "subagent_type": "general-purpose"}}]
+            return [{"tool": "Task", "args": {"description": "One call", "prompt": "job late", "subagent_type": "general-purpose", "run_in_background": False}}]
         return [{"text": "main done"}]
     if "LATE-MSG" in req.all_text():
         return [{"text": "Second answer."}]
@@ -195,8 +195,8 @@ def test_a_message_sent_mid_answer_reaches_the_subagent_with_interrupts_on(tmp_p
 def _approval_rule(req: Any) -> Any:
     if "Task" in req.tool_names:
         if "approve please" in (req.last_user_text() or "") and not req.tool_results():
-            return [{"tool": "Task", "args": {"description": "Writer", "prompt": "job write", "subagent_type": "general-purpose"}},
-                    {"tool": "Task", "args": {"description": "Waiter", "prompt": "job wait", "subagent_type": "explore"}}]
+            return [{"tool": "Task", "args": {"description": "Writer", "prompt": "job write", "subagent_type": "general-purpose", "run_in_background": False}},
+                    {"tool": "Task", "args": {"description": "Waiter", "prompt": "job wait", "subagent_type": "explore", "run_in_background": False}}]
         return [{"text": "main done"}]
     if "job wait" in req.all_text():
         return [{"delay": 4}, {"text": "waited"}]

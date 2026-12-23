@@ -26,7 +26,7 @@ from axon import interruptible
 from axon.config import Settings
 from axon.errors import ProviderError, ToolError
 from axon.agent import filechanges
-from axon.agent.state import Conversation, FileState, TodoState, record_usage
+from axon.agent.state import Conversation, FileState, StopSafeLock, TodoState, record_usage
 from axon.agent import large_input, suggest
 from axon.agent import budget_pause
 from axon.tools import diagnostics
@@ -243,17 +243,17 @@ def _debug_event(agent_name: str, event: Any) -> None:
     (_api_log if name in _API_EVENTS else _log).debug("[%s] %s %s", agent_name, name, text[:2000])
 
 
-_PROVIDER_LOCKS: dict[int, threading.RLock] = {}
+_PROVIDER_LOCKS: dict[int, StopSafeLock] = {}
 _PROVIDER_LOCKS_GUARD = threading.Lock()
 
 
-def _provider_lock(provider: Any) -> threading.RLock:
+def _provider_lock(provider: Any) -> StopSafeLock:
     """Providers keep per-call state between stream() and finalize(); calls on one
     shared provider instance (e.g. parallel subagents) must not interleave."""
     with _PROVIDER_LOCKS_GUARD:
         lock = _PROVIDER_LOCKS.get(id(provider))
         if lock is None:
-            lock = threading.RLock()
+            lock = StopSafeLock()
             _PROVIDER_LOCKS[id(provider)] = lock
             _forget_lock_when_collected(provider)
         return lock
@@ -465,6 +465,7 @@ class Agent:
         self._last_cut_usage = Usage()
         self._cut_usage = Usage()       # tokens the provider reported before a stream was cut (still billed to the person)
         self._current_turn_prompt = ""
+        self._user_request = ""              # the person's own last request (never an agent's or a schedule's text)
         # Set when the last turn ended on a provider error: {"prompt": str, "resume": bool}. /retry uses it.
         self.last_failed_turn: dict[str, Any] | None = None
         self._pending_summary: str | None = None
@@ -493,6 +494,7 @@ class Agent:
         self._prompt_id: str = ""
         self._post_compact_context: str = ""        # files re-read after a compaction
         from axon.context.recent_files import RecentFiles
+        self._running_subagents = ""                 # the note on subagents that ran at the last compaction
         self._recent_files = RecentFiles()          # ... and which of those copies are still current
         self._repo_map: str | None = None
         self.started_at = time.time()
@@ -526,9 +528,10 @@ class Agent:
     def _emit(self, event: Any) -> None:
         if _log.isEnabledFor(logging.DEBUG):
             _debug_event(self.agent_name, event)
-        if self._held_events is not None:
-            # The live subagent monitor owns the screen while it is drawn; worker threads must not print into it.
-            self._held_events.append(event)
+        holding = self._held_events          # read once: the view may close while a worker thread is in here
+        if holding is not None:
+            # The live subagent monitor (or the prompt) owns the screen while it is drawn; worker threads must not print into it.
+            holding.append(event)
             # An attached web page draws nothing into the terminal, so the hold must not delay it.
             mirror = getattr(self, "on_held_event", None)
             if mirror is not None:
@@ -947,6 +950,7 @@ class Agent:
             if obj is not None and hasattr(obj, "clear"):
                 obj.clear()
         self._session_context = ""
+        self._user_request = ""
         self.goal_last = None             # a done-when goal belongs to the session that set it
         self.last_failed_turn = None
         self._notice_marks = set()        # the session spend they were about went with the ledger
@@ -956,6 +960,7 @@ class Agent:
         stop_loops(self)                 # scheduled prompts belong to the session that asked for them
         self._post_compact_context = ""
         self._recent_files.clear()
+        self._running_subagents = ""
         try:
             from axon.agent.compaction import cancel_background
             cancel_background(self)          # a summary of the old conversation is of no use in the new one
@@ -1707,14 +1712,17 @@ class Agent:
         """After compaction the summary loses exact file contents: re-read the files edited most
         recently (capped) so the model keeps working on their current state."""
         total = self.context.reread_chars(self.conversation, POST_COMPACT_FILES * POST_COMPACT_FILE_CHARS)
-        return self._recent_files.load(self._recent_edited_files(), self.settings.workspace, max_chars=POST_COMPACT_FILE_CHARS,
-                                       total_chars=total, on_read=self.file_state.record_read)
+        files = self._recent_files.load(self._recent_edited_files(), self.settings.workspace, max_chars=POST_COMPACT_FILE_CHARS,
+                                        total_chars=total, on_read=self.file_state.record_read)
+        from axon.agent.subagent import running_note
+        self._running_subagents = running_note(self)       # as it was at the compaction
+        return "\n\n".join(t for t in (files, self._running_subagents) if t)
 
     def _refresh_recent_files(self) -> bool:
         """Drop re-read copies whose file changed since. True when the block changed."""
         if not self._recent_files.refresh():
             return False
-        self._post_compact_context = self._recent_files.text()
+        self._post_compact_context = "\n\n".join(t for t in (self._recent_files.text(), self._running_subagents) if t)
         return True
 
     # ── main loop ───────────────────────────────────────────────────
@@ -1889,32 +1897,60 @@ class Agent:
         return "next_step"
 
     def _steer_pending(self) -> bool:
+        """Has the person typed something? Only that may cut a streaming answer: a subagent's report, a lead's
+        message or a scheduled prompt waits for the next step."""
         has = getattr(getattr(self, "message_queue", None), "has_steer", None)
         try:
-            return bool(has()) if callable(has) else False
+            return bool(has("user")) if callable(has) else False
         except Exception:
             return False
 
-    def drain_steer_messages(self) -> list[str]:
-        """Messages typed mid-turn (queue items flagged steer=True), removed from the queue."""
+    def drain_steer_messages(self) -> list[Any]:
+        """Messages that arrived mid-turn (queue items flagged steer=True), removed from the queue. What the
+        person typed among them becomes part of their request."""
         q = getattr(self, "message_queue", None)
         drain = getattr(q, "drain_steer", None)
         if not callable(drain):
             return []
         try:
-            items = list(drain())
+            items = [it for it in drain() if str(getattr(it, "text", "")).strip()]
             self._steer_shown = bool(items) and all(getattr(it, "shown", False) for it in items)
-            return [it.text for it in items if str(getattr(it, "text", "")).strip()]
+            return items
         except Exception:
             return []
+
+    def _note_user_request(self, text: str, add: bool = False) -> None:
+        """Remember what the person asked, in their own words: the auto-mode classifier reads only this."""
+        before = str(getattr(self, "_user_request", "") or "")
+        self._user_request = f"{before}\n{text}" if add and before else text
+
+    def _steer_note(self, items: list[Any]) -> str:
+        """The items as the model reads them: each kind of sender has its own wording. Text the person typed is
+        added to their request here, at the moment the model gets it."""
+        from axon.agent.state import LEAD_NOTE, SCHEDULE_NOTE, agent_items_text
+        parts: list[str] = []
+        agents = [it for it in items if getattr(it, "origin", "user") == "agent" and getattr(it, "sender", "") != "lead"]
+        for it in items:
+            origin = getattr(it, "origin", "user")
+            if origin == "user":
+                self._note_user_request(it.text, add=True)
+                parts.append(f"{STEER_PREFIX} {it.text}")
+            elif origin == "schedule":
+                parts.append(f"{SCHEDULE_NOTE} {it.text}")
+            elif getattr(it, "sender", "") == "lead":
+                parts.append(f"{LEAD_NOTE} {it.text}")
+        if agents:
+            parts.append(("\n" if parts else "") + agent_items_text(agents))
+        return "\n".join(parts)
 
     def _steer_interrupt(self, turn: AssistantTurn, call_model: str, cost: float, t0: float, t1: float, iteration: int) -> bool:
         """The model call was cut because the user typed while it streamed (no tool call had started). Keep the
         streamed text as a normal assistant message (or drop it when empty) and add the typed messages as one user
         turn, so the next call, in this same turn, answers them. False when nothing was waiting after all."""
-        texts = self.drain_steer_messages()
-        if not texts:
+        items = self.drain_steer_messages()
+        if not items:
             return False
+        texts = [it.text for it in items]
         kept = bool(turn.blocks) and bool((turn.text or "").strip())
         if kept:
             self.conversation.append_assistant(turn)
@@ -1925,7 +1961,7 @@ class Agent:
                 self.session.append_turn(turn)
         note = ("Your previous reply was cut off here so you can read this; do not repeat what you already wrote."
                 if kept else "Your unfinished reply was discarded so you can read this.")
-        msg = "\n".join(f"{STEER_PREFIX} {t}" for t in texts) + f"\n\n({note})"
+        msg = f"{self._steer_note(items)}\n\n({note})"
         if kept:
             self.conversation.append_user(msg, attach_images=False)
         else:
@@ -1944,13 +1980,13 @@ class Agent:
     def _deliver_steer(self, results: list[ToolResultBlock], iteration: int) -> list[ToolResultBlock]:
         """Append mid-turn user messages to the last tool result of this round (same user message,
         so tool_use/tool_result pairing and role alternation stay valid for every provider)."""
-        texts = self.drain_steer_messages()
-        if not texts or not results:
-            if texts:  # nothing to attach to: put them back for the next turn
-                for t in texts:
-                    self.message_queue.push(t)
+        items = self.drain_steer_messages()
+        if not items or not results:
+            if items:  # nothing to attach to: put them back for the next turn, still marked with who sent them
+                self.message_queue.put_back(items)
             return results
-        results = self._with_note(results, "\n".join(f"{STEER_PREFIX} {t}" for t in texts))
+        texts = [it.text for it in items]
+        results = self._with_note(results, self._steer_note(items))
         self._emit(SteerEvent(count=len(texts), texts=tuple(t[:500] for t in texts), iteration=iteration,
                               mode="next_step", shown=self._steer_shown))
         self.journal("steer", {"action": "delivered", "texts": texts, "iteration": iteration})
@@ -2177,6 +2213,10 @@ class Agent:
     def _run_turn(self, user_input: str) -> TurnResult:
         total_usage = Usage()
         raw_prompt = user_input
+        # Only a turn the person started changes "what the person asked": a report or a scheduled prompt does not.
+        self._turn_from = self.__dict__.pop("_turn_origin", "") or ("schedule" if self._model_written_prompt_flag() else "user")
+        if self._turn_from == "user" and not self.is_subagent:
+            self._note_user_request(raw_prompt)
         self.last_failed_turn = None
         self.budget_pause = None
         from axon.providers.task_budget import Tracker
@@ -2230,6 +2270,11 @@ class Agent:
         late = self._absorb_async_hooks()
         if late:
             pending = f"{pending}\n\n{late}" if pending else late
+        if self._turn_from == "user" and not self.is_subagent:     # reports that came in meanwhile are read with it
+            from axon.agent.state import agent_items_text
+            waiting = getattr(self.message_queue, "take_agent_items", list)()
+            if waiting:
+                pending = "\n\n".join(t for t in (pending, agent_items_text(waiting)) if t)
         if pending:
             user_input = f"{pending}\n\n{user_input}" if user_input.strip() else pending
         self.conversation.repair()
@@ -3122,10 +3167,10 @@ class Agent:
             except BaseException:
                 pool.shutdown(wait=False, cancel_futures=True)
                 if has_tasks:
-                    # Nobody waits for the batch any more: stop its subagents instead of letting them keep
-                    # calling the model and editing files in the background.
+                    # Nobody waits for the batch any more: stop the subagents it waited for instead of letting them
+                    # keep calling the model and editing files. The ones in the background were meant to go on.
                     try:
-                        self.subagents.cancel_all()
+                        self.subagents.cancel_all(waited_only=True)
                     except Exception:
                         pass
                 raise

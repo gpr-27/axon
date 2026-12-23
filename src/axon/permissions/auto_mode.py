@@ -156,10 +156,31 @@ def _rules_text(agent: Any) -> str:
     return "\n".join(lines) or "(none)"
 
 
+def person_request(agent: Any) -> str:
+    """What the person asked, in their own words, for *agent* or the subagent it is: the main conversation's last
+    request, plus what they typed to this subagent. A Task prompt, a subagent's report or a message between agents is
+    never part of it, so no agent can write its own approval."""
+    main = agent
+    for _ in range(64):
+        up = getattr(main, "parent_agent", None)
+        if up is None:
+            break
+        main = up
+    said = str(getattr(main, "_user_request", "") or "")
+    direct = str(getattr(getattr(agent, "subagent_task", None), "user_request", "") or "") if main is not agent else ""
+    return "\n".join(t for t in (said, f"Typed to this subagent: {direct}" if direct else "") if t)
+
+
+def _clip_middle(text: str, limit: int) -> str:
+    """Keep both ends: the first words say what it is about, the last ones were typed most recently."""
+    half = limit // 2
+    return text if len(text) <= limit else f"{text[:half]} [...] {text[-half:]}"
+
+
 def build_request(agent: Any, tool_name: str, args: dict[str, Any]) -> str:
-    from axon.agent.sidecall import clip, redact
+    from axon.agent.sidecall import redact
     st = _state(agent)
-    request = clip(redact(str(getattr(agent, "_current_turn_prompt", "") or "")), REQUEST_CHARS) or "(unknown)"
+    request = _clip_middle(redact(person_request(agent)), REQUEST_CHARS) or "(unknown)"
     recent = "\n".join(st["recent"][-RECENT_LIMIT:]) or "(none)"
     return (f"# The person's request\n{request}\n\n# Tool call to classify\nTool: {tool_name}\nInput: {_redacted_input(args)}\n\n"
             f"# Workspace\n{Path(agent.settings.workspace).name}\n\n# Workspace permission rules\n{_rules_text(agent)}\n\n"
