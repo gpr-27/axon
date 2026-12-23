@@ -1149,7 +1149,20 @@ def _resolve_upload(item: str, workspace: Path) -> Path:
     p = Path(item).expanduser()
     p = (workspace / p).resolve() if not p.is_absolute() else p.resolve()
     allowed = {Path(v).expanduser().resolve() for k, v in prof.items() if k.startswith("file:")}
-    if p in allowed or p == workspace or workspace in p.parents:
+    if p in allowed:                        # the user listed this very file
+        return p
+    if p == workspace or workspace in p.parents:
+        from axon.permissions.auto_mode import names_credentials
+        from axon.permissions.paths import is_protected_path
+        if is_protected_path(p, workspace) or names_credentials(p.name) or names_credentials(item):
+            raise ToolError(f"{item!r} looks like a key or credential file, so it is not sent to a website.")
+        try:
+            linked = p.is_file() and p.stat().st_nlink > 1
+        except OSError:
+            linked = False
+        if linked:
+            raise ToolError(f"{item!r} is the same file as another path on this disk (a hard link), so it is not sent. "
+                            "Make a real copy and send that.")
         return p
     raise ToolError(f"{item!r} is neither a profile file (file:...) nor inside the workspace; "
                     "ask the user to add it with `axon browser profile --set file:resume=/path/cv.pdf`.")

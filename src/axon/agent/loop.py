@@ -470,6 +470,7 @@ class Agent:
         self._cut_usage = Usage()       # tokens the provider reported before a stream was cut (still billed to the person)
         self._current_turn_prompt = ""
         self._user_request = ""              # the person's own last request (never an agent's or a schedule's text)
+        self._earlier_requests: list[str] = []          # and the ones before it
         # Set when the last turn ended on a provider error: {"prompt": str, "resume": bool}. /retry uses it.
         self.last_failed_turn: dict[str, Any] | None = None
         self._pending_summary: str | None = None
@@ -957,6 +958,7 @@ class Agent:
                 obj.clear()
         self._session_context = ""
         self._user_request = ""
+        self._earlier_requests = []
         self.goal_last = None             # a done-when goal belongs to the session that set it
         self.last_failed_turn = None
         self._notice_marks = set()        # the session spend they were about went with the ledger
@@ -1935,6 +1937,8 @@ class Agent:
     def _note_user_request(self, text: str, add: bool = False) -> None:
         """Remember what the person asked, in their own words: the auto-mode classifier reads only this."""
         before = str(getattr(self, "_user_request", "") or "")
+        if before and not add:
+            self._earlier_requests = [*self._earlier_requests[-49:], before]
         self._user_request = f"{before}\n{text}" if add and before else text
 
     def _steer_note(self, items: list[Any]) -> str:

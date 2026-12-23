@@ -97,6 +97,10 @@ def tool_paths(tool_name: str, args: dict[str, Any], keep_prefixed: bool = False
             val = a.split("=", 1)[1] if a.startswith("-") and "=" in a else a
             if _looks_like_outside_path(val) and val not in out:
                 out.append(val)         # a file named in the arguments (--flag=/path, or a path after --) is a path the call reads
+    if tool_name == "BrowserUpload":
+        files = args.get("files")               # "file:resume" names a file the user listed in their browser profile
+        out.extend(clean_path_arg(f) or f.strip() for f in (files if isinstance(files, (list, tuple)) else [files])
+                   if isinstance(f, str) and f.strip() and not f.startswith("file:"))
     if tool_name == "Glob":
         base = _glob_pattern_base(args.get("pattern"))
         if base:
@@ -771,6 +775,8 @@ def _tool_selector_matches(selector: str, tool_name: str, kind: str = "deny", se
         return True
     if selector == "Edit" and tool_name in EDIT_TOOLS:
         return True
+    if selector == "Read" and kind != "allow" and tool_name == "BrowserUpload":
+        return True             # sending a file to a website reads it: what may not be read may not be sent
     if selector == "Read" and tool_name in READ_TOOLS:
         return True
     if selector == "Read" and kind == "deny" and tool_name in READ_DENY_ALSO_BLOCKS:
