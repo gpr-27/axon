@@ -24,7 +24,7 @@ Every menu entry runs the same handler as the typed command (`/cost calls` and t
 The tables below are generated from the command registry by `scripts/gen_docs.py`.
 
 <!-- BEGIN GENERATED: commands-reference -->
-154 built-in commands in 15 groups.
+155 built-in commands in 15 groups.
 
 Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Modes](#model--modes) · [Code & Review](#code--review) · [Agents, Skills & Tools](#agents-skills--tools) · [Memory & Project](#memory--project) · [System](#system) · [Code](#code) · [Features](#features) · [Getting started](#getting-started) · [Git](#git) · [Insight](#insight) · [Integrations](#integrations) · [Providers](#providers) · [Solve](#solve)
 
@@ -1080,6 +1080,7 @@ Tasks run only while Axon is open (this terminal or the app).
 | `/doctor` |  | Diagnose installation, keys, tools and environment |
 | `/env` | `/environment` | OS, Python, shell, paths and toolchains |
 | `/focus` |  | Focus view: only prompts, one-line tool summaries and answers |
+| `/fullscreen` |  | Full-screen mode with a clickable timeline, or the normal inline mode |
 | `/help` |  | Browse every command with the arrow keys (or list them as text) |
 | `/keybindings` | `/shortcuts` `/kb` | Keyboard shortcuts in effect (remap in ~/.axon/keybindings.json) |
 | `/notify` |  | Desktop notifications: when they fire (important/all/off), or send a test |
@@ -1136,6 +1137,14 @@ Tasks run only while Axon is open (this terminal or the app).
 
 ```text
 /focus [on|off]   (switches the trace level to compact and back)
+```
+
+</details>
+
+<details><summary><code>/fullscreen</code> usage</summary>
+
+```text
+/fullscreen [on|off]
 ```
 
 </details>
@@ -1481,7 +1490,7 @@ local copy per content hash. Files uploaded in a session are deleted when it end
 <details><summary><code>/open</code> usage</summary>
 
 ```text
-/open [port] [--no-open] | /open stop
+/open [port] [--no-open] | /open signout | /open stop
 ```
 
 </details>

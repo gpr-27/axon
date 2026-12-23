@@ -14,7 +14,7 @@ See every step: every LLM call, tool, token, cache hit and cent.
 [![CI](https://github.com/gpr-27/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/gpr-27/axon/actions/workflows/ci.yml)
 
 <!-- BEGIN GENERATED: counts -->
-154 slash commands · 32 built-in tools · 17 provider presets
+155 slash commands · 33 built-in tools · 17 provider presets
 <!-- END GENERATED: counts -->
 
 </div>
@@ -433,7 +433,7 @@ Related commands:
 ## Commands
 
 <!-- BEGIN GENERATED: commands-overview -->
-154 built-in commands. Run `/help` for the list or `/help <command>` for details; the full reference is in [docs/commands.md](docs/commands.md).
+155 built-in commands. Run `/help` for the list or `/help <command>` for details; the full reference is in [docs/commands.md](docs/commands.md).
 
 | Group | Commands |
 |---|---|
@@ -443,7 +443,7 @@ Related commands:
 | **Code & Review** | `/btw` `/copy` `/diff` `/find` `/output` `/paste` `/queue` `/review` `/security-review` `/simplify` `/test` `/todos` `/transcript` `/worktree` |
 | **Agents, Skills & Tools** | `/agent` `/agents` `/debug` `/explain` `/hooks` `/inspect` `/list-agents` `/main` `/marketplace` `/mcp` `/plugin` `/reload-plugins` `/reload-skills` `/skill-doctor` `/skills` `/stop` `/subagents` `/subtask` `/tasks` `/tell` `/tools` `/trust` |
 | **Memory & Project** | `/add-dir` `/cd` `/dream` `/import` `/init` `/learn` `/memory` `/optimize` `/prompt` `/schedule` |
-| **System** | `/bug` `/color` `/config` `/doctor` `/env` `/focus` `/help` `/keybindings` `/notify` `/output-style` `/release-notes` `/sandbox` `/settings` `/status` `/statusbar` `/statusline` `/storage` `/suggestions` `/terminal-setup` `/theme` `/vault` `/vim` |
+| **System** | `/bug` `/color` `/config` `/doctor` `/env` `/focus` `/fullscreen` `/help` `/keybindings` `/notify` `/output-style` `/release-notes` `/sandbox` `/settings` `/status` `/statusbar` `/statusline` `/storage` `/suggestions` `/terminal-setup` `/theme` `/vault` `/vim` |
 | **Code** | `/index` `/map` |
 | **Features** | `/batch` `/eval` `/files` |
 | **Getting started** | `/menu` `/new` `/next` `/setup` `/tips` |
@@ -490,8 +490,8 @@ Subcommands run outside the REPL: `axon setup`, `axon doctor`, `axon mcp …`, `
 | `WebFetch` | ask | Fetch a URL (http/https) and return its content as readable text: HTML is converted to markdown-like text (headings, lists, code blocks, links), JSON is pretty-printed. |
 | `WebSearch` | ask | Search the web for current information: documentation, error messages, release notes, library versions. |
 | `Task` | allow | Delegate a task to a subagent with its own isolated context and returns only its final report (also known as the Agent tool). |
-| `SendMessage` | allow | Send a message to one, several or all subagents of this session; a finished one resumes with its history. |
-| `StopSubagent` | allow | Stop one subagent; the others keep running. |
+| `SendMessage` | allow | Send a message to other agents in this session. |
+| `StopSubagent` | allow | Stop one running (or queued) subagent, by number, id (sub-N) or name. |
 | `EnterPlanMode` | allow | Switch to read-only 'plan' mode for a non-trivial or risky task: explore, then present the plan with ExitPlanMode. |
 | `ExitPlanMode` | ask | Show you the complete plan. Your yes ends plan mode and starts the work; a no keeps planning. |
 | `Skill` | allow | Load the full instructions of a skill listed under 'Available Skills' in the system prompt. |

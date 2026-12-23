@@ -58,13 +58,17 @@ def _say(text: str) -> None:
 @contextlib.contextmanager
 def paused() -> Iterator[None]:
     """Pause every active listener (terminal back in cooked mode) for the duration."""
+    from axon.ui import screen_log
     with _active_lock:
         listeners = list(_active)
     for listener in listeners:
         listener.pause()
+    tag = screen_log.current_tag
+    screen_log.set_tag(None)         # a question is not part of the block the renderer was printing
     try:
         yield
     finally:
+        screen_log.set_tag(tag)
         for listener in listeners:
             listener.resume()
 
@@ -175,9 +179,11 @@ class InFlightInputListener:
         with _active_lock:
             _active.append(self)
         from axon.ui import footer as _footer
-        if _footer.enabled():
+        from axon.ui.fullscreen import footer_class
+        in_screen = footer_class()       # full-screen mode: the footer is the panel at the bottom
+        if in_screen is not None or _footer.enabled():
             try:
-                self._footer = _footer.PinnedFooter(self.agent, self.draft)
+                self._footer = (in_screen or _footer.PinnedFooter)(self.agent, self.draft)
                 self._footer.start()
             except Exception:
                 self._footer = None

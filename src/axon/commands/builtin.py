@@ -43,7 +43,7 @@ from axon.commands.model_cmds import (  # noqa: F401
 )
 from axon.commands.perm_cmds import handle_permissions  # noqa: F401
 from axon.commands.prefs_cmds import (  # noqa: F401
-    handle_color, handle_fast, handle_goal, handle_output_style, handle_release_notes, handle_statusline,
+    handle_color, handle_fast, handle_fullscreen, handle_goal, handle_output_style, handle_release_notes, handle_statusline,
     handle_terminal_setup, handle_theme, handle_vim,
 )
 from axon.commands.telemetry_cmds import handle_telemetry  # noqa: F401
