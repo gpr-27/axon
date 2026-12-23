@@ -39,7 +39,7 @@ from typing import Any, Literal
 
 from axon.storage import axon_home as _axon_home, secret_home_kind
 from axon.config import Mode, Settings
-from axon.permissions.paths import additional_dirs, critical_removal_targets, is_network_path, is_protected_path, is_within, outside_allowlist, protected_write
+from axon.permissions.paths import additional_dirs, critical_removal_targets, is_network_path, is_protected_path, is_within, named, outside_allowlist, protected_write, same_place
 from axon.permissions.rules import (EDIT_TOOLS, READ_TOOLS, Rule, all_subcommands, apply_carve_outs, bare_simple_command, bash_file_targets, git_call, input_redirect_targets, parse_rule, prefix_rule_cannot_approve, primary_param_rule, redirect_targets, split_shell_commands,
                                     strip_allow_wrappers, strip_wrappers, tool_paths, validate_rule_spec)
 
@@ -191,14 +191,14 @@ def _dynamic_credential(tok: str) -> str | None:
     """A path whose start is only known at run time (``$(echo ~)/.ssh/x``), judged by its literal tail."""
     if not any(c in tok for c in "$`()"):
         return None
-    from axon.permissions.paths import _CREDENTIAL_PARTS
+    from axon.permissions.paths import _CREDENTIAL_PARTS, _DOT_CREDENTIAL_PARTS, fold
     parts = tok.replace("\\", "/").split("/")
-    for part in parts:
-        if part in _CREDENTIAL_PARTS:
+    for part in parts:                      # the folder is unknown, so any letter case counts
+        if part in _CREDENTIAL_PARTS or fold(part) in _DOT_CREDENTIAL_PARTS:
             return part
     for i, part in enumerate(parts[:-1]):
-        name = "/".join(parts[i + 1:])
-        if part in (".axon", _axon_home().name) and secret_home_kind(name) == "always":
+        name = "/".join(map(fold, parts[i + 1:]))
+        if fold(part) in (".axon", fold(_axon_home().name)) and secret_home_kind(name) == "always":
             return f".axon/{name}"
     return None
 
@@ -314,9 +314,10 @@ def critical_removal(cmd: str, workspace: Path, extra_dirs: list[Path] | None = 
 
     def resolve(target: str) -> str:
         try:
-            return str(Path(target).resolve())
+            real = Path(target).resolve()
         except (OSError, RuntimeError):
             return os.path.normpath(target)
+        return next((x for x in exact + under_glob if same_place(real, Path(x))), str(real))     # ~/DOCUMENTS is ~/Documents
     return _critical_removal(cmd, str(workspace), exact, under_glob, os.path, resolve)
 
 
@@ -647,7 +648,10 @@ class PermissionEngine:
         p = Path(raw).expanduser()
         if not p.is_absolute():
             p = self.workspace / p
-        return p.name in ("settings.json", "settings.local.json") and p.parent.name in (".axon", ".claude") or p.resolve() == (_axon_home() / "settings.json").resolve()
+        last = len(p.parts) - 1
+        if last > 1 and named(p, last, {"settings.json", "settings.local.json"}) and named(p, last - 1, {".axon", ".claude"}):
+            return True
+        return same_place(p.resolve(), (_axon_home() / "settings.json").resolve())
 
     def _check(self, tool: Any, args: dict[str, Any], mode: Mode) -> Decision:
         if mode == "bypass" and getattr(self, "bypass_disabled", False):

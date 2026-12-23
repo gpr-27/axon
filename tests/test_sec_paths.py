@@ -189,3 +189,96 @@ def test_sandbox_holds_when_the_axon_home_is_in_a_writable_folder(home, ws):
                 f"ln '{home}/browser_token' x; cat x", f"cp '{home}/browser_token' x; cat x", f"ln -s '{home}' d; cat d/browser_token"):
         assert FAKE not in boxed(s, cmd, ws).stdout, cmd
     assert (home / "browser_token").is_file()
+
+
+# ─── SEC-5: letter case and Unicode form ────────────────────────────────────
+
+def ignores_case(folder: Path) -> bool:
+    (folder / "CaseProbe").write_text("", encoding="utf-8")
+    return (folder / "caseprobe").exists()
+
+
+def spellings(rel: str) -> list[str]:
+    """Upper and mixed case, plus letters that only some file systems treat as an ASCII letter (long s, Kelvin sign)."""
+    out = [rel.upper(), rel.title(), rel.replace("s", "\u017f", 1), rel.replace("k", "\u212a", 1)]
+    return [x for x in dict.fromkeys(out) if x != rel]
+
+
+HOME_STORES = [".ssh/id_rsa", ".aws/credentials", ".config/gh/a", ".kube/a", ".netrc"]
+
+
+@pytest.mark.parametrize("exists", [True, False])
+@pytest.mark.parametrize("rel", [*HOME_STORES, *(f"AX/{n}" for n in storage.SECRET_HOME_FILES)])
+def test_spelling_gives_the_decision_the_disk_gives(home, ws, rel, exists):
+    base = home if rel.startswith("AX/") else Path.home()
+    rel = rel.removeprefix("AX/")
+    if exists:
+        put(base / rel, FAKE)
+    else:
+        (base / rel).unlink(missing_ok=True)
+    same = ignores_case(home)
+    assert outcome(ws, "Read", {"file_path": str(base / rel)}) == "deny"
+    for other in spellings(rel):
+        p = base / other
+        if exists and not other.isascii():
+            same = p.exists()
+        elif not other.isascii():
+            continue
+        for name, args in (("Read", {"file_path": str(p)}), ("Write", {"file_path": str(p), "content": "x"}),
+                           ("Edit", {"file_path": str(p), "old_string": "a", "new_string": "b"}), ("Bash", {"command": f"cat '{p}'"})):
+            assert (outcome(ws, name, args) == "deny") is same, (name, other)
+
+
+@pytest.mark.parametrize("rel", [".git/hooks/pre-commit", ".axon/settings.json", ".claude/settings.json", ".zshrc", ".config/git/config", ".vscode/tasks.json"])
+def test_protected_writes_ask_under_any_spelling(ws, rel):
+    same = ignores_case(ws)
+    for other in (rel, rel.upper(), rel.title()):
+        got = outcome(ws, "Write", {"file_path": other, "content": "x"}, "acceptEdits")
+        assert got == ("ask" if same or other == rel else "allow"), other
+    if rel.startswith(".git/"):
+        for other in (rel, rel.upper()):
+            if same or other == rel:
+                with pytest.raises(PermissionDenied):
+                    paths.resolve_in_workspace(ws, other)
+            else:
+                assert paths.resolve_in_workspace(ws, other)
+
+
+def test_workspace_and_rules_follow_the_disk(ws):
+    same = ignores_case(ws)
+    put(ws / "secrets" / "a.txt", "x")
+    other = ws.parent / "WS"
+    assert paths.is_within(ws, other / "secrets/a.txt") is same
+    assert paths.is_within(ws, other / "new" / "b.txt") is same
+    assert not paths.is_within(ws, ws.parent / "ws2")
+    e = PermissionEngine(Settings(workspace=ws, mode="bypass"))
+    e.add_session_rule("deny", "Read(secrets/**)")
+    read = create_default_registry().get("Read")
+    assert e.check(read, {"file_path": "secrets/a.txt"}).outcome == "deny"
+    assert e.check(read, {"file_path": "SECRETS/A.txt"}).outcome == ("deny" if same else "allow")
+    e = PermissionEngine(Settings(workspace=ws, mode="default"))
+    e.add_session_rule("allow", "Write(secrets/**)")
+    assert e.check(create_default_registry().get("Write"), {"file_path": "SECRETS/A.txt", "content": "x"}).outcome == "ask"
+
+
+def test_removing_the_workspace_asks_under_any_spelling(ws):
+    same = ignores_case(ws)
+    assert outcome(ws, "Bash", {"command": f"rm -rf '{ws}'"}) == "ask"
+    assert outcome(ws, "Bash", {"command": f"rm -rf '{ws.parent / 'WS'}'"}) == ("ask" if same else "allow")
+
+
+def test_unicode_forms_of_one_name(ws):
+    nfc, nfd = "caf\u00e9", "cafe\u0301"
+    (ws / nfc).mkdir()
+    assert paths.is_within(ws / nfc, ws / nfd / "a.txt") is (ws / nfd).exists()
+
+
+def test_ordinary_folders_named_like_a_store_are_left_alone(ws):
+    put(ws / "src" / "Shadow" / "index.tsx", "x")
+    assert outcome(ws, "Read", {"file_path": "src/Shadow/index.tsx"}, "default") == "allow"
+
+
+@macos
+def test_files_cannot_be_opened_by_number(home, ws):
+    st = (home / "browser_token").stat()
+    assert outcome(ws, "Read", {"file_path": f"/.vol/{st.st_dev}/{st.st_ino}"}) == "deny"
