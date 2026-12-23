@@ -14,7 +14,7 @@ const AX_SENT = {
   Ls: (i) => 'Listed ' + axPath(i), CodeSearch: (i) => 'Searched the code graph for ' + axQ(i.query || i.name), GoToDefinition: (i) => 'Looked up a definition' + (i.symbol ? ' of ' + axQ(i.symbol) : ''),
   FindReferences: (i) => 'Looked up references' + (i.symbol ? ' to ' + axQ(i.symbol) : ''), SemanticSearch: (i) => 'Searched by meaning for ' + axQ(i.query), LSP: (i) => 'Asked the language server' + (i.operation ? ' (' + axQ(i.operation) + ')' : ''),
   Git: (i) => 'Ran git' + (i.subcommand || i.command ? ' ' + axQ(i.subcommand || i.command) : ''), WebFetch: (i) => 'Fetched ' + axQ(i.url), WebSearch: (i) => 'Searched the web for ' + axQ(i.query),
-  Task: (i) => 'Ran a subagent' + (i.description ? ': ' + i.description : ''), SendMessage: () => 'Sent a message to a subagent', TodoWrite: () => 'Updated the todo list',
+  Task: (i) => 'Ran a subagent' + (i.description ? ': ' + i.description : ''), SendMessage: () => 'Sent a message to a subagent', StopSubagent: () => 'Stopped a subagent', TodoWrite: () => 'Updated the todo list',
   ExitPlanMode: () => 'Presented the plan for approval', EnterPlanMode: () => 'Entered plan mode', AskUserQuestion: () => 'Asked you a question', Skill: (i) => 'Loaded a skill' + (i.skill || i.name ? ' ' + axQ(i.skill || i.name) : ''),
   consult_advisor: () => 'Asked the advisor model', ToolSearch: (i) => 'Looked up tools' + (i.query ? ' for ' + axQ(i.query) : ''), CheckpointList: () => 'Listed checkpoints', CheckpointUndo: () => 'Restored a checkpoint', Doctor: () => 'Checked the setup',
 };

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import shutil
 import subprocess
 import sys
@@ -199,5 +200,8 @@ def test_state_carries_the_suggestion(c, env, llm):
     sid = json.loads(c.post("/api/chat/send", {"text": "hi"})[2])["session"]
     rt = c.srv.runtime(sid, create=False)
     assert "suggestion" in rt.state() and isinstance(rt.state()["suggestion"], str)
+    end = time.monotonic() + 10
+    while rt.busy and time.monotonic() < end:          # the end of the turn clears the suggestion
+        time.sleep(0.02)
     rt.agent.suggestions._text = "now add tests"
     assert rt.state()["suggestion"] == "now add tests"

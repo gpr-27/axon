@@ -898,6 +898,7 @@ class Runtime:
 
     def _turn_loop(self, line: str | None, display: str | None, typed: dict[str, Any] | None = None) -> None:
         """Run *line* (nothing for a wake), then what is queued."""
+        from axon.agent.loop import TurnBusyError
         agent = self.agent
         swapped = False
         prev_approval = agent.on_approval
@@ -934,6 +935,10 @@ class Runtime:
                     res = agent.run_turn_threaded(text, **said)
                 except KeyboardInterrupt:
                     pass                                   # the wrapper already announced it
+                except TurnBusyError:                      # nothing was run: the same text again once it is free
+                    while getattr(agent, "busy", False):
+                        time.sleep(0.05)
+                    continue
                 except Exception as exc:                   # a turn that crashed must say so, or the page just stops
                     self.hub.emit("error", {"message": f"The turn stopped because of an error: {type(exc).__name__}: {str(exc)[:500]}"})
                 else:

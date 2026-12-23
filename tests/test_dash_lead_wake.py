@@ -101,6 +101,32 @@ def test_a_message_sent_while_the_turn_ends_is_never_lost(web) -> None:
     assert all(f"msg-{i}." in crew.lead_saw[-1] for i in range(25))
 
 
+def test_a_finished_turn_leaves_the_agent_free(web) -> None:
+    """The turn's thread used to live a moment longer than the turn: a queued message that started then was refused and lost."""
+    rt = web(Crew(0))
+    for i in range(60):
+        rt.agent.run_turn_threaded(f"turn {i}")
+        assert not rt.agent.busy
+
+
+def test_a_refused_turn_is_sent_again(web) -> None:
+    from axon.agent.loop import TurnBusyError
+    crew = Crew(0)
+    rt = web(crew)
+    run, tries = rt.agent.run_turn_threaded, []
+
+    def refuse_once(text: str, **kw: Any) -> Any:
+        tries.append(text)
+        if len(tries) == 1:
+            raise TurnBusyError("a turn is already running")
+        return run(text, **kw)
+
+    rt.agent.run_turn_threaded = refuse_once
+    rt.send("keep me")
+    _until(lambda: not rt.busy)
+    assert tries == ["keep me", "keep me"] and "keep me" in crew.lead_saw[-1] and not _events(rt, "error")
+
+
 def test_the_page_answers_approvals_of_a_turn_a_subagent_started_and_detach_lets_go(web) -> None:
     crew = Crew(1)
     rt = web(crew)

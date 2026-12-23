@@ -665,6 +665,12 @@ class MessageQueue:
         with self._lock:
             return self.items.pop(0) if self.items else None
 
+    def pop_last_typed(self) -> QueuedMessage | None:
+        """Take back the newest message the person typed; an agent's or a schedule's message stays."""
+        with self._lock:
+            found = next((i for i in range(len(self.items) - 1, -1, -1) if getattr(self.items[i], "origin", "user") == "user"), None)
+            return self.items.pop(found) if found is not None else None
+
     def peek(self) -> QueuedMessage | None:
         with self._lock:
             return self.items[0] if self.items else None

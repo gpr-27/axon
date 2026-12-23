@@ -383,11 +383,10 @@ class InFlightInputListener:
     def _pull_back_queued(self) -> None:
         """Up on an empty draft: take the most recently queued message back into the editor."""
         queue = getattr(self.agent, "message_queue", None)
-        items = getattr(queue, "items", None)
-        if not items:
-            return
-        item = items.pop()
-        self._ed.set_text(getattr(item, "text", "") or "")
+        take = getattr(queue, "pop_last_typed", None)
+        item = take() if callable(take) else None
+        if item is not None:
+            self._ed.set_text(getattr(item, "text", "") or "")
 
     def _send_now(self) -> None:
         """Queue the draft (if any) and interrupt the turn so the queue runs immediately."""

@@ -400,6 +400,10 @@ class TurnResult:
     error: str | None = None
 
 
+class TurnBusyError(RuntimeError):
+    """Another turn of this agent runs: the text was not taken. Wait for it and send the text again."""
+
+
 class Agent:
     def __init__(
         self,
@@ -1097,7 +1101,7 @@ class Agent:
         Returns the TurnResult, or None when the turn was moved to the background. A Ctrl+C in the
         waiting thread is forwarded to the worker; exceptions from the turn are re-raised here."""
         if self.busy:
-            raise RuntimeError("a turn is already running")
+            raise TurnBusyError("a turn is already running")
         box: dict[str, Any] = {}
         done = threading.Event()
 
@@ -1131,6 +1135,13 @@ class Agent:
                 continue
             if self._bg_request.is_set() and not done.is_set():
                 return None
+        # ``done`` is set a moment before the thread ends. Until then ``busy`` is still true, and a queued message that
+        # starts right now would be refused and lost.
+        while t.is_alive():
+            try:
+                t.join(poll_s)
+            except KeyboardInterrupt:
+                continue        # the turn is over: there is nothing left to stop
         if "error" in box:
             raise box["error"]
         if "result" not in box:
