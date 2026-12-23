@@ -45,9 +45,19 @@ def test_settings_json_maps_nested_sandbox_keys():
 def test_linux_bwrap_argv_shape(workspace, monkeypatch):
     monkeypatch.setattr(sandbox, "backend", lambda: ("bwrap", ""))
     argv = sandbox.wrap_argv(["sh", "-c", "true"], Settings(workspace=workspace, sandbox_enabled=True))
-    assert argv[0] == "bwrap" and "--unshare-net" in argv and argv[-3:] == ["sh", "-c", "true"]
+    assert argv[0].startswith("/") and argv[0].endswith("/bwrap")       # never through PATH
+    assert {"--unshare-net", "--unshare-pid", "--new-session"} <= set(argv)
+    assert argv[-3:] == ["sh", "-c", "true"]
     assert str(workspace.resolve()) in argv
 
 
 def test_disabled_sandbox_leaves_argv_alone(workspace):
     assert sandbox.wrap_argv(["sh"], Settings(workspace=workspace)) == ["sh"]
+
+
+def test_a_program_on_path_cannot_stand_in_for_the_sandbox(tmp_path, monkeypatch) -> None:
+    for name in ("sandbox-exec", "bwrap"):
+        (tmp_path / name).write_text("#!/bin/sh\nexit 0\n")
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert str(tmp_path) not in sandbox._SANDBOX_EXEC and str(tmp_path) not in sandbox._bwrap()

@@ -39,16 +39,25 @@ def enabled(settings: Any) -> bool:
     return bool(getattr(settings, "sandbox_enabled", False))
 
 
+_SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+_BWRAP_DIRS = ("/usr/bin", "/bin", "/usr/local/bin", "/run/current-system/sw/bin", "/run/wrappers/bin")
+
+
+def _bwrap() -> str:
+    """bubblewrap from a system folder. Never through PATH: a project could put its own program there."""
+    return shutil.which("bwrap", path=os.pathsep.join(_BWRAP_DIRS)) or ""
+
+
 def backend() -> tuple[str | None, str]:
     """(backend name, "") when this machine can sandbox, else (None, the reason)."""
     if sys.platform == "darwin":
-        if shutil.which("sandbox-exec"):
+        if os.access(_SANDBOX_EXEC, os.X_OK):
             return "sandbox-exec", ""
-        return None, "sandbox-exec was not found on PATH"
+        return None, f"{_SANDBOX_EXEC} was not found"
     if sys.platform.startswith("linux"):
-        if shutil.which("bwrap"):
+        if _bwrap():
             return "bwrap", ""
-        return None, "bwrap (bubblewrap) is not installed; install it, for example `apt install bubblewrap`"
+        return None, "bwrap (bubblewrap) is not installed in a system folder; install it, for example `apt install bubblewrap`"
     return None, f"no sandbox backend exists for {sys.platform}"
 
 
@@ -135,7 +144,8 @@ def build_profile(policy: Policy) -> str:
 
 
 def _bwrap_argv(argv: list[str], policy: Policy) -> list[str]:
-    out = ["bwrap", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    # A session of its own, so the command cannot type into this terminal, and no view of other processes.
+    out = [_bwrap() or "/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
     for root in write_roots(policy):
         if root.exists():
             out += ["--bind", str(root), str(root)]
@@ -159,7 +169,7 @@ def wrap_argv(argv: list[str], settings: Any) -> list[str]:
                         f"unsandboxed. Install the missing tool, or turn the sandbox off with /sandbox off.")
     policy = policy_for(settings)
     if name == "sandbox-exec":
-        return ["sandbox-exec", "-p", build_profile(policy)] + argv
+        return [_SANDBOX_EXEC, "-p", build_profile(policy)] + argv
     return _bwrap_argv(argv, policy)
 
 
