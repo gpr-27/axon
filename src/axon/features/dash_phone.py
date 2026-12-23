@@ -95,7 +95,7 @@ class PhoneAccess:
             self.cookie = secrets.token_urlsafe(32)
             self.devices = 0
             self.active = True
-            self._thread = threading.Thread(target=self._serve, name="axon-phone", daemon=True)
+            self._thread = threading.Thread(target=self._serve, args=(sock,), name="axon-phone", daemon=True)
             self._thread.start()
             return self.url
 
@@ -112,12 +112,13 @@ class PhoneAccess:
                 sock.close()
             except OSError:
                 pass
+        self.server.conns.close(phones_only=True)      # what is open ends too: signed out means nothing more arrives
         return True
 
-    def _serve(self) -> None:
-        while self.active and self._sock is not None:
+    def _serve(self, sock: socket.socket) -> None:
+        while self.active and self._sock is sock:
             try:
-                conn, addr = self._sock.accept()
+                conn, addr = sock.accept()
             except socket.timeout:
                 continue
             except OSError:
@@ -156,7 +157,7 @@ class PhoneAccess:
         return self.active and local_port == self.port
 
     def host_ok(self, host: str, port: int | None) -> bool:
-        return host == self.ip and (port is None or port == self.port)
+        return self.active and host == self.ip and (port is None or port == self.port)
 
     def origins(self) -> set[str]:
         return {self.url} if self.active else set()

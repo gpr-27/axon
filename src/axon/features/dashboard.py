@@ -26,12 +26,14 @@ import errno
 import hashlib
 import hmac
 import html
+import io
 import json
 import os
 import queue
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -1096,6 +1098,68 @@ def load_secrets() -> tuple[str, str]:
     return tok, cook
 
 
+class Connections:
+    """Every open connection of the server: how many there may be, and a way to close them from outside.
+
+    A browser keeps about six connections per site. The limits are far above that and far below what would use up the
+    process's file handles, and phones together only get a part, so a flood on the network leaves this computer's own
+    browser working."""
+    PER_PHONE = 32
+    PHONES = 128
+    TOTAL = 512
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.open: dict[Any, tuple[str, bool]] = {}        # socket -> (peer address, came in on the phone listener)
+
+    def admit(self, sock: Any, peer: str, phone: bool) -> bool:
+        with self.lock:
+            phones = [a for a, p in self.open.values() if p]
+            if len(self.open) >= self.TOTAL or (phone and (len(phones) >= self.PHONES or phones.count(peer) >= self.PER_PHONE)):
+                return False
+            self.open[sock] = (peer, phone)
+            return True
+
+    def forget(self, sock: Any) -> None:
+        with self.lock:
+            self.open.pop(sock, None)
+
+    def close(self, phones_only: bool = False, keep: Any = None) -> int:
+        """End connections now, streams included; the thread behind each one finishes by itself. *keep* stays open."""
+        with self.lock:
+            socks = [s for s, (_, phone) in self.open.items() if s is not keep and (phone or not phones_only)]
+        for s in socks:
+            with contextlib.suppress(OSError):             # the other side closed it first
+                s.shutdown(socket.SHUT_RDWR)
+        return len(socks)
+
+
+class _TimedReader(io.RawIOBase):
+    """What a client sends, with a moment by which it has to be here while ``until`` is set. A socket's own timeout starts
+    again with every byte, so a client that sends one now and then would never reach it."""
+
+    def __init__(self, sock: socket.socket, timeout: float) -> None:
+        self.sock, self.timeout = sock, timeout
+        self.until = 0.0
+        self.late = False
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buf: Any) -> int:
+        if not self.until:
+            return self.sock.recv_into(buf)
+        try:
+            self.sock.settimeout(max(0.001, self.until - time.monotonic()))
+            return self.sock.recv_into(buf)
+        except TimeoutError:
+            self.late = True
+            raise
+        finally:
+            with contextlib.suppress(OSError):             # closed meanwhile
+                self.sock.settimeout(self.timeout)         # the answer is written with the usual limit
+
+
 class DashServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1126,6 +1190,7 @@ class DashServer(ThreadingHTTPServer):
         self.phone = PhoneAccess(self)
         self._settings_cache: dict[str, Any] = {}
         self.provider_choice: dict[str, Any] = {}      # what the person picked in this page; it beats environment defaults
+        self.conns = Connections()
         super().__init__((LOOPBACK_HOST, port), _Handler)
         if agent is not None:
             from axon.features.dash_runtime import Runtime
@@ -1138,6 +1203,25 @@ class DashServer(ThreadingHTTPServer):
                 add_secret(s.api_key.get_secret_value())
         except Exception:
             pass
+
+    # ── connections ──
+    def is_phone(self, sock: Any) -> bool:
+        """Whether a connection came in on the phone listener. Its port decides, not whether phone access is on now: a
+        connection that outlives the listener must never count as this computer's."""
+        try:
+            return int(sock.getsockname()[1]) != self.port
+        except OSError:                      # already gone: nothing it asked for can be answered
+            return True
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self.conns.admit(request, str(client_address[0]), self.is_phone(request)):
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request: Any) -> None:
+        self.conns.forget(request)
+        super().shutdown_request(request)
 
     @property
     def workspace(self) -> Path:
@@ -1575,7 +1659,53 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "axon-dash"
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True          # TCP_NODELAY: a small streamed frame leaves at once instead of waiting for an ACK
-    timeout = 120                           # a client that stalls mid-request (half a header, half a body) is dropped instead of holding a thread forever
+    timeout = 120                           # a client that stops reading its answer is dropped instead of holding a thread forever
+    HEAD_S = 10.0                           # the request line and headers have to arrive within this time, in all
+    IDLE_S = 60.0                           # a kept-alive connection may wait this long for its next request
+    BODY_S = 30.0                           # a body gets this long, and a second more for every BODY_RATE bytes of it
+    BODY_RATE = 32_768
+
+    def setup(self) -> None:
+        super().setup()
+        self.rfile.close()
+        self._raw = _TimedReader(self.connection, self.timeout)
+        self.rfile = io.BufferedReader(self._raw)
+        self._wait_s = self.HEAD_S
+
+    def handle_one_request(self) -> None:
+        self.close_connection = True                       # unless a whole request comes in
+        self._raw.until = time.monotonic() + self._wait_s
+        try:
+            if not self.rfile.peek(1):
+                return                                     # the client closed the connection
+        except OSError:                                    # nothing came in time, or the connection was reset
+            return
+        self._wait_s = self.IDLE_S
+        self._raw.until = time.monotonic() + self.HEAD_S
+        super().handle_one_request()
+
+    def parse_request(self) -> bool:
+        ok = super().parse_request()                       # this reads the headers
+        self._raw.until = 0.0
+        if ok:
+            size = self._int(self.headers.get("Content-Length"), 0, 0, 1 << 40)
+            if size:
+                self._raw.until = time.monotonic() + self.BODY_S + size / self.BODY_RATE
+        return ok
+
+    def _still_allowed(self) -> None:
+        """Checked again once a body is here: phone access may have been turned off while it was arriving."""
+        if not self._cookie_ok():
+            self.close_connection = True
+            raise DashError("missing or invalid dashboard cookie", 401)
+
+    def _failed(self, e: OSError) -> None:
+        """Answer a request that ended in an OSError."""
+        if self._raw.late:
+            self.close_connection = True
+            self._err(408, "The request took too long to arrive.")
+        else:
+            self._err(507 if e.errno == errno.ENOSPC else 500, _disk_message(e))
 
     def log_message(self, fmt: str, *args: Any) -> None:
         pass
@@ -1609,10 +1739,7 @@ class _Handler(BaseHTTPRequestHandler):
     @property
     def _lan(self) -> bool:
         """True when this request came in on the phone listener rather than loopback."""
-        try:
-            return self.server.phone.serves(int(self.request.getsockname()[1]))
-        except Exception:
-            return False
+        return self.server.is_phone(self.request)
 
     @property
     def _client(self) -> str:
@@ -1706,7 +1833,9 @@ class _Handler(BaseHTTPRequestHandler):
         if n <= 0 or n > limit:
             raise DashError(f"body must be JSON of at most {limit // 1024} KB", 413)
         try:
-            data = json.loads(self.rfile.read(n).decode("utf-8"))
+            raw = self.rfile.read(n)
+            self._still_allowed()
+            data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             raise DashError("invalid JSON body") from None
         if not isinstance(data, dict):
@@ -1779,7 +1908,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         except OSError as e:
-            self._err(507 if e.errno == errno.ENOSPC else 500, _disk_message(e))
+            self._failed(e)
         except Exception as e:
             self._err(500, f"internal error ({type(e).__name__})")
 
@@ -1943,7 +2072,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         except OSError as e:
-            self._err(507 if e.errno == errno.ENOSPC else 500, _disk_message(e))
+            self._failed(e)
         except Exception as e:
             self._err(500, f"internal error ({type(e).__name__})")
 
@@ -2024,6 +2153,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise DashError(f"files over {MAX_UPLOAD // (1024 * 1024)} MB cannot be attached from the page; "
                             "reference them by path instead", 413)
         data = self.rfile.read(n)
+        self._still_allowed()
         rt = self.server.runtime(qs.get("session", ""), create=True)
         try:
             from axon import storage
