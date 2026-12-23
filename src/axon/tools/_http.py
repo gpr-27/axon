@@ -3,8 +3,11 @@ Shared, size-capped HTTP fetching for WebFetch/WebSearch, plus HTML → markdown
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
+import socket
+import urllib.request
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -18,6 +21,7 @@ USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/124.0 Safari/537.36 Axon/1.0"
 )
+_PLAIN_HEADERS = ("User-Agent", "Accept", "Accept-Language")
 DEFAULT_TIMEOUT_S = 20.0
 DEFAULT_MAX_BYTES = 5 * 1024 * 1024
 
@@ -30,71 +34,173 @@ def is_offline() -> bool:
     return os.environ.get("AXON_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _loopback_host(host: str) -> bool:
+    """``localhost`` or a literal loopback address. Any other name ("127.evil.com") is a public name, whatever it resolves to."""
+    host = host.lower().rstrip(".")
+    ip = _address(host)
+    return host == "localhost" or (ip is not None and ip.is_loopback)
+
+
 def _is_loopback(url: str) -> bool:
-    from urllib.parse import urlparse
-    import ipaddress
-    host = (urlparse(url).hostname or "").lower().rstrip(".")
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback   # a literal address only: "127.evil.com" is a name
-    except ValueError:
-        return False
+    return _loopback_host(urlparse(url).hostname or "")
 
 
 def ensure_online(tool: str, url: str = "") -> None:
-    """Fail fast, without touching the network, when offline mode is on. Loopback URLs (local docs
-    servers) and the test transport stay reachable."""
+    """Fail fast, without touching the network, when offline mode is on. Loopback URLs and the
+    test transport are not the network."""
     if _TRANSPORT is None and is_offline() and not (url and _is_loopback(url)):
-        hint = " Use WebFetch on a localhost URL, or unset AXON_OFFLINE." if tool == "WebSearch" else " Unset AXON_OFFLINE to allow it."
-        raise ToolError(f"{tool} failed: offline mode (AXON_OFFLINE is set); no network request was made.{hint}")
+        raise ToolError(f"{tool} failed: offline mode (AXON_OFFLINE is set); no network request was made. "
+                        "Unset AXON_OFFLINE to allow it.")
 
 
 def _resolve_ips(host: str) -> list[str]:
-    """Every address `host` resolves to; empty when it does not resolve (the request itself then fails)."""
-    import socket
+    """Every address `host` resolves to, in the system's order of preference; empty when it does not resolve."""
     try:
-        return sorted({ai[4][0] for ai in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)})
+        return list(dict.fromkeys(str(ai[4][0]) for ai in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)))
     except (OSError, UnicodeError):
         return []
 
 
-def _blocked_address(ip: str) -> bool:
-    """Private, link-local, CGNAT, reserved, multicast and unspecified addresses. Loopback stays reachable:
-    local docs servers and the offline test servers live there."""
-    import ipaddress
+def _address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The IP address written in ``text`` (an IPv4 address inside an IPv6 one is unwrapped), or None for a name."""
     try:
-        a = ipaddress.ip_address(ip.split("%", 1)[0])
+        a = ipaddress.ip_address(text.split("%", 1)[0])
     except ValueError:
+        return None
+    return a.ipv4_mapped or a if isinstance(a, ipaddress.IPv6Address) else a
+
+
+def _blocked_address(ip: str) -> bool:
+    """Loopback, private, link-local, CGNAT, reserved, multicast and unspecified addresses, and IPv6 addresses
+    that carry an IPv4 address to a relay."""
+    a = _address(ip)
+    if a is None:
         return True
-    if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped is not None:
-        a = a.ipv4_mapped
-    if a.is_loopback:
-        return False
-    return (a.is_private or a.is_link_local or a.is_reserved or a.is_multicast or a.is_unspecified
+    if isinstance(a, ipaddress.IPv6Address) and (a.sixtofour is not None or a.teredo is not None):
+        return True
+    return (a.is_loopback or a.is_private or a.is_link_local or a.is_reserved or a.is_multicast or a.is_unspecified
             or (isinstance(a, ipaddress.IPv4Address) and a in ipaddress.ip_network("100.64.0.0/10")))
 
 
-def check_public_url(url: str) -> None:
-    """Refuse URLs that point at private or link-local addresses (cloud metadata, LAN services), by literal
-    address and, outside the test transport, after DNS resolution. Called for the first URL and every redirect."""
-    import ipaddress
-    host = (urlparse(url).hostname or "").strip().lower().rstrip(".")
-    if not host:
-        raise ToolError(f"Invalid URL '{url}': no host.")
-    try:
-        ipaddress.ip_address(host.split("%", 1)[0])
-        ips = [host]
-    except ValueError:
+# The owner's two switches. A project's .env or settings cannot set them (config._PROJECT_FORBIDDEN_ENV).
+LOCAL_ENV = "AXON_FETCH_LOCAL"               # ports of dev servers on this computer that may be fetched: "3000,8080" or "all"
+TRUST_PROXY_ENV = "AXON_FETCH_TRUST_PROXY"   # "1": the proxy looks names up and decides which addresses are reachable
+
+
+def _local_port_allowed(port: int) -> bool:
+    items = {v.strip().rsplit(":", 1)[-1].lower() for v in os.environ.get(LOCAL_ENV, "").split(",")}
+    return "all" in items or str(port) in items
+
+
+def _proxy_for(url: httpx.URL) -> str:
+    """The proxy the environment or the system sets for ``url``; "" for a direct connection."""
+    found = urllib.request.getproxies()
+    proxy = found.get(url.scheme) or found.get("all") or ""
+    if not proxy or urllib.request.proxy_bypass(f"{url.host}:{_port(url)}"):
+        return ""
+    return proxy if "://" in proxy else f"http://{proxy}"
+
+
+def _port(url: httpx.URL) -> int:
+    return url.port or (443 if url.scheme == "https" else 80)
+
+
+class _CheckedTransport(httpx.BaseTransport):
+    """Looks a name up once, checks every address, and connects to a checked address.
+
+    httpx would look the name up again to connect, and a hostile DNS server can answer differently the second time.
+    The request keeps its Host header, and the certificate is checked against the name. Every redirect is a new
+    request and comes through here too. One object serves one fetch: it remembers whether the chain left this computer."""
+
+    MAX_ADDRESSES = 4       # how many addresses of one name are tried
+
+    def __init__(self) -> None:
+        self._only_local = True
+        self._tls_name = ""
+        self._inner: dict[str, httpx.BaseTransport] = {}
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        url = request.url
+        if url.scheme not in ("http", "https"):
+            raise httpx.UnsupportedProtocol(f"'{url.scheme}' addresses cannot be fetched", request=request)
+        host = url.raw_host.decode("ascii").lower().rstrip(".")
+        if not host:
+            raise ToolError(f"Invalid URL '{url}': no host.")
+        ensure_online("Web access", str(url))        # a redirect may leave this computer
+        local = _loopback_host(host)
+        ips = self._checked_ips(url, host, local)
+        self._only_local = self._only_local and local
         if _TRANSPORT is not None:
-            return
-        ips = _resolve_ips(host)
-    for ip in ips:
-        if _blocked_address(ip):
-            raise ToolError(
-                f"Refusing to fetch {url}: {host} is a private, link-local or internal address ({ip}). "
-                f"Only public hosts (and localhost) can be fetched."
-            )
+            return _TRANSPORT.handle_request(request)
+        self._tls_name = host
+        proxy = "" if local else _proxy_for(url)
+        if proxy and os.environ.get(TRUST_PROXY_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
+            return self._via(proxy).handle_request(request)
+        if proxy and not ips:
+            raise ToolError(f"Cannot fetch {url}: this computer cannot look up {host}, so its address cannot be checked. If your "
+                            f"proxy looks names up and blocks internal addresses, set {TRUST_PROXY_ENV}=1.")
+        if not ips:
+            raise httpx.ConnectError(f"{host} could not be found", request=request)
+        if proxy and url.scheme == "http" and not proxy.lower().startswith("socks"):
+            # An HTTP proxy replaces the Host header with the address it is given, so the site would not be recognised.
+            raise ToolError(f"Cannot fetch {url} through your proxy: a plain http:// address cannot be checked there. Use the "
+                            f"https:// address, or set {TRUST_PROXY_ENV}=1 if the proxy itself blocks internal addresses.")
+        failure: httpx.TransportError | None = None
+        for ip in ips[:self.MAX_ADDRESSES]:
+            pinned = httpx.Request(request.method, url.copy_with(host=ip), headers=request.headers, stream=request.stream,
+                                   extensions=request.extensions)
+            try:
+                return self._via(proxy).handle_request(pinned)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                failure = e
+            except httpx.ProxyError as e:
+                raise ToolError(f"Cannot fetch {url}: the proxy refused the connection ({e}). If it accepts only names and blocks "
+                                f"internal addresses itself, set {TRUST_PROXY_ENV}=1.") from e
+        assert failure is not None
+        raise failure
+
+    def _checked_ips(self, url: httpx.URL, host: str, local: bool) -> list[str]:
+        if _address(host) is not None:
+            ips = [host]
+        elif _TRANSPORT is not None:
+            ips = ["127.0.0.1"] if local else []        # the test transport has no DNS
+        else:
+            ips = _resolve_ips(host)
+        for ip in ips:
+            a = _address(ip)
+            if a is not None and a.is_loopback:
+                if not (local and self._only_local):
+                    raise ToolError(f"Refusing to fetch {url}: it leads to this computer ({ip}). A public page or name may not do that.")
+                if not _local_port_allowed(_port(url)):
+                    raise ToolError(f"Refusing to fetch {url}: it is a server on this computer. To allow a local dev server, its owner "
+                                    f"starts Axon with {LOCAL_ENV}={_port(url)} (several ports with commas, or \"all\").")
+            elif _blocked_address(ip):
+                raise ToolError(
+                    f"Refusing to fetch {url}: {host} is a private, link-local or internal address ({ip}). "
+                    f"Only public hosts can be fetched."
+                )
+        return ips
+
+    def _via(self, proxy: str) -> httpx.BaseTransport:
+        """The real transport. Connections are not kept: one opened for a site must not serve another on the same address."""
+        if proxy not in self._inner:
+            tls = httpx.create_ssl_context()
+            wrap_socket, wrap_bio = tls.wrap_socket, tls.wrap_bio
+            # The address in the URL is a number, so the name to ask for and to verify is given here. (httpcore's
+            # sni_hostname does the same, but not through an HTTP proxy.)
+            tls.wrap_socket = lambda sock, **kw: wrap_socket(sock, **{**kw, "server_hostname": self._tls_name})  # type: ignore[method-assign]
+            tls.wrap_bio = lambda i, o, **kw: wrap_bio(i, o, **{**kw, "server_hostname": self._tls_name})  # type: ignore[method-assign]
+            try:
+                self._inner[proxy] = httpx.HTTPTransport(verify=tls, proxy=proxy or None,
+                                                         limits=httpx.Limits(max_keepalive_connections=0))
+            except (ImportError, ValueError, httpx.InvalidURL) as e:
+                raise ToolError("Your proxy setting cannot be used: Axon needs an http://, https:// or socks5:// proxy address, "
+                                "and the 'socksio' package for socks5.") from e
+        return self._inner[proxy]
+
+    def close(self) -> None:
+        for t in self._inner.values():
+            t.close()
 
 
 @dataclass
@@ -130,17 +236,19 @@ def fetch(
 def _fetch_now(url: str, method: str, data: dict[str, Any] | None, params: dict[str, Any] | None,
                hdrs: dict[str, str], timeout: float, max_bytes: int) -> FetchResult:
     try:
-        with httpx.Client(timeout=httpx.Timeout(timeout), follow_redirects=False, transport=_TRANSPORT) as client:
+        with httpx.Client(timeout=httpx.Timeout(timeout), follow_redirects=False, transport=_CheckedTransport()) as client:
             cur, hops = url, 0
             while True:
-                check_public_url(cur)
                 with client.stream(method, cur, data=data, params=params, headers=hdrs) as resp:
                     loc = resp.headers.get("location")
                     if resp.status_code in (301, 302, 303, 307, 308) and loc:
                         hops += 1
                         if hops > 8:
                             raise httpx.TooManyRedirects("too many redirects", request=resp.request)
-                        cur = str(resp.url.join(loc))
+                        target = resp.url.join(loc)
+                        if (target.scheme, target.host, _port(target)) != (resp.url.scheme, resp.url.host, _port(resp.url)):
+                            hdrs = {k: v for k, v in hdrs.items() if k in _PLAIN_HEADERS}   # an API key stays with its own host
+                        cur = str(target)
                         if resp.status_code == 303 or (resp.status_code in (301, 302) and method == "POST"):
                             method, data = "GET", None
                         params = None
@@ -150,6 +258,8 @@ def _fetch_now(url: str, method: str, data: dict[str, Any] | None, params: dict[
         raise ToolError(f"Request to {url} timed out after {timeout:.0f}s.") from e
     except httpx.TooManyRedirects as e:
         raise ToolError(f"Too many redirects fetching {url}.") from e
+    except httpx.InvalidURL as e:
+        raise ToolError(f"Invalid address while fetching {url}: {e}") from e
     except httpx.HTTPError as e:
         raise ToolError(f"Network error fetching {url}: {type(e).__name__}: {e}") from e
 

@@ -431,6 +431,8 @@ block with `/marketplace auto on|off|status|set <name> <value>`; every key is de
 | `FORCE_COLOR`, `AXON_FORCE_COLOR` | Force colour on (`truecolor` forces 24-bit) |
 | `AXON_NO_HYPERLINKS`, `AXON_HYPERLINKS` | Turn clickable OSC 8 file links off or on |
 | `AXON_SERVE_TOKEN` | Default bearer token for `axon serve` |
+| `AXON_FETCH_LOCAL` | Ports on this computer that WebFetch may open, such as `3000,8080`, or `all`. Without it WebFetch refuses `localhost`. A public page or name never leads to this computer |
+| `AXON_FETCH_TRUST_PROXY` | `1`: your web proxy looks names up and blocks internal addresses itself. Without it Axon gives the proxy the address it checked, and refuses plain `http://` pages through an HTTP proxy |
 | `MCP_TIMEOUT`, `MCP_TOOL_TIMEOUT`, `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` | MCP startup limit, per-call limit and idle limit, in milliseconds (see [Extending](extending.md#time-limits-output-limits-reconnecting)) |
 | `MAX_MCP_OUTPUT_TOKENS`, `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` | Size of an MCP result kept in the conversation (default 25,000 tokens) and of MCP tool descriptions |
 | `ENABLE_TOOL_SEARCH` | `true`, `false`, `auto` or `auto:N`: defer MCP tool schemas behind `ToolSearch` |

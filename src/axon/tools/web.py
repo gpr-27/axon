@@ -21,6 +21,7 @@ class WebFetchTool(Tool):
         "(headings, lists, code blocks, links), JSON is pretty-printed. Use for documentation pages, API references, "
         "READMEs or raw files. `prompt` states what you are looking for and is echoed with the result to focus your "
         "reading. Large pages are truncated (max_chars, default 25000); use start_char to read further. "
+        "Private network addresses are refused, and servers on this computer unless the user allowed their port. "
         "No JavaScript is executed. For finding pages, use WebSearch first."
     )
     schema: ClassVar[dict[str, Any]] = {
