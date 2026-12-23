@@ -1490,7 +1490,7 @@ local copy per content hash. Files uploaded in a session are deleted when it end
 <details><summary><code>/open</code> usage</summary>
 
 ```text
-/open [port] [--no-open] | /open stop
+/open [port] [--no-open] | /open signout | /open stop
 ```
 
 </details>
