@@ -38,6 +38,8 @@ from typing import Any, Iterator
 from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
+from axon import childenv
+
 DEFAULT_LIMIT = 2000
 MAX_PART_BYTES = 32 * 1024 * 1024        # one XML part inside an Office/ODF/EPUB package, after decompression
 MAX_STREAM_BYTES = 400 * 1024 * 1024     # streamed sheet XML or tar decompression, after decompression
@@ -1687,7 +1689,7 @@ def image_info(data: bytes) -> dict[str, Any]:
 
 def _run(cmd: list[str], timeout: float = 15.0) -> subprocess.CompletedProcess[bytes] | None:
     try:
-        return subprocess.run(cmd, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        return subprocess.run(cmd, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, env=childenv.scrubbed())
     except (OSError, subprocess.SubprocessError):
         return None
 
