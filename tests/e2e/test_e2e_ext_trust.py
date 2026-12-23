@@ -1,6 +1,6 @@
 """
-E2E: folder trust against the real CLI. A project hook runs under -p as before; with
-trust.requireForNonInteractive it does not; the REPL lists the commands and asks first.
+E2E: folder trust against the real CLI. Under -p a project hook runs only in a trusted folder, or when the user opted out;
+the REPL lists the commands, asks once and remembers the answer.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _project_hook(env: AxonEnv):
     return log, h["command"]
 
 
-def test_headless_runs_project_hooks_by_default(axon_env: AxonEnv) -> None:
+def test_headless_runs_project_hooks_in_a_trusted_folder(axon_env: AxonEnv) -> None:
     log, _ = _project_hook(axon_env)
     r, _ev = run_tools(axon_env, [])
     assert r.code == 0, str(r)
@@ -31,18 +31,25 @@ def test_headless_runs_project_hooks_by_default(axon_env: AxonEnv) -> None:
     assert log.exists()
 
 
-def test_headless_refuses_when_the_user_requires_trust(axon_env: AxonEnv) -> None:
+def test_headless_holds_project_hooks_back_until_trust(axon_env: AxonEnv) -> None:
     log, _ = _project_hook(axon_env)
-    (axon_env.axon_home / "settings.json").write_text(json.dumps({"trust": {"requireForNonInteractive": True}}))
-    r, _ev = run_tools(axon_env, [])
+    r, _ev = run_tools(axon_env, [], trusted=False)
     assert r.code == 0, str(r)
     assert not log.exists()
-    assert "not trusted" in r.stderr or "not loaded" in r.stderr
+    assert r.stderr.count("this folder is not trusted") == 1
+
+
+def test_headless_runs_them_when_the_user_opted_out(axon_env: AxonEnv) -> None:
+    log, _ = _project_hook(axon_env)
+    (axon_env.axon_home / "settings.json").write_text(json.dumps({"trust": {"requireForNonInteractive": False}}))
+    r, _ev = run_tools(axon_env, [], trusted=False)
+    assert r.code == 0, str(r)
+    assert log.exists()
 
 
 def test_repl_lists_the_command_and_asks_before_running_it(axon_env: AxonEnv) -> None:
     log, cmd = _project_hook(axon_env)
-    s = axon_env.pty([])
+    s = axon_env.pty([], trusted=False)
     s.expect(r"Trust this folder", timeout=25)
     assert "stamp.py" in s.screen                      # the command is listed in full
     assert not log.exists()
@@ -52,16 +59,19 @@ def test_repl_lists_the_command_and_asks_before_running_it(axon_env: AxonEnv) ->
     assert not log.exists()                            # declined: nothing ran, Axon still works
     s.sendline("/exit")
     s.wait(10)
-    s2 = axon_env.pty([])
+    s2 = axon_env.pty([], trusted=False)               # the no is remembered: /trust yes changes it
+    s2.expect(r"(?i)(ask anything|❯)", timeout=25)
+    assert "Trust this folder" not in s2.screen
+    s2.sendline("/trust yes")
     s2.expect(r"Trust this folder", timeout=25)
     s2.sendline("y")
-    s2.expect(r"(?i)(ask anything|❯)", timeout=25)
-    s2.drain(1.0)
-    assert log.exists()
+    s2.expect(r"Trusted\.", timeout=25)
     s2.sendline("/exit")
     s2.wait(10)
-    s3 = axon_env.pty([])                              # remembered
+    s3 = axon_env.pty([], trusted=False)               # the yes is remembered too, and the hook runs
     s3.expect(r"(?i)(ask anything|❯)", timeout=25)
+    s3.drain(1.0)
     assert "Trust this folder" not in s3.screen
+    assert log.exists()
     s3.sendline("/exit")
     s3.wait(10)

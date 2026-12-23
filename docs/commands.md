@@ -740,7 +740,7 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 | `/tasks` | `/bashes` `/jobs` | Background shells, background turns and subagent tasks |
 | `/tell` | `/msg` | Send a message to a subagent: a running one reads it before its next step, a finished one resumes |
 | `/tools` | `/tool` | Tools the model can use and their permission |
-| `/trust` |  | Review and allow project hooks, plugins and MCP servers for this folder |
+| `/trust` |  | Trust this folder: its hooks, servers, allow rules and settings |
 
 <details><summary><code>/agent</code> usage</summary>
 
@@ -1629,9 +1629,9 @@ lists them with the saved paths. See [architecture](architecture.md#large-input-
 
 **Safety.** `/sandbox [on|off|status]` runs Bash under an OS sandbox. The always-on shell guard reads command text
 only and cannot see what a script does, so the sandbox is the stronger control; see
-[architecture](architecture.md#shell-guard-and-the-sandbox). `/trust` reviews project hooks, plugins and MCP servers
-for the current folder; `axon -p` and the SDK keep running them unless `trust.requireForNonInteractive` is set, see
-[folder trust](extending.md#folder-trust).
+[architecture](architecture.md#shell-guard-and-the-sandbox). `/trust` shows what the project's own files
+ask for (hooks, servers, allow rules, settings) and lets you allow it; until then they can only restrict, also in `axon -p`
+and the SDK, see [folder trust](extending.md#folder-trust).
 
 **Memory.** `/memory` works on three scopes: `global` (all projects), `project` (this project, private, under
 `~/.axon/projects/<key>/memory`) and `repo` (`<workspace>/.axon/memory`, shared if you commit it; the default for `add`).

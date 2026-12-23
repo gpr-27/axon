@@ -219,7 +219,9 @@ add a --verbose flag to the CLI and update the README
 Axon plans the work, reads and searches your files, runs commands and edits code, and shows every
 step as it goes ([what each mark means](#reading-a-turn)). Things to know:
 
-- **Approvals.** Out of the box Axon runs in `bypass` mode and does not ask before running tools. Press
+- **Approvals.** The first time you use a folder, Axon asks whether you trust it. In a folder you trust, Axon runs in
+  `bypass` mode and does not ask before running tools; anywhere else it starts in `default` mode, which asks
+  ([folder trust](docs/extending.md#folder-trust)). Press
   **Shift+Tab** to switch to `default` (asks before edits and commands), `acceptEdits` (edits freely, asks
   before commands) or `plan` (read-only: it only plans). Dangerous commands such as `rm -rf /` are blocked
   in every mode.
@@ -602,14 +604,15 @@ Settings are applied from lowest to highest priority:
 6. `AXON_*` environment variables
 7. Command-line flags
 
-Permission rules and hooks are merged across all of these layers rather than replaced. Project
-files may not set `api_key` or `base_url`.
+Permission rules and hooks are merged across all of these layers rather than replaced. What a project's own
+files may set depends on [folder trust](docs/extending.md#folder-trust): before you trust the folder they can only
+restrict, and some settings are always yours alone.
 
 | Key | Default | Purpose |
 |---|---|---|
 | `model` / `small_model` | `deepseek-v4-flash` / same | Main model, and the cheap model for compaction and side tasks |
 | `provider`, `base_url` | `https://agentrouter.org` | Provider preset and endpoint |
-| `mode` | `bypass` | `default`, `acceptEdits`, `plan` or `bypass` |
+| `mode` | `bypass` (`default` in a folder you have not trusted) | `default`, `acceptEdits`, `plan` or `bypass` |
 | `effort`, `thinking` | `quantum`, `true` | Reasoning effort tier and extended thinking |
 | `trace_level` | `compact` | `compact`, `normal`, `detailed` or `debug` |
 | `budget_session_usd`, `budget_turn_usd`, `budget_action` | none, none, `stop` | Live budget guard (`warn`, `stop` or `downgrade`) |
