@@ -197,7 +197,7 @@ def test_fallback_is_visible_in_the_terminal_and_the_dashboard(capsys: Any) -> N
     from axon.ui.theme import strip_ansi
     Renderer().on_event(CompactionEvent("auto", 20, 4, 40_000, 6_000, fallback=True))
     Renderer().on_event(CompactionEvent("auto", 20, 4, 40_000, 6_000))
-    out = strip_ansi(capsys.readouterr().out)
+    out = " ".join(strip_ansi(capsys.readouterr().out).split())      # a narrow terminal wraps the line
     assert out.count("context compacted (auto)") == 2 and out.count("no model summary, facts kept by Axon") == 1
     assert "ev.fallback" in JS_CHAT
 
