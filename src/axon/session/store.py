@@ -36,7 +36,7 @@ from typing import Any, Iterator
 
 from axon import storage
 from axon.storage import axon_home as _axon_home
-from axon.agent.state import Conversation, answer_open_calls
+from axon.agent.state import INTERRUPTED_RESULT, Conversation, answer_open_calls
 from axon.providers.base import AssistantTurn, ToolResultBlock, Usage
 from axon.session.ledger import Ledger
 
@@ -109,6 +109,15 @@ def read_json_object_strict(path: str | Path) -> dict:
 def _append_line(path: Path, line: str) -> None:
     from axon.storage import append_line
     _retry(lambda: append_line(path, line, fsync=True))
+
+
+def _encode_line(entry: dict[str, Any]) -> str:
+    line = json.dumps(entry, ensure_ascii=False, default=str)
+    passphrase = os.environ.get("AXON_SESSION_PASSPHRASE", "")
+    if passphrase:
+        from axon.session.crypto import encrypt_session_record
+        line = encrypt_session_record(line, passphrase)
+    return line
 
 
 def _unlink(path: Path) -> bool:
@@ -188,6 +197,32 @@ def iter_records(path: Path, passphrase: str | None = None) -> Iterator[dict[str
                 continue
             if isinstance(entry, dict):
                 yield entry
+
+
+def close_open_calls(transcript: Path, notes: dict[str, str]) -> bool:
+    """The process that wrote *transcript* died in the middle of a batch of tool calls: write a result for each call that has
+    none, so that the conversation can go on. A result that was saved early is used as it is; any other call gets its text
+    from *notes*, or the one that says it may have run. Nothing is run. False, and nothing written, when a process holds the session."""
+    from axon.session import lease
+    folder = lease.folder_for(transcript)
+    with lease._exclusive(folder):                   # nobody can open the session between the look and the write
+        if lease.holder(folder) is not None:
+            return False
+        calls: list[str] = []
+        early: dict[str, dict[str, Any]] = {}
+        for entry in iter_records(transcript):
+            t, data = entry.get("type"), entry.get("data")
+            if t == "assistant_turn" and isinstance(data, dict):
+                calls, early = [str(u["id"]) for u in data.get("tool_uses") or [] if isinstance(u, dict) and u.get("id")], {}
+            elif t == "tool_result_early" and isinstance(data, dict) and data.get("tool_use_id"):
+                early[str(data["tool_use_id"])] = data
+            elif t in ("tool_results", "user_message", "compaction", "rewind"):
+                calls = []
+        if calls:
+            results = [{"tool_use_id": i, "content": early[i].get("content", ""), "is_error": bool(early[i].get("is_error"))} if i in early else
+                       {"tool_use_id": i, "content": notes.get(i, INTERRUPTED_RESULT), "is_error": True} for i in calls]
+            _append_line(transcript, _encode_line({"type": "tool_results", "timestamp": time.time(), "data": results}))
+    return True
 
 
 def is_user_prompt(m: dict[str, Any]) -> bool:
@@ -582,12 +617,7 @@ class SessionStore:
 
     # ── writing ──
     def _encode(self, entry: dict[str, Any]) -> str:
-        line = json.dumps(entry, ensure_ascii=False, default=str)
-        passphrase = os.environ.get("AXON_SESSION_PASSPHRASE", "")
-        if passphrase:
-            from axon.session.crypto import encrypt_session_record
-            line = encrypt_session_record(line, passphrase)
-        return line
+        return _encode_line(entry)
 
     def _write_record(self, target: Path, record_type: str, data: Any) -> None:
         storage.make_dirs(target.parent)
@@ -1156,6 +1186,9 @@ class SessionStore:
         with _cache_lock:
             _summary_cache.pop(str(main_file), None)
         deleted = not main_file.exists() and bool(moved)
+        if deleted:
+            from axon.runtime.api import forget_session
+            forget_session(session_id)
         _journal("delete", {"session": session_id, "title": title, "trash": str(dest), "files": len(moved)}, self)
         if session_id == self.active_session_id:
             self.open()
