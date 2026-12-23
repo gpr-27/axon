@@ -33,17 +33,18 @@ class FailingProvider:
         return []
 
 
-def _history(turns: int) -> list[dict[str, Any]]:
+def _history(turns: int, more: str = "") -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     for i in range(turns):
         messages.append({"role": "user", "content": f"question {i}"})
-        messages.append({"role": "assistant", "content": [{"type": "text", "text": f"answer {i}"}]})
+        messages.append({"role": "assistant", "content": [{"type": "text", "text": f"answer {i}{more}"}]})
     return messages
 
 
 def test_failed_first_call_removes_the_prompt_even_after_compaction(workspace: Path, monkeypatch) -> None:
-    agent = make_agent(FailingProvider(), workspace)
-    agent.conversation.messages = _history(8)
+    agent = make_agent(FailingProvider(), workspace, compact_background=False)
+    agent.conversation.messages = _history(8, " with details" * 40)
+    monkeypatch.setattr(agent.context, "threshold", lambda model=None: 2000)     # a tenth of it is what a compaction must free
     asked = []
     monkeypatch.setattr(agent.context, "needs_compaction", lambda *a, **k: not asked.append(1) and len(asked) == 1)
     monkeypatch.setattr(agent.context, "generate_summary", lambda *a, **k: ("earlier work", None))
@@ -51,7 +52,8 @@ def test_failed_first_call_removes_the_prompt_even_after_compaction(workspace: P
     result = agent.run_turn("the new prompt")
 
     assert result.stop_reason == "error"
-    assert len(agent.conversation.messages) < 17            # compaction really shortened the history
+    assert len(agent.conversation.messages) < 16            # compaction really shortened the history
+    assert agent.last_compaction == "auto"
     assert "the new prompt" not in str(agent.conversation.messages)
     assert agent.last_failed_turn == {"prompt": "the new prompt", "resume": False}
 

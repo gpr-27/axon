@@ -12,6 +12,9 @@
   (their thinking blocks removed, as the docs require) and the loop asks again. Anywhere else, and whenever it is
   refused, the client-side path above is what compacts.
 
+Where to cut and whether it is worth it is decided by ``ContextManager.plan``; what must survive is collected by
+``axon.context.checkpoint``.
+
 Earlier messages are never edited in place (only replaced as a whole prefix), so signed thinking of the kept tail stays
 valid wherever the provider can keep it; the Anthropic provider already removes thinking from turns before the
 current one.
@@ -21,7 +24,8 @@ from __future__ import annotations
 import threading
 from typing import Any, Callable
 
-from axon.agent.state import Conversation, is_tool_result_message
+from axon.agent.state import Conversation, estimate_content_tokens
+from axon.context.messages import total_tokens
 
 # Models the docs list for compaction at a token threshold (a dated suffix also matches).
 SERVER_MODELS = (
@@ -125,7 +129,7 @@ def apply_server_compaction(agent: Any, turn: Any, model: str, cost: float = 0.0
     conv = agent.conversation
     block = find_compaction_block(turn)
     summary = str((block or {}).get("content") or "").strip()
-    if not summary:
+    if block is None or not summary:
         provider = getattr(agent, "provider", None)
         if provider is not None:
             provider._compact_off = True
@@ -134,19 +138,28 @@ def apply_server_compaction(agent: Any, turn: Any, model: str, cost: float = 0.0
     before = len(conv.messages)
     tokens_before = conv.token_estimate()
     ctx = agent.context
-    cut = ctx.split_point(conv)
-    if cut <= 0:
-        starts = [i for i, m in enumerate(conv.messages) if not is_tool_result_message(m) and m.get("role") == "user"]
-        cut = starts[-1] if starts else 0
-    tail = strip_thinking_blocks(conv.messages[cut:])
-    conv.messages = [{"role": "assistant", "content": [dict(block)]}, *tail]
-    tokens_after = conv.token_estimate()
     usage = getattr(turn, "usage", None)
+    cut, tail = _server_tail(ctx, conv, estimate_content_tokens(summary))
+    if cut <= 0:
+        # Even the shortest tail leaves the history as long as it was: the API would pause again at once. The client-side
+        # path (which can also shorten what is left) takes over for this session.
+        provider = getattr(agent, "provider", None)
+        if provider is not None:
+            provider._compact_off = True
+        agent._emit(CompactionEvent(trigger="server", messages_before=before, messages_after=before, tokens_before=tokens_before,
+                                    tokens_after=tokens_before, usage=None, cost=float(cost or 0.0), model=model, summary=summary[:4000]))
+        agent.journal("compact", {"trigger": "server", "changed": False, "note": "the summary would free too little",
+                                  "cost_usd": round(float(cost or 0), 6)})
+        return False
+    ckpt = ctx._checkpoint(conv, cut, summary, server=True)
+    conv.messages = [{"role": "assistant", "content": [dict(block)]}, *tail]
+    ctx.remember(conv, ckpt)
+    tokens_after = conv.token_estimate()
     agent._emit(CompactionEvent(trigger="server", messages_before=before, messages_after=len(conv.messages), tokens_before=tokens_before,
                                 tokens_after=tokens_after, usage=None, cost=float(cost or 0.0), model=model, summary=summary[:4000]))
     agent.journal("compact", {"trigger": "server", "messages_before": before, "messages_after": len(conv.messages),
                               "tokens_before": tokens_before, "changed": True, "cost_usd": round(float(cost or 0), 6)})
-    record: dict[str, Any] = {"messages": conv.messages, "trigger": "server"}
+    record: dict[str, Any] = {"messages": conv.messages, "trigger": "server", "checkpoint": ckpt}
     if usage is not None and hasattr(usage, "input"):
         record["model"] = model
         record["usage"] = {k: int(getattr(usage, k, 0) or 0) for k in ("input", "output", "cache_read", "cache_write", "reasoning")}
@@ -162,6 +175,26 @@ def apply_server_compaction(agent: Any, turn: Any, model: str, cost: float = 0.0
     except Exception:
         pass
     return True
+
+
+def _server_tail(ctx: Any, conv: Conversation, summary_tokens: int) -> tuple[int, list[dict[str, Any]]]:
+    """(cut, messages kept after the API's summary). The configured turns when they are short enough, else fewer, else the
+    current prompt and its newest exchanges. (0, []) when no choice makes the history clearly smaller."""
+    total, need = conv.token_estimate(), ctx.min_gain(conv, "overflow")
+    room = int(ctx.threshold() * 0.5)
+    best: tuple[int, list[dict[str, Any]]] = (0, [])
+    best_size = total - need
+    for cut in [*ctx._boundaries(conv.messages, ctx.keep_turns()), ctx._inside_turn(conv.messages)]:
+        if cut <= 0:
+            continue
+        held = ctx.held_prompt(conv.messages, cut)
+        tail = strip_thinking_blocks(([conv.messages[held]] if held is not None else []) + conv.messages[cut:])
+        size = total_tokens(tail) + summary_tokens
+        if size <= best_size:
+            if size <= room:
+                return cut, tail
+            best, best_size = (cut, tail), size
+    return best
 
 
 # ── background compaction ───────────────────────────────────────────────────
@@ -220,7 +253,8 @@ class BackgroundCompaction:
             except Exception:
                 continue
             self._provider = provider
-            summary, usage = self.agent.context.generate_summary(snapshot, provider, model, instructions=instructions, quiet=True)
+            summary, usage = self.agent.context.generate_summary(snapshot, provider, model, instructions=instructions, quiet=True,
+                                                                 cut=getattr(snapshot, "cut", None))
             if summary:
                 break
         self._provider = None
@@ -262,9 +296,11 @@ class BackgroundCompaction:
         if ctx.needs_compaction(conv, system, tools, model=agent.settings.model):
             return False        # already over the line: the loop compacts now, and a second summary call would be wasted
         snapshot = Conversation(list(conv.messages))
-        cut = ctx.split_point(snapshot)
-        if cut <= 0:
-            return False
+        snapshot.checkpoint = getattr(conv, "checkpoint", None)  # type: ignore[attr-defined]
+        plan = ctx.plan(snapshot, "background")
+        if plan is None:
+            return False        # no cut frees enough to pay for a summary
+        cut = snapshot.cut = plan.cut  # type: ignore[attr-defined]
         self._old = snapshot.messages[:cut]
         self._cut = cut
         with self._lock:
@@ -298,7 +334,8 @@ class BackgroundCompaction:
             self._emit("failed" if not summary else "stale")
             return False
         done = self.agent.compact(trigger="background", summary=summary, usage_in=usage, model_in=model, cut=cut)
-        self._retry_after = 0
+        # One that freed too little is not repeated at once: the blocking path decides when the room is really needed.
+        self._retry_after = len(self.agent.conversation.messages) + 16 if getattr(self.agent, "_consecutive_compactions", 0) else 0
         return bool(done)
 
     def finish(self, timeout: float = WAIT_FOR_SUMMARY_S) -> bool:

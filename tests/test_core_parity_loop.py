@@ -188,7 +188,7 @@ def test_post_compact_hook_and_reread_recent_files(workspace: Path, tmp_path: Pa
     log = tmp_path / "pc.log"
     cmd = _py_hook("import sys,json; d=json.load(sys.stdin); open(r'%s','a').write(d['trigger'])" % log)
     _hooks_file(workspace, {"PostCompact": [{"hooks": [{"type": "command", "command": cmd}]}]})
-    turns = scripted(("Write", {"path": "app.py", "content": "print('v1')\n"}), "wrote", "two", "three")
+    turns = scripted(("Write", {"path": "app.py", "content": "print('v1')\n"}), "wrote " + "it as asked " * 80, "two", "three")
     agent = make_agent(FakeProvider(turns), workspace)
     agent.run_turn("create app.py")
     agent.run_turn("second")

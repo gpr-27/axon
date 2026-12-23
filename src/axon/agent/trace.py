@@ -144,6 +144,7 @@ class CompactionEvent:
     summary: str = ""
     preview: bool = False
     phase: str = ""                # background compaction only: start | failed | stale | cancelled ("" for a finished compaction)
+    fallback: bool = False         # no model summary could be written: the facts Axon collected by itself stand alone
 
 
 @dataclass(frozen=True)

@@ -254,7 +254,7 @@ def test_compact_preview_does_not_modify_history(workspace: Path) -> None:
     agent = make_agent(prov, workspace)
     for i in range(4):
         agent.conversation.append_user(f"q{i}")
-        agent.conversation.append_assistant(AssistantTurn(blocks=[TextBlock(text=f"a{i}")]))
+        agent.conversation.append_assistant(AssistantTurn(blocks=[TextBlock(text=f"a{i} " + "with some detail " * 40)]))
     before = list(agent.conversation.messages)
     assert agent.compact_preview() == "preview summary"
     assert agent.conversation.messages == before

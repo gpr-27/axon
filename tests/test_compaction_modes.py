@@ -48,14 +48,17 @@ def _pairs_intact(msgs: list[dict]) -> bool:
     return not ids_open
 
 
-def _long() -> list[dict]:
+def _long(answer: str = "") -> list[dict]:
     out: list[dict] = []
     for turn in range(5):
         out.append(_u(f"q{turn}"))
         for k in range(3):
             out += [_call(turn * 10 + k), _res(turn * 10 + k)]
-        out.append(_a(f"done{turn}"))
+        out.append(_a(f"done{turn}{answer}"))
     return out
+
+
+SOLID = " and explained" * 60          # answers long enough that replacing them with a summary frees something
 
 
 def test_cut_never_splits_a_tool_pair_for_any_keep_setting() -> None:
@@ -118,13 +121,15 @@ class _Agent:
 
 
 def _near_threshold(agent: _Agent) -> None:
-    agent.context.projected_tokens = lambda *a, **k: 10**9      # type: ignore[method-assign]
-    agent.context.threshold = lambda *a, **k: 10**9 // 2        # type: ignore[method-assign]
+    """The prompt is at 90% of an auto-compact point that fits this small history (a compaction must free a tenth of it)."""
+    size = agent.conversation.token_estimate()
+    agent.context.projected_tokens = lambda *a, **k: size       # type: ignore[method-assign]
+    agent.context.threshold = lambda *a, **k: size * 10 // 9    # type: ignore[method-assign]
     agent.context.needs_compaction = lambda *a, **k: False      # type: ignore[method-assign]
 
 
 def test_background_swap_keeps_messages_appended_meanwhile() -> None:
-    agent = _Agent(_long(), compact_keep_turns=2)
+    agent = _Agent(_long(SOLID), compact_keep_turns=2)
     _near_threshold(agent)
     gate = threading.Event()
     seen: list[int] = []
@@ -151,14 +156,14 @@ def test_background_swap_keeps_messages_appended_meanwhile() -> None:
 
 
 def test_background_summary_is_dropped_when_the_history_changed_or_cancelled() -> None:
-    agent = _Agent(_long())
+    agent = _Agent(_long(SOLID))
     _near_threshold(agent)
     bg = BackgroundCompaction(agent, summarize=lambda s, i: ("X", None, "m"))
     bg.step([], [])
     bg._thread.join(5)
     agent.conversation.messages = [dict(m) for m in agent.conversation.messages]   # rewritten under it (rewind, other compaction)
     assert bg.step([], []) is False and agent.compacted == [] and agent.events[-1].phase == "stale"
-    agent2 = _Agent(_long())
+    agent2 = _Agent(_long(SOLID))
     _near_threshold(agent2)
     bg2 = BackgroundCompaction(agent2, summarize=lambda s, i: ("X", None, "m"))
     bg2.step([], [])
