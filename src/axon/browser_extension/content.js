@@ -1193,6 +1193,80 @@
   // The same in other languages: a button that sends, pays or deletes.
   const RISKY2 = /\b(erase|wipe|deactivate|close account|withdraw|approve|post|place (a )?bid)\b|löschen|kaufen|bezahlen|absenden|senden|bestellen|bestätigen|überweisen|kündigen|supprimer|acheter|payer|envoyer|commander|confirmer|valider|eliminar|borrar|comprar|pagar|enviar|confirmar|transferir|elimina|acquista|\bpaga\b|invia|conferma|excluir|apagar|verwijderen|kopen|betalen|verzenden|bevestigen|удалить|купить|оплатить|отправить|подтвердить|हटाएं|खरीदें|भुगतान|भेजें|తొలగించు|కొనండి|చెల్లించు|పంపు|削除|購入|支払|送信|注文|確認|删除|刪除|购买|購買|支付|付款|提交|发送|發送|确认|삭제|구매|결제|보내기|확인|제출/i;
   const ACTIVE = 'button,a[href],input,summary,label,[onclick],[role=button],[role=link],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=tab],[role=switch],[role=checkbox],[role=radio]';
+  // ---------- facts of a form: where it goes, what it carries, what it costs ----------
+  const CODES = 'USD|EUR|GBP|INR|JPY|CHF|CAD|AUD|CNY|SEK|NOK|DKK|PLN|BRL';
+  const MONEY = new RegExp('(?:[$€£¥₹₩₽₺₫₴₦฿₪]|\\b(?:' + CODES + '|Rs)\\b\\.?)\\s?\\d[\\d.,]*|\\b\\d[\\d.,]*\\s?(?:[€£¥₹₩₽₺₫₴₪]|(?:zł|kr|' + CODES + ')(?![a-z]))', 'gi');
+  // Words that say nothing about what they agree to.
+  const GENERIC = /^(continue|next|ok(ay)?|yes|proceed|done|finish|complete|go|go on|start|allow|got it|i understand|weiter|fortfahren|fertig|ja|suivant|continuer|terminer|oui|siguiente|continuar|sí|si|avanti|continua|próximo|avançar|sim|volgende|doorgaan|далее|продолжить|да|आगे|जारी रखें|తదుపరి|次へ|続ける|はい|下一步|继续|繼續|是|다음|계속|예)[\s!.→›»>]*$/i;
+  const DOES = /^(delete|remove|deactivate|unsubscribe|cancel|confirm|approve|accept|pay|purchase|buy|transfer|withdraw|checkout|log-?out|sign-?out)([-_](account|order|subscription|payment|membership|all|me|item))?$/i;
+  const CONSENT = /(^|\/)(oauth2?|authorize|consent|grant)(\/|$)/i;
+  const urlOf = (v) => { try { return new URL(v, document.baseURI); } catch (e) { return null; } };
+  const placeOf = (u) => (u.origin === 'null' ? u.protocol : u.origin === location.origin ? u.pathname : u.origin + u.pathname);
+  function fieldKinds(list) {
+    const out = [];
+    const add = (s) => { if (!out.includes(s)) out.push(s); };
+    for (const f of list) {
+      if (lc(f.type) === 'password') add('a password');
+      else if (isRefused(f) || /(^|\s)cc-/.test(lc(attr(f, 'autocomplete')))) add('payment details');
+      else if (/one-time-code/.test(lc(attr(f, 'autocomplete')))) add('a one-time code');
+    }
+    return out;
+  }
+  // The fields that belong to a button: those of its form, or without one those close around it.
+  function fieldsAround(act, form) {
+    const list = (n) => Array.from(n.querySelectorAll('input,select,textarea'));
+    if (form) return Array.from(new Set([...form.elements, ...list(form)]));
+    for (let n = parentOf(act), i = 0; n && i < 6 && (n !== document.body || i === 0) && n !== document.documentElement; i++, n = parentOf(n)) {
+      if (textOf(n).length > 800) break;                   // as good as the whole page
+      const near = list(n).filter((f) => !f.form);
+      if (fieldKinds(near).length) return near;
+    }
+    return [];
+  }
+  function amountNear(act) {
+    for (let n = parentOf(act), i = 0; n && i < 6 && n !== document.documentElement; i++, n = parentOf(n)) {
+      const t = textOf(n);
+      if (t.length > 800) return '';
+      const hit = (t.match(MONEY) || []).find((m) => /[1-9]/.test(m));
+      if (hit) return one(hit.replace(/[.,]+$/, ''), 30);
+    }
+    return '';
+  }
+  // {ask: why these facts need the user, or '', lines: for the card}
+  function formFacts(act, buttonish, submits, text) {
+    const lines = [];
+    let ask = '';
+    const need = (why) => { ask = ask || why; };
+    const link = act.tagName === 'A' ? urlOf(attr(act, 'href')) : null;
+    const form = act.form || (act.closest && act.closest('form'));
+    // Things that only open, close or switch something on the page itself.
+    const toggles = ['aria-pressed', 'aria-expanded', 'aria-haspopup', 'aria-checked', 'aria-selected'].some((a) => act.hasAttribute(a)) || /^[+\-−–]$/.test(text);
+    const presses = !toggles && !/^(checkbox|radio)$/.test(lc(act.type)) && (buttonish || !!link || getComputedStyle(act).cursor === 'pointer') && !isTextField(act) && act.tagName !== 'SELECT';
+    if (link && !/^(https?|javascript|blob|data|about):$/.test(link.protocol)) { lines.push('It opens another program (' + link.protocol + ').'); need(lines[0]); }
+    if (link && /^https?:$/.test(link.protocol)) {
+      if (link.origin !== location.origin) lines.push('It leads to ' + link.origin + '.');
+      if ((link.pathname + '&' + link.search.slice(1)).split(/[/&=]/).some((s) => DOES.test(s))) { lines.push('Its address is ' + one(placeOf(link) + link.search, 120)); need('The address of this link looks like it does something.'); }
+    }
+    if (submits || (form && presses)) {
+      const own = submits && act.getAttribute('formaction');
+      const to = urlOf(own || form.getAttribute('action') || location.href);
+      const how = lc((submits && act.getAttribute('formmethod')) || form.getAttribute('method')) === 'post' ? 'post' : 'get';
+      if (to && submits && (to.origin !== location.origin)) lines.push('It sends the form to ' + (to.origin === 'null' ? to.protocol : to.origin) + ', which is another site.');
+      if (submits && to) lines.push({ to: to.href + ' ' + how });      // part of the approval, not of the card
+    }
+    if (submits || presses) {
+      const around = fieldsAround(act, form), kinds = fieldKinds(around);
+      if (kinds.length) { lines.push('The form around it has ' + kinds.join(' and ') + '.'); if (!link) need('This button belongs to a form with ' + kinds.join(' and ') + '.'); }
+      const typed = around.find((f) => /amount|total|betrag|montant|importe|price/i.test(f.name + ' ' + f.id) && /[1-9]/.test(f.value || ''));
+      const sum = typed ? one(typed.value, 30) : amountNear(act);
+      if (sum) {
+        const boxed = buttonish && !!(form || act.closest('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]'));
+        if (submits || boxed || GENERIC.test(text) || !text) { lines.push('Amount beside it: ' + sum); need('There is an amount beside this button.'); }
+      }
+      if ((buttonish || link) && CONSENT.test(location.pathname)) need('This page gives another program access to an account.');
+    }
+    return { ask, lines: lines.filter((l) => typeof l === 'string'), key: lines.map((l) => (typeof l === 'string' ? l : l.to)).join(' ') };
+  }
   function info(el) {
     const e = effect(el, 'click');
     const form = el.closest ? el.closest('form') : null;
@@ -1200,13 +1274,13 @@
   }
   const isTextField = (el) => isEditable(el) || el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(button|submit|reset|image|checkbox|radio|file|range|color)$/.test(lc(el.type)));
   // What a click or a key on this element does. The answer depends on the element and its form, not on how it is
-  // triggered: {text, words, ask, why, activates, sig}. `ask`: only with the user's approval. `sig` names exactly this
+  // triggered: {text, words, ask, why, facts, activates, sig}. `ask`: only with the user's approval. `sig` names exactly this
   // effect, so an approval cannot be used for something else that took its place on the page.
   function effect(el, how, key, mods) {
     mods = mods || {};
-    const done = (text, ask, why, activates, words) => ({
-      text: one(text, 80), words: words == null ? text : words, ask: !!ask, why: why || '', activates: !!activates,
-      sig: [how === 'key' && !activates ? key : 'press', refFor(el), el.tagName, lc(el.type), one(words == null ? text : words, 200), el.form ? el.form.action + ' ' + el.form.method : ''].join('|'),
+    const done = (text, ask, why, activates, words, facts) => ({
+      text: one(text, 80), words: words == null ? text : words, ask: !!ask, why: why || '', facts: facts ? facts.lines : [], activates: !!activates, key: facts ? facts.key : '',
+      sig: [how === 'key' && !activates ? key : 'press', refFor(el), el.tagName, lc(el.type), one(words == null ? text : words, 200), el.form ? attr(el.form, 'action') + ' ' + attr(el.form, 'method') : '', facts ? facts.key : ''].join('|'),
     });
     if (how === 'key') {
       const field = isTextField(el);
@@ -1214,8 +1288,8 @@
         if (mods.shift && !mods.ctrl && !mods.meta) return done('', false);
         const form = el.form || el.closest('form');
         const go = form ? Array.from(form.elements).find((b) => !b.disabled && ((b.tagName === 'BUTTON' && b.type === 'submit') || (b.tagName === 'INPUT' && /^(submit|image)$/.test(b.type)))) : null;
-        if (go) { const e = effect(go, 'click'); return done(e.text, true, 'Enter presses this button and sends the form.', true, e.words); }
-        if (form && el.tagName === 'INPUT') return done(humanLabel(el), true, 'Enter sends the form.', true);
+        if (go) { const e = effect(go, 'click'); return done(e.text, true, 'Enter presses this button and sends the form.', true, e.words, { lines: e.facts, key: e.key }); }
+        if (form && el.tagName === 'INPUT') return done(humanLabel(el), true, 'Enter sends the form.', true, null, formFacts(el, false, true, ''));
         const search = isComboInput(el) || lc(el.type) === 'search' || /search/i.test([attr(el, 'role'), el.name, attr(el, 'placeholder'), attr(el, 'aria-label')].join(' '));
         return done(humanLabel(el), !search || mods.ctrl || mods.meta, 'Enter may send this text.');
       }
@@ -1230,7 +1304,8 @@
     const submits = !!act.form && ((act.tagName === 'BUTTON' && type === 'submit') || (act.tagName === 'INPUT' && /^(submit|image)$/.test(type)));
     const nameless = buttonish && !(clean(attr(act, 'aria-label')) || textOf(act) || clean(act.value) || clean(act.title) || clean(act.alt) || (act.querySelector && act.querySelector('[alt]:not([alt=""]),[title],[aria-label],title')));
     const risky = RISKY.test(words) || RISKY2.test(words);
-    return done(text, submits || risky || nameless, submits ? 'This sends the form.' : risky ? 'This looks like a send, pay or delete button.' : nameless ? 'This button has no name, so Axon cannot tell what it does.' : '', true, words);
+    const facts = formFacts(act, buttonish, submits, clean(text));
+    return done(text, submits || risky || nameless || facts.ask, submits ? 'This sends the form.' : risky ? 'This looks like a send, pay or delete button.' : nameless ? 'This button has no name, so Axon cannot tell what it does.' : facts.ask, true, words, facts);
   }
   // The last check before anything happens, in the page itself: an effect that needs the user's approval happens only
   // with an approval for exactly this effect.

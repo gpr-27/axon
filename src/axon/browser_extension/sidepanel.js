@@ -1452,13 +1452,14 @@ async function approve(ctx, action, p, extraLines, force, title, presses) {
 // a line break): it names the thing and what happens. Returns the approval to send along: the page accepts it only for
 // the effect the user saw.
 async function confirmEffect(ctx, action, p, meta, what) {
+  const lines = [meta.why, ...(meta.facts || [])].filter((l, i, all) => l && all.indexOf(l) === i).map((l) => String(l).slice(0, 200));
   const name = meta.text ? '“' + String(meta.text).slice(0, 100) + '”' : 'a button without a name';
   if (PURCHASE_RE.test(meta.words || meta.text || '')) {
-    const ok = await confirmCard('This looks like a purchase, payment, trade or account creation.', ['Element: ' + name, 'Action: ' + what + ' on ' + ctx.origin, 'Allow only if you want Axon to do this for you.'], true, ctx);
+    const ok = await confirmCard('This looks like a purchase, payment, trade or account creation.', ['Element: ' + name, 'Action: ' + what + ' on ' + ctx.origin, ...lines, 'Allow only if you want Axon to do this for you.'], true, ctx);
     if (!ok) throw new ActionError('user denied: purchase / account creation / trade requires explicit approval');
     return meta.sig;
   }
-  const asked = await approve(ctx, action, p, meta.why ? [meta.why] : [], !!meta.ask, 'Axon wants to ' + what + ' ' + name + ' on ' + ctx.origin, !!meta.activates);
+  const asked = await approve(ctx, action, p, lines, !!meta.ask, 'Axon wants to ' + what + ' ' + name + ' on ' + ctx.origin, !!meta.activates);
   return asked ? meta.sig : '';
 }
 async function inspect(ctx, tabId, frame, params) {

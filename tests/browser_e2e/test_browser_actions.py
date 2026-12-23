@@ -193,3 +193,59 @@ host.shadowRoot.getElementById('s').onclick = () => fetch('/shadow');</script>""
         assert world.chrome.eval(world.page(tab), "c.checked") is True
         wait_for(lambda: world.site.count("/low") == 1 and world.site.count("/shadow") == 1, 5, "both clicks")
         world.ext(f"chrome.tabs.remove({tab}).then(() => 1)")
+
+
+# ─── what a click does is judged by the form, not only by the word on it ──
+
+FACTS = """<!doctype html><title>Facts</title><style>div,form{margin:8px} span[data-p]{cursor:pointer}</style>
+<div><p>Total today: $500.00</p><button type=button onclick="fetch('/hit-money')">Continue</button></div>
+<form action="javascript:void 0"><input type=password aria-label=Pass><button type=button onclick="fetch('/hit-login')">Go on</button>
+<button type=button aria-pressed=false onclick="fetch('/ok-eye')">Eye</button></form>
+<div><input name=cardnumber aria-label=Number><span role=button data-p onclick="fetch('/hit-card')">Fertig</span></div>
+<form action="http://localhost:{port}/other" id=x><input name=q aria-label=Q><input type=hidden name=amount value=75><button id=xb>Go</button></form>
+<a href="/account/delete">Click here</a> <a href="mailto:a@example.test">Write to us</a>
+<section><p>A long story</p><button type=button onclick="fetch('/ok-more')">Continue reading</button> <a href="#top" onclick="fetch('/ok-link')">Chapter 2</a></section>"""
+
+
+def test_the_facts_of_a_form_decide_whether_axon_asks(world):
+    world.site.pages["/facts"] = FACTS
+    world.allow("full")
+    p = world.panel(world.tab("/facts"))
+    ref = world.refs(p)
+    for label, said in (("Continue", "$500.00"), ("Go on", "password"), ("Fertig", "payment"), ("Go", world.site.origin("localhost")),
+                        ("Click here", "/account/delete"), ("Write to us", "another program")):
+        c = world.call("click", {"ref": ref(label)}, p)
+        assert said in p.wait_card(), label
+        p.press("Deny")
+        assert "denied" in c.done().err
+    for label in ("Eye", "Continue reading", "Chapter 2"):       # nothing speaks against these: no question
+        assert world.call("click", {"ref": ref(label)}, p).done(15).ok, label
+    assert p.cards() == []
+    wait_for(lambda: {"/ok-eye", "/ok-more", "/ok-link"} <= set(world.site.hits), 5, "the harmless clicks")
+    assert not [h for h in world.site.hits if h.startswith(("/hit-", "/other", "/account"))]
+
+
+def test_a_page_that_grants_access_asks_for_every_button(world):
+    world.site.pages["/oauth/authorize"] = _buttons("Consent", "Let it in")
+    world.allow("full")
+    p = world.panel(world.tab("/oauth/authorize"))
+    c = world.call("click", {"ref": world.refs(p)("Let it in")}, p)
+    assert "access" in p.wait_card()
+    p.press("Deny")
+    assert "denied" in c.done().err
+
+
+def test_an_approval_ends_when_the_destination_or_the_amount_changes(world):
+    world.site.pages["/facts"] = FACTS
+    world.allow("full")
+    tab = world.tab("/facts")
+    p = world.panel(tab)
+    ref = world.refs(p)
+    page = world.page(tab)
+    for change in ("x.setAttribute('action', '/hit-elsewhere')", "x.elements.amount.value = '7500'", "xb.setAttribute('formaction', '/hit-formaction')"):
+        c = world.call("click", {"ref": ref("Go")}, p)
+        p.wait_card()
+        world.chrome.eval(page, change + "; 1")
+        p.press("Allow")
+        assert "changed" in c.done().err, change
+    assert not [h for h in world.site.hits if h.startswith(("/hit-", "/other"))]
