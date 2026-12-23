@@ -270,6 +270,7 @@ where one exists), or as the environment variable `AXON_<NAME>`.
 | `max_width` | `AXON_MAX_WIDTH` | – | `0` |
 | `screen_log` | `AXON_SCREEN_LOG` | – | `true` |
 | `mouse_click_expand` | `AXON_MOUSE_CLICK_EXPAND` | `mouseClickExpand` | `false` |
+| `terminal_mode` | `AXON_TERMINAL_MODE` | `terminalMode` | `"inline"` |
 | `notifications` | `AXON_NOTIFICATIONS` | `preferredNotifChannel` | `"important"` |
 | `notify_after_seconds` | `AXON_NOTIFY_AFTER_SECONDS` | `notifyAfterSeconds` | `30.0` |
 | `terminal_notify` | `AXON_TERMINAL_NOTIFY` | `terminalNotify` | `"off"` |

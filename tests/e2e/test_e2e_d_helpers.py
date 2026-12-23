@@ -31,7 +31,7 @@ class Pty(PtySession):
     strips NO_COLOR and forces TERM=xterm-256color)."""
 
     def __init__(self, args: list[str], env: dict[str, str], cwd: Path, rows: int = 40, cols: int = 120,
-                 no_color: bool = False, term: str = "xterm-256color") -> None:  # noqa: D401
+                 no_color: bool = False, term: str = "xterm-256color", command: list[str] | None = None) -> None:  # noqa: D401
         import fcntl
         import pty
         import struct
@@ -46,7 +46,7 @@ class Pty(PtySession):
         else:
             env.pop("NO_COLOR", None)
         env["COLUMNS"], env["LINES"] = str(cols), str(rows)
-        self.proc = subprocess.Popen([sys.executable, "-m", "axon", *args], stdin=slave, stdout=slave, stderr=slave,
+        self.proc = subprocess.Popen(command or [sys.executable, "-m", "axon", *args], stdin=slave, stdout=slave, stderr=slave,
                                      env=env, cwd=str(cwd), close_fds=True, start_new_session=True)
         os.close(slave)
         self._raw = b""

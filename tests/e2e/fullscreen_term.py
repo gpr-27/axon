@@ -48,11 +48,12 @@ class Emulator(MiniTerm):
 
 
 class FullPty(Pty):
-    def __init__(self, args: list[str], env: dict[str, str], cwd: Path, rows: int = 34, cols: int = 110, **kw: Any) -> None:
+    def __init__(self, args: list[str], env: dict[str, str], cwd: Path, rows: int = 34, cols: int = 110,
+                 command: list[str] | None = None, **kw: Any) -> None:
         self.term: Any = None
         self._fed = 0
         self._decode = codecs.getincrementaldecoder("utf-8")("replace").decode
-        super().__init__(args, env, cwd, rows=rows, cols=cols, **kw)
+        super().__init__(args, env, cwd, rows=rows, cols=cols, command=command, **kw)
         self.term = Emulator(rows, cols, self.send)
 
     def _pump(self, timeout: float) -> bool:
