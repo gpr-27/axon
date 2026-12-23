@@ -3793,7 +3793,8 @@ class Renderer:
             model = _get(e, "model", default="")
             self._line(f"{INFO}{glyph('info')} context compacted ({_get(e, 'trigger', default='auto')}){RST} {MUTED}"
                        f"{_fmt_tokens(tb)} {glyph('arrow')} {_fmt_tokens(ta)} tokens {dot} {mb} {glyph('arrow')} {ma} messages"
-                       + (f" {dot} {model}" if model else "") + (f" {dot} ${cost:.4f}" if cost else "") + RST, "  ")
+                       + (f" {dot} {model}" if model else "") + (f" {dot} ${cost:.4f}" if cost else "")
+                       + (f" {dot} no model summary, facts kept by Axon" if _get(e, "fallback", default=False) else "") + RST, "  ")
         elif kind == "SubagentEvent":
             phase = str(_get(e, "phase", default=""))
             title = _one_line(_get(e, "title", default="subagent"), 50)
@@ -4290,7 +4291,8 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
             out.append(f"{v}  {WARNING}{glyph('warn')} {_one_line(d.get('error', '') or 'provider error', 100)} {dot} retried in {float(d.get('delay_s') or 0):.1f}s (retry {d.get('attempt')} of {d.get('max_attempts')}){RST}")
         elif kind == "compaction":
             out.append(f"{v}  {INFO}{glyph('info')} context compacted{RST} {MUTED}{_fmt_tokens(int(d.get('tokens_before') or 0))} {glyph('arrow')} "
-                       f"{_fmt_tokens(int(d.get('tokens_after') or 0))} tokens {dot} ${float(d.get('cost') or 0):.4f}{RST}")
+                       f"{_fmt_tokens(int(d.get('tokens_after') or 0))} tokens {dot} ${float(d.get('cost') or 0):.4f}"
+                       + (f" {dot} no model summary, facts kept by Axon" if d.get("fallback") else "") + RST)
         elif kind == "subagent":
             label = _one_line(d.get("title", "") or d.get("agent_type", "") or "subagent", 50)
             facts = [str(d.get("status", "") or "")]
