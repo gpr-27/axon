@@ -107,8 +107,9 @@ async function viewChat(sid) {
   // Attached to a terminal, opening a chat continues it there: one conversation, shown in both. If the terminal is busy, the chat opens to read.
   // A tab restored in the background after a reload neither moves the terminal nor takes the page from the tab being opened.
   if (sid && state.ws && state.ws.live && !UI.bg) { try { await api('/api/live/switch', { session: sid }); } catch (e) { /* busy, or no longer there */ } }
-  // The plain chat address means the terminal's chat: open that conversation (its history included) rather than an empty one.
-  if (!sid && state.ws && state.ws.live && !UI.bg) { try { const st = await api('/api/chat/state?create=0'); if (st.session) { location.hash = '#/chat/' + encodeURIComponent(st.session); return; } } catch (e) { /* opens below */ } }
+  // The plain chat address means the terminal's chat, or the one that is open here: go to that conversation, history included.
+  // Without one the page is a new chat, and it stays one: it gets its own session with the first message (ensureChat).
+  if (!sid && !UI.bg) { try { const st = await api('/api/chat/state?create=0'); if (st.session) { location.hash = '#/chat/' + encodeURIComponent(st.session); return; } } catch (e) { /* opens below */ } }
   const C = { sid: sid || '', st: null, es: null, seq: 0, cur: null, steps: [], subs: [], chips: {}, closed: false, lastIdx: -1, first: 0,
     cmds: null, runtime: false, meta: null, atBottom: true, hist: [], hpos: -1, files: [], shellMode: false };
   return shell('chat', async (main, tab) => {
@@ -298,14 +299,13 @@ function wireHistory(C) {
 const MAX_STREAMS = 4;
 function openStreamCount(except) { return (UI.tabs || []).filter(t => t.C && t.C !== except && t.C.es && t.C.es.readyState !== 2).length; }
 async function refreshState(C, quiet) {
-  if (C.resyncing) return;
+  if (C.resyncing || !C.sid) return;                   // a new chat has no state; asking for "the current one" would show another chat's
   try {
     const st = await api('/api/chat/state?session=' + encodeURIComponent(C.sid) + '&create=0');
     if (st.none) { C.runtime = false; C.st = null; syncAsks(C, { asks: [], seq: Infinity }); settleSpinners(C, false); return; }
     if (C.epoch && st.epoch && st.epoch !== C.epoch) { resync(C); return; }      // another server process (or a reopened chat) counts anew
     C.epoch = st.epoch || C.epoch; C.st = st; const first = !C.runtime;
     C.runtime = true;
-    if (!C.sid) C.sid = st.session;
     settleSpinners(C, !!st.busy);
     // A browser keeps about six connections per site, and every open stream takes one: with a handful of chat tabs open,
     // every other request (even Send) waits forever. A tab that is hidden and idle lets its stream go; it is picked up
@@ -403,9 +403,22 @@ function lockNote(C) {
   C.feed.before(note); C.locked = true;
   const ta = document.getElementById('msg'); if (ta) { ta.disabled = true; ta.placeholder = 'Read-only: held by another terminal'; }
 }
+// The session of this page. A new chat gets its own the first time something needs it: a message, a command or a file.
+function ensureChat(C) {
+  if (C.sid) return Promise.resolve(C.sid);
+  return C.making = C.making || api('/api/chat/new', {}).then((st) => {
+    C.sid = st.session; C.st = st; C.runtime = true; C.epoch = st.epoch || ''; C.lastSeq = st.seq || 0; C.streamed = true;
+    const hash = '#/chat/' + encodeURIComponent(C.sid), here = !location.hash || /^#\/chat\/?$/.test(location.hash);
+    if (C.tab) { C.tab.hash = hash; C.tab.key = 'chat:' + C.sid; }
+    if (here) history.replaceState(null, '', hash);
+    savePrefs(); connectEvents(C, st); drawHead(C);
+    return C.sid;
+  }).finally(() => { C.making = null; });
+}
 async function runCmd(C, line) {
+  await ensureChat(C);
   const r = await api('/api/commands/run', { session: C.sid, line });
-  if (r.state) { C.st = r.state; C.runtime = true; if (!C.sid) C.sid = r.state.session; if (!C.es) connectEvents(C, r.state); drawHead(C); drawRail(C); }
+  if (r.state) { C.st = r.state; C.runtime = true; if (!C.es) connectEvents(C, r.state); drawHead(C); drawRail(C); }
   return r;
 }
 function modelPicker(C) {
@@ -1141,6 +1154,7 @@ function buildComposer(C) {
     const tag = h('span', { class: 'chip' }, h('span', { class: 'spin' }), file.name); chips.append(tag);
     try {
       if (file.size > 64 * 1024 * 1024) throw new Error(file.name + ' is over 64 MB; reference it by path instead');
+      await ensureChat(C);
       const r = await fetch('/api/attach?name=' + encodeURIComponent(file.name || 'pasted') + '&session=' + encodeURIComponent(C.sid), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
       const j = await r.json(); if (!r.ok) throw new Error(j.error || 'upload failed');
       tag.remove(); addChip(j);
@@ -1228,8 +1242,8 @@ function buildComposer(C) {
     C.atBottom = true;                       // sending is a reason to look at the newest reply
     send.disabled = true;
     try {
+      await ensureChat(C);
       const r = await api('/api/chat/send', { session: C.sid, text, steer, cards: true });
-      if (r.session && !C.sid) { C.sid = r.session; }
       if (r.queued) { (C.qtext = C.qtext || {})[r.id] = text; C.lastQueued = r.id; }
       if (r.command) { commandResultCard(C, text, r); if (r.state) { C.st = r.state; C.runtime = true; if (!C.es) connectEvents(C, r.state); drawHead(C); drawRail(C); } }
       else {
