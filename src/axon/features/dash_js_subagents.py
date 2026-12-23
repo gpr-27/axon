@@ -71,12 +71,12 @@ async function viewAgents(sid) {
 function saPageBoard(sid, rows, again) {
   const now = Date.now() / 1000; const run = rows.filter(r => r.live).length, wait = rows.filter(r => r.queued).length;
   const tokens = rows.reduce((a, r) => a + (r.tokens || 0), 0), cost = rows.reduce((a, r) => a + (r.cost || 0), 0);
-  const head = h('h5', null, rows.length + (rows.length === 1 ? ' subagent' : ' subagents') + ' · ' + ([run ? run + ' running' : '', wait ? wait + ' queued' : ''].filter(Boolean).join(' · ') || 'all finished') + (tokens ? ' · ' + tok(tokens) + ' tokens' : '') + (cost ? ' · ' + usd(cost) : ''));
+  const head = h('h5', null, rows.length + (rows.length === 1 ? ' subagent' : ' subagents') + ' · ' + ([run ? run + ' running' : '', wait ? wait + ' queued' : ''].filter(Boolean).join(' · ') || 'all finished') + (tokens ? ' · ' + tok(tokens) + ' tokens' : '') + (cost && COST_ON ? ' · ' + usd(cost) : ''));
   const tl = h('div', { class: 'fo-tl' }); const grid = h('div', { class: 'fo-grid' });
   saTimeline(tl, rows.map(r => ({ n: r.index, state: r.live ? 'run' : r.queued ? 'wait' : (r.status === 'completed' || r.status === 'finished') ? 'ok' : (r.status === 'error' || r.status === 'cancelled' || r.status === 'failed') ? 'bad' : 'stop', t0: r.queued ? null : (r.started_at != null ? r.started_at : null), t1: r.live ? null : (r.ended_at != null ? r.ended_at : (r.started_at != null ? r.started_at + (r.elapsed || 0) : null)) })).sort((a, b) => a.n - b.n), now);
   for (const r of rows) {
     const state = r.live ? 'run' : r.queued ? 'wait' : (r.status === 'completed' || r.status === 'finished') ? 'ok' : (r.status === 'error' || r.status === 'cancelled' || r.status === 'failed') ? 'bad' : 'stop';
-    const meta = [r.type, r.tokens ? tok(r.tokens) + ' tokens' : '', COST_ON && r.cost != null && r.cost > 0 ? usd(r.cost) : '', r.tool_calls ? axPlural(r.tool_calls, 'tool call') : '', r.runs > 1 ? r.runs + ' runs' : ''].filter(Boolean);
+    const meta = [r.type, r.tokens ? tok(r.tokens) + ' tokens' : '', COST_ON && r.cost != null && r.cost > 0 ? usd(r.cost) : '', r.tool_calls || !(r.live || r.queued) ? axPlural(r.tool_calls || 0, 'tool call') : '', r.runs > 1 ? r.runs + ' runs' : ''].filter(Boolean);
     const word = r.live ? 'running' + (r.max_steps ? ' ' + r.steps + '/' + r.max_steps : '') : r.queued ? 'queued' : saOutcome(r);
     const task = String(r.prompt || r.title || '').split('\n').find(x => x.trim()) || '';
     const link = r.session_id ? '#/agent/' + encodeURIComponent(r.session_id) : null;

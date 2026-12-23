@@ -229,5 +229,4 @@ def test_the_page_offers_the_report_and_resume_and_hides_cost_by_default():
     for word in ("'Report'", "'Resume'", "'Message'", "'Full report'", "/api/subagent/say", "/api/subagent/stop"):
         assert word in mine
     for line in mine.splitlines():
-        assert "usd(ev.cost)" not in line or "COST_ON" in line
-        assert "usd(m.cost)" not in line or "COST_ON" in line
+        assert "usd(" not in line or "COST_ON" in line, line[:200]
