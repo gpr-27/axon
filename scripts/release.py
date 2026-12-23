@@ -11,8 +11,8 @@ pins in README.md and docs/windows.md first (see the ``release: x.y.z`` commits)
   1. checks you are on main with no uncommitted changes to tracked files, the version is new on PyPI and has no tag,
      the CHANGELOG has a heading for it and the README pins match;
   2. runs ruff and the docs check (``--full-tests`` runs the whole test suite too, about 25 minutes);
-  3. builds the sdist and wheel, runs ``twine check --strict``, installs the wheel in a clean virtual environment
-     and runs ``axon --version``;
+  3. builds the sdist and wheel, runs ``twine check --strict``, checks both for stray files and keys
+     (scripts/check_release.py), installs the wheel in a clean virtual environment and runs ``axon --version``;
   4. uploads to PyPI, tags ``v<version>`` and pushes main and the tag (the tag starts .github/workflows/release.yml,
      which attaches the files to a GitHub Release).
 
@@ -151,6 +151,7 @@ def twine_cmd() -> list[str]:
 def verify(files: list[Path], ver: str) -> None:
     say("Checking the package")
     run([*twine_cmd(), "check", "--strict", *map(str, files)])
+    run([sys.executable, "scripts/check_release.py", *map(str, files)])  # no stray files, no keys
     say("Installing the wheel in a clean environment")
     wheel = next(f for f in files if f.suffix == ".whl")
     with tempfile.TemporaryDirectory(prefix="axon-release-") as tmp:
