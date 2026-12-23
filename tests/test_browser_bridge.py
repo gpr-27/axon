@@ -29,6 +29,12 @@ def _no_real_vault(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _own_bridge(monkeypatch):
+    """Each test starts with no panels: one that polled in the test before must not count as connected."""
+    monkeypatch.setattr(bb, "_BRIDGE", bb.Bridge())
+
+
+@pytest.fixture(autouse=True)
 def _no_auto_observe(monkeypatch):
     monkeypatch.setattr(bb, "AUTO_OBSERVE", False)
 
@@ -189,7 +195,7 @@ def test_chat_prompt_gets_page_context(monkeypatch, tmp_path):
     assert bb._with_page_context("hi", None, "full") == "hi"
 
 
-def _raw(server, path, method="POST", origin=None, host=None, auth=False):
+def _raw(server, path, method="POST", origin=None, host=None, auth=False, body=None):
     headers = {"Content-Type": "application/json"}
     if origin:
         headers["Origin"] = origin
@@ -197,7 +203,7 @@ def _raw(server, path, method="POST", origin=None, host=None, auth=False):
         headers["Host"] = host
     if auth:
         headers["Authorization"] = f"Bearer {server.token}"
-    r = urllib.request.Request(server.url + path, data=b"{}" if method == "POST" else None, method=method, headers=headers)
+    r = urllib.request.Request(server.url + path, data=json.dumps(body or {}).encode() if method == "POST" else None, method=method, headers=headers)
     try:
         resp = urllib.request.urlopen(r, timeout=5)
         return resp.status, json.loads(resp.read() or b"{}")
@@ -212,7 +218,8 @@ def test_ping_needs_no_auth_and_leaks_nothing(server):
 
 def test_pairing_only_for_the_pinned_extension(server):
     ok = f"chrome-extension://{bb.EXTENSION_ID}"
-    assert _raw(server, "/browser/pair", origin=ok) == (200, {"token": "t0k"})
+    status, body = _raw(server, "/browser/pair", origin=ok)            # an Origin header proves nothing: no token for it
+    assert status == 403 and body["need_code"] and "token" not in body
     for bad in (None, "https://evil.example", "chrome-extension://abcdefghijklmnopabcdefghijklmnop", "null"):
         status, body = _raw(server, "/browser/pair", origin=bad)
         assert status == 403 and "token" not in body
@@ -222,7 +229,9 @@ def test_pairing_only_for_the_pinned_extension(server):
 
 def test_extra_extension_ids_from_env(server, monkeypatch):
     monkeypatch.setenv("AXON_BROWSER_EXTENSION_IDS", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
-    assert _raw(server, "/browser/pair", origin="chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")[0] == 200
+    code = server.new_code()
+    assert _raw(server, "/browser/pair", origin="chrome-extension://" + "y" * 32, body={"code": code})[0] == 403
+    assert _raw(server, "/browser/pair", origin="chrome-extension://" + "z" * 32, body={"code": code}) == (200, {"token": "t0k"})
 
 
 def test_manifest_key_matches_pinned_id():
@@ -262,7 +271,7 @@ def test_rejected_and_pair_requests_do_not_corrupt_keepalive(server):
     c = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
     ok = f"chrome-extension://{bb.EXTENSION_ID}"
     c.request("POST", "/browser/pair", body=b"{}", headers={"Origin": ok, "Content-Type": "application/json"})
-    r = c.getresponse(); r.read(); assert r.status == 200
+    r = c.getresponse(); r.read(); assert r.status == 403
     c.request("POST", "/browser/poll", body=b"{}", headers={"Content-Type": "application/json"})  # no auth -> 401
     r = c.getresponse(); r.read(); assert r.status == 401
     c.request("GET", "/browser/ping")
@@ -436,8 +445,7 @@ def test_a_command_goes_only_to_the_panel_of_its_own_tab(server, monkeypatch):
     tb.join()
     assert out == "done by p_tabB" and got["B"]["action"] == "tabs"
     assert "A" not in got                            # tab A's panel received nothing
-    # let A's long poll finish: an ownerless (terminal) command goes to whoever polls
-    out2 = bb.get_bridge().call("tabs", {}, timeout=5)
+    out2 = bb.get_bridge().call("tabs", {}, timeout=5, owner="p_tabA")
     ta.join()
     assert out2 == "done by p_tabA"
 
