@@ -78,3 +78,118 @@ oninput="document.getElementById('sum').textContent = this.value * 3"></td><td><
     c = world.call("fill", {"fields": [{"ref": ref("Quantity"), "value": "4"}, {"ref": ref("Note"), "value": "blue"}]}, p).done()
     assert c.ok.count("✓") == 2, c.ok
     assert world.chrome.eval(world.page(tab), "[sum.textContent, n.value].join()") == "12,blue"
+
+
+# ─── the target must be reachable for a person ────────────────────────────
+
+COVER = """<!doctype html><title>Cover</title><style>body{margin:0} #o{position:fixed;inset:0;background:#fff}</style>
+<button id=b type=button style="position:absolute;left:100px;top:100px;width:200px;height:40px" onclick="fetch('/pressed')">Target</button>
+<input id=f aria-label=Field style="position:absolute;left:100px;top:200px;width:200px"
+ oninput="fetch('/typed')"><div id=o role=dialog aria-label="Cookie choice">We use cookies</div>
+<script>for (const t of ['pointerdown','mousedown','mouseup','mouseover']) b.addEventListener(t, () => fetch('/' + t));</script>"""
+
+
+def test_a_covered_target_is_refused_and_what_covers_it_is_named(world):
+    world.site.pages["/cover"] = COVER
+    world.allow("full")
+    tab = world.tab("/cover")
+    p = world.panel(tab)
+    ref = world.refs(p)
+    for action, params in (("click", {"ref": ref("Target")}), ("key", {"ref": ref("Target"), "key": " "}), ("hover", {"ref": ref("Target")}),
+                           ("type", {"ref": ref("Field"), "text": "hello"})):
+        c = world.call(action, params, p).done()
+        assert "covered by" in c.err and "Cookie choice" in c.err, (action, c.ok, c.err)
+    c = world.call("fill", {"fields": [{"ref": ref("Field"), "value": "x"}]}, p).done()
+    assert "covered by" in c.ok and "✓" not in c.ok
+    page = world.page(tab)
+    assert world.chrome.eval(page, "f.value") == ""
+    assert not {"/pressed", "/typed", "/pointerdown", "/mousedown", "/mouseup", "/mouseover"} & set(world.site.hits)
+    # part of the button is free: a person can press it there
+    world.chrome.eval(page, "b.addEventListener('mouseup', (e) => { window.x = e.clientX; }); o.style.right = 'calc(100% - 210px)'; 1")
+    assert world.call("click", {"ref": ref("Target")}, p).done().ok
+    assert world.chrome.eval(page, "window.x") > 210
+    wait_for(lambda: world.site.count("/pressed") == 1, 5, "the click on the free part")
+
+
+def test_a_target_under_a_layer_of_the_page_around_its_frame_is_refused(world):
+    world.site.pages.update({"/in": _buttons("In", "inner"), "/out": """<!doctype html><title>Out</title><style>body{margin:0}</style>
+<iframe src=/in style="border:0;width:400px;height:200px"></iframe><div id=layer style="position:fixed;inset:0">Please wait</div>"""})
+    world.allow("full")
+    tab = world.tab("/out")
+    p = world.panel(tab)
+    ref = world.refs(p)("inner")
+    c = world.call("click", {"ref": ref}, p).done()
+    assert "covered by" in c.err and "Please wait" in c.err and world.site.count("/hit-inner") == 0
+    world.chrome.eval(world.page(tab), "layer.remove(); 1")
+    assert world.call("click", {"ref": ref}, p).done().ok
+
+
+def test_a_disabled_inert_or_hidden_target_is_refused(world):
+    world.site.pages["/off"] = _buttons("Off", "plain", "aria", "fieldset", "inert", "gone", "nopointer") + """<script>
+const b = {}; for (const x of document.querySelectorAll('button')) b[x.textContent] = x;
+b.aria.setAttribute('aria-disabled', 'true');
+window.later = () => { b.plain.disabled = true; const f = document.createElement('fieldset'); f.disabled = true; b.fieldset.before(f); f.append(b.fieldset);
+  const d = document.createElement('div'); d.inert = true; b.inert.before(d); d.append(b.inert); b.gone.style.visibility = 'hidden'; b.nopointer.style.pointerEvents = 'none'; };</script>"""
+    world.allow("full")
+    tab = world.tab("/off")
+    p = world.panel(tab)
+    ref = world.refs(p)
+    world.chrome.eval(world.page(tab), "later(); 1")
+    for name, word in (("plain", "disabled"), ("aria", "disabled"), ("fieldset", "disabled"), ("inert", "inert"), ("gone", "hidden"), ("nopointer", "does not take clicks")):
+        c = world.call("click", {"ref": ref(name)}, p).done()
+        assert word in c.err, (name, c.ok, c.err)
+    assert not [h for h in world.site.hits if h.startswith("/hit-")]
+
+
+def test_a_moving_target_is_pressed_only_when_it_has_stopped(world):
+    world.site.pages["/move"] = """<!doctype html><title>Move</title><button id=b type=button style="position:absolute;left:0;top:50px"
+onclick="fetch(window.moving ? '/while-moving' : '/stopped')">Runner</button><script>
+window.run = (ms) => { window.moving = true; let x = 0; const t = setInterval(() => { x = (x + 7) % 300; b.style.left = x + 'px'; }, 20);
+  if (ms) setTimeout(() => { clearInterval(t); window.moving = false; }, ms); };</script>"""
+    world.allow("full")
+    tab = world.tab("/move")
+    p = world.panel(tab)
+    ref = world.refs(p)("Runner")
+    page = world.page(tab)
+    world.chrome.eval(page, "run(1200); 1")
+    assert world.call("click", {"ref": ref}, p).done().ok
+    wait_for(lambda: world.site.count("/stopped") == 1, 5, "the click")
+    world.chrome.eval(page, "run(0); 1")
+    c = world.call("click", {"ref": ref}, p).done()
+    assert "moving" in c.err and world.site.count("/while-moving") == 0
+
+
+def test_a_layer_that_appears_while_axon_moves_there_stops_the_click(world):
+    """The check and the click are one step: nothing the page does can come between them."""
+    world.site.pages["/trap"] = """<!doctype html><title>Trap</title><button id=b type=button onclick="fetch('/pressed')">Target</button><script>
+new MutationObserver((m) => { if (m.some((x) => [...x.addedNodes].some((n) => n.dataset && 'axonUi' in n.dataset))) {
+  setTimeout(() => { const d = document.createElement('div'); d.id = 'late'; d.style = 'position:fixed;inset:0'; d.textContent = 'Late'; document.body.append(d); }, 200); } })
+ .observe(document.documentElement, {childList: true});</script>"""
+    world.allow("full")
+    p = world.panel(world.tab("/trap"))
+    c = world.call("click", {"ref": world.refs(p)("Target")}, p).done()
+    assert "covered by" in c.err and "late" in c.err and world.site.count("/pressed") == 0
+
+
+def test_controls_drawn_by_their_label_and_controls_out_of_view_still_work(world):
+    world.site.pages["/fancy"] = """<!doctype html><title>Fancy</title><style>.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+body{padding-top:80px} .box{display:inline-block;width:20px;height:20px;border:1px solid}</style>
+<label><input type=checkbox id=c class=sr><span class=box></span> Accept news</label>
+<div style="height:3000px"></div><div id=host></div><button type=button onclick="fetch('/low')" id=low>Low</button><div style="height:3000px"></div>
+<header style="position:fixed;top:0;left:0;right:0;height:60px;background:#eee">Head</header>
+<script>host.attachShadow({mode: 'open'}).innerHTML = '<button type=button id=s><b>Shadow</b></button>';
+host.shadowRoot.getElementById('s').onclick = () => fetch('/shadow');</script>"""
+    world.allow("full")
+    for active in (True, False):                                 # a tab in the background draws no frames
+        world.site.hits.clear()
+        tab = world.tab("/fancy", active=active)
+        p = world.panel(tab)
+        ref = world.refs(p)
+        assert "✓" in world.call("fill", {"fields": [{"ref": ref("Accept news"), "value": "true"}]}, p).done().ok
+        world.chrome.eval(world.page(tab), "low.scrollIntoView({block: 'start', behavior: 'instant'}); 1")      # under the bar at the top
+        for name in ("Low", "Shadow"):
+            c = world.call("click", {"ref": ref(name)}, p).done()
+            assert c.ok, (active, name, c.err)
+        assert world.chrome.eval(world.page(tab), "c.checked") is True
+        wait_for(lambda: world.site.count("/low") == 1 and world.site.count("/shadow") == 1, 5, "both clicks")
+        world.ext(f"chrome.tabs.remove({tab}).then(() => 1)")

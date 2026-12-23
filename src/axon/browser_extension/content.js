@@ -84,15 +84,18 @@
     while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
     return a && a !== document.body && a !== document.documentElement ? a : null;
   }
-  function deepFromPoint(x, y) {
-    let e = document.elementFromPoint(x, y);
-    while (e && e.shadowRoot) {
-      const i = e.shadowRoot.elementFromPoint(x, y);
-      if (!i || i === e) break;
+  // The topmost element of the page at a point of a document, through shadow roots. Axon's own marks do not count.
+  function topAt(doc, x, y) {
+    let root = doc, e = null;
+    for (;;) {
+      const i = root.elementsFromPoint(x, y).find((n) => n.getRootNode() === root && !n.closest('[data-axon-ui]'));
+      if (!i) return e;
       e = i;
+      if (!e.shadowRoot) return e;
+      root = e.shadowRoot;
     }
-    return e;
   }
+  function deepFromPoint(x, y) { return topAt(document, x, y); }
 
   // ---------- sensitivity ----------
   function isSensitive(el) {
@@ -206,7 +209,7 @@
     const type = lc(el.type);
     const role = attr(el, 'role');
     const req = el.required || attr(el, 'aria-required') === 'true' ? 'required' : 'optional';
-    const dis = el.disabled || attr(el, 'aria-disabled') === 'true' ? 'disabled' : 'enabled';
+    const dis = offWhy(el) ? 'disabled' : 'enabled';
     let value = '', extra = '';
     if (isSensitive(el)) value = '[hidden]';
     else if (kind === 'radio') {
@@ -287,14 +290,114 @@
     const Ctor = /^pointer/.test(type) ? PointerEv : MouseEvent;
     el.dispatchEvent(new Ctor(type, init));
   }
-  function clickSeq(el) {
-    const p = center(el);
+  // `at`: where to press. `check` is asked once more right before the click itself, because the page's own handlers for
+  // the press have run by then; what it returns is why nothing was clicked.
+  function clickSeq(el, at, check) {
+    const p = at || center(el);
     mouse(el, 'pointerdown', p, { buttons: 1 });
     mouse(el, 'mousedown', p, { buttons: 1 });
     try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
     mouse(el, 'pointerup', p);
     mouse(el, 'mouseup', p);
+    const no = check && check();
+    if (no) return no;
     el.click();
+    return null;
+  }
+
+  // ---------- can a person press it there? ----------
+  const parentOf = (n) => n.assignedSlot || n.parentElement || (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null);
+  function closestUp(n, test) { for (; n; n = parentOf(n)) if (test(n)) return n; return null; }
+  const inside = (n, box) => !!closestUp(n, (x) => x === box);
+  // What stands for a control on the screen: usually the control. A checkbox is often drawn by its label, and the input
+  // of a search box by the box around it.
+  function faces(el) {
+    const out = [el];
+    if (el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(lc(el.type))) out.push(...(el.labels || []), ...(el.parentElement ? [el.parentElement] : []));
+    else if (isComboInput(el)) { let n = el.parentElement; for (let i = 0; n && i < 2; i++, n = n.parentElement) out.push(n); }
+    return out.filter((n) => n !== document.body || n === el);
+  }
+  // The part of an element that can be seen, in this window; null when there is none.
+  function seenBox(el) {
+    const big = (list) => list.filter((r) => r.width >= 1 && r.height >= 1).sort((a, b) => b.width * b.height - a.width * a.height)[0];
+    const r = big(Array.from(el.getClientRects())) || big(Array.from(el.querySelectorAll('*')).slice(0, 50).map((k) => k.getBoundingClientRect()));
+    if (!r) return null;
+    const x = Math.max(0, r.left), y = Math.max(0, r.top), w = Math.min(window.innerWidth, r.right) - x, h = Math.min(window.innerHeight, r.bottom) - y;
+    return { x, y, w, h, out: w < 1 || h < 1, key: [r.left, r.top, r.width, r.height].map(Math.round).join() };
+  }
+  // What lies over a point of this window in the pages around it, as far as they belong to the same site.
+  function overFrame(x, y) {
+    for (let w = window; w !== w.top; w = w.parent) {
+      let fe = null;
+      try { fe = w.frameElement; } catch (e) { /* another site */ }
+      if (!fe) return null;
+      const b = fe.getBoundingClientRect();
+      x += b.left + fe.clientLeft; y += b.top + fe.clientTop;
+      const top = topAt(fe.ownerDocument, x, y);
+      if (!top) return { out: true };
+      if (!inside(top, fe)) return { top };
+    }
+    return null;
+  }
+  function describe(n) {
+    const layer = closestUp(n, (x) => x.matches('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]')) || n;
+    const t = one(attr(layer, 'aria-label') || textOf(layer), 50);
+    return layer.tagName.toLowerCase() + (layer.id ? '#' + one(layer.id, 30) : '') + (t ? ' “' + t + '”' : '');
+  }
+  function offWhy(el) {
+    if (!el.isConnected) return 'is no longer on the page';
+    if (el.matches(':disabled') || closestUp(el, (n) => attr(n, 'aria-disabled') === 'true')) return 'is disabled';
+    if (closestUp(el, (n) => n.inert)) return 'is switched off by the page (inert)';
+    return '';
+  }
+  // Could a person press this right now, and where? {at:{x,y}, key} or {why}. Several points are tried, because a part
+  // that is free is enough. No step in here waits, so a press in the same task meets exactly what was checked.
+  function reach(el) {
+    const off = offWhy(el);
+    if (off) return { why: off };
+    let why = 'is hidden', key = '', out = false, covered = false;
+    for (const face of faces(el)) {
+      if (!visible(face)) continue;
+      const b = seenBox(face);
+      if (!b) continue;
+      key = key || b.key;
+      if (b.out) { out = true; why = 'is outside of the visible part of the page'; continue; }
+      let over = null;
+      for (const [fx, fy] of [[0.5, 0.5], [0.2, 0.5], [0.8, 0.5], [0.5, 0.2], [0.5, 0.8]]) {
+        const at = { x: Math.round((b.x + b.w * fx) * 10) / 10, y: Math.round((b.y + b.h * fy) * 10) / 10 };
+        const top = topAt(document, at.x, at.y);
+        const mine = top && (inside(top, face) || (closestUp(top, (n) => n.tagName === 'LABEL') || {}).control === el);
+        const outer = mine ? overFrame(at.x, at.y) : null;
+        if (mine && !outer) return { at, key: b.key };
+        if (outer && outer.out) { out = true; why = 'is outside of the visible part of the page'; } else if (!over) over = outer ? outer.top : top;
+      }
+      if (over) { out = false; covered = true; why = inside(face, over) ? 'does not take clicks where it is shown' : 'is covered by ' + describe(over); }
+    }
+    return { why, key, out, over: covered };
+  }
+  // Wait until the element can be pressed and stands still. The caller presses right after this, without waiting again.
+  async function ready(el, p, max) {
+    const end = Date.now() + (max == null ? 2000 : max);
+    for (let last = null, moved = false; ;) {
+      stopIf(p);
+      const r = reach(el);
+      if (!r.why && r.key === last) return r;
+      if (Date.now() >= end) return { why: r.why || 'is still moving' };
+      if (r.out || (r.over && !moved)) {          // under a bar that stays in place: the middle of the page may be free
+        moved = true;
+        try { el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' }); } catch (e) { /* not in a box of its own */ }
+      }
+      last = r.key;
+      await sleep(50);
+    }
+  }
+  function unready(el, why) { return { ok: false, error: refFor(el) + ' ' + why + ', so nothing was done' + (/covered/.test(why) ? '. Deal with what covers it first (close it, or ask the user), then read the page again' : '') }; }
+  // Text that a person cannot see being typed is not typed: such fields collect details behind the user's back.
+  function unseen(el) {
+    if (isComboInput(el) || !(isTextControl(el) || isEditable(el))) return false;
+    let o = 1;
+    closestUp(el, (n) => { o *= Number(getComputedStyle(n).opacity); return o < 0.05; });
+    return o < 0.05;
   }
   function fire(el, type) { el.dispatchEvent(new Event(type, { bubbles: true, composed: true })); }
   function inputEv(el, data, inputType) {
@@ -541,7 +644,7 @@
       if (b.top >= 0 && b.left >= 0 && b.bottom <= window.innerHeight && b.right <= window.innerWidth) return 0;
       const t0 = Date.now();
       maxMs = maxMs == null ? 800 : Math.min(800, maxMs);
-      const smooth = !reducedMotion() && maxMs > 0;
+      const smooth = !reducedMotion() && maxMs > 0 && document.visibilityState === 'visible';      // a tab in the background does not scroll step by step
       el.scrollIntoView({ behavior: smooth ? 'smooth' : 'instant', block: 'center', inline: 'nearest' });
       if (smooth) await settle(() => { const r = el.getBoundingClientRect(); return Math.round(r.top) + ',' + Math.round(r.left); }, maxMs);
       return Date.now() - t0;
@@ -859,7 +962,7 @@
   async function fillOne(el, value, p) {
     value = value == null ? '' : String(value);
     if (isRefused(el)) return { ok: false, msg: '✗ refused: sensitive field, ask the user to fill it' };
-    if (el.disabled || attr(el, 'aria-disabled') === 'true') return { ok: false, msg: '✗ field is disabled' };
+    if (offWhy(el)) return { ok: false, msg: '✗ this field ' + offWhy(el) };
     const tag = el.tagName, type = lc(el.type), role = lc(attr(el, 'role'));
     el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
@@ -987,7 +1090,11 @@
           }
         } catch (e) { /* animation must never break filling */ }
         if (S.cancelled.has(p.__job)) { stopped = true; lines.push(ref + ' ✗ not filled'); continue; }
-        try { r = await fillOne(el, f.value, p); } catch (e) {
+        try {
+          const may = isRefused(el) || offWhy(el) || lc(el.type) === 'file' ? {} : await ready(el, p, 700);
+          const why = may.why || (unseen(el) ? 'is invisible on the page' : '');
+          r = why ? { ok: false, msg: '✗ this field ' + why } : await fillOne(el, f.value, p);
+        } catch (e) {
           stopped = !!(e && e.stopped);
           r = { ok: false, msg: stopped ? '✗ stopped in the middle of this field; check it' : '✗ ' + errMsg(e) };
         }
@@ -1167,21 +1274,24 @@
   async function doClick(p) {
     const { el, err } = findRef(p.ref);
     if (err) return { ok: false, error: err };
-    if (el.disabled || attr(el, 'aria-disabled') === 'true') return { ok: false, error: 'element is disabled' };
     await ensureVisible(el);
+    let r = await ready(el, p);
+    if (r.why) return unready(el, r.why);
     const m = info(el);
     const no = barred(effect(el, 'click'), p);
     if (no) return no;
     try { const ri = addRect(m, el); if (ri) await showAction({ rect: ri.local, label: 'Clicking' + nm(m.label || m.text), kind: 'click' }); } catch (e) { /* ignore */ }
-    const c = center(el);
-    const top = deepFromPoint(c.x, c.y);
-    if (top && top !== el && !el.contains(top) && !top.contains(el)) m.covered_by = top.tagName.toLowerCase() + (top.id ? '#' + top.id : '');
+    r = await ready(el, p);
     stopIf(p);
+    // From here to the click nothing waits: what is checked now is what is pressed.
     const late = barred(effect(el, 'click'), p);        // the page may have changed while the pointer moved
     if (late) return late;
-    clickSeq(el);
+    if (!r.why) r = reach(el);
+    if (r.why) return unready(el, r.why);
+    const no2 = clickSeq(el, r.at, () => barred(effect(el, 'click'), p));
+    if (no2) return no2;
     note(el);
-    return { ok: true, result: 'clicked ' + m.ref + ' "' + m.text + '"' + (m.covered_by ? ' (note: another element, ' + m.covered_by + ', was on top at that point)' : ''), meta: m };
+    return { ok: true, result: 'clicked ' + m.ref + ' "' + m.text + '"', meta: m };
   }
   async function doClickAt(p) {
     const x = Number(p.x), y = Number(p.y);
@@ -1198,10 +1308,20 @@
     if (p.dry) return { ok: true, result: 'would click ' + m.ref + ' "' + m.text + '"', meta: Object.assign(m, effect(el, 'click')) };
     await showAction({ x, y, rect: null, label: 'Clicking' + nm(m.label || m.text), kind: 'click' });
     stopIf(p);
-    if (deepFromPoint(x, y) !== el) return { ok: false, error: 'the page changed at that point, so nothing was clicked; take a new screenshot' };
-    const no = barred(effect(el, 'click'), p);
+    const where = () => { const r = el.getBoundingClientRect(); return [r.left, r.top].map(Math.round).join(); };
+    for (let last = where(), end = Date.now() + 2000; ;) {
+      await sleep(50);
+      stopIf(p);
+      if (deepFromPoint(x, y) !== el) return { ok: false, error: 'the page changed at that point, so nothing was clicked; take a new screenshot' };
+      const now = where();
+      if (now === last) break;
+      if (Date.now() > end) return unready(el, 'is still moving');
+      last = now;
+    }
+    const off = offWhy(el);
+    if (off) return unready(el, off);
+    const no = barred(effect(el, 'click'), p) || clickSeq(el, { x, y }, () => barred(effect(el, 'click'), p));
     if (no) return no;
-    clickSeq(el);
     return { ok: true, result: 'clicked at (' + x + ',' + y + ') ' + m.tag + ' "' + m.text + '"', meta: m };
   }
 
@@ -1217,11 +1337,15 @@
     if (!isTextControl(el) && !isEditable(el)) {
       if (el.tagName === 'SELECT' || /^(checkbox|radio|file)$/.test(lc(el.type))) return { ok: false, error: 'not a text field (' + kindOf(el) + ')' };
     }
-    if (el.disabled) return { ok: false, error: 'field is disabled' };
     await ensureVisible(el);
+    let r = await ready(el, p);
+    if (r.why) return unready(el, r.why);
     if (/\n/.test(text) && el.tagName === 'INPUT') { const no = barred(effect(el, 'key', 'Enter', {}), p); if (no) return no; }
     const tmeta = { length: Array.from(text).length };
     try { const ri = addRect(tmeta, el); if (ri) await showAction({ rect: ri.local, label: 'Typing', kind: 'type' }); } catch (e) { /* ignore */ }
+    r = await ready(el, p);
+    if (!r.why && unseen(el)) r.why = 'is invisible on the page';
+    if (r.why) return unready(el, r.why);
     const prev = isTextControl(el) ? el.value : (isEditable(el) ? el.innerHTML : null);
     stopIf(p);
     if (prev !== null) {
@@ -1265,10 +1389,14 @@
         await showAction({ rect: ri.local, label: 'Pressing ' + ki.key, kind: 'key' });
       } catch (e) { /* ignore */ }
     }
+    // A key that only goes to the page needs no target. One that is meant for an element, or presses one, does.
+    const aimed = () => el !== document.body && (!!p.ref || effect(el, 'key', ki.key, mods).activates);
+    if (aimed()) { const r = await ready(el, p); if (r.why) return unready(el, r.why); }
     if (t.el) { try { el.focus(); } catch (e) { /* ignore */ } }
     stopIf(p);
     const no = barred(effect(el, 'key', ki.key, mods), p);
     if (no) return no;
+    if (aimed()) { const r = reach(el); if (r.why) return unready(el, r.why); }
     const allowed = keyEv(el, 'keydown', ki, mods);
     if (allowed) {
       if (ki.key.length === 1 || ki.key === 'Enter') keyEv(el, 'keypress', ki, mods);
@@ -1337,7 +1465,9 @@
     await ensureVisible(el);
     const hmeta = {};
     try { const ri = addRect(hmeta, el); if (ri) await showAction({ rect: ri.local, label: 'Hovering' + nm(hmeta.label), kind: 'hover' }); } catch (e) { /* ignore */ }
-    const c = center(el);
+    const r = await ready(el, p);
+    if (r.why) return unready(el, r.why);
+    const c = r.at;
     mouse(el, 'pointerover', c); mouse(el, 'pointerenter', c, { bubbles: false });
     mouse(el, 'mouseover', c); mouse(el, 'mouseenter', c, { bubbles: false });
     mouse(el, 'pointermove', c); mouse(el, 'mousemove', c);
@@ -1361,11 +1491,18 @@
     const es = [dragEffect(a), dragEffect(b)];
     const no = barred({ ...(es.find((x) => x.ask) || es[0]), sig: es.map((x) => x.sig).join('>') }, p);
     if (no) return no;
-    await ensureVisible(a);
+    for (const el of [b, a]) {
+      await ensureVisible(el);
+      const r = await ready(el, p);
+      if (r.why) return unready(el, r.why);
+    }
     const dmeta = {};
     try { const ri = addRect(dmeta, a); if (ri) await showAction({ rect: ri.local, label: 'Dragging' + nm(dmeta.label), kind: 'drag' }); } catch (e) { /* ignore */ }
+    const ra = await ready(a, p);
     stopIf(p);
-    const ca = center(a);
+    const again = ra.why ? unready(a, ra.why) : barred({ ...(es.find((x) => x.ask) || es[0]), sig: [a, b].map((x) => dragEffect(x).sig).join('>') }, p);
+    if (again) return again;
+    const ca = ra.at;
     let dt = null;
     try { dt = new DataTransfer(); } catch (e) { /* ignore */ }
     const drag = (el, type, pt) => {
@@ -1589,7 +1726,7 @@
     if (err) return { ok: false, error: err };
     const input = resolveFileInput(el);
     if (!input) return { ok: false, error: 'not a file input (and none found nearby)' };
-    if (input.disabled) return { ok: false, error: 'file input is disabled' };
+    if (offWhy(input)) return unready(input, offWhy(input));
     const files = Array.isArray(p.files) ? p.files : [];
     if (!files.length) return { ok: false, error: 'files required' };
     if (files.length > 1 && !input.multiple) return { ok: false, error: 'this input accepts a single file' };

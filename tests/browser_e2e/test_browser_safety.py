@@ -22,7 +22,7 @@ def test_the_real_side_panel_opens_and_connects(world):
     real = wait_for(lambda: next((t for t in world.chrome.targets()
                                   if t["targetId"] not in before and "sidepanel.html" in t["url"]), None), 20, "the side panel")
     s = world.chrome.attach(real["targetId"])
-    wait_for(lambda: world.chrome.eval(s, "document.getElementById('connLabel').textContent") == "connected", 20, "connected")
+    wait_for(lambda: world.chrome.eval(s, "(document.getElementById('connLabel') || {}).textContent") == "connected", 20, "connected")
 
 
 # ─── pairing (SEC-8) ──────────────────────────────────────────────────────

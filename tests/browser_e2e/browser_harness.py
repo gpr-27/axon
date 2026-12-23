@@ -275,7 +275,15 @@ class World:
             return next((t for t in self.chrome.targets() if t["type"] == "service_worker" and EXTENSION_ID in t["url"]), None)
         if not find():       # asleep: any tab event wakes it
             self.chrome.cdp("Target.createTarget", {"url": "about:blank"})
-        return self.chrome.attach(wait_for(find, 60, "the extension's service worker")["targetId"])
+        session = self.chrome.attach(wait_for(find, 60, "the extension's service worker")["targetId"])
+
+        def started() -> Any:                            # the worker is listed before its script has run
+            try:
+                return self.chrome.eval(session, "typeof enablePanel === 'function' && !!chrome.storage")
+            except CDPError:
+                return False
+        wait_for(started, 60, "the extension's service worker to start")
+        return session
 
     def ext(self, js: str) -> Any:
         """Run code in the extension's service worker."""
