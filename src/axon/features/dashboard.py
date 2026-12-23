@@ -33,6 +33,7 @@ import queue
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -1270,10 +1271,11 @@ class DashServer(ThreadingHTTPServer):
         self._settings_cache: dict[str, Any] = {}
         self.provider_choice: dict[str, Any] = {}      # what the person picked in this page; it beats environment defaults
         self.conns = Connections()
-        super().__init__((LOOPBACK_HOST, port), _Handler)
+        from axon.features.dash_runtime import Runtime, open_dash_core
+        self.core = open_dash_core("terminal" if agent is not None else "dashboard")
+        super().__init__((LOOPBACK_HOST, port), _Handler)          # closes itself again when the port is taken
         if agent is not None:
-            from axon.features.dash_runtime import Runtime
-            self.live = Runtime("live", agent, self.workspace, external=True)
+            self.live = Runtime("live", agent, self.workspace, external=True, core=self.core)
             self.live.attach()
         try:  # keep the active key out of anything we send, even if a transcript quotes it
             from axon.session.activity import add_secret
@@ -1282,6 +1284,10 @@ class DashServer(ThreadingHTTPServer):
                 add_secret(s.api_key.get_secret_value())
         except Exception:
             pass
+
+    def server_close(self) -> None:
+        super().server_close()
+        self.core.close()
 
     # ── connections ──
     def is_phone(self, sock: Any) -> bool:
@@ -1473,7 +1479,7 @@ class DashServer(ThreadingHTTPServer):
             if other:
                 raise DashError(f"This session is open in another terminal (pid {other['pid']}). Fork it into a new "
                                 "session to continue from here.", 423)
-        rt = Runtime("", None, ws)
+        rt = Runtime("", None, ws, core=self.core)
         try:
             from axon.mcp.bridge import get_bridge
             from axon.mcp.elicit import with_hooks
@@ -1697,12 +1703,15 @@ class DashServer(ThreadingHTTPServer):
                 self.busy.discard(run.session_id)
             run.q.put(None)
 
+    STOP_S = 4.0
+
     def shutdown_runs(self) -> None:
-        for r in list(self.runs.values()):
+        for r in [*self.runs.values(), *self.rts.values()]:
             r.cancel()
+        end = time.monotonic() + self.STOP_S               # in all: a turn that is cut saves what it has
         for r in list(self.rts.values()):
             try:
-                r.close()
+                r.close(wait=max(0.0, end - time.monotonic()))
             except Exception:
                 pass
         if self.live is not None:
@@ -2328,6 +2337,7 @@ class _Handler(BaseHTTPRequestHandler):
         redo = since > hub.seq or bool(epoch and epoch != hub.epoch)
         if redo and not epoch:
             since = hub.seq
+        reader = hub.follow(since, self._cut)              # a client that stops reading is cut off; it can come back and go on
         gap_frame = f"event: gap\ndata: {json.dumps({'epoch': hub.epoch})}\n\n"
         self.send_response(200)
         self._headers("text/event-stream; charset=utf-8", None, {"Connection": "close", "X-Accel-Buffering": "no"})
@@ -2336,15 +2346,14 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"retry: 1500\n\n" + (gap_frame.encode() if redo else b""))
             self.wfile.flush()
             while not (redo and epoch):
-                events, gap = hub.read(since, timeout=10)
-                if not self._cookie_ok():                  # signed out meanwhile, maybe by another dashboard
+                events, gap = reader.read(timeout=10)
+                if reader.dropped or not self._cookie_ok():        # too slow, or signed out meanwhile, maybe by another dashboard
                     break
                 if gap and epoch:
                     self.wfile.write(gap_frame.encode())
                     break
                 frames: list[str] = [gap_frame] if gap else []
                 for seq, ev in events:
-                    since = seq
                     frames.append(f"id: {seq}\ndata: {json.dumps(scrub_obj(ev), ensure_ascii=False, default=str)}\n\n")
                 if not events:
                     if hub.closed:
@@ -2354,6 +2363,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
+        finally:
+            reader.close()
+
+    def _cut(self) -> None:
+        """End this connection from another thread, also while a write to it waits."""
+        with contextlib.suppress(OSError):                 # gone already
+            self.connection.shutdown(socket.SHUT_RDWR)
 
     def _share_preview(self, body: dict[str, Any]) -> dict[str, Any]:
         srv = self.server
@@ -2523,6 +2539,24 @@ def _configure_gates() -> Callable[[], None]:
     return restore
 
 
+def _stop_on_signals() -> Callable[[], None]:
+    """A closed terminal (SIGHUP) and a polite kill (SIGTERM) stop the dashboard as Ctrl+C does: turns end and save what they
+    have, and the commands they started do not go on alone. Returns what makes the clean-up safe from a second one."""
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+
+    def stop(*_: Any) -> None:
+        raise KeyboardInterrupt
+    names = [getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)]
+    for sig in names:
+        signal.signal(sig, stop)
+
+    def ignore() -> None:
+        for sig in names:
+            signal.signal(sig, signal.SIG_IGN)
+    return ignore
+
+
 def dash_main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="axon dash", description="Open the Axon dashboard in your browser.")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Port (default {DEFAULT_PORT}, or a free one if busy; 0 = random)")
@@ -2545,11 +2579,15 @@ def dash_main(argv: list[str]) -> int:
     _new_link_on_enter(server, args.no_open)
     sys.stdout.write("  Press Ctrl+C to stop.\n")
     sys.stdout.flush()
+    restore_signals = _stop_on_signals()
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
-        sys.stdout.write("\nStopping the dashboard.\n")
+        with contextlib.suppress(OSError, ValueError):       # its terminal may be gone
+            sys.stdout.write("\nStopping the dashboard.\n")
+            sys.stdout.flush()
     finally:
+        restore_signals()
         server.shutdown_runs()
         server.server_close()
         restore_gates()

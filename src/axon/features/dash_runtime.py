@@ -16,6 +16,7 @@ import re
 import secrets
 import shlex
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -23,56 +24,155 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from axon import storage
+from axon.agent.state import StopSafeLock
 from axon.features.dash_ansi import ansi_to_html, strip_ansi
 from axon.features.dash_common import DashError
+from axon.runtime import states as S
+from axon.runtime.api import RuntimeCore
+from axon.runtime.asking import allowed_now
+from axon.runtime.recovery import RESTART
+from axon.runtime.store import AlreadyAnswered, ArgumentsChanged, IllegalTransition, KeyReused, Store, StoreError
 
 APPROVAL_TIMEOUT_S = 600
 MAX_EVENT_TEXT = 100_000
 APPROVAL_CHOICES = ("once", "always", "rule", "deny")
 CHOICE_WORDS = {"once": "allowed once", "always": "allowed for this session", "rule": "always allowed", "deny": "denied",
                 "accept": "accepted", "decline": "declined", "cancel": "cancelled", "skip": "skipped"}
+BY_A_RULE = "rule"                    # who "answered" a request that a new rule covers
 THIS_COMPUTER = "this computer"
 
 
 # ─── events ─────────────────────────────────────────────────────────────────
 
+RING_BYTES = 16 * 1024 * 1024         # of events kept in memory per chat
+READER_BYTES = 8 * 1024 * 1024        # how far one reader may fall behind before it is cut off
+READ_BYTES = 1024 * 1024              # handed to a reader at a time
+SHELL_RING_BYTES = 48 * 1024 * 1024   # a shell job stops at 8 MB of output; as HTML that is more
+
+
+def _weight(value: Any) -> int:
+    """About how much memory an event takes."""
+    if isinstance(value, str):
+        return sys.getsizeof(value)
+    if isinstance(value, dict):
+        return 64 + sum(64 + _weight(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return 64 + sum(8 + _weight(v) for v in value)
+    return 32
+
+
+class Reader:
+    """One client that follows a hub. It is cut off, with ``on_drop``, when it falls too far behind; the events stay, and
+    it can come back and go on. ``missed``: it does not get every event after the number it asked for."""
+
+    def __init__(self, hub: "EventHub", since: int, on_drop: Callable[[], None]) -> None:
+        self.hub, self.since, self.on_drop = hub, since, on_drop
+        self.behind = 0                   # bytes it has not taken, with those it was handed last: they may still be on their way
+        self.handed = 0
+        self.missed = self.dropped = False
+
+    def read(self, timeout: float = 15.0) -> tuple[list[tuple[int, dict[str, Any]]], bool]:
+        """(the next events, some were missed). Asking again means that the last ones arrived."""
+        hub, out = self.hub, []
+        with hub.cond:
+            self.behind, self.handed = max(0, self.behind - self.handed), 0
+            if hub.seq <= self.since and not hub.closed:
+                hub.cond.wait(timeout)
+            gap = self.missed or self.since < hub.dropped
+            self.missed = False
+            self.behind, full, after = 0, False, self.since
+            for (n, d), w in zip(hub.buf, hub.sizes):
+                if n <= after:
+                    continue
+                self.behind += w
+                full = full or bool(out) and self.handed + w > READ_BYTES
+                if not full:
+                    out.append((n, d))
+                    self.handed += w
+                    self.since = n
+            return out, gap
+
+    def close(self) -> None:
+        with self.hub.cond:
+            self.hub.readers.discard(self)
+
+
 class EventHub:
-    """Numbered ring buffer with blocking reads (one per runtime / shell job).
+    """Numbered ring buffer with blocking reads (one per runtime / shell job), limited in events and in bytes.
 
     ``epoch`` names this buffer: numbers only compare within one epoch, so a page that comes back after the server was
     restarted is told to read the record again. For a chat the numbers are also those of its record (see Runtime)."""
 
-    def __init__(self, cap: int = 6000) -> None:
+    def __init__(self, cap: int = 6000, max_bytes: int = RING_BYTES, reader_bytes: int = READER_BYTES) -> None:
         self.epoch = secrets.token_hex(6)
         self.seq = 0
-        self.cap = cap
+        self.cap, self.max_bytes, self.reader_bytes = cap, max_bytes, reader_bytes
         self.dropped = 0                  # the highest number that is not in the buffer any more
         self.buf: deque[tuple[int, dict[str, Any]]] = deque()
-        self.order = threading.RLock()    # an event gets its number and its place in the record in one step
+        self.sizes: deque[int] = deque()  # of the events in buf; `bytes` is their sum
+        self.bytes = 0
+        self.readers: set[Reader] = set()
+        self.last = time.monotonic()      # when something happened here
+        self.order = StopSafeLock()       # an event gets its number and its place in the record in one step
         self.cond = threading.Condition()
         self.closed = False
         self.prepare: Callable[[], None] | None = None
+        self.before_commit: Callable[[], None] | None = None
         self.sink: Callable[[str, dict[str, Any], int], None] | None = None
 
-    def emit(self, kind: str, data: dict[str, Any] | None = None) -> int:
+    def emit(self, kind: str, data: dict[str, Any] | None = None, commit: Callable[[int, dict[str, Any]], None] | None = None) -> int:
+        """Send an event. *commit* stores it together with the change it tells about; when it raises, there is no event."""
         d = dict(data or {})
         d["type"] = kind
         d.setdefault("ts", time.time())
+        weight = _weight(d)
         with self.order:
             self._prepare()
+            n = self.seq + 1              # only who has `order` changes it
+            if commit is not None:
+                if self.before_commit is not None:       # who follows the stored events must not see this one before older text
+                    self.before_commit()
+                commit(n, d)
+            slow: list[Reader] = []
             with self.cond:
-                self.seq += 1
-                n = self.seq
+                self.seq = n
+                self.last = time.monotonic()
                 self.buf.append((n, d))
-                while len(self.buf) > self.cap:
+                self.sizes.append(weight)
+                self.bytes += weight
+                while len(self.buf) > self.cap or (self.bytes > self.max_bytes and len(self.buf) > 1):
                     self.dropped = self.buf.popleft()[0]
+                    self.bytes -= self.sizes.popleft()
+                for r in self.readers:
+                    r.behind += weight
+                    if r.behind > self.reader_bytes and r.behind > weight:       # one big event alone is not falling behind
+                        r.dropped = True
+                        slow.append(r)
+                self.readers.difference_update(slow)
                 self.cond.notify_all()
+            for r in slow:
+                r.on_drop()
             if self.sink is not None:
                 try:
                     self.sink(kind, d, n)
                 except Exception:
                     pass                  # the record is a convenience: a full disk must not stop the turn
         return n
+
+    def follow(self, since: int, on_drop: Callable[[], None] = lambda: None) -> Reader:
+        """Read from number *since* on. A reader that would start too far behind starts later, and is told it missed some."""
+        r = Reader(self, since, on_drop)
+        with self.cond:
+            for (n, _), w in zip(reversed(self.buf), reversed(self.sizes)):
+                if n <= since:
+                    break
+                if r.behind + w > self.reader_bytes // 2 and r.behind:
+                    r.since, r.missed = n, True
+                    break
+                r.behind += w
+            self.readers.add(r)
+        return r
 
     def _prepare(self) -> None:
         if self.prepare is not None:
@@ -103,7 +203,35 @@ class EventHub:
         with self.cond:
             if self.seq <= since and not self.closed:
                 self.cond.wait(timeout)
-            return [e for e in self.buf if e[0] > since], since < self.dropped
+            return [(n, d) for n, d in self.buf if n > since], since < self.dropped
+
+
+# A label that a secret may follow. Text is not cut where a secret could be on its way: its two halves would each look harmless.
+_LABEL = re.compile(r"(?i)key|token|secret|pass|pwd|auth|bearer|cookie|credential|private|dsn|salt|signing|connection_string|database_url")
+_ENDS_IN_LABEL = re.compile(rf"(?i)(?:{_LABEL.pattern[4:]})[\w\-]*[\"'`*]*\s*[=:]?\s*[\"'`]?$")
+_ENV_LIKE = re.compile(r"^\s*(?:export\s+)?[A-Z][A-Z0-9_]*\s*=")
+HELD_MOST = 64_000
+
+
+def safe_cut(text: str, ends: list[int], clean: Callable[[str], str]) -> int:
+    """How much of a text that still grows can be redacted and stored now: one of *ends* (where its fragments end), or 0.
+    The rest waits for more, because it may hold the start of a secret, of a private key or of a block of NAME=value lines."""
+    if len(text) > HELD_MOST:                       # nothing is held back without end
+        return max((e for e in ends if e <= len(text) - 4000), default=0)
+    whole, tried = clean(text), 0
+    for cut in reversed(ends):
+        if not (text[cut - 1:cut].isspace() or text[cut:cut + 1].isspace()):
+            continue                                # inside a word
+        tried += 1
+        if tried > 12:
+            break
+        head = text[:cut]
+        line = head.rstrip("\n").rsplit("\n", 1)[-1]
+        if _ENV_LIKE.match(line) or _ENDS_IN_LABEL.search(line) or (not head.endswith("\n") and _LABEL.search(line)):
+            continue
+        if clean(head) + clean(text[cut:]) == whole and clean(head + "x") == clean(head) + "x":     # nothing reaches over the cut
+            return cut
+    return 0
 
 
 class EventLog:
@@ -112,7 +240,8 @@ class EventLog:
     Each line is {seq, ts, type, parent, data}. ``parent`` names the step an event belongs to (``call:<n>`` for
     a model call, the tool id for a tool result). Large bodies are written once under ``web-events-blobs/`` and
     the event keeps a reference ({"$blob", "len", "head"}), so nothing is duplicated and nothing is lost.
-    Everything passes the secret redactor before it reaches the disk."""
+    Everything passes the secret redactor before it reaches the disk. Text that still streams is stored only up to where
+    no secret can be on its way (:func:`safe_cut`); the rest is kept here and read from here."""
     BLOB_OVER = 12_000
     BODY_KEYS = ("content", "input", "result", "text", "html", "summary", "output", "prompt")
 
@@ -122,7 +251,12 @@ class EventLog:
         self.blobs = self.folder / "web-events-blobs"
         self.lock = threading.Lock()
         self.seq = self._last_seq()
-        self._pending: dict[str, Any] | None = None
+        self._pending: dict[str, Any] | None = None       # text that is not on the disk yet, not redacted
+        self._ends: list[tuple[int, int]] = []            # (where a fragment of it ends, the fragment's number)
+        self._first = 0                   # the number of its first fragment
+        self._roll_at = 8000              # its length at which some of it is stored
+        self._carry = ("", "")            # (type, end) of a text that another event cut in two: a secret may go on after it
+        self.on_write: Callable[[dict[str, Any], int], None] | None = None       # (stored event, its first number)
         self.parent = ""
 
     def _last_seq(self) -> int:
@@ -178,9 +312,9 @@ class EventLog:
         """The newest events (older than *before*), as whole turns: about *limit* events or *max_bytes*, going back to the
         start of a turn. Turns that a rewind took back are left out, wherever in the record the rewind is."""
         import json
-        if size is None:
-            self.flush()
         out: list[dict[str, Any]] = []
+        if size is None and (held := self.held()) is not None and not (before and held["seq"] >= before):
+            out.append(held)
         cuts: list[tuple[int, int]] = []
         used, more = 0, False
         for raw in self._lines_back(size):
@@ -216,6 +350,8 @@ class EventLog:
             return [EventLog._clean(v) for v in value]
         return value
 
+    _own_numbers = False                  # events come without a number: a burst of text then has one number, not one per fragment
+
     def _spill(self, data: dict[str, Any]) -> dict[str, Any]:
         import hashlib
         out = {}
@@ -234,7 +370,7 @@ class EventLog:
             out[k] = v
         return out
 
-    def _write(self, rec: dict[str, Any]) -> None:
+    def _write(self, rec: dict[str, Any], first: int = 0) -> None:
         import json
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
@@ -242,14 +378,55 @@ class EventLog:
                 f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
         except OSError:
             pass
+        if self.on_write is not None:
+            try:
+                self.on_write(rec, first or rec["seq"])
+            except Exception:
+                pass                      # the database is an index of this file: it may miss an event, the turn goes on
+
+    # after one of these a text does not go on; any other event may land in the middle of a word
+    TEXT_ENDS = {"llm_call_start", "llm_call_end", "tool_use", "user", "turn_start", "turn_end", "interrupted", "error", "idle"}
+
+    def _redacted(self, rec: dict[str, Any]) -> dict[str, Any]:
+        text = self._clean(rec["data"]["text"])
+        if rec["type"] == self._carry[0]:
+            before = self._clean(self._carry[1])
+            text = self._clean(self._carry[1] + rec["data"]["text"])
+            text = text[len(os.path.commonprefix([before, text])):]
+        return {**rec, "data": {"text": text}}
+
+    def _end_text(self) -> None:
+        """The text is complete, or another event comes in between: all of it goes to the disk."""
+        p, self._pending = self._pending, None
+        if p is not None and p["data"]["text"]:
+            self._write(self._redacted(p), self._first)
+            before = self._carry[1] if self._carry[0] == p["type"] else ""
+            self._carry = (p["type"], (before + p["data"]["text"])[-HELD_MOST:])
+
+    def _roll(self, now: float) -> None:
+        """Store what is safe of a text that goes on: whole fragments, so that every number means the same text here and live."""
+        p = self._pending
+        if p is None or not (cut := safe_cut(p["data"]["text"], [e for e, _ in self._ends], self._clean)):
+            return
+        text, seq = p["data"]["text"], max(n for e, n in self._ends if e <= cut)
+        self._write(self._redacted({**p, "seq": seq, "data": {"text": text[:cut]}}), self._first)
+        self._carry = ("", "")
+        if self._own_numbers:
+            self.seq += 1
+        self._ends = [(e - cut, self.seq if self._own_numbers else n) for e, n in self._ends if e > cut]
+        self._first = self._ends[0][1] if self._ends else self.seq + 1
+        self._pending = {**p, "seq": self.seq, "data": {"text": text[cut:]}}
+
+    def held(self) -> dict[str, Any] | None:
+        """The end of a streaming text that is not on the disk yet, redacted, as an event. An empty one is none."""
+        with self.lock:
+            return self._redacted(self._pending) if self._pending is not None and self._pending["data"]["text"] else None
 
     def flush(self) -> None:
         with self.lock:
-            if self._pending is not None:
-                self._write(self._pending)
-                self._pending = None
+            self._end_text()
 
-    ROLL_S = 3.0          # a long answer goes to the disk at least this often, so a crash loses no more than that
+    ROLL_S = 3.0          # a long answer goes to the disk about this often, so a crash loses little of it
 
     def append(self, etype: str, data: dict[str, Any], ts: float | None = None, seq: int | None = None) -> None:
         """Add an event. *seq* is its number in the live stream; without one the record counts on by itself."""
@@ -262,18 +439,23 @@ class EventLog:
                 if p is not None and p["type"] == etype:
                     p["data"]["text"] += str(data.get("text", ""))
                     p["seq"] = self.seq                        # a burst has the number of its last fragment
-                    if len(p["data"]["text"]) >= 8000 or now - p["ts"] >= self.ROLL_S:
-                        self._write(p)
-                        self._pending = None
+                    self._first = self._first if self._ends else self.seq
+                    self._ends.append((len(p["data"]["text"]), self.seq))
+                    if len(p["data"]["text"]) >= self._roll_at or now - p["ts"] >= self.ROLL_S:
+                        self._roll(now)
+                        kept = self._pending
+                        kept["ts"] = now                       # looked at: not again for every fragment
+                        self._roll_at = len(kept["data"]["text"]) + 8000
                     return
-                if p is not None:
-                    self._write(p)
+                self._end_text()
+                self._first, self._roll_at, self._own_numbers = self.seq, 8000, seq is None
                 self._pending = {"seq": self.seq, "ts": now, "type": etype, "parent": self.parent,
                                  "data": {"text": str(data.get("text", ""))}}
+                self._ends = [(len(self._pending["data"]["text"]), self.seq)]
                 return
-            if self._pending is not None:
-                self._write(self._pending)
-                self._pending = None
+            self._end_text()
+            if etype in self.TEXT_ENDS:
+                self._carry = ("", "")
             if etype == "llm_call_start":
                 self.parent = f"call:{data.get('iteration', '')}"
             parent = data.get("tool_use_id") or data.get("id") if etype in ("tool_result", "tool_timing", "permission") else self.parent
@@ -286,8 +468,9 @@ class EventLog:
                 self.parent = ""
 
     def read(self, after: int = 0, limit: int = 4000) -> list[dict[str, Any]]:
+        """Events after a number, oldest first. For the end of a long record use :meth:`page`."""
         import json
-        self.flush()
+        held = self.held()
         out: list[dict[str, Any]] = []
         try:
             with open(self.path, encoding="utf-8", errors="replace") as f:
@@ -299,10 +482,10 @@ class EventLog:
                     if int(rec.get("seq", 0)) > after:
                         out.append(rec)
                         if len(out) >= limit:
-                            break
+                            return out
         except OSError:
             pass
-        return out
+        return [*out, held] if held is not None and held["seq"] > after else out
 
     def blob(self, sha: str, offset: int = 0, limit: int = 400_000) -> dict[str, Any]:
         import re as _re
@@ -346,9 +529,10 @@ def web_event(ev: Any) -> dict[str, Any] | None:
 class _Slot:
     """One request that waits for the person. ``ask`` is the event the page drew its card from."""
 
-    def __init__(self, kind: str, ask: dict[str, Any]) -> None:
+    def __init__(self, kind: str, ask: dict[str, Any], args_hash: str) -> None:
         self.kind = kind                  # approval, question or elicit
         self.ask = ask
+        self.args_hash = args_hash
         self.event = threading.Event()
         self.value: Any = None            # the answer, once there is one
 
@@ -356,27 +540,48 @@ class _Slot:
 class AlreadySettled(DashError):
     """A second answer to a request. ``data`` goes to the page: what was chosen, and by whom."""
 
-    def __init__(self, done: dict[str, Any]) -> None:
-        by, choice = done["by"], done["choice"]
+    def __init__(self, row: dict[str, Any]) -> None:
+        by, choice = str(row["answered_by"]), str(row["choice"])
         text = {"stop": "This request ended when the turn was stopped.",
-                "timeout": "Nobody answered this request in time, so it was refused."}.get(by)
+                "timeout": "Nobody answered this request in time, so it was refused.",
+                BY_A_RULE: "A rule that was just added allows this, so it does not need an answer any more.",
+                RESTART: "Axon was restarted before this was answered, so it did not run."}.get(by)
         super().__init__(text or f"This was already answered on {by}: {CHOICE_WORDS.get(choice, choice)}.", 409)
-        self.data = dict(done)
+        self.data = {"choice": choice, "by": by}
+
+
+def open_dash_core(owner: str = "dashboard") -> RuntimeCore:
+    """The runtime of a dashboard server, cleaned up after a crash. Raises StoreError with a text for the person."""
+    from axon.runtime.api import open_core
+    core = open_core(owner=owner, clean=EventLog._clean)
+    try:
+        core.store.tidy()
+        core.recover(EventLog)
+    except BaseException:
+        core.close()
+        raise
+    return core
 
 
 class Runtime:
     """One agent shown in the page. ``external`` runtimes are the REPL's own agent (mirrored, never rebuilt)."""
 
     def __init__(self, key: str, agent: Any, workspace: Path, *, external: bool = False,
-                 close: Callable[[], None] | None = None) -> None:
+                 close: Callable[[], None] | None = None, core: RuntimeCore | None = None) -> None:
         self.key = key
         self.agent = agent
         self.workspace = Path(workspace)
         self.external = external
         self.hub = EventHub()
+        self.core = core or RuntimeCore(Store(clean=EventLog._clean))      # without a server: the same tables, in memory
+        self.run_id: str | None = None    # the run that goes on, and what of it is still to begin: (run, its text)
+        self._next_run: tuple[str | None, str] | None = None
+        self._stopped: set[str] = set()   # runs that Stop was pressed for
+        self._queued: dict[int, str] = {}                # queue item -> the stored message it came from
+        self._rules_made = 0              # answers that made a rule, which may cover other requests
+        self.server_calls: dict[str, tuple[str, float]] = {}       # calls to MCP servers that run now: (server, since)
         self.pending: dict[str, _Slot] = {}
-        self.settled: dict[str, dict[str, Any]] = {}     # the last answers, so that a second one can say what happened
-        self.ask_lock = threading.RLock()                # a request and its announcement change together
+        self.ask_lock = StopSafeLock()                   # a request and its announcement change together
         self.lock = threading.Lock()
         self.turn_active = False          # a web-started turn loop is running
         self.cmd_thread: threading.Thread | None = None
@@ -394,6 +599,8 @@ class Runtime:
         self._run_turn_orig: Any = None
         self.hub.prepare = self._number_from_log
         self.hub.sink = self._to_log
+        self.hub.before_commit = lambda: self._log.flush() if self._log is not None else None
+        self.core.attach(self)
         self._notify_fn: Callable[[dict[str, Any]], None] | None = None
 
     def _on_notify(self, event: dict[str, Any]) -> None:
@@ -425,6 +632,8 @@ class Runtime:
             except Exception:
                 return None
             self._log, self._log_sid = EventLog(folder), sid
+            self._log.on_write = lambda rec, first: self.core.store.add_event(
+                sid, (rec["seq"], rec["type"], {**rec["data"], "ts": rec["ts"]}), self.run_id, first, clean=False)
         return self._log
 
     def _number_from_log(self) -> None:
@@ -432,7 +641,8 @@ class Runtime:
         before = self._log
         log = self.event_log()
         if log is not None and log is not before:
-            self.hub.start_at(log.seq)
+            self.hub.start_at(log.seq)                   # also when the database cannot be used
+            self.hub.start_at(self.core.store.add_session(self._log_sid, str(self.workspace), str(self.agent.session._file(self._log_sid)), log.seq))
 
     def _to_log(self, kind: str, d: dict[str, Any], seq: int) -> None:
         log = self.event_log()
@@ -449,15 +659,91 @@ class Runtime:
 
     def snapshot(self, before: int = 0, limit: int = 3000) -> dict[str, Any]:
         """A page of the record, and the number the live stream goes on from after it."""
-        with self.hub.order:                       # nothing gets a number between the flush and the reading of the size
+        with self.hub.order:                       # nothing gets a number while the held text and the size are read
             self.hub._prepare()
-            log, seq, size = self.event_log(), self.hub.seq, 0
+            log, seq, size, held = self.event_log(), self.hub.seq, 0, None
             if log is not None:
-                log.flush()
+                held = log.held()
                 with contextlib.suppress(OSError):  # no record yet
                     size = log.path.stat().st_size
         page = log.page(before, limit, size=size) if log is not None else {"events": [], "has_before": False, "first_ts": None}
+        if held is not None and not (before and held["seq"] >= before):
+            page["events"].append(held)
         return {**page, "seq": seq, "epoch": self.hub.epoch}
+
+    # ── the run: every change of its state is stored with the event that tells about it ──
+    def _tell(self, kind: str, data: dict[str, Any], commit: Callable[[tuple[int, str, dict[str, Any]]], Any]) -> None:
+        """Send an event and store the change with it. A database that cannot be written does not stop a turn: the event goes
+        out anyway. (Approvals and new messages do not come this way; without a stored record they are refused.)"""
+        try:
+            self.hub.emit(kind, data, lambda n, d: commit((n, kind, d)))
+        except (StoreError, IllegalTransition):
+            self.hub.emit(kind, data)
+
+    def _store(self, kind: str, data: dict[str, Any], commit: Callable[[tuple[int, str, dict[str, Any]]], Any]) -> Any:
+        """Store a change with an event that only the database keeps; the page learns it from its other events."""
+        with self.hub.order:
+            self.hub._prepare()
+            out = commit((self.hub.seq + 1, kind, {**data, "ts": time.time()}))
+            self.hub.take()
+            return out
+
+    def _move(self, run: str | None, state: str, **why: str) -> None:
+        if run is not None:
+            with contextlib.suppress(StoreError, IllegalTransition):
+                self._store("run_state", {"run": run, "state": state}, lambda ev: self.core.store.move_run(run, state, event=ev, **why))
+
+    def _end_run(self, run: str | None, state: str, kind: str = "", data: dict[str, Any] | None = None, **why: str) -> None:
+        """The run is over; *kind* and *data* are the event that says so, if the page gets one."""
+        if run is not None and (run in self._stopped or state == S.CANCELLED):
+            if run not in self._stopped:
+                self._move(run, S.CANCELLING)
+            state = S.CANCELLED
+        if run is not None:
+            self._stopped.discard(run)
+        if not kind:
+            self._move(run, state, **why)
+        elif run is None:
+            self.hub.emit(kind, data)
+        else:
+            self._tell(kind, {**(data or {}), "run": run}, lambda ev: self.core.store.move_run(run, state, event=ev, **why))
+
+    def _new_run(self, client: str, inputs: list[str]) -> str | None:
+        """A turn that no send prepared: typed in the terminal, or made of queued messages."""
+        try:
+            return self._store("run_state", {"state": S.STARTING}, lambda ev: self.core.store.add_run(
+                self.session_id, boot=self.core.boot_id, client=client, input_ids=inputs, event=ev))
+        except StoreError:
+            return None
+
+    def queued_inputs(self) -> set[str]:
+        """The stored messages that wait in the agent's own queue."""
+        return set(self._queued.values())
+
+    def _sync_queue(self) -> None:
+        """Messages that left the agent's queue were given to the turn that runs now."""
+        waiting = {getattr(i, "id", None) for i in getattr(getattr(self.agent, "message_queue", None), "items", [])}
+        for item, iid in list(self._queued.items()):
+            if item not in waiting and self._queued.pop(item, None):
+                self._input_ended(iid, S.INPUT_STARTED)
+
+    def _input_ended(self, iid: str, state: str) -> bool:
+        with contextlib.suppress(StoreError):
+            return bool(self._store("input_state", {"input": iid, "state": state}, lambda ev: self.core.store.end_input(
+                self.session_id, iid, state, self.run_id if state == S.INPUT_STARTED else None, ev)))
+        return False
+
+    def remove_queued(self, item: int) -> bool:
+        """Take back a message that waits in the queue."""
+        if not self.agent.message_queue.remove(item):
+            return False
+        if iid := self._queued.pop(item, None):
+            self._input_ended(iid, S.INPUT_REMOVED)
+        return True
+
+    def runs_call_to(self, server: str) -> float:
+        """Since when a call of this chat to an MCP server runs (0: none does)."""
+        return max((t for s, t in list(self.server_calls.values()) if s == server), default=0.0)
 
     # ── wiring ──
     def attach(self) -> None:
@@ -489,35 +775,60 @@ class Runtime:
         self._run_turn_orig = orig
 
         def run_turn(user_input: str, **typed: Any) -> Any:          # typed_text and origin pass through
+            with storage.for_session(getattr(getattr(self.agent, "settings", None), "workspace", None) or self.workspace, self.session_id):
+                return run_here(user_input, **typed)
+
+        def run_here(user_input: str, **typed: Any) -> Any:
             shown, self._next_display = self._next_display, None
-            if self.agent.__dict__.get("_turn_origin") == "agent":      # started by subagents: nobody typed it
-                self.hub.emit("note", {"message": shown or "Reading messages from subagents"})
-            else:
-                shown = user_input if shown is None else shown
-                self.hub.emit("user", {"text": shown[:20000], "chars": len(shown)})
-            self.hub.emit("turn_start", {})
-            t0 = time.time()
+            run, ready = None, self._next_run
+            if ready is not None and ready[1] == user_input:
+                run, self._next_run = ready[0], None
+            before, over = self.run_id if self.run_id != run else None, False
+            if run is None:
+                run = self._new_run("terminal" if self.external else "agent", [])
+            self.run_id = run
             try:
+                if self.agent.__dict__.get("_turn_origin") == "agent":      # started by subagents: nobody typed it
+                    self.hub.emit("note", {"message": shown or "Reading messages from subagents"})
+                else:
+                    shown = user_input if shown is None else shown
+                    self.hub.emit("user", {"text": shown[:20000], "chars": len(shown)})
+                if run is None:
+                    self.hub.emit("turn_start", {})
+                else:
+                    self._tell("turn_start", {"run": run}, lambda ev: self.core.store.move_run(run, S.RUNNING, event=ev))
+                self._sync_queue()                       # the terminal takes queued messages by itself
+                if run in self._stopped:                 # Stop was pressed while it began
+                    raise KeyboardInterrupt
+                t0 = time.time()
                 res = orig(user_input, **typed)
             except KeyboardInterrupt:
                 self.last_result = {"stop": "interrupted"}
-                self.hub.emit("interrupted", {"message": "Stopped."})
+                over = True
+                self._end_run(run, S.CANCELLED, "interrupted", {"message": "Stopped."})
                 raise
             except BaseException as e:
                 self.last_result = {"stop": "error"}
-                self.hub.emit("error", {"message": f"{type(e).__name__}: {e}"})
+                over = True
+                self._end_run(run, S.FAILED, "error", {"message": f"{type(e).__name__}: {e}"}, error=f"{type(e).__name__}: {e}")
                 raise
             else:
+                over = True
                 try:
                     from axon.features.sdk import result_to_dict
                     rd = result_to_dict(self.agent, res, time.time() - t0)
                     rd["result"], _ = _cap(rd.get("result"), 200_000)
                     self.last_result = {"stop": rd.get("stop_reason"), "cost": rd.get("cost_usd"), "is_error": rd.get("is_error")}
-                    self.hub.emit("turn_end", rd)
+                    self._end_run(run, S.FAILED if rd.get("is_error") else S.COMPLETED, "turn_end", rd, stop_reason=str(rd.get("stop_reason") or ""))
                 except Exception:
-                    self.hub.emit("turn_end", {"stop_reason": "end_turn"})
+                    self._end_run(run, S.COMPLETED, "turn_end", {"stop_reason": "end_turn"}, stop_reason="end_turn")
                 return res
             finally:
+                if not over:                             # a stop landed between the two lines that would have said so
+                    self._end_run(run, S.CANCELLED)
+                self.server_calls.clear()
+                self._sync_queue()
+                self.run_id = before
                 self.hub.emit("idle", {"queue": len(getattr(self.agent, "message_queue", []) or [])})
 
         self.agent.run_turn = run_turn
@@ -590,7 +901,31 @@ class Runtime:
             win = d.get("context_window")
             if used and win:
                 self.context = {"used": int(used), "window": int(win), "pct": round(100 * int(used) / int(win), 1)}
-        self.hub.emit(t, d)
+        change = self._call_change(t, d)
+        if change is None:
+            self.hub.emit(t, d)
+        else:
+            self._tell(t, d, change)
+        if t == "steer":
+            self._sync_queue()
+
+    def _call_change(self, t: str, d: dict[str, Any]) -> Callable[[tuple[int, str, dict[str, Any]]], Any] | None:
+        """What an event says about a tool call. The agent sends "permission" before it runs one and goes on when this is
+        stored, so after a crash a call that is still ``pending`` did not run."""
+        store, sid, cid = self.core.store, self.session_id, str(d.get("id") or d.get("tool_use_id") or "")
+        if t == "tool_use":
+            if d.get("server"):
+                self.server_calls[cid] = (str(d["server"]), time.monotonic())
+            return lambda ev: store.add_tool_call(sid, cid, str(d.get("name")), S.args_hash(str(d.get("name")), d.get("input")),
+                                                  boot=self.core.boot_id, run_id=self.run_id, event=ev)
+        if t == "permission":
+            state = S.TOOL_FAILED if d.get("outcome") == "deny" else S.TOOL_RUNNING
+        elif t == "tool_result":
+            self.server_calls.pop(cid, None)
+            state = S.TOOL_FAILED if d.get("is_error") else S.TOOL_COMPLETED
+        else:
+            return None
+        return lambda ev: store.set_tool_call(sid, cid, state, event=ev)
 
     @property
     def session_id(self) -> str:
@@ -664,7 +999,15 @@ class Runtime:
                 "thinking": bool(getattr(s, "thinking", False)), "last": self.last_result,
                 "sandbox": bool(getattr(s, "sandbox_enabled", False)),
                 "goal": self._goal_state(), "budget": self._budget_state(),
-                "suggestion": str(getattr(a, "next_suggestion", "") or "")}
+                "suggestion": str(getattr(a, "next_suggestion", "") or ""),
+                "run": self.run_id or "", "unsent": self.unsent()}
+
+    def unsent(self) -> list[dict[str, Any]]:
+        """Messages a crash left behind: the page shows them, and the person sends them or takes them back."""
+        try:
+            return self.core.waiting(self.session_id)
+        except StoreError:
+            return []
 
     def _budget_state(self) -> dict[str, Any]:
         """The spend cap for the composer chip: one short chip, and what a paused session says (agent/budget_pause.py)."""
@@ -689,7 +1032,6 @@ class Runtime:
             return None
 
     # ── requests that wait for the person ──
-    SETTLED_KEPT = 500
     WAIT_SLICE_S = 0.5
 
     def asks_state(self) -> dict[str, Any]:
@@ -697,60 +1039,98 @@ class Runtime:
         with self.ask_lock:
             return {"pending": list(self.pending), "asks": [dict(s.ask) for s in self.pending.values()]}
 
-    def _wait_for(self, kind: str, data: dict[str, Any], refusal: Any) -> Any:
-        """Show a request and wait until someone settles it. However the wait ends, nothing stays pending."""
-        aid, by = secrets.token_hex(6), "stop"
+    def _wait_for(self, kind: str, data: dict[str, Any], refusal: Any, args: tuple[str, Any] | None = None) -> Any:
+        """Show a request and wait until someone settles it. However the wait ends, nothing stays pending. The answer counts
+        only as the database has it, and only for the same *args* (tool, arguments): anything that goes wrong is a refusal."""
+        aid, by, covered = secrets.token_hex(6), "stop", allowed_now() if kind == "approval" else None
+        name, given = args or (kind, data)
+        bound = S.args_hash(name, given)
         try:
             with self.ask_lock:
-                slot = _Slot(kind, {**data, "id": aid, "type": kind + "_request"})
+                if self.run_id is not None and self.run_id in self._stopped:
+                    return refusal
+                ask = {"id": aid, **data, "args_hash": bound, **({"options": S.permission_options()} if kind == "approval" else {})}
+                slot = _Slot(kind, {**ask, "type": kind + "_request"}, bound)
                 self.pending[aid] = slot
-                slot.ask["seq"] = self.hub.emit(kind + "_request", {"id": aid, **data})
+                try:
+                    slot.ask["seq"] = self.hub.emit(kind + "_request", ask, lambda n, d: self.core.store.add_request(
+                        aid, self.session_id, boot=self.core.boot_id, run_id=self.run_id, kind=kind, tool=name, args_hash=bound, payload=data,
+                        expires=time.time() + APPROVAL_TIMEOUT_S, event=(n, kind + "_request", d)))
+                except StoreError:
+                    del self.pending[aid]
+                    self.hub.emit("note", {"message": "Axon could not save a request for your answer, so it was refused. Check that the disk is not full."})
+                    return refusal
             end = time.monotonic() + APPROVAL_TIMEOUT_S
             # In short waits: an interrupt sent to this thread is only raised between them.
             while not slot.event.wait(min(self.WAIT_SLICE_S, max(0.0, end - time.monotonic()))):
                 if time.monotonic() >= end:
                     by = "timeout"
                     break
+                if covered is not None and self._rules_made and covered():
+                    with contextlib.suppress(DashError):         # answered in this moment: that answer stands
+                        self.settle(aid, kind, "once", BY_A_RULE)
         finally:
             with contextlib.suppress(DashError):          # normally it is settled already, and this does nothing
-                self._settle(aid, kind, refusal, by)
-        return slot.value
+                self.settle(aid, kind, refusal, by)
+        try:
+            row = self.core.store.request(aid)
+        except StoreError:
+            row = None
+        kept = row is not None and row["state"] == S.SELECTED and row["args_hash"] == S.args_hash(name, given)
+        return slot.value if kept else refusal
 
-    def _settle(self, aid: str, kind: str, value: Any, by: str) -> None:
+    def settle(self, aid: str, kind: str, value: Any, by: str, args_hash: str | None = None) -> None:
         """Answer a request. The first answer counts and is announced; every later one gets a 409 that names it."""
+        if kind == "approval":
+            choice = value
+        elif kind == "question":
+            choice = ", ".join(value) if value else "skip"
+        else:
+            choice = value["action"]
+        state = S.CANCELLED if by == "stop" else S.EXPIRED if by == "timeout" else S.SELECTED
         with self.ask_lock:
             slot = self.pending.get(aid)
-            if slot is None:
-                if aid in self.settled:
-                    raise AlreadySettled(self.settled[aid])
-                raise DashError("no pending request with that id", 404)
-            if slot.kind != kind:
+            if slot is not None and slot.kind != kind:
                 raise DashError(f"that request does not take this kind of answer ({slot.kind})", 409)
+            if slot is None:
+                raise self._why_not(aid)
+            out = {"approval": {"choice": value, "tool": slot.ask.get("tool")}, "question": {"labels": value}, "elicit": {"action": choice}}[kind]
+            said = {"id": aid, **out, "by": by}
+            try:
+                self.hub.emit(kind + "_resolved", said, lambda n, d: self.core.store.settle_request(
+                    aid, state, choice=choice, by=by, answer=out, args_hash=args_hash, event=(n, kind + "_resolved", d)))
+            except ArgumentsChanged as e:
+                raise DashError(str(e) + " Look at the request again.", 409) from None
+            except AlreadyAnswered as e:                   # it ran out in this moment; the thread that waits ends it
+                raise AlreadySettled(e.row) from None
+            except (StoreError, KeyError):
+                if state == S.SELECTED:                    # it goes on waiting; the person can try again
+                    raise DashError("Axon could not save your answer, so nothing was allowed. Check that the disk is not full, then answer again.", 503) from None
+                self.hub.emit(kind + "_resolved", said)    # refused, whatever the database says
             del self.pending[aid]
             slot.value = value
-            if kind == "approval":
-                choice, out = value, {"choice": value, "tool": slot.ask.get("tool")}
-            elif kind == "question":
-                choice, out = ", ".join(value) if value else "skip", {"labels": value}
-            else:
-                choice, out = value["action"], {"action": value["action"]}
-            self.settled[aid] = {"choice": choice, "by": by}
-            while len(self.settled) > self.SETTLED_KEPT:
-                del self.settled[next(iter(self.settled))]
-            self.hub.emit(kind + "_resolved", {"id": aid, **out, "by": by})
+            if kind == "approval" and value in ("always", "rule"):
+                self._rules_made += 1
             slot.event.set()
+
+    def _why_not(self, aid: str) -> DashError:
+        try:
+            row = self.core.store.request(aid)
+        except StoreError:
+            row = None
+        return AlreadySettled(row) if row is not None and row["choice"] else DashError("no pending request with that id", 404)
 
     def approver(self, tool: str, args: dict[str, Any], decision: Any) -> str:
         import json
         shown, total = _cap(json.dumps(args, ensure_ascii=False, default=str), 6000)
         return str(self._wait_for("approval", {"tool": tool, "input": shown, "truncated": total > 6000,
                                                "reason": str(getattr(decision, "reason", "") or ""),
-                                               "args": _small_args(args)}, "deny"))
+                                               "args": _small_args(args)}, "deny", (tool, args)))
 
-    def answer(self, aid: str, choice: str, by: str = THIS_COMPUTER) -> None:
+    def answer(self, aid: str, choice: str, by: str = THIS_COMPUTER, args_hash: str | None = None) -> None:
         if choice not in APPROVAL_CHOICES:
             raise DashError("choice must be once, always, rule or deny")
-        self._settle(aid, "approval", choice, by)
+        self.settle(aid, "approval", choice, by, args_hash)
 
     def ask(self, q: dict[str, Any], index: int, total: int) -> list[str] | None:
         """AskUserQuestion for a page-driven session: the question card in the page answers it."""
@@ -760,10 +1140,15 @@ class Runtime:
         return picked if isinstance(picked, list) else None
 
     def answer_question(self, qid: str, labels: list[str] | None, by: str = THIS_COMPUTER) -> None:
-        self._settle(qid, "question", labels, by)
+        self.settle(qid, "question", labels, by)
 
     def elicit(self, server: str, params: dict[str, Any]) -> dict[str, Any]:
-        """An MCP server asks for input mid-task: the page shows a form (or a link to open) and waits for the answer."""
+        """An MCP server asks for input mid-task: the page shows a form (or a link to open) and waits for the answer.
+        The server's connection is shared by every chat, so the question goes to the chat whose call to it runs (the newest,
+        when there are several)."""
+        asker = max(self.core.hosts(), key=lambda h: h.runs_call_to(server), default=self)
+        if asker is not self and asker.runs_call_to(server) > self.runs_call_to(server):
+            return asker.elicit(server, params)
         schema = params.get("requestedSchema") if isinstance(params.get("requestedSchema"), dict) else {}
         required = set(schema.get("required") or [])
         fields = []
@@ -784,13 +1169,13 @@ class Runtime:
     def answer_elicit(self, eid: str, action: str, content: Any, by: str = THIS_COMPUTER) -> None:
         if action not in ("accept", "decline", "cancel"):
             raise DashError("action must be accept, decline or cancel")
-        self._settle(eid, "elicit", {"action": action, "content": content}, by)
+        self.settle(eid, "elicit", {"action": action, "content": content}, by)
 
     def _refuse_waiting(self) -> None:
         """Stop: everything that waits for an answer is refused."""
         with self.ask_lock:
             for aid, slot in list(self.pending.items()):
-                self._settle(aid, slot.kind, {"approval": "deny", "question": None, "elicit": {"action": "cancel"}}[slot.kind], "stop")
+                self.settle(aid, slot.kind, {"approval": "deny", "question": None, "elicit": {"action": "cancel"}}[slot.kind], "stop")
 
     def install_web_tools(self) -> None:
         """Interactive tools ask through the page instead of the terminal's pickers."""
@@ -802,37 +1187,83 @@ class Runtime:
             pass
 
     # ── turns ──
-    def send(self, line: str, display: str | None = None, steer: bool = True, typed: dict[str, Any] | None = None) -> dict[str, Any]:
+    def send(self, line: str, display: str | None = None, steer: bool = True, typed: dict[str, Any] | None = None, *,
+             client_id: str | None = None, client: str = "") -> dict[str, Any]:
         """Start a turn, or queue the message when one is running (like typing during a turn in the terminal).
         ``display`` is what the person typed, before mentions and attachments became part of ``line``; it is also what
-        automatic memory reads, unless ``typed`` (run_turn's ``typed_text`` and ``origin``) says otherwise."""
+        automatic memory reads, unless ``typed`` (run_turn's ``typed_text`` and ``origin``) says otherwise.
+
+        The message is stored before anything happens to it. *client_id* is the sender's own id for it: the same one again
+        gets the first answer again, and starts nothing."""
         if typed is None:
             typed = {"typed_text": display, "origin": "user"} if display else {}
-        agent = self.agent
+        shown = line if display is None else display
+
+        def accept(ev: tuple[int, str, dict[str, Any]], run: bool) -> tuple[dict[str, Any], bool]:
+            return self.core.store.accept_input(self.session_id, line, boot=self.core.boot_id, key=client_id, text_hash=S.args_hash("message", shown),
+                                                shown=shown, typed={"display": display, **typed}, steer=steer, client=client, run=run, event=ev)
         with self.lock:
-            if self.busy:
-                from axon.ui.in_flight import push_queued
-                item = push_queued(agent.message_queue, line, steer=steer)
-                from axon.agent.loop import STEER_STATE_TEXT
-                if typed.get("origin") == "user":
-                    item.typed_text = typed.get("typed_text")     # read when the queue is drained after the turn
-                try:
-                    item.shown = True     # the page shows it as soon as it is queued: delivery does not repeat it
-                except Exception:
-                    pass
-                state = agent.steer_state() if steer and callable(getattr(agent, "steer_state", None)) else ""
-                self.hub.emit("queued", {"id": getattr(item, "id", 0), "text": (display or line)[:2000], "steer": steer,
-                                         "state": state, "state_text": STEER_STATE_TEXT.get(state, "")})
-                return {"queued": True, "id": getattr(item, "id", 0), "steer": steer}
-            self.turn_active = True
+            run = not self.busy
+            try:
+                row, new = self._store("input_state", {"state": S.INPUT_QUEUED}, lambda ev: accept(ev, run))
+            except KeyReused as e:
+                raise DashError(str(e), 409) from None
+            except StoreError:
+                raise DashError("Axon could not save this message, so it was not sent. Check that the disk is not full, then send it again.", 503) from None
+            if not new:
+                return RuntimeCore.repeat(row)
+            return self._begin(row, line, display, steer, typed)
+
+    def send_waiting(self, input_id: str, client: str = "") -> dict[str, Any]:
+        """The person sends on a message that a crash left behind."""
+        import json
+        with self.lock:
+            run = not self.busy
+            try:
+                row = None if input_id in self.queued_inputs() else self._store("input_state", {"state": S.INPUT_QUEUED}, lambda ev: self.core.store.claim_input(
+                    self.session_id, input_id, boot=self.core.boot_id, client=client, run=run, event=ev))
+            except StoreError:
+                raise DashError("Axon could not read this message, so it was not sent. Try again.", 503) from None
+            if row is None:
+                raise DashError("This message was already sent or removed.", 409)
+            typed = json.loads(row["typed"])
+            return self._begin(row, row["text"], typed.pop("display", None), bool(row["steer"]), typed)
+
+    def _begin(self, row: dict[str, Any], line: str, display: str | None, steer: bool, typed: dict[str, Any]) -> dict[str, Any]:
+        """Run a stored message, or queue it (``self.lock`` is held: whether a turn runs does not change meanwhile)."""
+        agent = self.agent
+        if row["run_id"] is None:
+            from axon.agent.loop import STEER_STATE_TEXT
+            from axon.ui.in_flight import push_queued
+            item = push_queued(agent.message_queue, line, steer=steer)
+            if typed.get("origin") == "user":
+                item.typed_text = typed.get("typed_text")     # read when the queue is drained after the turn
+            try:
+                item.shown = True     # the page shows it as soon as it is queued: delivery does not repeat it
+            except Exception:
+                pass
+            self._queued[getattr(item, "id", 0)] = row["id"]
+            state = agent.steer_state() if steer and callable(getattr(agent, "steer_state", None)) else ""
+            self.hub.emit("queued", {"id": getattr(item, "id", 0), "text": (display or line)[:2000], "steer": steer,
+                                     "state": state, "state_text": STEER_STATE_TEXT.get(state, "")})
+            self._sync_queue()                                # the turn may have read it already
+            return self._first_answer(row, {"queued": True, "id": getattr(item, "id", 0), "steer": steer})
+        self.turn_active = True
+        run = self.run_id = row["run_id"]
+        answer = self._first_answer(row, {"queued": False})
         if self.external:
             from axon.ui.repl_inbox import INBOX
             if INBOX.active:         # the terminal's main loop runs it: that thread owns the screen
-                req = INBOX.post(lambda ctx: self._turn_on_terminal(ctx, line, display, typed), cancel=self._turn_cancelled)
+                req = INBOX.post(lambda ctx: self._turn_on_terminal(ctx, line, display, typed, run), cancel=lambda: self._turn_cancelled(run))
                 threading.Thread(target=self._note_if_terminal_holds, args=(req,), name="axon-dash-wait", daemon=True).start()
-                return {"queued": False}
-        threading.Thread(target=self._turn_loop, args=(line, display, typed), name="axon-dash-turn", daemon=True).start()
-        return {"queued": False}
+                return answer
+        threading.Thread(target=self._turn_loop, args=(line, display, typed, run), name="axon-dash-turn", daemon=True).start()
+        return answer
+
+    def _first_answer(self, row: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
+        with contextlib.suppress(StoreError):              # a repeat is then answered from the row itself
+            self.core.store.set_result(row["id"], {**answer, "session": self.session_id})
+        return answer
 
     WAIT_NOTE_S = 2.0
 
@@ -843,11 +1274,16 @@ class Runtime:
         self.hub.emit("note", {"message": "Waiting for the terminal: a menu or question is open there. "
                                           "Finish it or press Esc in the terminal and this message runs."})
 
-    def _turn_cancelled(self) -> None:
+    def _turn_cancelled(self, run: str | None = None) -> None:
+        self._end_run(run, S.CANCELLED)
+        self.run_id = None
         self.turn_active = False
 
-    def _turn_on_terminal(self, ctx: Any, line: str, display: str | None, typed: dict[str, Any] | None = None) -> None:
+    def _turn_on_terminal(self, ctx: Any, line: str, display: str | None, typed: dict[str, Any] | None = None, run: str | None = None) -> None:
         """A turn sent from the page, shown in the terminal like a typed one. The page still answers its approvals."""
+        if run in self._stopped:
+            self._turn_cancelled(run)
+            return
         agent = self.agent
         prev_approval = agent.on_approval
 
@@ -856,13 +1292,23 @@ class Runtime:
             return self.approver(*args, **kwargs)
 
         agent.on_approval = approve
-        self._next_display = display
+        self._next_display, self._next_run = display, (run, line)
+        self._move(run, S.STARTING)
         print("\n  From the web page:", flush=True)
         try:
             ctx.run_turn(line, **(typed or {}))
         finally:
             agent.on_approval = prev_approval
+            self._drop_run(run)
             self.turn_active = False
+
+    def _drop_run(self, run: str | None) -> None:
+        """A run whose turn never began (what was to run it failed first) does not stay open."""
+        ready, self._next_run = self._next_run, None
+        if ready is not None and run is not None and ready[0] == run:
+            self._end_run(run, S.CANCELLED if run in self._stopped else S.FAILED, error="The turn could not be started.")
+        if self.run_id == run:
+            self.run_id = None
 
     def wake(self) -> None:
         """A subagent's message waits: start a turn that reads it, as soon as nothing else runs here. Runs on the
@@ -890,13 +1336,14 @@ class Runtime:
         items = self.agent.message_queue.pop_turn()
         if not items or not items[0].text.strip():
             return None, None, {}
+        self.run_id = self._new_run("agent" if items[0].origin == "agent" else "queue", [i for it in items if (i := self._queued.pop(it.id, None))])
         if items[0].plain:
             self.agent._model_written_prompt = True
         words = getattr(items[0], "typed_text", None)
         said = {"typed_text": words, "origin": "user"} if words else {}
         return queued_turn_text(self.agent, items), agents_heard(items) if items[0].origin == "agent" else None, said
 
-    def _turn_loop(self, line: str | None, display: str | None, typed: dict[str, Any] | None = None) -> None:
+    def _turn_loop(self, line: str | None, display: str | None, typed: dict[str, Any] | None = None, run: str | None = None) -> None:
         """Run *line* (nothing for a wake), then what is queued."""
         from axon.agent.loop import TurnBusyError
         agent = self.agent
@@ -905,6 +1352,7 @@ class Runtime:
         if self.external or prev_approval is None or prev_approval != self.approver:
             agent.on_approval = self.approver          # the page answers for turns it started
             swapped = True
+        self._move(run, S.STARTING)
         if not self._started:
             self._started = True
             try:
@@ -930,7 +1378,13 @@ class Runtime:
                         if text is None:
                             end_turns()
                             break
-                self._next_display = shown
+                        run = self.run_id
+                if run is not None and run in self._stopped:       # Stop was pressed before it began: the message waits again
+                    self._end_run(run, S.CANCELLED, "interrupted", {"message": "Stopped."})
+                    self.hub.emit("idle", {"queue": len(agent.message_queue)})
+                    text = run = self.run_id = None
+                    continue
+                self._next_display, self._next_run = shown, (run, text)
                 try:
                     res = agent.run_turn_threaded(text, **said)
                 except KeyboardInterrupt:
@@ -946,12 +1400,19 @@ class Runtime:
                         self.hub.emit("note", {"message": "The turn moved to the background."})
                         while getattr(agent, "busy", False):       # what is queued waits for it
                             time.sleep(0.1)
-                text = None
+                self._drop_run(run)
+                text = run = None
         finally:
+            self._drop_run(run)
             end_turns()
 
     def cancel(self) -> bool:
-        """Interrupt the running turn (or the slash command that is running a turn). Pending approvals are denied."""
+        """Interrupt the running turn (or the slash command that is running a turn). What waits for an answer is settled as
+        cancelled, and every client is told. A turn that has not begun yet does not begin."""
+        run = self.run_id
+        if run is not None and run not in self._stopped:
+            self._stopped.add(run)
+            self._move(run, S.CANCELLING)
         self._refuse_waiting()
         agent = self.agent
         if getattr(agent, "busy", False):
@@ -965,10 +1426,15 @@ class Runtime:
             if runner is not None:
                 return runner.abort(self, job, "Stopped.")
             return job.finish({"ok": False, "html": "", "message": "Stopped.", "line": job.line})
-        return False
+        return run is not None and self.turn_active
 
-    def close(self) -> None:
-        self.cancel()
+    def close(self, wait: float = 0.0) -> None:
+        """Stop what runs and let go of the agent. *wait*: how long the turn may take to end and save what it has."""
+        if self.run_id is None or self.run_id not in self._stopped:       # a second interrupt would cut the saving short
+            self.cancel()
+        end = time.monotonic() + wait
+        while self.busy and time.monotonic() < end:
+            time.sleep(0.02)
         if self._notify_fn is not None:
             try:
                 from axon.features import notify
@@ -979,6 +1445,7 @@ class Runtime:
             self._log.flush()
         self.detach()
         self.hub.close()
+        self.core.detach(self)
         if self._started and not self.external:
             try:
                 self.agent.end_session("exit")
@@ -986,6 +1453,34 @@ class Runtime:
                 pass
         if self._close:
             self._close()
+
+
+IDLE_KEPT = 12                        # chats that keep their agent although nobody looks at them
+IDLE_S = 1800.0
+
+
+def evict_idle(srv: Any, keep: int = IDLE_KEPT, idle_s: float = IDLE_S) -> list[str]:
+    """Close the agents of the chats that were idle longest. Such a chat opens again from its transcript; what lasts only
+    for a session (its "always this session" answers, a mode or model chosen for it) starts over, so the newest *keep* stay."""
+    now, idle = time.monotonic(), []
+    with srv.lock:
+        for key, rt in srv.rts.items():
+            if rt is srv.default_rt or rt.busy or rt.pending or rt.hub.readers or now - rt.hub.last < idle_s \
+                    or len(getattr(rt.agent, "message_queue", None) or []) or _works_behind(rt.agent):
+                continue
+            idle.append((rt.hub.last, key))
+        gone = [(key, srv.rts.pop(key)) for _, key in sorted(idle, reverse=True)[keep:]]
+    for _, rt in gone:
+        rt.close()
+    return [key for key, _ in gone]
+
+
+def _works_behind(agent: Any) -> bool:
+    """Does something of this chat still run although no turn does?"""
+    try:
+        return any(t.status in ("running", "queued") for t in agent.subagents.all_tasks())
+    except Exception:
+        return False
 
 
 def _small_args(args: dict[str, Any]) -> dict[str, Any]:
@@ -1021,13 +1516,31 @@ class _PageOut(io.StringIO):
     """Captured command output. It reports UTF-8 (a bare StringIO reports none, so the terminal screens fell back to
     ASCII and drew '?' for every dot and '|' for bars)."""
     encoding = "utf-8"
+
+
+class _ByThread:
+    """Stands in for sys.stdout, stderr or stdin while a command runs: the command's thread gets the command's own stream,
+    every other thread of the server the real one."""
+
+    def __init__(self, real: Any, own: Any) -> None:
+        self._real, self._own, self._thread = real, own, threading.current_thread()
+
+    def _stream(self) -> Any:
+        return self._own if threading.current_thread() is self._thread else self._real
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream(), name)
+
+    def __iter__(self) -> Any:
+        return iter(self._stream())
+
+
 _RUN_LOCK = threading.Lock()
 
 
 @contextlib.contextmanager
 def _empty_stdin() -> Any:
     """stdin at end-of-file: a command that asks a question gets EOF instead of blocking the server."""
-    import sys
     old = sys.stdin
     sys.stdin = io.StringIO("")
     try:
@@ -1186,7 +1699,6 @@ class CommandRunner:
                 job.finish({"ok": False, "html": "", "message": "Another command is still running. Wait for it to finish, or press Stop.", "ms": 0})
                 return
             job._holds_lock = True
-            import sys
             saved = (sys.stdout, sys.stderr, sys.stdin)
             old_cols = os.environ.get("COLUMNS")
             agent = rt.agent
@@ -1216,8 +1728,7 @@ class CommandRunner:
             before = rt.session_id
             os.environ["COLUMNS"] = "110"
             agent.run_turn = capture
-            sys.stdout = sys.stderr = buf
-            sys.stdin = io.StringIO("")
+            sys.stdout, sys.stderr, sys.stdin = _ByThread(saved[0], buf), _ByThread(saved[1], buf), _ByThread(saved[2], io.StringIO(""))
             try:
                 from axon.commands.registry import dispatch_command
                 try:
@@ -1322,7 +1833,7 @@ class ShellJob:
         self.command = command
         self.cwd = str(cwd)
         self.started = time.time()
-        self.hub = EventHub(cap=20000)
+        self.hub = EventHub(cap=20000, max_bytes=SHELL_RING_BYTES, reader_bytes=SHELL_RING_BYTES)
         self.proc: subprocess.Popen[bytes] | None = None
         self.code: int | None = None
         self.refused = ""
@@ -1529,7 +2040,6 @@ class Attachments:
         self.lock = threading.Lock()
 
     def add_file(self, name: str, data: bytes, workspace: Path) -> dict[str, Any]:
-        from axon import storage
         from axon.agent import attachments as att
         from axon.agent.images import IMAGE_EXTENSIONS, ingest_image_file
         safe = re.sub(r"[^\w.\- ]+", "_", Path(name or "file").name).strip(" .")[:80] or "file"

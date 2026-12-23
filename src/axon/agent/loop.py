@@ -22,7 +22,7 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable, Iterator
-from axon import interruptible
+from axon import interruptible, storage
 from axon.config import Settings
 from axon.errors import ProviderError, ToolError
 from axon.agent import filechanges
@@ -58,6 +58,7 @@ from axon.agent.trace import (
 from axon.tools.base import ToolContext
 from axon.tools.registry import ToolRegistry
 from axon.permissions.engine import Decision as _Decision, PermissionEngine
+from axon.runtime.asking import asking
 from axon.session.store import SessionStore
 from axon.session.ledger import Ledger
 from axon.providers.base import (
@@ -3454,7 +3455,8 @@ class Agent:
         me = threading.get_ident()
         self._batch_threads[me] = block.name
         try:
-            res = self._run_one_inner(block)
+            with storage.for_session(self.settings.workspace, str(getattr(self.session, "active_session_id", "") or "")):
+                res = self._run_one_inner(block)
         finally:
             self._batch_threads.pop(me, None)
         t1 = time.time()
@@ -3639,7 +3641,9 @@ class Agent:
                     "Add an allow rule, or run with --mode acceptEdits / bypass.",
                 )
             self.notify(f"Axon needs your permission to use {tool.name}", "permission_prompt")
-            with self._approval_lock, _pause_input():
+            # a rule made meanwhile may cover this call too: whoever holds the question open can ask that here
+            with self._approval_lock, _pause_input(), asking(
+                    lambda: hook_perm != "ask" and self.permissions.check(tool, tool_input, self.settings.mode).outcome == "allow"):
                 approval = self.on_approval(tool.name, tool_input, decision)
             if approval not in ("once", "always", "rule"):
                 approval = approval if approval == "deny" else "deny"          # anything that is not a clear yes is a no

@@ -11,6 +11,9 @@ from typing import TYPE_CHECKING, Any
 
 from axon.features import dash_fs, worktree_view
 from axon.features.dash_common import DashError
+from axon.runtime import states as S
+from axon.runtime.api import KEY_RE, RuntimeCore
+from axon.runtime.store import KeyReused, StoreError
 
 if TYPE_CHECKING:  # pragma: no cover
     from axon.features.dashboard import DashServer
@@ -95,7 +98,7 @@ def api_get(srv: "DashServer", route: str, qs: dict[str, str]) -> Any | None:
         return dash_library.handle_get(srv, route, qs)
     if route == "/api/chat/state":
         rt = srv.runtime(qs.get("session", ""), create=qs.get("create") != "0")
-        return rt.state() if rt else {"key": "", "busy": False, "none": True}
+        return rt.state() if rt else {"key": "", "busy": False, "none": True, "unsent": _unsent(srv, qs.get("session", ""))}
     m = re.fullmatch(r"/api/session/([^/]+)/(events|blob)", route)
     if m:
         return session_events(srv, urllib.parse.unquote(m.group(1)), m.group(2), qs)
@@ -237,6 +240,14 @@ def marketplace(tab: str, q: str, workspace: Path | None = None) -> dict[str, An
     return {"tab": tab, "entries": rows, "total": len(entries)}
 
 
+def _unsent(srv: "DashServer", sid: str) -> list[dict[str, Any]]:
+    """Messages a crash left behind in a chat that is not open here."""
+    try:
+        return srv.core.waiting(sid) if sid else []
+    except StoreError:
+        return []
+
+
 def permissions_view(srv: "DashServer", session: str) -> dict[str, Any]:
     rt = srv.runtime(session, create=False)
     s = rt.agent.settings if rt else srv.settings_obj()
@@ -301,7 +312,7 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any], client: str = 
         from axon.features import dash_library
         return dash_library.handle_post(srv, route, body)
     if route == "/api/chat/send":
-        return chat_send(srv, body)
+        return chat_send(srv, body, client)
     if route == "/api/live/switch":
         return srv.switch_live(_s(body, "session", 300))
     if route == "/api/chat/new":
@@ -319,8 +330,8 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any], client: str = 
     if route == "/api/chat/approval":
         rt = srv.runtime(_s(body, "session", 300), create=False)
         if rt is None:
-            raise DashError("no such session", 404)
-        rt.answer(_s(body, "id", 64), _s(body, "choice", 16), by=client)
+            raise _settled_before(srv, _s(body, "id", 64))
+        rt.answer(_s(body, "id", 64), _s(body, "choice", 16), by=client, args_hash=_s(body, "args_hash", 64) or None)
         return {"ok": True}
     if route == "/api/chat/answer":
         rt = srv.runtime(_s(body, "session", 300), create=False)
@@ -398,11 +409,16 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any], client: str = 
         return dp.set_setting(srv, srv.runtime(str(body.get("session") or ""), create=False), _s(body, "key", 60), body.get("value"))
     if route == "/api/file/reveal":
         return dash_fs.reveal(ws, srv.extra_dirs(), _s(body, "path", 4096))
+    if route == "/api/chat/queue/remove" and body.get("input"):          # one that a crash left behind
+        try:
+            return {"ok": srv.core.store.end_input(_s(body, "session", 300), _s(body, "input", 64), S.INPUT_REMOVED)}
+        except StoreError as e:
+            raise DashError(str(e), 503) from None
     if route == "/api/chat/queue/remove":
         rt = srv.runtime(_s(body, "session", 300), create=False)
         if rt is None:
             raise DashError("no such session", 404)
-        return {"ok": bool(rt.agent.message_queue.remove(_int(body.get("id"), -1, -1, 10**9)))}
+        return {"ok": rt.remove_queued(_int(body.get("id"), -1, -1, 10**9))}
     if route.startswith("/api/cmdcard/"):
         from axon.features import dash_cmdcards
         return dash_cmdcards.post(srv, route, body)
@@ -434,14 +450,36 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any], client: str = 
         return {"ok": True}
     if route == "/api/attach/text":
         text = _s(body, "text", 80_000_000)
-        return srv.attach.add_text(text)
+        with _on_behalf(srv, body):
+            return srv.attach.add_text(text)
     if route == "/api/attach/paths":
         from axon.features import dash_attach
-        return {"items": dash_attach.attach_paths(ws, srv.extra_dirs(), body.get("paths"))}
+        with _on_behalf(srv, body):
+            return {"items": dash_attach.attach_paths(ws, srv.extra_dirs(), body.get("paths"))}
     if route == "/api/attach/folder":
         from axon.features import dash_attach
-        return dash_attach.attach_dropped_folder(body.get("name"), body.get("entries"), body.get("truncated"))
+        with _on_behalf(srv, body):
+            return dash_attach.attach_dropped_folder(body.get("name"), body.get("entries"), body.get("truncated"))
     return None
+
+
+def _settled_before(srv: "DashServer", aid: str) -> DashError:
+    """Why a request of a chat that is not open here cannot be answered: a restart ended it, or it never was."""
+    from axon.features.dash_runtime import AlreadySettled
+    try:
+        row = srv.core.store.request(aid)
+    except StoreError:
+        row = None
+    return AlreadySettled(row) if row is not None and row["choice"] else DashError("no such session", 404)
+
+
+def _on_behalf(srv: "DashServer", body: dict[str, Any]) -> Any:
+    """What is stored for a request belongs to the chat that it names."""
+    import contextlib
+
+    from axon import storage
+    rt = srv.runtime(str(body.get("session") or ""), create=False)
+    return storage.for_session(rt.workspace, rt.session_id) if rt is not None else contextlib.nullcontext()
 
 
 def expand_mentions(text: str, workspace: Path) -> str:
@@ -453,9 +491,23 @@ def expand_mentions(text: str, workspace: Path) -> str:
         return text
 
 
-def chat_send(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
+def chat_send(srv: "DashServer", body: dict[str, Any], client: str = "this computer") -> dict[str, Any]:
+    """Send a message or a command. ``client_id`` is the page's own id for this send: when it comes again (the answer to the
+    first one was lost), it gets the first answer and nothing runs twice. Pages without one work as before."""
     from axon.features import dash_providers as dp
-    plain = not str(body.get("text") or "").lstrip().startswith("/")
+    key = _s(body, "client_id", 100) or None
+    if key and not KEY_RE.fullmatch(key):
+        raise DashError("client_id must be 8 to 100 letters, digits, - or _")
+    text = _s(body, "text", 1_000_000).strip()
+    if key and (again := _sent_before(srv, body, key, text)) is not None:
+        return again
+    if body.get("input"):                   # a message that a crash left behind; the person sends it on
+        rt = srv.runtime(_s(body, "session", 300), create=True)
+        ready, why = dp.provider_ready(srv, rt)
+        if not ready:
+            raise DashError(why, 412)
+        return {**rt.send_waiting(_s(body, "input", 64), client), "session": rt.session_id}
+    plain = not text.startswith("/")
     if plain:
         ready, why = dp.provider_ready(srv, srv.runtime(str(body.get("session") or ""), create=False))
         if not ready:
@@ -465,32 +517,96 @@ def chat_send(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
             and srv.runtime(sid, create=False) is None:
         srv.switch_live(sid)           # continuing an older chat moves the terminal to it, so there is one writer
     rt = srv.runtime(sid, create=True)
-    text = _s(body, "text", 1_000_000).strip()
     if not text:
         raise DashError("message is empty")
+    from axon.features.dash_runtime import evict_idle
+    evict_idle(srv)
     if text.startswith("/") and not text.startswith("//"):
         first = text.split(None, 1)[0]
         looks_like_path = first.count("/") > 1 or first[1:2] in (".", "~")
         if not looks_like_path:
-            if rt.busy:
-                from axon.ui.in_flight import is_instant_command
-                if not is_instant_command(text):
-                    raise DashError("A turn is running. Stop it first, or wait; only read-only commands run now.", 409)
-            job = srv.commands.start(rt, text, cards=body.get("cards") is True)
-            job.done.wait(25)
-            out: dict[str, Any] = {"command": True, "id": job.id, "done": job.done.is_set()}
-            if job.done.is_set():
-                out.update(job.result)
-            out["state"] = rt.state()
-            return out
-    from axon.features import dash_providers as dp
+            return _command_send(srv, rt, body, text, key, client)
     ready, why = dp.provider_ready(srv, rt)
     if not ready:
         raise DashError(why, 412)
-    line = srv.attach.expand(expand_mentions(text, rt.workspace))
-    res = rt.send(line, display=text, steer=body.get("steer") is not False)
-    res["session"] = rt.session_id
+    with _on_behalf(srv, {"session": rt.session_id}):
+        line = srv.attach.expand(expand_mentions(text, rt.workspace))
+    res = rt.send(line, display=text, steer=body.get("steer") is not False, client_id=key, client=client)
+    res.setdefault("session", rt.session_id)
     return res
+
+
+def _command_send(srv: "DashServer", rt: Any, body: dict[str, Any], text: str, key: str | None, client: str) -> dict[str, Any]:
+    if rt.busy:
+        from axon.ui.in_flight import is_instant_command
+        if not is_instant_command(text):
+            raise DashError("A turn is running. Stop it first, or wait; only read-only commands run now.", 409)
+    row = None
+    if key:
+        try:
+            row, new = srv.core.store.accept_input(rt.session_id, "", boot=srv.core.boot_id, key=key, text_hash=S.args_hash("message", text),
+                                                   kind="command", client=client)
+        except KeyReused as e:
+            raise DashError(str(e), 409) from None
+        except StoreError:
+            raise DashError("Axon could not save this command, so it did not run. Check that the disk is not full, then send it again.", 503) from None
+        if not new:
+            return _command_answer(srv, rt, row)
+    try:
+        job = srv.commands.start(rt, text, cards=body.get("cards") is True)
+    except BaseException:
+        if row is not None:
+            srv.core.store.drop_input(row["id"])
+        raise
+    if row is not None:
+        try:
+            srv.core.store.set_result(row["id"], {"id": job.id})
+        except StoreError:
+            pass                            # a repeat is told that it was received, and runs nothing
+    return _job_answer(rt, job)
+
+
+def _job_answer(rt: Any, job: Any) -> dict[str, Any]:
+    job.done.wait(25)
+    out: dict[str, Any] = {"command": True, "id": job.id, "done": job.done.is_set()}
+    if job.done.is_set():
+        out.update(job.result)
+    out["state"] = rt.state()
+    return out
+
+
+def _command_answer(srv: "DashServer", rt: Any, row: dict[str, Any]) -> dict[str, Any]:
+    """A command that was sent before: the answer of its job, while the server still has it."""
+    import json
+    import time
+    end = time.monotonic() + 10
+    while row is not None and not row["result"] and row["boot_id"] == srv.core.boot_id and time.monotonic() < end:
+        time.sleep(0.05)                    # the first request is just starting it
+        row = srv.core.store.row("SELECT * FROM inputs WHERE id = ?", (row["id"],))
+    if row is None:
+        raise DashError("The command was refused. Send it again.", 409)
+    job = srv.commands.jobs.get(json.loads(row["result"] or "{}").get("id", ""))
+    if job is None:
+        return {"command": True, "id": "", "done": True, "ok": True, "message": "This command was already received, so it was not run again.",
+                "repeated": True, "state": rt.state()}
+    return {**_job_answer(rt, job), "repeated": True}
+
+
+def _sent_before(srv: "DashServer", body: dict[str, Any], key: str, text: str) -> dict[str, Any] | None:
+    """The first answer, when this send came before. Asked before anything is built, switched or checked for it."""
+    sid = str(body.get("session") or "")
+    rt = srv.runtime(sid, create=False)
+    try:
+        row = srv.core.store.find_input([sid, *([rt.session_id, rt.key] if rt is not None else [])], key)
+    except StoreError:
+        raise DashError("Axon could not check whether this message was sent before, so it was not sent. Try again.", 503) from None
+    if row is None:
+        return None
+    if row["text_hash"] != S.args_hash("message", text):
+        raise DashError("This send key was already used for another message.", 409)
+    if row["kind"] == "command":
+        return _command_answer(srv, rt or srv.runtime(sid, create=True), row)
+    return {**RuntimeCore.repeat(row), "session": row["session_id"]}
 
 
 def subagents_view(srv: "DashServer", sid: str) -> dict[str, Any]:
