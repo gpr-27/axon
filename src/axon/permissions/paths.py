@@ -15,9 +15,11 @@ Design:
 from __future__ import annotations
 
 import os
+import stat
 import sys
 from pathlib import Path
 
+from axon import storage
 from axon.storage import axon_home as _axon_home
 from axon.errors import PermissionDenied
 
@@ -90,9 +92,53 @@ def _is_credential_path(resolved: Path) -> str | None:
     for a, b in zip(parts, parts[1:]):
         if (a, b) in _CREDENTIAL_PAIRS:
             return f"{a}/{b}"
-    # ~/.axon/.env holds provider API keys
     if is_within(_axon_home(), resolved) and resolved.name.lower() == ".env":
         return ".axon/.env"
+    return axon_secret(resolved)
+
+
+def _axon_homes() -> list[Path]:
+    """The Axon home in use and the default one: with ``AXON_HOME`` set, ``~/.axon`` still holds its own keys."""
+    homes = [_real(_axon_home())]
+    try:
+        default = _real(Path.home() / ".axon")
+    except RuntimeError:
+        return homes
+    return homes if default == homes[0] else [*homes, default]
+
+
+def _below(root: Path, path: Path) -> tuple[str, ...] | None:
+    """The parts of ``path`` below ``root`` (both resolved), or None when it is not ``root`` or inside it."""
+    n = len(root.parts)
+    return path.parts[n:] if path.parts[:n] == root.parts else None
+
+
+def _file_id(path: Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) and st.st_ino else None
+
+
+def axon_secret(resolved: Path) -> str | None:
+    """".axon/<name>" when ``resolved`` is a file Axon keeps keys, tokens or sign-ins in (``storage.SECRET_HOME_FILES``),
+    by name, by a link that leads to it, or because it is the same file on disk under another name."""
+    file_id = _file_id(resolved)
+    for home in _axon_homes():
+        rel = _below(home, resolved)
+        if rel:
+            name = "/".join(rel)
+            kind = storage.secret_home_kind(name)
+            if kind == "always" or (kind == "keyed" and storage.holds_key(resolved)):
+                return f".axon/{name}"
+        for name in (*storage.SECRET_HOME_FILES, *storage.SECRET_HOME_DIRS, *storage.KEYED_HOME_FILES):
+            store = home / name
+            same = file_id is not None and _file_id(store) == file_id
+            if not same and (store.is_symlink() or "/" in name):        # the store itself may be a link, even a broken one
+                same = _below(_real(store), resolved) is not None
+            if same and (name not in storage.KEYED_HOME_FILES or storage.holds_key(resolved)):
+                return f".axon/{name}"
     return None
 
 
@@ -175,6 +221,23 @@ def credential_location(raw: str | Path, root: Path | None = None) -> str | None
         return None
 
 
+def axon_secret_files(home: Path) -> list[Path]:
+    """The secret files and folders that exist in an Axon home, temporary and backup copies included."""
+    found = [home / n for n in (*storage.SECRET_HOME_FILES, *storage.SECRET_HOME_DIRS)]
+    found += [home / n for n in storage.KEYED_HOME_FILES if storage.holds_key(home / n)]
+    for folder in ("", "plugins"):
+        try:
+            names = os.listdir(home / folder)
+        except OSError:
+            continue
+        for name in names:
+            p = home / folder / name
+            kind = storage.secret_home_kind(f"{folder}/{name}" if folder else name)
+            if p not in found and (kind == "always" or (kind == "keyed" and storage.holds_key(p))):
+                found.append(p)
+    return [p for p in found if os.path.lexists(p)]
+
+
 def credential_stores() -> list[Path]:
     """Credential files and directories that exist on this machine."""
     try:
@@ -184,21 +247,38 @@ def credential_stores() -> list[Path]:
     names = sorted(n for n in _CREDENTIAL_PARTS if n.startswith("."))
     stores = [home / n for n in names] if home is not None else []
     stores.extend(home / a / b for a, b in sorted(_CREDENTIAL_PAIRS)) if home is not None else None
-    stores.append(_axon_home() / ".env")
-    return [s for s in stores if s.exists()]
+    return [s for s in stores if s.exists()] + [s for h in _axon_homes() for s in axon_secret_files(h)]
 
 
-def holds_credentials(raw: str | Path, root: Path | None = None) -> str | None:
-    """The credential store a directory contains, for commands that read a whole tree (``grep -r``, ``tar``)."""
+def stores_inside(folder: Path) -> list[tuple[str, ...]]:
+    """The credential stores below a folder, each as its path parts relative to it."""
+    root = _real(folder)
+    out = [_below(root, _real(s.parent) / s.name) for s in credential_stores()]
+    return list(dict.fromkeys(rel for rel in out if rel))
+
+
+def search_exclusions(folder: Path) -> list[str]:
+    """ripgrep arguments that keep a search of ``folder`` out of the credential stores inside it."""
+    args: list[str] = []
+    for rel in stores_inside(folder):
+        name = "".join("\\" + c if c in "\\*?[]{}!" else c for c in "/".join(rel))
+        args += ["--iglob", f"!/{name}"]
+    return args
+
+
+def holds_credentials(raw: str | Path, root: Path | None = None, hidden: bool = True) -> str | None:
+    """The credential store a directory contains, for commands that read a whole tree (``grep -r``, ``tar``).
+    ``hidden=False`` leaves out stores below a dot name, for commands that skip those."""
     p = _expand(raw)
     if not p.is_absolute() and root is not None:
         p = Path(root) / p
     try:
         if not p.is_dir():
             return None
-        for store in credential_stores():
-            if is_within(p, store):
-                return ".axon/.env" if store.name == ".env" else store.name
+        for rel in stores_inside(p):
+            if hidden or not any(part.startswith(".") for part in rel):
+                in_axon = any(_below(h, _real(p) / Path(*rel)) for h in _axon_homes())
+                return f".axon/{rel[-1]}" if in_axon else rel[-1]
     except OSError:
         return None
     return None

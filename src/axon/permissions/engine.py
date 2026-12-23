@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from axon.storage import axon_home as _axon_home
+from axon.storage import axon_home as _axon_home, secret_home_kind
 from axon.config import Mode, Settings
 from axon.permissions.paths import additional_dirs, critical_removal_targets, is_network_path, is_protected_path, is_within, outside_allowlist, protected_write
 from axon.permissions.rules import (EDIT_TOOLS, READ_TOOLS, Rule, all_subcommands, apply_carve_outs, bare_simple_command, bash_file_targets, git_call, input_redirect_targets, parse_rule, prefix_rule_cannot_approve, primary_param_rule, redirect_targets, split_shell_commands,
@@ -170,13 +170,21 @@ def _reads_whole_tree(argv: list[str]) -> bool:
     long_flags = {a.split("=", 1)[0] for a in argv[1:] if a.startswith("--")}
     if prog in ("grep", "egrep", "fgrep"):
         return bool(set(short) & set("rR")) or bool(long_flags & {"--recursive", "--dereference-recursive"})
-    if prog == "rg":  # ripgrep skips hidden files unless told otherwise
-        return "." in short or "uu" in short or bool(long_flags & {"--hidden", "--unrestricted"})
+    if prog == "rg":
+        return True
     if prog == "cp":
         return bool(set(short) & set("rRa")) or bool(long_flags & {"--recursive", "--archive"})
     if prog == "scp":
         return "r" in short
-    return prog in ("tar", "zip", "7z", "rsync")
+    return prog in ("tar", "zip", "7z", "rsync", "ditto", "mv", "ln")  # mv and ln give the whole folder a second name
+
+
+def _skips_hidden(argv: list[str]) -> bool:
+    """ripgrep leaves out hidden files unless told otherwise."""
+    if os.path.basename(argv[0]).lower() != "rg":
+        return False
+    short = "".join(a[1:] for a in argv[1:] if a.startswith("-") and not a.startswith("--"))
+    return not ("." in short or "uu" in short or any(a in ("--hidden", "--unrestricted") for a in argv[1:]))
 
 
 def _dynamic_credential(tok: str) -> str | None:
@@ -188,8 +196,10 @@ def _dynamic_credential(tok: str) -> str | None:
     for part in parts:
         if part in _CREDENTIAL_PARTS:
             return part
-    if parts[-1:] == [".env"] and parts[-2:-1] == [_axon_home().name]:
-        return ".axon/.env"
+    for i, part in enumerate(parts[:-1]):
+        name = "/".join(parts[i + 1:])
+        if part in (".axon", _axon_home().name) and secret_home_kind(name) == "always":
+            return f".axon/{name}"
     return None
 
 
@@ -198,7 +208,7 @@ def shell_credential_access(cmd: str, workspace: Path | None = None) -> str | No
     through an argument, redirection, glob, ``cd``, shell variable, nested shell or recursive read;
     the path tools' guard would be bypassed otherwise. This reads the command text, so it cannot see
     what a script or interpreter does at run time."""
-    from axon.permissions.paths import credential_location, holds_credentials
+    from axon.permissions.paths import axon_secret, credential_location, holds_credentials
     start = Path(workspace) if workspace is not None else Path.cwd()
     cwd = start
     variables: dict[str, str] = {}
@@ -213,7 +223,7 @@ def shell_credential_access(cmd: str, workspace: Path | None = None) -> str | No
             variables[assignment.group(1)] = expand(assignment.group(2))
             continue
         prog = os.path.basename(argv[0]).lower()
-        recursive = _reads_whole_tree(argv)
+        recursive, hidden = _reads_whole_tree(argv), not _skips_hidden(argv)
         # "cat<file" arrives as one word, so the program word can hold a redirection target too
         first = [re.split(r"[<>]", argv[0])[-1]] if re.search(r"[<>]", argv[0]) else []
         for raw in first + argv[1:]:
@@ -223,12 +233,16 @@ def shell_credential_access(cmd: str, workspace: Path | None = None) -> str | No
             if not tok or tok.startswith("-"):
                 continue
             if not any(c in tok for c in "/\\~.$*?[{"):
-                # A bare word is a file in the current folder; it only matters when it is a symlink, which a cloned
-                # repository can point at ~/.ssh/id_rsa (``cat link``).
+                # A bare word is a file in the current folder; it only matters when it is one of Axon's own secrets
+                # (``cd ~/.axon && cat browser_token``) or a symlink, which a cloned repository can point at
+                # ~/.ssh/id_rsa (``cat link``).
                 try:
-                    if not (cwd / tok).is_symlink():
+                    hit = axon_secret((cwd / tok).resolve())
+                    if hit:
+                        return hit
+                    if not (cwd / tok).is_symlink() and not (recursive and (cwd / tok).is_dir()):
                         continue
-                except (OSError, ValueError):
+                except (OSError, RuntimeError, ValueError):
                     continue
             for variant in _expand_braces(expand(tok)):
                 candidates = [variant]
@@ -241,11 +255,11 @@ def shell_credential_access(cmd: str, workspace: Path | None = None) -> str | No
                 for candidate in candidates:
                     hit = _dynamic_credential(candidate) or credential_location(candidate, cwd)
                     if not hit and recursive:
-                        hit = holds_credentials(candidate, cwd)
+                        hit = holds_credentials(candidate, cwd, hidden)
                     if hit:
                         return hit
         if recursive and prog in ("grep", "egrep", "fgrep", "rg") and cwd != start:
-            hit = holds_credentials(cwd)  # with no path argument these search the current directory
+            hit = holds_credentials(cwd, hidden=hidden)  # with no path argument these search the current directory
             if hit:
                 return hit
         if prog in ("cd", "pushd"):

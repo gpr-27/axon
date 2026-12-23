@@ -202,8 +202,13 @@ def iter_files(
         for d in reversed(chain):
             matcher.load_dir(d)
 
+    from axon.permissions.paths import stores_inside
+    stores = {root.joinpath(*rel) for rel in stores_inside(root)}      # ~/.ssh, Axon's own key files: never searched
     for dirpath, dirnames, filenames in os.walk(root, followlinks=follow_symlinks):
         d = Path(dirpath)
+        if stores:
+            dirnames[:] = [n for n in dirnames if d / n not in stores]
+            filenames = [n for n in filenames if d / n not in stores]
         if matcher is not None:
             matcher.load_dir(d)
         keep = []

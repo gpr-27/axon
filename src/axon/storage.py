@@ -499,7 +499,99 @@ SESSION_ENTRIES: dict[str, str] = {
     "todos.json": "todo list", "exports": "/export files", "debug.log": "--debug log",
     "legacy": "files kept by relayout when names clashed",
 }
-SECRET_HOME_FILES = (".env", "mcp-auth.json", "settings.local.json", "browser_token")
+# Every file Axon keeps a key, token or sign-in in, relative to the home folder. This is the only such list: the path
+# checks, the search tools, the sandbox and the file modes all read it, so add a new secret file here and nowhere else.
+SECRET_HOME_FILES = (".env", "mcp-auth.json", "settings.local.json", "browser_token", "dashboard-secret.json",
+                     "vault.json", "vault.enc", "browser_profile.json", "plugins/secrets.json")
+SECRET_HOME_DIRS = ("vault-backup",)
+# Settings the agent may need to read or change. They count as secret only while a key is written in them.
+KEYED_HOME_FILES = ("settings.json", "config.toml", "mcp.json")
+_SECRET_TMP_STEMS = (".dash-secret", "browser_profile")      # temporary names that do not start with the file's own name
+
+# Key and token formats that are recognisable on their own.
+SECRET_FORMATS = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|\b(?:sk-[A-Za-z0-9_\-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9+/=]{16,}|npm_[A-Za-z0-9]{30,}"
+    r"|ya29\.[A-Za-z0-9_\-]{20,}|pypi-[A-Za-z0-9_\-]{16,}|xapp-[A-Za-z0-9\-]{10,}|xox[abeprs]-[A-Za-z0-9\-]{10,}|gsk_[A-Za-z0-9]{20,}"
+    r"|AIza[0-9A-Za-z_\-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,}"
+    r"|AKIA[0-9A-Z]{16}\b|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})")
+_KEY_NAME = r"(?:api|access|private|secret|signing)[_-]?key|secret|token|passwo?r?d|passphrase|credential|authorization|cookie"
+_KEY_FIELD = re.compile(rf"(?i)(?:{_KEY_NAME}|[_-]key$|^key$|^auth$)")
+_KEY_FIELD_NOT = re.compile(r"(?i)(?:helper|_?env|_?var|_?file|_?path|_?url)$")        # apiKeyHelper, key_env: where a key is, not a key
+_KEY_IN_TEXT = re.compile(rf"(?i)(?:{_KEY_NAME})[\"']?\s*[=:]\s*[\"']?(?!\$|vault:)[^\s\"'$&,}}]{{6,}}|\bbearer\s+(?!\$)\S{{8,}}|://[^/\s:@$]+:[^@\s/$]{{3,}}@")
+_KEY_REFERENCE = re.compile(r"(?i)^\s*(?:bearer\s+|basic\s+|token\s+)?(?:\$\{[^}]*\}|\$\w+|vault:\S+)?\s*$")
+
+
+def secret_home_kind(rel: str) -> str:
+    """"always", "keyed" (secret only while it holds a key) or "" for a path relative to the home folder, with ``/``
+    separators. Temporary and backup copies (``.env.x1y2``, ``.vault.json.x.tmp``, ``mcp-auth.json~``) count as the file."""
+    rel = rel.strip("/")
+    if any(rel == d or rel.startswith(d + "/") for d in SECRET_HOME_DIRS):
+        return "always"
+    folder, _, name = rel.rpartition("/")
+    if not folder and name.startswith(tuple(f"{stem}." for stem in _SECRET_TMP_STEMS)):
+        return "always"
+    for kind, files in (("always", SECRET_HOME_FILES), ("keyed", KEYED_HOME_FILES)):
+        for f in files:
+            in_folder, _, base = f.rpartition("/")
+            if folder == in_folder and (name == base or name.startswith((f"{base}.", f".{base}.", f"{base}~"))):
+                return kind
+    return ""
+
+
+def secret_home_regexes() -> list[str]:
+    """The always-secret names of :func:`secret_home_kind` as regular expressions relative to the home folder."""
+    out = [re.escape(d) + "(/.*)?" for d in SECRET_HOME_DIRS]
+    out += [re.escape(stem) + r"\.[^/]*" for stem in _SECRET_TMP_STEMS]
+    for f in SECRET_HOME_FILES:
+        folder, _, base = f.rpartition("/")
+        lead = re.escape(folder) + "/" if folder else ""
+        out += [lead + re.escape(base) + "([.~][^/]*)?", lead + r"\." + re.escape(base) + r"\.[^/]*"]
+    return out
+
+
+def _value_holds_key(value: Any, field: str = "") -> bool:
+    if isinstance(value, dict):
+        return any(_value_holds_key(v, str(k)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        after_flag = ""
+        for v in value:                  # ["--api-key", "abc"]: the flag names what follows it
+            if _value_holds_key(v, field) or (after_flag and _value_holds_key(v, after_flag)):
+                return True
+            after_flag = v.lstrip("-") if isinstance(v, str) and v.startswith("-") and "=" not in v else ""
+        return False
+    if not isinstance(value, str) or _KEY_REFERENCE.match(value):
+        return False
+    if SECRET_FORMATS.search(value) or _KEY_IN_TEXT.search(value):
+        return True
+    return len(value.strip()) >= 6 and bool(_KEY_FIELD.search(field)) and not _KEY_FIELD_NOT.search(field)
+
+
+def holds_key(path: Path) -> bool:
+    """True when a settings file has a key, token or password written in it (a ``${VAR}`` or ``vault:`` reference is not
+    one). A file that exists and cannot be read or is very large counts as holding one."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(4_000_001)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    if len(raw) > 4_000_000:
+        return True
+    text = raw.decode("utf-8-sig", errors="replace")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        try:
+            try:
+                import tomllib  # type: ignore[import-not-found]
+            except ModuleNotFoundError:  # Python 3.10
+                import tomli as tomllib  # type: ignore[no-redef]
+            data = tomllib.loads(text)
+        except ValueError:               # half-written or broken: judge it as plain text
+            return bool(SECRET_FORMATS.search(text) or _KEY_IN_TEXT.search(text))
+    return _value_holds_key(data)
 
 
 def state_dir() -> Path:
