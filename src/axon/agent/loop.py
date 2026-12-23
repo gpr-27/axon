@@ -93,7 +93,7 @@ FILE_PATH_KEYS = ("path", "file_path", "notebook_path")
 FILE_TOOLS = frozenset({"Read", "Write", "Edit", "MultiEdit", "Patch", "NotebookEdit"})
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "Patch", "NotebookEdit"})
 SHELL_TOOLS = frozenset({"Bash"})   # their file changes are detected by a workspace snapshot
-MAX_THRASH_COMPACTIONS = 3
+MAX_THRASH_COMPACTIONS = 2      # compactions in a row that freed too little before the turn stops
 _BASH_READ_RE = None
 STEER_PREFIX = "[User added while you were working]:"
 # The one state line the user sees under a message typed while the agent works (terminal, web and subagent views).
@@ -423,6 +423,8 @@ class Agent:
         self.registry = tools
         self.permissions = permissions
         self.context = context
+        if hasattr(context, "bind"):
+            context.bind(self)              # a compaction checkpoint reads the todos, goal, permissions and transcript
         self.session = session
         self.ledger = ledger
         self.settings = settings
@@ -490,6 +492,8 @@ class Agent:
         self._declined: bool = False                 # they answered a prompt with a plain No this turn
         self._prompt_id: str = ""
         self._post_compact_context: str = ""        # files re-read after a compaction
+        from axon.context.recent_files import RecentFiles
+        self._recent_files = RecentFiles()          # ... and which of those copies are still current
         self._repo_map: str | None = None
         self.started_at = time.time()
         self._titled: bool | None = None            # None = unknown (check the transcript once)
@@ -946,6 +950,7 @@ class Agent:
         from axon.commands.workspace_cmds import stop_loops
         stop_loops(self)                 # scheduled prompts belong to the session that asked for them
         self._post_compact_context = ""
+        self._recent_files.clear()
         try:
             from axon.agent.compaction import cancel_background
             cancel_background(self)          # a summary of the old conversation is of no use in the new one
@@ -1411,8 +1416,12 @@ class Agent:
             memory_text=self.memory_text(),
             repo_map=self.repo_map_text(),
         )
+        self._refresh_recent_files()
         if self._post_compact_context:
             blocks.append({"type": "text", "text": self._post_compact_context})
+        facts = self.context.server_facts(self.conversation) if hasattr(self.context, "server_facts") else ""
+        if facts:
+            blocks.append({"type": "text", "text": facts})
         goal_txt = self._goal_section()
         if goal_txt:
             blocks.append({"type": "text", "text": goal_txt})
@@ -1533,7 +1542,7 @@ class Agent:
             return 1
         return None
 
-    def _generate_summary(self, instructions: str, keep: int | None = None) -> tuple[str | None, Any, str]:
+    def _generate_summary(self, instructions: str, keep: int | None = None, cut: int | None = None) -> tuple[str | None, Any, str]:
         """(summary, usage, model). When the small model fails (e.g. it belongs to the provider the session
         just switched away from), the main model writes the summary instead of a lossy heuristic one."""
         provider, model = self._compaction_provider()
@@ -1542,14 +1551,14 @@ class Agent:
         try:
             with _provider_lock(provider):
                 summary, usage = self.context.generate_summary(self.conversation, provider, model, instructions=text,
-                                                               keep_turns=keep)
+                                                               keep_turns=keep, cut=cut)
         finally:
             self._side_provider = None
         if summary is None and provider is not self.provider:
             provider, model = self.provider, self.settings.model
             with _provider_lock(provider):
                 summary, usage = self.context.generate_summary(self.conversation, provider, model, instructions=text,
-                                                               keep_turns=keep)
+                                                               keep_turns=keep, cut=cut)
         return summary, usage, model
 
     def compact_preview(self, instructions: str = "") -> str | None:
@@ -1569,13 +1578,23 @@ class Agent:
                 usage_in: Any = None, model_in: str = "", cut: int | None = None) -> bool:
         """Summarize older turns (PreCompact hook first) on the cheap model. Pass ``summary`` (e.g. from
         :meth:`compact_preview`) to apply an already generated summary; *usage_in* / *model_in* are what writing it
-        cost and *cut* the number of messages it covers (a background summary). Returns True if compacted."""
+        cost and *cut* the number of messages it covers (a background summary). Returns True if the conversation really
+        became smaller. Nothing is asked for or changed when no cut frees enough; when the summary call fails, the
+        checkpoint Axon builds itself is used alone and the event says ``fallback``."""
         if trigger != "background":
             try:
                 from axon.agent.compaction import cancel_background
                 cancel_background(self)      # its cut no longer matches once this compaction rewrites the history
             except Exception:
                 pass
+        keep = self._manual_keep(trigger)
+        if cut is None and summary is None:
+            plan = self.context.plan(self.conversation, trigger, keep)
+            cut = plan.cut if plan is not None else 0
+        elif cut is None:
+            cut = self.context.split_point(self.conversation, keep)     # where compact_preview cut for this summary
+        if cut <= 0:
+            return False    # no cut frees enough: a paid summary call would change nothing worth it
         res = self._hook("PreCompact", {"trigger": trigger, "custom_instructions": instructions or None})
         if res is not None and getattr(res, "blocked", False):
             n = len(self.conversation.messages)
@@ -1584,20 +1603,30 @@ class Agent:
             return False
         before = len(self.conversation.messages)
         tokens_before = self.conversation.token_estimate()
+        need = self.context.min_gain(self.conversation, trigger)
         usage, cost, model = None, 0.0, ""
-        if summary is None and trigger != "manual" and self.context.split_point(self.conversation) <= 0:
-            return False    # no older turns to summarize: a paid summary call would change nothing
         if summary is not None and usage_in is not None:
             usage, model = usage_in, model_in or self.settings.model
             cost = _as_float(record_usage(self.ledger, model, usage, source="compact"))
             self._log_usage(model, usage, cost, "compact")
         if summary is None:
-            summary, usage, model = self._generate_summary(instructions, self._manual_keep(trigger))
+            summary, usage, model = self._generate_summary(instructions, keep, cut)
             if usage is not None:
                 cost = _as_float(record_usage(self.ledger, model, usage, source="compact"))
                 self._log_usage(model, usage, cost, "compact")
-        self.context._summarize_older_turns(self.conversation, summary_text=summary, keep_turns=self._manual_keep(trigger), cut=cut)
-        changed = len(self.conversation.messages) != before
+        original = (self.conversation.messages, getattr(self.conversation, "checkpoint", None), getattr(self.context, "last_receipt", None))
+        self.context._summarize_older_turns(self.conversation, summary_text=summary, cut=cut)
+        tokens_after = self.conversation.token_estimate()
+        changed = self.conversation.messages is not original[0] and tokens_after < tokens_before
+        if not changed:         # the summary is no smaller than what it would replace: keep the conversation
+            self.conversation.messages, self.conversation.checkpoint, self.context.last_receipt = original  # type: ignore[attr-defined]
+            tokens_after = tokens_before
+        if trigger != "manual":
+            self._consecutive_compactions = 0 if tokens_before - tokens_after >= need else self._consecutive_compactions + 1
+        fallback = changed and summary is None
+        if fallback:
+            summary = str(self.conversation.messages[0].get("content"))
+            model = model if usage is not None else ""      # no model wrote this
         if changed and isinstance(getattr(self.context, "last_receipt", None), dict):
             self.context.last_receipt["trigger"] = trigger
         self._emit(CompactionEvent(
@@ -1605,19 +1634,22 @@ class Agent:
             messages_before=before,
             messages_after=len(self.conversation.messages),
             tokens_before=tokens_before,
-            tokens_after=self.conversation.token_estimate(),
+            tokens_after=tokens_after,
             usage=usage,
             cost=cost,
             model=model,
             summary=(summary or "")[:4000],
+            fallback=fallback,
         ))
         self.journal("compact", {"trigger": trigger, "messages_before": before, "messages_after": len(self.conversation.messages),
-                                 "tokens_before": tokens_before, "changed": changed, "cost_usd": round(float(cost or 0), 6)})
+                                 "tokens_before": tokens_before, "tokens_after": tokens_after, "changed": changed, "fallback": fallback,
+                                 "cost_usd": round(float(cost or 0), 6)})
         if changed:
             self.last_compaction = trigger
             # A typed record, so a resumed session replays the compacted history (not everything before it)
             # and its ledger still counts the summary call.
-            record: dict[str, Any] = {"messages": self.conversation.messages, "trigger": trigger}
+            record: dict[str, Any] = {"messages": self.conversation.messages, "trigger": trigger,
+                                      "checkpoint": getattr(self.conversation, "checkpoint", None)}
             if usage is not None and hasattr(usage, "input"):
                 record["model"] = model
                 record["usage"] = {k: int(getattr(usage, k, 0) or 0) for k in ("input", "output", "cache_read", "cache_write", "reasoning")}
@@ -1667,30 +1699,16 @@ class Agent:
     def _reread_recent_files(self) -> str:
         """After compaction the summary loses exact file contents: re-read the files edited most
         recently (capped) so the model keeps working on their current state."""
-        from pathlib import Path as _P
-        parts: list[str] = []
-        for raw in self._recent_edited_files():
-            p = _P(raw).expanduser()
-            if not p.is_absolute():
-                p = self.settings.workspace / p
-            try:
-                if not p.is_file() or p.stat().st_size > 2_000_000:
-                    continue
-                text = p.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            note = ""
-            if len(text) > POST_COMPACT_FILE_CHARS:
-                text, note = text[:POST_COMPACT_FILE_CHARS], "\n[... truncated; Read the file for the rest ...]"
-            try:
-                self.file_state.record_read(p)
-            except Exception:
-                pass
-            parts.append(f"### {raw}\n```\n{text}{note}\n```")
-        if not parts:
-            return ""
-        return ("## Files you edited recently (re-read from disk after context compaction)\n\n"
-                "These are their current contents; prefer them over anything in the summary.\n\n" + "\n\n".join(parts))
+        total = self.context.reread_chars(self.conversation, POST_COMPACT_FILES * POST_COMPACT_FILE_CHARS)
+        return self._recent_files.load(self._recent_edited_files(), self.settings.workspace, max_chars=POST_COMPACT_FILE_CHARS,
+                                       total_chars=total, on_read=self.file_state.record_read)
+
+    def _refresh_recent_files(self) -> bool:
+        """Drop re-read copies whose file changed since. True when the block changed."""
+        if not self._recent_files.refresh():
+            return False
+        self._post_compact_context = self._recent_files.text()
+        return True
 
     # ── main loop ───────────────────────────────────────────────────
     def run_turn(self, user_input: str) -> TurnResult:
@@ -2117,15 +2135,17 @@ class Agent:
         """The provider refused the request as too large, or the context filled mid-reply. Shrink oversized
         messages and tool results, and summarize older turns, each attempt harder. True if anything shrank."""
         before = self.conversation.token_estimate()
-        # Sized from the request that failed, not the window on record: a provider's real limit can be lower.
-        limit = max(large_input.MIN_RECOVERY_LIMIT, before // (4 if attempt == 1 else 16))
-        large_input.shrink_messages(self.conversation.messages, limit)
-        self.context._trim_large_results(self.conversation)
-        self.context._evict_stale_results(self.conversation)
+        # Summarize first: afterwards the old results are placeholders, and an error in them could not reach the summary.
         try:
             self.compact(trigger="overflow")
         except Exception as e:
             self.journal("error", {"error": f"compaction after overflow failed: {type(e).__name__}: {e}"[:2000]})
+        # Sized from the request that failed, not the window on record: a provider's real limit can be lower.
+        limit = max(large_input.MIN_RECOVERY_LIMIT, before // (4 if attempt == 1 else 16))
+        large_input.shrink_messages(self.conversation.messages, limit)
+        self.context._trim_large_results(self.conversation)
+        if attempt > 1 or self.conversation.token_estimate() > before // 2:
+            self.context._evict_stale_results(self.conversation)
         after = self.conversation.token_estimate()
         self.journal("context_overflow", {"attempt": attempt, "tokens_before": before, "tokens_after": after})
         return after < before
@@ -2276,22 +2296,22 @@ class Agent:
                     system_blocks = self.system_blocks()
             except Exception as e:
                 self.journal("error", {"error": f"background compaction failed: {type(e).__name__}: {e}"[:2000], "iteration": iterations})
-            if len(self.conversation.messages) > 4 and self.context.needs_compaction(
-                self.conversation, system_blocks, tool_schemas, model=self.settings.model
-            ) and not self._server_compaction_covers(system_blocks, tool_schemas):
-                self._consecutive_compactions += 1
-                if self._consecutive_compactions > MAX_THRASH_COMPACTIONS:
+            if self._refresh_recent_files():        # an edited file: its "current contents" block is out of date
+                system_blocks = self.system_blocks()
+            too_big = len(self.conversation.messages) > 4 and self.context.needs_compaction(
+                self.conversation, system_blocks, tool_schemas, model=self.settings.model)
+            covered = too_big and self._server_compaction_covers(system_blocks, tool_schemas)
+            if too_big and not covered:
+                if self._consecutive_compactions >= MAX_THRASH_COMPACTIONS:       # counted by compact()
                     self._consecutive_compactions = 0
                     return self._stop_result(
-                        "Context is still over the compaction threshold after repeated compactions. "
+                        f"Context is still over the compaction threshold: the last {MAX_THRASH_COMPACTIONS} compactions freed too little. "
                         "Use /clear, or shrink large tool outputs or instruction files.",
                         "error", iterations, total_tool_calls, total_usage, error="compaction thrash",
                     )
                 try:
                     if self.compact(trigger="auto"):
                         system_blocks = self.system_blocks()
-                    else:
-                        self._consecutive_compactions = 0      # nothing older to compact, so this is not thrashing
                 except Exception as e:
                     self.journal("error", {"error": f"auto-compaction failed: {type(e).__name__}: {e}"[:2000], "iteration": iterations})
             else:
@@ -2300,7 +2320,8 @@ class Agent:
             if stop is not None:
                 budget_pause.finalize(self, prompt_message, raw_prompt)     # nothing answered yet: the prompt itself is what resumes
                 return stop
-            self.context.prepare(self.conversation, system_blocks, tool_schemas, model=self.settings.model)
+            # The API is about to summarize: it must see the tool results, so nothing is trimmed or cleared before it does.
+            self.context.prepare(self.conversation, system_blocks, tool_schemas, model=self.settings.model, rungs=0 if covered else 2)
 
             tokens_in = self.context.projected_tokens(self.conversation, system_blocks, tool_schemas)
             self._emit(
