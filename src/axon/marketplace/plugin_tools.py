@@ -7,7 +7,6 @@ Installing reuses the plugin folder layout and the ``.axon-install.json`` record
 from __future__ import annotations
 
 import json
-import shutil
 from axon.platform import rmtree as _rmtree
 import tempfile
 import time
@@ -17,7 +16,7 @@ from axon.commands import marketplace as plugin_market
 from axon.commands import plugins as plugin_core
 from axon.marketplace.catalog import PluginEntry
 
-MARKETPLACE_NAME = "axon-marketplace"
+MARKETPLACE_NAME = plugin_market.BUILTIN_MARKETPLACE
 
 
 class PluginInstallError(RuntimeError):
@@ -46,24 +45,24 @@ def install_plugin(entry: PluginEntry, workspace: Path, scope: str = "user", rev
     work = Path(tempfile.mkdtemp(prefix="axon-mkt-plugin-"))
     try:
         source_dir = _fetch(entry, work)
-        _check_safe(source_dir)
+        links = _check_safe(source_dir) or plugin_market.read_links(work)
         commit = plugin_market.read_commit(work)
-        lines = plugin_market.install_review_lines(entry.id, plugin_market.plugin_runs(source_dir, workspace, entry.name), commit)
+        lines = plugin_market.install_review_lines(entry.id, plugin_market.plugin_runs(source_dir, workspace, entry.name),
+                                                   commit, links)
         if review is not None and not review(lines):
             raise PluginInstallError("installation cancelled; nothing was installed")
-        from axon.hooks import trust
-        was_ok = scope != "user" and trust.status(workspace) in ("none", "trusted")
-        shutil.copytree(source_dir, destination)
+        with plugin_market.undo_on_failure(workspace, scope, destination):
+            plugin_market._copy_plugin(source_dir, destination)
+            _write_install_record(entry, destination, scope, commit)
+            plugin = plugin_market.installed_at(destination, entry.name, workspace)
+            if plugin is None:
+                raise PluginInstallError(f"'{entry.name}' could not be loaded after it was copied; nothing was installed")
+            plugin_core.set_enabled_in_settings(workspace, f"{plugin.name}@{MARKETPLACE_NAME}", True, scope)
+            plugin_core.forget_disabled(plugin.name)
+    except (plugin_market.MarketplaceError, ValueError, OSError) as e:      # e.g. settings.json cannot be updated
+        raise PluginInstallError(str(e)) from e
     finally:
         _rmtree(work, ignore_errors=True)
-    _write_install_record(entry, destination, scope, commit)
-    if was_ok:
-        trust.trust(workspace)
-    try:
-        plugin_core.set_enabled_in_settings(workspace, f"{entry.name}@{MARKETPLACE_NAME}", True, scope)
-    except ValueError as e:  # settings.json cannot be updated: leave nothing half-installed
-        _rmtree(destination, ignore_errors=True)
-        raise PluginInstallError(str(e)) from e
     return destination
 
 
@@ -75,15 +74,18 @@ def _fetch(entry: PluginEntry, work: Path) -> Path:
         raise PluginInstallError(str(e)) from e
 
 
-def _check_safe(source_dir: Path) -> None:
-    errors, _warnings = plugin_core.validate_plugin_dir(source_dir)
-    for error in errors:
-        if "path escapes" in error or "traversal" in error:
-            raise PluginInstallError("Plugin rejected: " + error)
+def _check_safe(source_dir: Path) -> list[str]:
+    """The plugin's links; raises when its manifest is unreadable or something in it leaves its folder."""
+    try:
+        return plugin_core.check_plugin_folder(source_dir)
+    except ValueError as e:
+        raise PluginInstallError(f"Plugin rejected: {e}") from e
 
 
 def _write_install_record(entry: PluginEntry, destination: Path, scope: str, commit: str = "") -> None:
-    record = {"name": entry.name, "marketplace": MARKETPLACE_NAME, "scope": scope,
+    manifest_file = plugin_core._manifest_path(destination)
+    manifest = (plugin_core._read_json_dict(manifest_file) if manifest_file else {}) or {}
+    record = {"name": entry.name, "marketplace": MARKETPLACE_NAME, "scope": scope, "version": str(manifest.get("version") or ""),
               "source": entry.source, "installed_at": int(time.time()), "commit": commit,
               "content_hash": plugin_market.content_hash(destination)}
     text = json.dumps(record, indent=2) + "\n"
@@ -104,7 +106,8 @@ def remove_plugin(name: str, workspace: Path) -> bool:
 
 
 def set_plugin_enabled(name: str, workspace: Path, enabled: bool) -> bool:
-    if name not in installed_plugins(workspace):
+    plugin = installed_plugins(workspace).get(name)
+    if plugin is None:
         return False
-    plugin_core.set_enabled(name, enabled, workspace)
+    plugin_core.switch_plugin(plugin, enabled, workspace)
     return True
