@@ -20,6 +20,7 @@ RECALL_TOKENS = 600
 RECALL_FACTS = 8
 RRF_K = 60                      # how little first place counts over tenth when the lists are joined
 MAX_QUERY_WORDS = 32
+FEW = 12                        # this many facts with one word in common are still about one thing
 NARROW = {"task": 0, "session": 1, "project": 2, "repo": 3, "global": 4}
 
 
@@ -75,7 +76,9 @@ def recall(st: Store, ws: Path, query: str, *, session: str = "", task: str = ""
         lists.append(_rows(st, "facts_fts", _quoted([*words, *(p for w in words for p in _parts(w))]), ids))
         if st.db.trigram:
             lists.append(_rows(st, "facts_tri", _quoted(w for w in words if len(w) >= 4), ids) if any(len(w) >= 4 for w in words) else [])
-        cand = {f["id"]: f for f in st.facts(ids) if f["id"] in set().union(*map(set, lists))} if any(lists) else {}
+        found = sorted(set().union(*lists))                       # at most the limit of both lists
+        cand = {f["id"]: f for f in st.db.all(f"""SELECT f.*, d.file, d.title, d.type FROM facts f LEFT JOIN documents d ON d.id=f.doc_id
+            WHERE f.id IN ({_marks(found)}) AND f.scope_id IN ({_marks(ids)}) AND f.status='active'""", [*found, *ids])} if found else {}
     else:
         cand = {f["id"]: f for f in st.facts(ids)}
     total = max(1, st.db.one(f"SELECT COUNT(*) FROM facts WHERE status='active' AND scope_id IN ({_marks(ids)})", ids)[0])     # type: ignore[index]
@@ -92,7 +95,7 @@ def recall(st: Store, ws: Path, query: str, *, session: str = "", task: str = ""
     for one in lists:
         for rank, i in enumerate(one):
             rrf[i] = rrf.get(i, 0.0) + 1.0 / (RRF_K + rank + 1)
-    skip, rare = set(exclude), max(3.0, total * 0.03)
+    skip, rare = set(exclude), min(FEW, max(3, total // 10))      # one shared word is enough only when few facts have it
     hits: list[Hit] = []
     for i, s in rrf.items():
         got = has.get(i, set())
@@ -121,10 +124,12 @@ def _narrowest(hits: list[Hit]) -> list[Hit]:
 
 
 def _pack(hits: list[Hit], budget: int, limit: int) -> Picked:
+    """The best ``limit`` hits inside ``budget`` tokens. A few that fit for exactly the same words as the last one stay with
+    it, still inside the budget: nothing says which of them is meant."""
     out, used = Picked(), 0
     for h in hits:
         h.tokens = tokens(line(h.fact["text"]))
-        if len(out.hits) >= limit or used + h.tokens > budget:
+        if (len(out.hits) >= limit and (len(out.hits) >= max(limit, FEW) or h.why != out.hits[-1].why)) or used + h.tokens > budget:
             out.left_out += 1
             continue
         used += h.tokens

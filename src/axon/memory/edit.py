@@ -1,9 +1,11 @@
 """Changing single statements of a note: add, replace or take out bullets, leaving everything else as it was written."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Iterable
 
+from axon.agent.memory import split_frontmatter
 from axon.features import memory_files as mf
 from axon.memory import text as tx
 from axon.memory.store import Store, Who, lock, read_note
@@ -18,9 +20,9 @@ def _put_line(old: tx.Unit, text: str, lines: list[str]) -> list[str]:
 
 
 def change(ws: Path, scope: str, file: str, *, drop: Iterable[str] = (), replace: dict[str, str] | None = None, add: Iterable[str] = (),
-           title: str = "", type_: str = "project", description: str = "", who: Who | None = None, note: str = "") -> mf.WriteResult | None:
+           title: str = "", type_: str = "project", description: str = "", who: Who | None = None, note: str = "", heading: bool = False) -> mf.WriteResult | None:
     """Rewrite one note: ``drop`` and the keys of ``replace`` are compared by :func:`text.norm`. A note left without
-    statements is deleted (to the trash). None: there was nothing to change."""
+    statements is deleted (to the trash). ``heading``: a new note starts with its title. None: there was nothing to change."""
     with lock():
         path = mf.scope_dir(ws, scope) / file
         mem = mf.parse_memory(path, scope) if path.is_file() else None
@@ -47,9 +49,14 @@ def change(ws: Path, scope: str, file: str, *, drop: Iterable[str] = (), replace
             mf.delete_memory(ws, mem)
             return None
         if mem is not None:
+            top = re.match(r"\s*(#\s[^\n]*)", split_frontmatter(mem.path.read_text(encoding="utf-8", errors="replace"))[1])
+            if top and not text.startswith("# "):            # the parsed text comes without the note's own heading
+                text = f"{top.group(1)}\n\n{text}"
             derived = mem.description == mf.derive_description(mem.body)
             return mf.write_memory(ws, scope, name=mem.name, body=text, description=mf.derive_description(text) if derived else mem.description,
                                    type_=mem.type, file=file, created=mem.created, extra=mem.meta, who=who, note=note)
+        if heading and title:
+            text = f"# {title}\n\n{text}"
         return mf.write_memory(ws, scope, name=title or Path(file).stem, body=text, description=description, type_=type_, file=file, who=who, note=note)
 
 

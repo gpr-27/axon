@@ -65,7 +65,8 @@ def test_the_fitting_fact_is_found_with_a_reason_and_an_unrelated_question_finds
 def test_the_token_budget_and_the_number_of_facts_hold(workspace: Path) -> None:
     many(workspace)
     p = retrieve.recall(store(), workspace, "queue settings shard ops service")
-    assert 0 < len(p.hits) <= retrieve.RECALL_FACTS and sum(h.tokens for h in p.hits) <= retrieve.RECALL_TOKENS and p.left_out
+    assert 0 < sum(h.tokens for h in p.hits) <= retrieve.RECALL_TOKENS and p.left_out
+    assert len(p.hits) <= max(retrieve.RECALL_FACTS, retrieve.FEW)
     p = retrieve.recall(store(), workspace, "queue settings shard ops service", budget=60)
     assert 0 < sum(h.tokens for h in p.hits) <= 60
 
@@ -238,3 +239,19 @@ def test_a_new_fact_does_not_rebuild_the_start_of_the_chat(workspace: Path) -> N
     assert a.memory is before
 
 
+
+
+def test_one_distinctive_word_is_enough_even_when_several_facts_share_it(workspace: Path) -> None:
+    many(workspace)
+    note(workspace, "Billing", "\n".join(f"- The billing service {x}." for x in ("listens on port 4010", "stores its data in Redis", "is owned by Mara", "runs in Oslo")))
+    assert "The billing service stores its data in Redis." in recalled(workspace, "what database engine is behind billing?")
+
+
+def test_the_measured_quality_holds(workspace: Path, tmp_path: Path) -> None:
+    """A floor under the numbers of tests/eval_memory/run.py, on its smallest set."""
+    from tests.eval_memory import run
+    r = run.retrieval(tmp_path, 300)
+    assert r["recalled"] >= 0.95 and r["off_topic_with_notes"] <= 1
+    assert r["start_tokens"] <= 900 and r["message_tokens_max"] <= retrieve.RECALL_TOKENS
+    e = run.extraction()["held_out"]
+    assert e["recall"] >= 0.8 and e["precision"] >= 0.95

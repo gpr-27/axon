@@ -118,7 +118,7 @@ def _store_fact(st: Any, ws: Path, f: Fact, d: Any, who: Any) -> None:
     if first is not None:                                   # the new wording takes the old one's place
         edit.change(ws, "project", first["file"], replace={first["text"]: f.text}, who=who)
     else:
-        edit.change(ws, "project", fname, add=[f.text], title=title, type_=typ, description=_describe(f.topic), who=who)
+        edit.change(ws, "project", fname, add=[f.text], title=title, type_=typ, description=_describe(f.topic), who=who, heading=True)
     for old in rest:
         edit.change(ws, "project", old["file"], drop=[old["text"]], who=who, note=f"replaced by {fname}")
     if d.action == "supersede":
@@ -138,7 +138,8 @@ def _keep_short(st: Any, ws: Path, fname: str, title: str, typ: str, description
         who = Who(x["origin"], x["trust"], "auto-capture", forgets=False, said_at=x["said_at"])
         older = fname.replace(".md", "-older.md")
         edit.change(ws, "project", fname, drop=[x["text"]], who=who, note=f"moved to {older}")
-        edit.change(ws, "project", older, add=[x["text"]], title=f"{title} (older)", type_=typ, description=f"{description} (older)", who=who, note=f"moved from {fname}")
+        edit.change(ws, "project", older, add=[x["text"]], title=f"{title} (older)", type_=typ, description=f"{description} (older)", who=who, heading=True,
+                    note=f"moved from {fname}")
 
 
 def _save_plain(ws: Path, facts: list[Fact]) -> list[Fact]:
