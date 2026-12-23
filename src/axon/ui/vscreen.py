@@ -23,6 +23,7 @@ _PARTIAL_RE = re.compile(r"\x1b(?:\[[0-9;:?<>=]*[ -/]*|\][^\x07\x1b]{0,4096}\x1b
 
 MAX_ROWS = 20_000        # rows kept; the oldest go first (the session file still has everything)
 HOT_ROWS = 400           # newest rows kept as cells; older ones are stored as finished text
+_LEAD = frozenset(" │|▎▏┊")
 _RULES = frozenset("─━═╌┄-│┤├╮╯╰╭╴╶ ")
 
 Cell = tuple[str, str]   # (character, style); the right half of a wide character is ("", style)
@@ -155,8 +156,9 @@ def _osc_link(tok: str) -> str:
 # ─── rows ───────────────────────────────────────────────────────────────────
 
 class Line:
-    """One row. ``cont``: the row above ran over the right edge into this one."""
-    __slots__ = ("cells", "_text", "tag", "cont", "width", "live")
+    """One row. ``cont``: the row above ran over the right edge into this one; ``lead`` is then the rail or
+    indentation repeated in front of it when the window got narrower (it is not part of the text)."""
+    __slots__ = ("cells", "_text", "tag", "cont", "width", "live", "lead")
 
     def __init__(self, width: int, cont: bool = False, tag: int | None = None) -> None:
         self.cells: list[Cell] | None = []
@@ -164,16 +166,17 @@ class Line:
         self.tag = tag
         self.cont = cont
         self.width = width            # columns of the window it was printed for
+        self.lead: list[Cell] = []
         self.live = False             # a spinner row: redrawn all the time, never part of a block
 
     def text(self) -> str:
         if self._text is None:
-            self._text = render_cells(self.cells or [])
+            self._text = render_cells(self.lead + (self.cells or []))
         return self._text
 
     def edit(self) -> list[Cell]:
         if self.cells is None:
-            self.cells = parse_cells(self._text or "")
+            self.cells = parse_cells(self._text or "")[len(self.lead):]
         self._text = None
         return self.cells
 
@@ -288,7 +291,7 @@ class Page:
                 self.col = self.cols
 
     def _reset_row(self, line: Line) -> None:
-        line.cells, line._text, line.tag, line.live, line.cont = [], None, None, False, False
+        line.cells, line._text, line.tag, line.live, line.cont, line.lead = [], None, None, False, False, []
 
     def _escape(self, tok: str) -> None:
         if tok.startswith("\x1b]"):
@@ -383,11 +386,12 @@ class Page:
             else:
                 cells: list[Cell] = []
                 for g in group:
-                    cells += g.cells if g.cells is not None else parse_cells(g.text())
+                    cells += g.cells if g.cells is not None else parse_cells(g.text())[len(g.lead):]
                 new = []
-                for k, part in enumerate(split_cells(cells, cols, hard=first.live)):
+                lead = [] if first.live else leading(cells, cols // 3)
+                for k, part in enumerate(split_cells(cells, cols, hard=first.live, lead=len(lead))):
                     ln = Line(first.width, cont=k > 0, tag=first.tag)
-                    ln.cells, ln.live = part, first.live
+                    ln.cells, ln.live, ln.lead = part, first.live, lead if k else []
                     new.append(ln)
             if follow is not None and found is None and any(g is follow for g in group):
                 found = new[0]
@@ -410,7 +414,13 @@ class Page:
         return plat.str_width(line.text()) <= cols
 
 
-def split_cells(cells: list[Cell], cols: int, hard: bool = False) -> list[list[Cell]]:
+def leading(cells: list[Cell], most: int) -> list[Cell]:
+    """The rail and indentation in front of a row's text (nothing when it is wider than *most*)."""
+    n = next((i for i, (ch, _s) in enumerate(cells) if ch not in _LEAD), len(cells))
+    return cells[:n] if n <= most else []
+
+
+def split_cells(cells: list[Cell], cols: int, hard: bool = False, lead: int = 0) -> list[list[Cell]]:
     """Rows of at most *cols* cells, broken after a space when there is one. A rule or frame edge that sticks out is
     cut instead of wrapped: half a line of dashes on a row of its own says nothing."""
     if len(cells) <= cols:
@@ -428,6 +438,8 @@ def split_cells(cells: list[Cell], cols: int, hard: bool = False) -> list[list[C
             cut -= 1
         rows.append(rest[:cut])
         rest = rest[cut:]
+        if len(rows) == 1:
+            cols -= lead                 # the rows below start with the same rail
     if rest or not rows:
         rows.append(rest)
     return rows

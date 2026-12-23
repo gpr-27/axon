@@ -106,7 +106,7 @@ class FullPty(Pty):
 
     def ask(self, text: str) -> None:
         self.send(text)
-        self.until(re.escape(text[-20:]))
+        self.until(re.escape(text.lstrip("!")[-20:]))
         time.sleep(0.1)
         self.send("\r")
 

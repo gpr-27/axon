@@ -235,7 +235,7 @@ class Screen:
         self._cold: tuple[Any, int, list[Row], set[int]] = (None, 0, [], set())
         self._rows: list[Row] = []
         self._body_h = 1
-        self._seen_total = 0                     # rows that existed when the view left the end
+        self._seen = 0                           # printed rows that existed when the view last was at the end
         self.panel: Panel | None = None
         self.footer: list[str] | None = None
         self._linger: tuple[list[str], float] = ([], 0.0)
@@ -495,7 +495,9 @@ class Screen:
 
     # ── the panel ──────────────────────────────────────────────────────
     def show_frame(self, owner: Any, rows: list[str], cursor: tuple[int, int] | None) -> None:
-        self.panel = Panel(owner, rows, cursor)
+        before, self.panel = self.panel, Panel(owner, rows, cursor)
+        if (before is None or before.owner is not owner) and not self._is_prompt(self.panel):
+            self.follow = True           # a new question: what it is about is printed right above it
         self._dirty.set()
 
     def drop_frame(self, owner: Any) -> None:
@@ -503,6 +505,8 @@ class Screen:
         if panel is not None and panel.owner is owner:
             if self._is_prompt(panel):
                 self._linger = (panel.rows, time.monotonic() + 0.3)
+            else:
+                self.follow = True       # answered: on to what happens next
             self.panel = None
             self._dirty.set()
 
@@ -658,11 +662,8 @@ class Screen:
 
     def _set_top(self, top: int, rows: list[Row], body_h: int) -> None:
         most = max(0, len(rows) - body_h)
-        was = self.follow
         self.top = max(0, min(top, most))
         self.follow = self.top >= most
-        if was and not self.follow:
-            self._seen_total = len(rows)
         self._anchor = None
         if not self.follow:
             line = rows[self.top].line
@@ -887,7 +888,7 @@ class Screen:
         self.notice(f"Copied {n:,} character{'s' if n != 1 else ''}")
 
     # ── drawing ────────────────────────────────────────────────────────
-    def _hint(self, hidden: int, new: int) -> str:
+    def _hint(self, hidden: int, new: bool) -> str:
         d = T.glyph("dot")
         if time.monotonic() < self._notice_until:
             return f"  {T.PRIMARY}{self._notice}{T.RST}"
@@ -897,9 +898,11 @@ class Screen:
             return (f"  {T.PRIMARY}Blocks{T.RST} {T.MUTED}{d} up/down choose {d} enter open or close {d} pgup/pgdn scroll "
                     f"{d} esc back{T.RST}")
         if not self.follow:
-            what = f"{new} new row{'s' if new != 1 else ''} below" if new > 0 else f"{hidden} row{'s' if hidden != 1 else ''} below"
+            what = f"{hidden} row{'s' if hidden != 1 else ''} below{', new output' if new else ''}"
             key = "" if self.focus() == "menu" else "end or "
             return f"  {T.PRIMARY}{what}{T.RST} {T.MUTED}{d} {key}click here to jump to the latest{T.RST}"
+        if self.cols < 100:
+            return f"  {T.SUBTLE}click opens {d} ctrl+o keys {d} wheel scrolls {d} drag copies {d} f2 mouse off{T.RST}"
         return (f"  {T.SUBTLE}click opens a block {d} ctrl+o with the keys {d} wheel scrolls {d} drag copies {d} "
                 f"f2 mouse off{T.RST}")
 
@@ -912,8 +915,9 @@ class Screen:
             body_h = max(1, h - 1 - len(panel))
             self.top = self._place(rows, body_h)
             self._rows, self._body_h = rows, body_h
+            printed = self.page.dropped + len(self.page.lines)
             if self.follow:
-                self._seen_total = len(rows)
+                self._seen = printed
             span = self._span()
             out = []
             for k in range(self.top, min(len(rows), self.top + body_h)):
@@ -924,7 +928,7 @@ class Screen:
                     text = self._highlight(text, k, span)
                 out.append(text)
             out += [""] * (body_h - len(out))
-            hint = self._hint(max(0, len(rows) - self.top - body_h), len(rows) - self._seen_total)
+            hint = self._hint(max(0, len(rows) - self.top - body_h), printed > self._seen)
             offset = len(out)
             out += panel
             out.append(hint)
@@ -935,9 +939,9 @@ class Screen:
 
     @staticmethod
     def _mark(text: str) -> str:
-        cells = parse_cells(text) or [(" ", "")]
-        cells[0] = parse_cells(f"{T.PRIMARY}{T.glyph('quote')}")[0]
-        return render_cells(cells)
+        cells = parse_cells(text)
+        rest = cells[1:] if not cells or cells[0][0] in (" ", "│", "|") else cells     # never cover a character of the text
+        return render_cells(parse_cells(f"{T.PRIMARY}{T.glyph('quote')}") + rest)
 
     def _highlight(self, text: str, row: int, span: tuple[tuple[int, int], tuple[int, int]]) -> str:
         (r1, c1), (r2, c2) = span
