@@ -48,8 +48,11 @@ moved into the session folder once (see :mod:`axon.session.relayout`).
 Nothing is deleted automatically: ``cleanup_period_days`` defaults to 0 (keep forever).
 
 ``project_key`` is the resolved git root (or workspace) with every
-non-alphanumeric character replaced by ``-`` (Claude-Code style), so it is
-stable, human-readable and safe on Windows, macOS and Linux.
+non-alphanumeric character replaced by ``-`` (Claude-Code style), plus a short
+hash of the path, so it is stable, human-readable, safe on Windows, macOS and
+Linux, and different for ``my-app`` and ``my app``. Folders made before the hash
+was added keep their name while they clearly belong to one project (see
+:func:`project_key`).
 """
 from __future__ import annotations
 
@@ -83,27 +86,107 @@ def ensure_dir(path: Path) -> Path:
 
 
 def find_git_root(start: Path) -> Path | None:
+    """The git repository ``start`` is in. A repository in your home folder or above it (dotfiles) is not a project:
+    every folder below it would count as the same one."""
     try:
         cur = Path(start).resolve()
     except OSError:
         cur = Path(start)
     for d in (cur, *cur.parents):
         if (d / ".git").exists():
-            return d
+            return None if _is_home_or_above(d) else d
     return None
 
 
-def project_key(workspace: Path) -> str:
-    """Stable directory name for a workspace (git root if inside a repo)."""
+def _project_root(workspace: Path) -> Path:
     root = find_git_root(workspace) or Path(workspace)
     try:
-        root = root.resolve()
+        return root.resolve()
     except OSError:
-        pass
+        return root
+
+
+def _plain_key(root: Path) -> str:
+    """The folder name older versions used. Different paths can share it."""
     key = re.sub(r"[^A-Za-z0-9]", "-", str(root))
     if len(key) > 200:
         key = key[:200] + "-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
     return key
+
+
+def _read_object(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _recorded_workspaces(folder: Path) -> set[str]:
+    """The workspaces an older project folder was used from: project.json, the first line of each transcript (deleted
+    sessions too) and the usage log."""
+    found = {str(_read_object(folder / "project.json").get("workspace") or "")}
+    for pattern in (f"sessions/*/{SESSION_FILE}", "sessions/*.jsonl", f"trash/*/{SESSION_FILE}"):
+        for path in folder.glob(pattern):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    data = json.loads(f.readline(65536)).get("data")
+                found.add(str(data.get("workspace") or ""))
+            except (OSError, ValueError, AttributeError):
+                continue                     # encrypted or damaged: it does not say
+    try:
+        with open(user_file("usage.jsonl"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if f'"{folder.name}"' in line:
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(rec, dict) and rec.get("project") == folder.name:
+                        found.add(str(rec.get("workspace") or ""))
+    except OSError:
+        pass                                 # no usage log yet
+    return found - {""}
+
+
+def _belongs_to(folder: Path, root: Path) -> bool:
+    """True when an older project folder is known to be ``root``'s alone. Once it is, project.json says so ("root")."""
+    owner = _read_object(folder / "project.json").get("root")
+    if owner:
+        return owner == str(root)
+    if not folder.is_dir():
+        return False
+    ours = False
+    for recorded in map(Path, _recorded_workspaces(folder)):
+        inside = recorded == root or (root in recorded.parents and not _is_home_or_above(root))
+        if inside:
+            ours = True
+        elif any(_plain_key(p) == folder.name for p in (recorded, *recorded.parents)):
+            return False                     # two projects wrote here
+    return ours
+
+
+def project_key(workspace: Path) -> str:
+    """Stable directory name for a workspace (git root if inside a repo). Every project has its own: the readable path
+    plus a hash of it. A folder from before the hash is still used by the one project it belongs to; when it was shared,
+    or does not say whose it is, nobody takes it over (see :func:`unclaimed_project_dir`)."""
+    root = _project_root(workspace)
+    plain = _plain_key(root)
+    own = f"{plain[:200]}-{hashlib.sha256(str(root).encode('utf-8', 'surrogatepass')).hexdigest()[:10]}"
+    projects = axon_home() / "projects"
+    if not (projects / own).is_dir() and _belongs_to(projects / plain, root):
+        return plain
+    return own
+
+
+def unclaimed_project_dir(workspace: Path) -> Path | None:
+    """The older folder that may hold data of this project and of another one, so it was left alone; else None."""
+    root = _project_root(workspace)
+    folder = axon_home() / "projects" / _plain_key(root)
+    if project_key(workspace) == folder.name or not folder.is_dir() or _read_object(folder / "project.json").get("root"):
+        return None
+    recorded = {Path(w) for w in _recorded_workspaces(folder)}
+    return folder if not recorded or any(w == root or root in w.parents for w in recorded) else None
 
 
 def project_dir(workspace: Path, create: bool = True) -> Path:
@@ -111,15 +194,16 @@ def project_dir(workspace: Path, create: bool = True) -> Path:
     if create:
         ensure_dir(d)
         meta = d / "project.json"
-        if not meta.exists():
+        known = _read_object(meta)
+        if not known.get("root"):
+            root = str(_project_root(workspace))
+            known = {"workspace": root, "created": _now(), **known, "root": root}
+            tmp = meta.with_name(f".{meta.name}.{os.getpid()}.{threading.get_ident()}.tmp")
             try:
-                meta.write_text(
-                    json.dumps({"workspace": str(Path(workspace).resolve()),
-                                "created": _now()}, indent=2),
-                    encoding="utf-8",
-                )
+                tmp.write_text(json.dumps(known, indent=2, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, meta)
             except OSError:
-                pass
+                tmp.unlink(missing_ok=True)
     return d
 
 
@@ -397,13 +481,9 @@ def history_project(path: Path | str) -> Path:
     """The folder a prompt belongs to: its git root, else the folder itself. Prompts typed in any chat
     of a project, from the root or from a subfolder, share one history.
 
-    A git repository that sits in your home folder (or above it) is not a project: every folder below it
-    would share one history. Such folders count as their own project."""
+    Without a project repository (see :func:`find_git_root`) a folder counts as its own project."""
     start = Path(path)
-    root = find_git_root(start)
-    if root is None or _is_home_or_above(root):
-        return start
-    return root
+    return find_git_root(start) or start
 
 
 def _is_home_or_above(folder: Path) -> bool:
@@ -879,7 +959,7 @@ def prune_on_startup(days: int = 0, min_interval_s: float = 86400.0) -> int:
 
 
 __all__ = [
-    "axon_home", "ensure_dir", "find_git_root", "project_key", "project_dir", "sessions_dir",
+    "axon_home", "ensure_dir", "find_git_root", "project_key", "project_dir", "unclaimed_project_dir", "sessions_dir",
     "session_dir", "session_subdir", "session_file", "transcript_path", "split_subagent_id",
     "set_active_session", "active_session_id", "active_session_subdir", "trace_path", "todos_path",
     "SESSION_FILE", "UNATTACHED", "checkpoints_dir", "memory_dir", "logs_dir", "cache_dir",
