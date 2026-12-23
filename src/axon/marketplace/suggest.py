@@ -172,7 +172,10 @@ def forget(workspace: Path) -> None:
 
 
 def can_install_unattended(connector: catalog.Connector) -> bool:
-    """True when every required key is already available, so no question needs to be asked."""
+    """True when every required key is already available, so no question needs to be asked, and nothing has to be
+    set up with the provider first."""
+    if connector.setup is not None:
+        return False
     return all(installer.known_value(var, {}) for var in connector.env_vars if var.required)
 
 

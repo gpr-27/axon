@@ -103,7 +103,20 @@
       "docs_url": "https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/",
       "verified": true,
       "free": false,
-      "free_note": "Only clients in the Figma MCP catalog may connect; plan limits are on Figma's rate-limit page."
+      "free_note": "Only apps in the Figma MCP catalog may connect; plan limits are on Figma's rate-limit page.",
+      "setup": {
+        "summary": "Figma decides which apps may connect to this server.",
+        "needs": [
+          "An app that is listed in Figma's MCP catalog"
+        ],
+        "steps": [],
+        "values": [],
+        "oauth": {},
+        "docs_url": "https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/",
+        "checked": "2026-12-23",
+        "usable": false,
+        "reason": "Figma only lets the apps in its MCP catalog connect, and Axon is not one of them yet. New apps have to join Figma's waitlist."
+      }
     },
     {
       "id": "sentry",
@@ -665,7 +678,25 @@
       "docs_url": "https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html",
       "verified": true,
       "free": false,
-      "free_note": "Needs an AWS account and the AWSMCPSignInOAuthAccessPolicy on your IAM user or role. AWS usage is billed as usual; the server's own pricing is not stated on the setup page."
+      "free_note": "Needs an AWS account. AWS usage is billed as usual; the setup page does not state a price for the server itself.",
+      "setup": {
+        "summary": "The AWS user or role you sign in with needs a permission first. There is nothing to enter here.",
+        "needs": [
+          "An AWS account",
+          "The managed policy AWSMCPSignInOAuthAccessPolicy on the IAM user or role you sign in with"
+        ],
+        "steps": [
+          "Attach the policy arn:aws:iam::aws:policy/AWSMCPSignInOAuthAccessPolicy to your IAM user or role, in the IAM console or with: aws iam attach-role-policy --role-name <your role> --policy-arn arn:aws:iam::aws:policy/AWSMCPSignInOAuthAccessPolicy",
+          "Install the connector here.",
+          "Sign in with /mcp login aws-mcp. The server lists its tools without a sign-in, but calls to AWS need it.",
+          "If you would rather use the credentials of the AWS CLI, install aws-mcp-sigv4 instead."
+        ],
+        "values": [],
+        "oauth": {},
+        "docs_url": "https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html",
+        "checked": "2026-12-23",
+        "usable": true
+      }
     },
     {
       "id": "aws-mcp-sigv4",
@@ -718,7 +749,40 @@
       "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "verified": true,
       "free": false,
-      "free_note": "Google Workspace Developer Preview server; needs a Google account, a Google Cloud project with the gmailmcp.googleapis.com service enabled and your own OAuth web client created with 'Use this client for an AI-powered agent' (scopes: gmail.readonly, gmail.compose). Docs state no pricing."
+      "free_note": "Needs a Google account and your own Google Cloud OAuth client. The guide states no price.",
+      "setup": {
+        "summary": "Google does not let apps register themselves, so you create your own OAuth client in Google Cloud and enter its ID and secret here.",
+        "needs": [
+          "A Google account",
+          "A Google Cloud project (the first step can create one)",
+          "An OAuth client of type Desktop app, marked for use by an AI-powered agent"
+        ],
+        "steps": [
+          "Open https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true and choose or create a Google Cloud project. This quick setup is for your own use; for a whole organization follow the manual steps in the guide.",
+          "Name the client, check that 'Use this client for an AI-powered agent' is selected, accept the policy and press Continue. Google then turns on the needed APIs and creates the client.",
+          "Copy the client ID and the client secret.",
+          "Install Gmail here and enter both. The same client works for the other Google connectors in this list.",
+          "Sign in with /mcp login gmail. The server lists its tools without a sign-in, but they only work after it."
+        ],
+        "values": [
+          {
+            "name": "GOOGLE_MCP_CLIENT_ID",
+            "help": "Client ID of your Google OAuth client (Desktop app)",
+            "target": "client_id"
+          },
+          {
+            "name": "GOOGLE_MCP_CLIENT_SECRET",
+            "help": "Client secret of the same client",
+            "target": "client_secret"
+          }
+        ],
+        "oauth": {
+          "scopes": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.modify"
+        },
+        "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+        "checked": "2026-12-23",
+        "usable": true
+      }
     },
     {
       "id": "google-calendar",
@@ -734,7 +798,40 @@
       "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "verified": true,
       "free": false,
-      "free_note": "Google Workspace Developer Preview server; needs a Google account, a Google Cloud project with the calendarmcp.googleapis.com service enabled and your own OAuth web client created with 'Use this client for an AI-powered agent' (scopes: calendar.calendarlist.readonly, calendar.events.readonly, calendar.events.freebusy). Docs state no pricing."
+      "free_note": "Needs a Google account and your own Google Cloud OAuth client. The guide states no price.",
+      "setup": {
+        "summary": "Google does not let apps register themselves, so you create your own OAuth client in Google Cloud and enter its ID and secret here.",
+        "needs": [
+          "A Google account",
+          "A Google Cloud project (the first step can create one)",
+          "An OAuth client of type Desktop app, marked for use by an AI-powered agent"
+        ],
+        "steps": [
+          "Open https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true and choose or create a Google Cloud project. This quick setup is for your own use; for a whole organization follow the manual steps in the guide.",
+          "Name the client, check that 'Use this client for an AI-powered agent' is selected, accept the policy and press Continue. Google then turns on the needed APIs and creates the client.",
+          "Copy the client ID and the client secret.",
+          "Install Google Calendar here and enter both. The same client works for the other Google connectors in this list.",
+          "Sign in with /mcp login google-calendar. The server lists its tools without a sign-in, but they only work after it."
+        ],
+        "values": [
+          {
+            "name": "GOOGLE_MCP_CLIENT_ID",
+            "help": "Client ID of your Google OAuth client (Desktop app)",
+            "target": "client_id"
+          },
+          {
+            "name": "GOOGLE_MCP_CLIENT_SECRET",
+            "help": "Client secret of the same client",
+            "target": "client_secret"
+          }
+        ],
+        "oauth": {
+          "scopes": "https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events.freebusy https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.events"
+        },
+        "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+        "checked": "2026-12-23",
+        "usable": true
+      }
     },
     {
       "id": "google-drive",
@@ -750,7 +847,40 @@
       "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "verified": true,
       "free": false,
-      "free_note": "Google Workspace Developer Preview server; needs a Google account, a Google Cloud project with the drivemcp.googleapis.com service enabled and your own OAuth web client created with 'Use this client for an AI-powered agent' (scopes: drive.readonly, drive.file). Docs state no pricing."
+      "free_note": "Needs a Google account and your own Google Cloud OAuth client. The guide states no price.",
+      "setup": {
+        "summary": "Google does not let apps register themselves, so you create your own OAuth client in Google Cloud and enter its ID and secret here.",
+        "needs": [
+          "A Google account",
+          "A Google Cloud project (the first step can create one)",
+          "An OAuth client of type Desktop app, marked for use by an AI-powered agent"
+        ],
+        "steps": [
+          "Open https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true and choose or create a Google Cloud project. This quick setup is for your own use; for a whole organization follow the manual steps in the guide.",
+          "Name the client, check that 'Use this client for an AI-powered agent' is selected, accept the policy and press Continue. Google then turns on the needed APIs and creates the client.",
+          "Copy the client ID and the client secret.",
+          "Install Google Drive here and enter both. The same client works for the other Google connectors in this list.",
+          "Sign in with /mcp login google-drive. The server lists its tools without a sign-in, but they only work after it."
+        ],
+        "values": [
+          {
+            "name": "GOOGLE_MCP_CLIENT_ID",
+            "help": "Client ID of your Google OAuth client (Desktop app)",
+            "target": "client_id"
+          },
+          {
+            "name": "GOOGLE_MCP_CLIENT_SECRET",
+            "help": "Client secret of the same client",
+            "target": "client_secret"
+          }
+        ],
+        "oauth": {
+          "scopes": "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+        },
+        "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+        "checked": "2026-12-23",
+        "usable": true
+      }
     },
     {
       "id": "google-docs",
@@ -766,7 +896,40 @@
       "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "verified": true,
       "free": false,
-      "free_note": "Google Workspace Developer Preview server; needs a Google account, a Google Cloud project with the docsmcp.googleapis.com service enabled and your own OAuth web client created with 'Use this client for an AI-powered agent' (scopes: documents, drive.file). Docs state no pricing."
+      "free_note": "Needs a Google account and your own Google Cloud OAuth client. The guide states no price.",
+      "setup": {
+        "summary": "Google does not let apps register themselves, so you create your own OAuth client in Google Cloud and enter its ID and secret here.",
+        "needs": [
+          "A Google account",
+          "A Google Cloud project (the first step can create one)",
+          "An OAuth client of type Desktop app, marked for use by an AI-powered agent"
+        ],
+        "steps": [
+          "Open https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true and choose or create a Google Cloud project. This quick setup is for your own use; for a whole organization follow the manual steps in the guide.",
+          "Name the client, check that 'Use this client for an AI-powered agent' is selected, accept the policy and press Continue. Google then turns on the needed APIs and creates the client.",
+          "Copy the client ID and the client secret.",
+          "Install Google Docs here and enter both. The same client works for the other Google connectors in this list.",
+          "Sign in with /mcp login google-docs. The server lists its tools without a sign-in, but they only work after it."
+        ],
+        "values": [
+          {
+            "name": "GOOGLE_MCP_CLIENT_ID",
+            "help": "Client ID of your Google OAuth client (Desktop app)",
+            "target": "client_id"
+          },
+          {
+            "name": "GOOGLE_MCP_CLIENT_SECRET",
+            "help": "Client secret of the same client",
+            "target": "client_secret"
+          }
+        ],
+        "oauth": {
+          "scopes": "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/documents"
+        },
+        "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+        "checked": "2026-12-23",
+        "usable": true
+      }
     },
     {
       "id": "google-sheets",
@@ -782,7 +945,40 @@
       "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "verified": true,
       "free": false,
-      "free_note": "Google Workspace Developer Preview server; needs a Google account, a Google Cloud project with the sheetsmcp.googleapis.com service enabled and your own OAuth web client created with 'Use this client for an AI-powered agent' (scopes: spreadsheets, drive.file). Docs state no pricing."
+      "free_note": "Needs a Google account and your own Google Cloud OAuth client. The guide states no price.",
+      "setup": {
+        "summary": "Google does not let apps register themselves, so you create your own OAuth client in Google Cloud and enter its ID and secret here.",
+        "needs": [
+          "A Google account",
+          "A Google Cloud project (the first step can create one)",
+          "An OAuth client of type Desktop app, marked for use by an AI-powered agent"
+        ],
+        "steps": [
+          "Open https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true and choose or create a Google Cloud project. This quick setup is for your own use; for a whole organization follow the manual steps in the guide.",
+          "Name the client, check that 'Use this client for an AI-powered agent' is selected, accept the policy and press Continue. Google then turns on the needed APIs and creates the client.",
+          "Copy the client ID and the client secret.",
+          "Install Google Sheets here and enter both. The same client works for the other Google connectors in this list.",
+          "Sign in with /mcp login google-sheets. The server lists its tools without a sign-in, but they only work after it."
+        ],
+        "values": [
+          {
+            "name": "GOOGLE_MCP_CLIENT_ID",
+            "help": "Client ID of your Google OAuth client (Desktop app)",
+            "target": "client_id"
+          },
+          {
+            "name": "GOOGLE_MCP_CLIENT_SECRET",
+            "help": "Client secret of the same client",
+            "target": "client_secret"
+          }
+        ],
+        "oauth": {
+          "scopes": "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/spreadsheets"
+        },
+        "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+        "checked": "2026-12-23",
+        "usable": true
+      }
     },
     {
       "id": "google-slides",
@@ -798,7 +994,40 @@
       "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
       "verified": true,
       "free": false,
-      "free_note": "Google Workspace Developer Preview server; needs a Google account, a Google Cloud project with the slidesmcp.googleapis.com service enabled and your own OAuth web client created with 'Use this client for an AI-powered agent' (scopes: presentations, drive.file). Docs state no pricing."
+      "free_note": "Needs a Google account and your own Google Cloud OAuth client. The guide states no price.",
+      "setup": {
+        "summary": "Google does not let apps register themselves, so you create your own OAuth client in Google Cloud and enter its ID and secret here.",
+        "needs": [
+          "A Google account",
+          "A Google Cloud project (the first step can create one)",
+          "An OAuth client of type Desktop app, marked for use by an AI-powered agent"
+        ],
+        "steps": [
+          "Open https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true and choose or create a Google Cloud project. This quick setup is for your own use; for a whole organization follow the manual steps in the guide.",
+          "Name the client, check that 'Use this client for an AI-powered agent' is selected, accept the policy and press Continue. Google then turns on the needed APIs and creates the client.",
+          "Copy the client ID and the client secret.",
+          "Install Google Slides here and enter both. The same client works for the other Google connectors in this list.",
+          "Sign in with /mcp login google-slides. The server lists its tools without a sign-in, but they only work after it."
+        ],
+        "values": [
+          {
+            "name": "GOOGLE_MCP_CLIENT_ID",
+            "help": "Client ID of your Google OAuth client (Desktop app)",
+            "target": "client_id"
+          },
+          {
+            "name": "GOOGLE_MCP_CLIENT_SECRET",
+            "help": "Client secret of the same client",
+            "target": "client_secret"
+          }
+        ],
+        "oauth": {
+          "scopes": "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/presentations.readonly https://www.googleapis.com/auth/presentations"
+        },
+        "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+        "checked": "2026-12-23",
+        "usable": true
+      }
     },
     {
       "id": "slack",
@@ -814,7 +1043,40 @@
       "docs_url": "https://docs.slack.dev/ai/slack-mcp-server",
       "verified": true,
       "free": false,
-      "free_note": "Slack does not support dynamic client registration: you need a Slack app (directory-published or internal) and its client ID/secret (/mcp add --client-id), plus workspace admin approval. Docs state no plan requirement."
+      "free_note": "Needs your own Slack app, and a workspace admin may have to approve it. Docs state no plan requirement.",
+      "setup": {
+        "summary": "Slack does not let apps register themselves, so you create your own Slack app and enter its client ID and secret here.",
+        "needs": [
+          "A Slack workspace where you may create and install apps (an admin may have to approve it)",
+          "A Slack app with the MCP server feature turned on"
+        ],
+        "steps": [
+          "Create an app at https://api.slack.com/apps?new_app=1, or open one you already have.",
+          "In the Agents section of the sidebar, turn on 'Slack Model Context Protocol (MCP) Server'.",
+          "On the OAuth & Permissions page, add these user token scopes: search:read.public, search:read.private, search:read.mpim, search:read.im, search:read.users, chat:write, channels:history, groups:history, mpim:history, im:history, canvases:read, canvases:write.",
+          "On the same page, under Redirect URLs, add http://localhost and save.",
+          "On the Basic Information page, copy the client ID and the client secret.",
+          "Install Slack here and enter both, then sign in with /mcp login slack."
+        ],
+        "values": [
+          {
+            "name": "SLACK_MCP_CLIENT_ID",
+            "help": "Client ID from your Slack app's Basic Information page",
+            "target": "client_id"
+          },
+          {
+            "name": "SLACK_MCP_CLIENT_SECRET",
+            "help": "Client secret from the same page",
+            "target": "client_secret"
+          }
+        ],
+        "oauth": {
+          "scopes": "search:read.public search:read.private search:read.mpim search:read.im search:read.users chat:write channels:history groups:history mpim:history im:history canvases:read canvases:write"
+        },
+        "docs_url": "https://docs.slack.dev/ai/slack-mcp-server/connect-to-harnesses",
+        "checked": "2026-12-23",
+        "usable": true
+      }
     },
     {
       "id": "texttoquant",

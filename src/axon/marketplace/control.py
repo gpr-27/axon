@@ -113,9 +113,17 @@ def set_env(workspace: Path, name: str, values: dict[str, str], unset: list[str]
     ``${NAME}``. With ``literal`` the value is written into the config as typed."""
     unset = unset or []
     notes: list[str] = []
+    client_secrets: list[str] = []
 
     def change(spec: ServerSpec) -> str:
         for var, value in values.items():
+            target = installer.client_target(name, var) if spec.remote else ""
+            if target:                               # your own OAuth client: its ID goes in the config, its secret does not
+                if target == "client_id":
+                    spec.oauth = {**spec.oauth, "clientId": value}
+                else:
+                    client_secrets.append(value)
+                continue
             if literal:
                 spec.env[var] = value
                 continue
@@ -129,6 +137,11 @@ def set_env(workspace: Path, name: str, values: dict[str, str], unset: list[str]
         return f"Updated {', '.join(list(values) + unset)} for '{name}'."
 
     result = edit_server(workspace, name, change)
+    if result.ok and client_secrets:
+        spec = MCPConfig(workspace).get_spec(name)
+        if spec is not None:
+            installer.save_client_secret(spec, client_secrets[-1])
+        result.message += f" Sign in again to use it: /mcp login {name}"
     if result.ok and notes:
         result.message += " Note: " + "; ".join(notes) + "."
     return result

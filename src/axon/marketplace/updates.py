@@ -294,7 +294,7 @@ def update_connector(workspace: Path, name: str, review: Callable[[list[str]], b
     fresh = installer.build_server_dict(entry, list(old.get("env") or {}))
     kept = {k: v for k, v in old.items() if k not in ("type", "transport", "url", "command", "args")}
     new = {**kept, **fresh}
-    for key in ("env", "headers"):
+    for key in ("env", "headers", "oauth"):
         if old.get(key) or fresh.get(key):
             new[key] = {**(fresh.get(key) or {}), **(old.get(key) or {})}
     before, after = ServerSpec.from_dict(name, old, scope), ServerSpec.from_dict(name, new, scope)

@@ -7,6 +7,7 @@ data files is caught by the tests instead of by a user. Nothing here touches the
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,10 +25,38 @@ class CatalogError(ValueError):
 
 @dataclass
 class EnvVar:
-    """One environment variable a connector needs (for example an API key)."""
+    """One value a connector needs. ``target`` says where it goes: an environment variable (an API key), or the ID
+    or secret of the OAuth client you registered with the provider (never written to ``.env``)."""
     name: str
     help: str = ""
     required: bool = True
+    target: str = "env"       # env | client_id | client_secret
+
+    @property
+    def secret(self) -> bool:
+        """Typed without being shown."""
+        return self.target != "client_id"
+
+
+@dataclass
+class Setup:
+    """What has to be done outside Axon before a connector works, from the provider's own documentation."""
+    summary: str
+    needs: list[str]
+    steps: list[str]
+    docs_url: str
+    checked: str              # the day the page was read
+    values: list[EnvVar] = field(default_factory=list)      # what to enter at install (also in Connector.env_vars)
+    oauth: dict[str, Any] = field(default_factory=dict)     # settings for the sign-in: scopes, callbackPort
+    usable: bool = True
+    reason: str = ""          # why it cannot be used from Axon yet
+
+    def note(self) -> str:
+        """The same in one line, for lists that show a note (dashboard, side panel)."""
+        if not self.usable:
+            return f"Cannot be used from Axon yet: {self.reason} More: {self.docs_url}"
+        steps = " ".join(f"{i}. {step}" for i, step in enumerate(self.steps, 1))
+        return f"Set up first: {self.summary} {steps} Guide: {self.docs_url}"
 
 
 @dataclass
@@ -49,6 +78,12 @@ class Connector:
     verified: bool = False
     free: bool = True
     free_note: str = ""
+    setup: Setup | None = None
+    note: str = ""            # setup in one line; the dashboard and the side panel show it with the description
+
+    @property
+    def usable(self) -> bool:
+        return self.setup is None or self.setup.usable
 
     @property
     def remote(self) -> bool:
@@ -124,6 +159,41 @@ def _env_var_problems(raw: dict[str, Any]) -> list[str]:
     return problems
 
 
+def setup_problems(raw: Any) -> list[str]:
+    """Check the ``setup`` block of a connector."""
+    if not isinstance(raw, dict):
+        return ["'setup' must be an object"]
+    problems = [f"setup: {p}" for p in _missing_text_fields(raw, ("summary", "docs_url", "checked"))]
+    for key in ("needs", "steps"):
+        items = raw.get(key)
+        if not isinstance(items, list) or not all(isinstance(x, str) and x.strip() for x in items):
+            problems.append(f"setup.{key} must be a list of texts")
+    if raw.get("docs_url"):
+        problems.append(_url_problem(str(raw["docs_url"]), "setup.docs_url", must_be_https=True))
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(raw.get("checked", ""))):
+        problems.append("setup.checked must be the date the page was read (YYYY-MM-DD)")
+    if not isinstance(raw.get("usable"), bool):
+        problems.append("setup.usable must be true or false")
+    elif raw["usable"] and not raw.get("steps"):
+        problems.append("setup.steps is empty")
+    elif not raw["usable"] and not str(raw.get("reason") or "").strip():
+        problems.append("setup.reason must say why it cannot be used")
+    targets = []
+    for item in raw.get("values", []):
+        if not isinstance(item, dict) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", str(item.get("name", ""))) or not item.get("help"):
+            problems.append("every setup.values item needs a 'name' (CAPITALS_AND_DIGITS) and a 'help'")
+        elif item.get("target") not in ("client_id", "client_secret"):
+            problems.append(f"setup value {item['name']}: target must be client_id or client_secret (use env_vars for keys)")
+        else:
+            targets.append(item["target"])
+    if len(targets) != len(set(targets)) or ("client_secret" in targets and "client_id" not in targets):
+        problems.append("setup.values needs one client_id, and at most one client_secret with it")
+    unknown = set(raw.get("oauth") or {}) - {"scopes", "callbackPort"}
+    if unknown:
+        problems.append(f"setup.oauth: unknown setting {', '.join(sorted(unknown))}")
+    return [p for p in problems if p]
+
+
 def connector_problems(raw: dict[str, Any]) -> list[str]:
     """List what is wrong with one connector entry (empty list means it is valid)."""
     problems = _missing_text_fields(
@@ -146,6 +216,10 @@ def connector_problems(raw: dict[str, Any]) -> list[str]:
     if not isinstance(raw.get("verified"), bool):
         problems.append("'verified' must be true or false")
     problems.extend(_env_var_problems(raw))
+    if "setup" in raw:
+        problems.extend(setup_problems(raw["setup"]))
+        if raw.get("auth") != "oauth" or transport == "stdio":
+            problems.append("'setup' is for servers with an OAuth sign-in")
     return [p for p in problems if p]
 
 
@@ -214,12 +288,19 @@ def _check_all(items: list[dict[str, Any]], checker: Any, label: str) -> None:
 
 def _connector_from_dict(raw: dict[str, Any]) -> Connector:
     env_vars = [EnvVar(v["name"], v.get("help", ""), v.get("required", True)) for v in raw.get("env_vars", [])]
+    setup = None
+    if raw.get("setup"):
+        block = raw["setup"]
+        values = [EnvVar(v["name"], v["help"], v.get("required", True), v["target"]) for v in block.get("values", [])]
+        setup = Setup(block["summary"], list(block["needs"]), list(block["steps"]), block["docs_url"], block["checked"], values,
+                      dict(block.get("oauth") or {}), block["usable"], block.get("reason", ""))
+        env_vars += values
     return Connector(
         id=raw["id"], name=raw["name"], publisher=raw["publisher"], description=raw["description"],
         category=raw["category"], transport=raw["transport"], auth=raw["auth"], docs_url=raw["docs_url"],
         url=raw.get("url", ""), command=raw.get("command", ""), args=list(raw.get("args", [])),
         env_vars=env_vars, headers=dict(raw.get("headers", {})), verified=raw["verified"],
-        free=raw["free"], free_note=raw.get("free_note", ""))
+        free=raw["free"], free_note=raw.get("free_note", ""), setup=setup, note=setup.note() if setup else "")
 
 
 def load_connectors(data_dir: Path = DATA_DIR) -> list[Connector]:
