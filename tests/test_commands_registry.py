@@ -178,7 +178,7 @@ def test_trace_inspect_explain_with_trace(agent: Agent, capsys):
 
 def test_compact_persists_and_reloads(agent: Agent):
     for i in range(4):
-        agent.run_turn(f"question {i}")
+        agent.run_turn(f"question {i} " + "with enough detail to be worth summarising " * 60)
     n = len(agent.conversation.messages)
     dispatch_command("/compact keep decisions", agent)
     assert len(agent.conversation.messages) < n

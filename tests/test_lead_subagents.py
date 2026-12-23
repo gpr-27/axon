@@ -167,8 +167,12 @@ def test_a_report_that_cannot_be_saved_is_given_whole(workspace: Path, monkeypat
     agent = make_agent(FakeProvider(scripted(long)), workspace)
     agent.session.open("sess_lead")
 
-    def full(*_a: Any, **_k: Any) -> None:
-        raise OSError("disk full")
+    real = sa.os.open
+
+    def full(path: Any, *a: Any, **k: Any) -> int:
+        if str(path).endswith(".report.md"):         # only the report: transcripts are opened this way too
+            raise OSError("disk full")
+        return real(path, *a, **k)
     monkeypatch.setattr(sa.os, "open", full)
     out = run_subagent("dig", agent, subagent_type="general-purpose", description="dig")
     assert long in out and "full report:" not in out

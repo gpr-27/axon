@@ -170,7 +170,7 @@ def test_print_mode_empty_prompt_and_interrupt_emit_json(monkeypatch, capsys) ->
     assert json.loads(line)["subtype"] == "interrupted"
 
 
-def test_resume_without_replay_in_print_mode(monkeypatch) -> None:
+def test_resume_without_replay_in_print_mode(monkeypatch, tmp_path) -> None:
     from axon import cli
     called = []
     monkeypatch.setattr("axon.session.interactive.render_restored_conversation",
@@ -180,8 +180,8 @@ def test_resume_without_replay_in_print_mode(monkeypatch) -> None:
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
     conv = SimpleNamespace(messages=[{"role": "user", "content": "p"}], repair=lambda: None)
     ledger = SimpleNamespace(total_input_tokens=0, total_output_tokens=0, total=lambda: 0.0)
-    session = SimpleNamespace(open=lambda sid: sid, load=lambda sid: conv, load_ledger=lambda sid, m: ledger)
-    agent = SimpleNamespace(session=session, settings=SimpleNamespace(model="m", mode="default"), conversation=None)
+    session = SimpleNamespace(open=lambda sid: sid, load=lambda sid: conv, load_ledger=lambda sid, m: ledger, active_session_id="s1")
+    agent = SimpleNamespace(session=session, settings=SimpleNamespace(model="m", mode="default", workspace=tmp_path), conversation=None)
     said: list[str] = []
     assert cli._resume(agent, "s1", said.append, replay=False)
     assert not called and any("Recap" in s for s in said)
