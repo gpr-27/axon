@@ -1550,8 +1550,9 @@ def drain_queue(agent: Any, renderer: Any) -> bool:
         from axon.commands.workspace_cmds import after_queued_run, before_queued_run
         before_queued_run(agent, nxt.id)
         try:
+            words = getattr(nxt, "typed_text", None)            # set only when a person typed the queued line
             if not process_line(agent, renderer, nxt.text, from_queue=True, plain=getattr(nxt, "plain", False),
-                                typed_text=getattr(nxt, "typed_text", None)):
+                                **({"typed_text": words} if words else {})):
                 return False
         except KeyboardInterrupt:
             print("\n  Stopped queued prompt.\n")
