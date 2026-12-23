@@ -250,6 +250,36 @@ def apply_vim_mode(on: bool) -> bool:
         return False
 
 
+@command("fullscreen", category=CAT_SYS, description="Full-screen mode with a clickable timeline, or the normal inline mode",
+         usage="/fullscreen [on|off]")
+def handle_fullscreen(agent: Any, arg: str) -> CommandResult:
+    from axon.ui import fullscreen
+    a = arg.strip().lower()
+    if a not in ("", "on", "off", "toggle"):
+        usage("/fullscreen [on|off]")
+        return _done()
+    was_on = fullscreen.active() is not None
+    new = not was_on if a in ("", "toggle") else a == "on"
+    why = fullscreen.unsupported() if new and not was_on else ""
+    if why:
+        err(f"Full screen is not possible here: {why}. The inline mode stays on.")
+        return _done()
+    mode = "fullscreen" if new else "inline"
+    update_settings(agent, terminal_mode=mode)
+    path = update_settings_file({"terminalMode": mode})
+    if new and not was_on:
+        screen = fullscreen.start(agent)
+        if screen is not None:
+            screen.show_history(agent.conversation, path=agent.session.active_file)
+    elif was_on and not new:
+        fullscreen.stop()
+    ok(f"{'Full-screen' if new else 'Inline'} mode {_saved_note(path)}")
+    if new:
+        hint("    Click a block to open it, ctrl+o does it with the keys. /fullscreen off goes back.")
+    print()
+    return _done()
+
+
 @command("vim", category=CAT_SYS, description="Toggle vim key bindings in the prompt editor", usage="/vim [on|off]")
 def handle_vim(agent: Any, arg: str) -> CommandResult:
     a = arg.strip().lower()

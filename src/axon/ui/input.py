@@ -23,13 +23,18 @@ from pathlib import Path
 from typing import Any
 
 from axon import platform as plat
-from axon.ui.picker import LiveFrame
+from axon.ui.picker import LiveFrame as _LiveFrame
 from axon.ui.theme import (
     AMBER, BOLD, CYAN, DARK_SLATE, GOLD, GRAY_BG, MINT, PURPLE, ROSE, RST, SLATE, TEAL, UNDER, WHITE,
     glyph, term_width,
 )
 
 _HAS_TERMIOS = plat.HAS_TERMIOS  # back-compat flag
+
+
+class LiveFrame(_LiveFrame):
+    is_prompt = True        # full-screen mode tells the prompt from a menu by this
+
 
 MODES_CYCLE = ["default", "acceptEdits", "plan", "auto", "bypass"]
 SWITCH_SESSION = "__SWITCH_SESSION__"
@@ -2108,7 +2113,8 @@ def read_input(
     width0 = term_width()          # the real window (shutil's size prefers a stale $COLUMNS)
     resized_at = 0.0
     spell_seen = st.spell.version if st.spell is not None else 0
-    clicks = ClickMap.for_prompt(agent)   # click a block above the prompt -> expand it in the transcript
+    from axon.ui.fullscreen import active as fullscreen_active
+    clicks = None if fullscreen_active() else ClickMap.for_prompt(agent)   # click a block above the prompt -> expand it in the transcript
     try:
         with plat.raw_terminal(isig=False, bracketed_paste=True):
             frame.render(*build_frame(st, chrome))

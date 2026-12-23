@@ -839,7 +839,9 @@ def _shell_into_context(agent: Any, renderer: Any, command: str) -> None:
     sink: list[str] = []
     cwd_before = os.getcwd()
     t0 = time.time()
-    code = run_shell_shortcut(command, sink=sink)
+    from axon.ui.fullscreen import output_block
+    with output_block(command.strip()):
+        code = run_shell_shortcut(command, sink=sink)
     output = "".join(sink)
     shell_rec: dict[str, Any] = {"command": command.strip(), "exit_code": code, "cwd": os.getcwd(),
                                  "output_chars": len(output), "duration_s": round(time.time() - t0, 3),
@@ -1604,6 +1606,10 @@ def _stop_screen_log(log: Any) -> None:
 def _redraw_for_new_size(agent: Any, renderer: Any, log: Any = None, note: str = "") -> None:
     """The window changed width: the terminal has re-wrapped everything already printed into ragged rows.
     Clear the screen and draw the banner and the conversation again at the new width."""
+    from axon.ui import fullscreen
+    if fullscreen.active():
+        fullscreen.redraw(agent, note)
+        return
     from axon.ui.render import format_conversation_replay
     from axon.ui.theme import RST, SLATE, term_width
     if log is not None:
@@ -1659,6 +1665,9 @@ def _redraw_for_new_size(agent: Any, renderer: Any, log: Any = None, note: str =
 
 def run_repl(agent: Any, renderer: Any) -> int:
     """Interactive terminal REPL (everything shown is also kept in the project's screen log)."""
+    from axon.ui import fullscreen
+    if fullscreen.wanted(agent.settings):
+        fullscreen.start(agent)
     log = _start_screen_log(agent)
     from axon.ui.repl_inbox import INBOX
     if sys.stdin.isatty() and sys.stdout.isatty():
@@ -1668,6 +1677,7 @@ def run_repl(agent: Any, renderer: Any) -> int:
     finally:
         INBOX.deactivate()
         _stop_screen_log(log)
+        fullscreen.stop()
 
 
 def _serve_page_requests(agent: Any, renderer: Any, log: Any) -> bool:
@@ -1697,6 +1707,9 @@ def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
         if hasattr(agent, "suggestions"):
             agent.suggestions.live = True    # only a real terminal shows next-prompt ghost text
     _print_banner(agent, renderer)
+    from axon.ui import fullscreen
+    if (screen := fullscreen.active()) is not None:      # --resume: the conversation belongs in the window's timeline
+        screen.show_history(agent.conversation, path=_session_file(agent, agent.session.active_session_id))
     try:
         from axon.agent.subagent import sync_subagents_for_session
         sync_subagents_for_session(agent)
@@ -2079,6 +2092,8 @@ def main(argv: list[str] | None = None) -> int:
             renderer.show_tips = False  # a script's output holds the turn, not usage tips for a person at the prompt
 
     interactive = sys.stdin.isatty() if sys.stdin else False
+    from axon.ui.fullscreen import wanted as _fullscreen_wanted
+    replay = not headless and not _fullscreen_wanted(settings)     # full screen draws a resumed conversation itself
     try:  # approval prompts and elicitation dialogs only in the REPL; -p and SDK runs never block on one
         from axon.mcp import state as _mcp_state
         _mcp_state.set_interactive(bool(interactive and not headless))
@@ -2145,7 +2160,7 @@ def main(argv: list[str] | None = None) -> int:
         if not latest:
             sys.stderr.write("No conversation found to continue\n")
             return 1
-        if not _resume(agent, latest, announce, restore_mode=args.mode is None, replay=not headless):
+        if not _resume(agent, latest, announce, restore_mode=args.mode is None, replay=replay):
             return 1
         source = "resume"
     elif args.resume_id is not None:
@@ -2166,7 +2181,7 @@ def main(argv: list[str] | None = None) -> int:
                     sys.stderr.write(f"No conversation found with session ID: {args.resume_id}\n")
                 return 1
         if target:
-            if not _resume(agent, target, announce, restore_mode=args.mode is None, replay=not headless):
+            if not _resume(agent, target, announce, restore_mode=args.mode is None, replay=replay):
                 return 1
             source = "resume"
     if args.fork_session and source == "resume":

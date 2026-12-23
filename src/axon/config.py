@@ -272,6 +272,7 @@ class Settings(BaseSettings):
     max_width: int = 0                   # cap output width in columns (0 = use the whole terminal)
     screen_log: bool = True              # keep a plain-text copy of everything shown (projects/<p>/screen/)
     mouse_click_expand: bool = False     # capture clicks at the prompt to expand blocks (wheel/drag then go to Axon)
+    terminal_mode: str = "inline"        # inline: print into the scrollback | fullscreen: Axon owns the window (ui/fullscreen.py)
     notifications: str = "important"     # desktop notifications: important | all | off
     notify_after_seconds: float = 30.0   # "important": notify a finished turn only if it ran this long
     terminal_notify: str = "off"         # also tell the terminal itself when work finishes: off | bell | osc9 | osc777
@@ -641,6 +642,7 @@ _JSON_KEY_MAP = {
     "systemPrompt": "system_prompt_override",
     "promptColor": "prompt_color", "prompt_color": "prompt_color",
     "mouseClickExpand": "mouse_click_expand", "mouse_click_expand": "mouse_click_expand",
+    "terminalMode": "terminal_mode", "terminal_mode": "terminal_mode",
 }
 _MODE_MAP = {"bypassPermissions": "bypass", "bypass": "bypass", "acceptEdits": "acceptEdits", "plan": "plan",
              "default": "default", "manual": "default", "dontAsk": "dontAsk", "auto": "auto"}
