@@ -40,6 +40,13 @@ APPROVAL_CHOICES = ("once", "always", "rule", "deny")
 CHOICE_WORDS = {"once": "allowed once", "always": "allowed for this session", "rule": "always allowed", "deny": "denied",
                 "accept": "accepted", "decline": "declined", "cancel": "cancelled", "skip": "skipped"}
 BY_A_RULE = "rule"                    # who "answered" a request that a new rule covers
+
+
+def _name(by: str) -> str:
+    """A person's device may be called like one of the words that Axon itself answers with."""
+    return f'"{by}"' if by in ("stop", "timeout", BY_A_RULE, RESTART) else by
+
+
 THIS_COMPUTER = "this computer"
 
 
@@ -1130,7 +1137,7 @@ class Runtime:
     def answer(self, aid: str, choice: str, by: str = THIS_COMPUTER, args_hash: str | None = None) -> None:
         if choice not in APPROVAL_CHOICES:
             raise DashError("choice must be once, always, rule or deny")
-        self.settle(aid, "approval", choice, by, args_hash)
+        self.settle(aid, "approval", choice, _name(by), args_hash)
 
     def ask(self, q: dict[str, Any], index: int, total: int) -> list[str] | None:
         """AskUserQuestion for a page-driven session: the question card in the page answers it."""
@@ -1140,7 +1147,7 @@ class Runtime:
         return picked if isinstance(picked, list) else None
 
     def answer_question(self, qid: str, labels: list[str] | None, by: str = THIS_COMPUTER) -> None:
-        self.settle(qid, "question", labels, by)
+        self.settle(qid, "question", labels, _name(by))
 
     def elicit(self, server: str, params: dict[str, Any]) -> dict[str, Any]:
         """An MCP server asks for input mid-task: the page shows a form (or a link to open) and waits for the answer.
@@ -1169,7 +1176,7 @@ class Runtime:
     def answer_elicit(self, eid: str, action: str, content: Any, by: str = THIS_COMPUTER) -> None:
         if action not in ("accept", "decline", "cancel"):
             raise DashError("action must be accept, decline or cancel")
-        self.settle(eid, "elicit", {"action": action, "content": content}, by)
+        self.settle(eid, "elicit", {"action": action, "content": content}, _name(by))
 
     def _refuse_waiting(self) -> None:
         """Stop: everything that waits for an answer is refused."""

@@ -266,7 +266,7 @@ function cmdCardShow(C, line, r) {
   return true;
 }
 async function runCommandInChat(C, line) {
-  try { const r = await api('/api/chat/send', { session: C.sid, text: line, steer: true, cards: true }); if (r.command) { if (!cmdCardShow(C, line, r)) commandResultCard(C, line, r); if (r.state) { C.st = r.state; } } else if (!C.runtime) { C.runtime = true; refreshState(C); } }
+  try { const r = await sendChat(C, { session: C.sid, text: line, steer: true, cards: true }); if (r.command) { if (!cmdCardShow(C, line, r)) commandResultCard(C, line, r); if (r.state) { C.st = r.state; } } else if (!C.runtime) { C.runtime = true; refreshState(C); } }
   catch (e) { toast(e.message); }
 }
 // Commands page: the result goes into the panel the page gave us.

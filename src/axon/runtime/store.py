@@ -383,7 +383,7 @@ class Store:
     @staticmethod
     def _seen(db: sqlite3.Connection, client: str) -> None:
         db.execute("INSERT INTO clients VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen",
-                   (client, "phone" if "phone" in client else "local", client, time.time()))
+                   (client, "local" if client in ("this computer", "terminal", "cli") else "device", client, time.time()))
 
     # ── runs ──
     def add_run(self, sid: str, *, boot: str, client: str, input_ids: Sequence[str] = (), event: Event | None = None) -> str:

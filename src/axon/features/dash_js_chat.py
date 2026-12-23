@@ -302,6 +302,7 @@ async function refreshState(C, quiet) {
   if (C.resyncing || !C.sid) return;                   // a new chat has no state; asking for "the current one" would show another chat's
   try {
     const st = await api('/api/chat/state?session=' + encodeURIComponent(C.sid) + '&create=0');
+    setUnsent(C, st.unsent);
     if (st.none) { C.runtime = false; C.st = null; syncAsks(C, { asks: [], seq: Infinity }); settleSpinners(C, false); return; }
     if (C.epoch && st.epoch && st.epoch !== C.epoch) { resync(C); return; }      // another server process (or a reopened chat) counts anew
     C.epoch = st.epoch || C.epoch; C.st = st; const first = !C.runtime;
@@ -471,12 +472,37 @@ async function stopTurn(C, opts) {
     await api('/api/chat/stop', { session: C.sid });
   } catch (e) { C.stopping = false; drawHead(C); toast(e.message); }
 }
+// Every message has an id that a retry sends again: the server answers a repeat with its first answer and runs nothing twice.
+// When the server cannot be reached, nobody knows whether it got the message, so the id is kept for the same text sent by hand.
+async function sendChat(C, body) {
+  const what = JSON.stringify([body.session, body.text, body.input]);
+  const id = C.unsure && C.unsure.what === what ? C.unsure.id : Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+  for (let i = 0; ; i++) {
+    try { const r = await api('/api/chat/send', Object.assign({ client_id: id }, body)); C.unsure = null; return r; }
+    catch (e) {
+      C.unsure = e.status === 0 ? { what, id } : null;
+      if (e.status !== 0 || i === 3) throw e;
+      await new Promise(go => setTimeout(go, 400 * 2 ** i));
+    }
+  }
+}
+// Messages that Axon had not started when it stopped. The person sends or removes them; nothing runs by itself.
+function setUnsent(C, list) {
+  list = list || [];
+  if (JSON.stringify(list) !== JSON.stringify(C.unsent || [])) { C.unsent = list; drawHeld(C); }
+}
+function unsentRows(C) {
+  const act = async (path, m) => { try { await (path ? api(path, { session: C.sid, input: m.input }) : sendChat(C, { session: C.sid, input: m.input })); } catch (e) { toast(e.message); } refreshState(C, true); };
+  const list = C.unsent || [];
+  return [...(list.length ? [h('div', { class: 'lbl' }, 'Waiting (not sent). Axon stopped before these ran.')] : []), ...list.map(m => h('div', { class: 'held' }, h('span', { class: 't', title: m.text }, m.text),
+    h('button', { class: 'mini', type: 'button', onclick: () => act('', m) }, 'Send now'), h('button', { class: 'mini', type: 'button', onclick: () => act('/api/chat/queue/remove', m) }, 'Remove')))];
+}
 function drawHeld(C) {
   const box = C.heldEl; if (!box) return;
-  const list = C.held || [];
-  box.hidden = !list.length;
-  box.replaceChildren(...(list.length ? [h('div', { class: 'lbl' }, 'Waiting (not sent). The turn was stopped, so these did not run.')] : []), ...list.map(m => h('div', { class: 'held' }, h('span', { class: 't', title: m.text }, m.text),
-    h('button', { class: 'mini', type: 'button', onclick: async () => { C.held = C.held.filter(x => x !== m); drawHeld(C); try { await api('/api/chat/send', { session: C.sid, text: m.text, steer: false }); refreshState(C, true); } catch (e) { C.held.push(m); drawHeld(C); toast(e.message); } } }, 'Send now'),
+  const list = C.held || [], left = unsentRows(C);
+  box.hidden = !list.length && !left.length;
+  box.replaceChildren(...left, ...(list.length ? [h('div', { class: 'lbl' }, 'Waiting (not sent). The turn was stopped, so these did not run.')] : []), ...list.map(m => h('div', { class: 'held' }, h('span', { class: 't', title: m.text }, m.text),
+    h('button', { class: 'mini', type: 'button', onclick: async () => { C.held = C.held.filter(x => x !== m); drawHeld(C); try { await sendChat(C, { session: C.sid, text: m.text, steer: false }); refreshState(C, true); } catch (e) { C.held.push(m); drawHeld(C); toast(e.message); } } }, 'Send now'),
     h('button', { class: 'mini', type: 'button', onclick: () => { C.held = C.held.filter(x => x !== m); drawHeld(C); } }, 'Remove'))));
 }
 
@@ -696,7 +722,7 @@ function applyEvent(C, ev) {
         h('span', null, axPlural(ev.message_count || 0, 'message')), h('span', null, axPlural(ev.tool_count || 0, 'tool') + ' offered' + (ev.prompt_tools ? ' (described in the prompt)' : '')),
         ev.effort ? h('span', null, 'effort ' + (typeof effortWord === 'function' ? effortWord(ev.effort) : ev.effort)) : null, h('span', null, ev.thinking ? 'thinking on' : 'thinking off')); } break;
     case 'turn_end': finishTurn(C, ev, ts); break;
-    case 'interrupted': if (C.cur) hostOf(C).append(notice('Stopped', '')); finishTurn(C, null, ts); break;
+    case 'interrupted': if (C.cur) hostOf(C).append(notice(ev.by === 'restart' ? ev.message : 'Stopped', '')); finishTurn(C, null, ts); break;
     case 'error': (C.cur ? C.cur.answer : C.feed).append(turnError(ev.message)); finishTurn(C, null, ts, 'error'); break;
     case 'idle': if (!C.replaying) refreshState(C, true); break;
     case 'stop_requested': break;
@@ -959,7 +985,7 @@ async function answerAsk(C, card, path, body) {
   catch (e) { toast(e.message); if (e.status === 409 || e.status === 404) refreshState(C, true); else off(false); }   // 409: answered somewhere else
 }
 function askDone(C, ev) { const ap = C.aps && C.aps[ev.id]; if (ap) ap.done = true; }
-const ASK_ENDED = { stop: 'Stopped before an answer', timeout: 'No answer in time, so it was refused' };
+const ASK_ENDED = { stop: 'Stopped before an answer', timeout: 'No answer in time, so it was refused', rule: 'Allowed by a rule that was just added', restart: 'Axon was restarted, so it did not run' };
 // Permission: a request waits on its own tool row (pending ones stay prominent); the decision becomes a small note on that row.
 function waitingRow(cur, tool) { return Object.values(cur.tools).reverse().find(c => c.axName === tool && c.axWaitAt == null && c.dataset.state === 'run'); }
 function approvalCard(C, ev, ts) {
@@ -982,7 +1008,7 @@ function buildApproval(C, ev, row) {
   else body.push(pagedPre(ev.input, 'out'));
   const card = h('div', { class: 'approve', id: 'ap-' + ev.id, role: 'alertdialog', 'aria-label': 'Permission needed' },
     h('h4', null, 'Axon wants to use ', h('code', null, ev.tool)), h('div', { class: 'why' }, (EXPLAIN[ev.tool] || 'This tool is not covered by your current permission rules.') + (ev.reason ? ' ' + ev.reason : '')), ...body);
-  const decide = (choice) => answerAsk(C, card, '/api/chat/approval', { id: ev.id, choice });
+  const decide = (choice) => answerAsk(C, card, '/api/chat/approval', { id: ev.id, choice, args_hash: ev.args_hash });
   card.append(h('div', { class: 'acts' },
     h('button', { class: 'btn primary', onclick: () => decide('once') }, ev.tool === 'ExitPlanMode' ? 'Approve plan' : 'Allow once'),
     ev.tool === 'ExitPlanMode' ? null : h('button', { class: 'btn', title: 'Allow this tool for the rest of this session', onclick: () => decide('always') }, 'Always this session'),
@@ -1162,7 +1188,7 @@ function buildComposer(C) {
   }
   async function pasteText(text) {
     const tag = h('span', { class: 'chip txt' }, h('span', { class: 'spin' }), 'saving pasted text (' + text.split('\n').length.toLocaleString() + ' lines)'); chips.append(tag);
-    try { const j = await api('/api/attach/text', { text }); tag.remove(); addChip(j); toast('Pasted text kept as an attachment: ~' + tok(j.tokens) + ' tokens' + (j.limit_tokens && j.tokens > j.limit_tokens ? '. Axon will send its start and end and read the rest from the saved file.' : '.')); }
+    try { await ensureChat(C); const j = await api('/api/attach/text', { session: C.sid, text }); tag.remove(); addChip(j); toast('Pasted text kept as an attachment: ~' + tok(j.tokens) + ' tokens' + (j.limit_tokens && j.tokens > j.limit_tokens ? '. Axon will send its start and end and read the rest from the saved file.' : '.')); }
     catch (e) { tag.remove(); toast(e.message); }
   }
   ta.addEventListener('paste', (e) => {
@@ -1225,7 +1251,7 @@ function buildComposer(C) {
   async function typedFilesAreSafe(text) {
     const typed = [...new Set([...text.matchAll(/(?:^|\s)@([^\s@]+)/g)].map(m => m[1]).filter(n => !C.chips['@' + n]))].slice(0, 8);
     if (!typed.length) return true;
-    let items; try { items = (await api('/api/attach/paths', { paths: typed })).items; } catch (e) { return true; }
+    let items; try { items = (await api('/api/attach/paths', { session: C.sid, paths: typed })).items; } catch (e) { return true; }
     const risky = items.filter(i => i.secrets && i.secrets.length);
     if (!risky.length) return true;
     return wbConfirm('Send a file that may hold a secret?', [
@@ -1243,7 +1269,7 @@ function buildComposer(C) {
     send.disabled = true;
     try {
       await ensureChat(C);
-      const r = await api('/api/chat/send', { session: C.sid, text, steer, cards: true });
+      const r = await sendChat(C, { session: C.sid, text, steer, cards: true });
       if (r.queued) { (C.qtext = C.qtext || {})[r.id] = text; C.lastQueued = r.id; }
       if (r.command) { commandResultCard(C, text, r); if (r.state) { C.st = r.state; C.runtime = true; if (!C.es) connectEvents(C, r.state); drawHead(C); drawRail(C); } }
       else {
@@ -1299,7 +1325,7 @@ async function shellFromChat(C, cmd) {
     if (ev.type === 'out') { q.push(ev); if (!timer) timer = setTimeout(flush, 60); }
     else if (ev.type === 'refused') { out.append(h('div', { class: 'refused' }, ev.message)); stop.remove(); }
     else if (ev.type === 'exit') { es.close(); clearTimeout(timer); flush(); stop.remove(); const st = card.querySelector('.sh-state'); st.textContent = ev.refused ? 'not run' : (ev.killed ? 'stopped' : 'exit ' + ev.code) + ' · ' + dur(ev.duration || 0);
-      if (!ev.refused) { let tail = plain.join('').slice(-20000); const text = 'I ran `' + cmd + '` (' + (ev.killed ? 'stopped by the user' : 'exit code ' + ev.code) + '). Output:\n```\n' + tail + '\n```'; api('/api/chat/send', { session: C.sid, text, steer: true }).then(r => { if (!C.runtime) refreshState(C); }).catch(() => { }); } }
+      if (!ev.refused) { let tail = plain.join('').slice(-20000); const text = 'I ran `' + cmd + '` (' + (ev.killed ? 'stopped by the user' : 'exit code ' + ev.code) + '). Output:\n```\n' + tail + '\n```'; sendChat(C, { session: C.sid, text, steer: true }).then(r => { if (!C.runtime) refreshState(C); }).catch(() => { }); } }
   };
   es.onerror = () => es.close();
 }
