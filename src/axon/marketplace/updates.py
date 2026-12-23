@@ -248,12 +248,14 @@ def apply_skill_update(workspace: Path, name: str, fetch: Fetcher = default_fetc
         if pending.same:                      # only the record moves to the newer commit
             skill_tools.write_origin(skill_file.parent, source, pending.bundle.skill_md, pending.bundle)
             return f"Skill '{name}' is already up to date."
-        write_bundle(pending.bundle, skill_file.parent, overwrite=True)
-        skill_tools.write_origin(skill_file.parent, source, pending.bundle.skill_md, pending.bundle)
+        with skill_tools.put_back_on_failure(skill_file.parent):
+            write_bundle(pending.bundle, skill_file.parent, overwrite=True)
+            skill_tools.write_origin(skill_file.parent, source, pending.bundle.skill_md, pending.bundle)
         return f"Updated skill '{name}' ({len(pending.bundle.files)} files)."
     text = fetch(source)
-    skill_file.write_text(text, encoding="utf-8")
-    skill_tools.write_origin(skill_file.parent, source, text)
+    with skill_tools.put_back_on_failure(skill_file.parent):
+        skill_file.write_text(text, encoding="utf-8")
+        skill_tools.write_origin(skill_file.parent, source, text)
     return f"Updated skill '{name}'."
 
 

@@ -8,10 +8,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
+import tempfile
 from axon.platform import rmtree as _rmtree
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterator
 
 from axon.marketplace.catalog import SkillEntry
 from axon.storage import axon_home
@@ -150,12 +154,32 @@ def fetch_skill(entry: SkillEntry, fetch=None):
 def install_skill(entry: SkillEntry, workspace: Path, scope: str = "user", force: bool = False,
                   bundle=None) -> Path:
     """Install a catalog skill (SKILL.md plus its scripts, references and assets) from GitHub."""
-    from axon.skills.importer import import_skill_bundle
+    from axon.skills.importer import bundle_skill_name, import_skill_bundle
     bundle = bundle or fetch_skill(entry)
-    imported = import_skill_bundle(bundle, workspace, target_root=skills_root(workspace, scope),
-                                   overwrite=force, fallback_name=entry.id)
-    write_origin(imported.target_path.parent, entry.source, bundle.skill_md, bundle)
+    root = skills_root(workspace, scope)
+    folder = root / bundle_skill_name(bundle, entry.id)
+    if folder.exists() and not force:
+        raise FileExistsError(f"{folder} already exists (use --force to replace)")
+    with put_back_on_failure(folder):
+        imported = import_skill_bundle(bundle, workspace, target_root=root, overwrite=force, fallback_name=entry.id)
+        write_origin(imported.target_path.parent, entry.source, bundle.skill_md, bundle)
     return imported.target_path
+
+
+@contextmanager
+def put_back_on_failure(folder: Path) -> Iterator[None]:
+    """Around writing a skill folder: when anything goes wrong the folder is again what it was (or gone)."""
+    with tempfile.TemporaryDirectory(prefix="axon-skill-") as work:
+        before = Path(work) / "before"
+        if folder.exists():
+            shutil.copytree(folder, before, symlinks=True)
+        try:
+            yield
+        except BaseException:
+            _rmtree(folder, ignore_errors=True)
+            if before.exists():
+                shutil.copytree(before, folder, symlinks=True)
+            raise
 
 
 def text_hash(text: str) -> str:
@@ -197,9 +221,34 @@ def remove_skill(name: str, workspace: Path, scope: str | None = None) -> bool:
     for each in scopes:
         folder = skills_root(workspace, each) / name
         if (folder / "SKILL.md").is_file():
+            name_inside = _name_of(folder)
             _rmtree(folder)
+            if name not in installed_skills(workspace):
+                forget_switched_off(workspace, {name, name_inside})
             return True
     return False
+
+
+def _name_of(folder: Path) -> str:
+    """The name the skill gives itself, which is what a switch-off is stored under."""
+    from axon.skills.manager import parse_frontmatter
+    try:
+        meta, _body = parse_frontmatter((folder / "SKILL.md").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return folder.name
+    return str(meta.get("name") or folder.name)
+
+
+def forget_switched_off(workspace: Path, names: set[str]) -> None:
+    """Drop the "off" of a removed skill from Axon's settings files, so installing it again starts it switched on."""
+    from axon.skills import settings as skill_settings
+    for path in skill_settings._axon_layer_files(workspace):
+        off = [n for n in names if skill_settings._override_of(path, n) == "off"]
+        if off:
+            try:
+                skill_settings._write_overrides(path, lambda overrides, off=off: [overrides.pop(n, None) for n in off])
+            except ValueError:
+                continue        # a settings file that cannot be parsed is left as it is; the entry in it is harmless
 
 
 def listing_tokens(name: str, description: str, folder_skill=None) -> int:
