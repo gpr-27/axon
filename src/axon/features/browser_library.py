@@ -82,8 +82,8 @@ def mine(workspace: Path, tab: str) -> list[dict[str, Any]]:
                          "managed": skill.scope in ("plugin", "bundled")})
     else:
         from axon.marketplace import plugin_tools
-        for name in sorted(plugin_tools.installed_plugins(workspace)):
-            rows.append({"name": name, "enabled": True, "scope": "user", "managed": False})
+        for name, plugin in sorted(plugin_tools.installed_plugins(workspace).items()):
+            rows.append({"name": name, "enabled": plugin.enabled, "scope": plugin.scope, "managed": False})
     return rows
 
 
@@ -130,7 +130,9 @@ def toggle(workspace: Path, body: dict[str, Any]) -> dict[str, Any]:
         from axon.marketplace import control
         d = control.set_skill_enabled(Path(workspace), name, enabled)
         return {"ok": d.ok, "message": d.message}
-    raise LibraryError("plugins are added or removed, not switched")
+    from axon.marketplace import plugin_tools
+    ok = plugin_tools.set_plugin_enabled(name, Path(workspace), enabled)
+    return {"ok": ok, "message": "" if ok else "That plugin is not installed."}
 
 
 def _plain(lines: list[str]) -> str:

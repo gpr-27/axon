@@ -83,9 +83,22 @@ def test_user_skill_can_be_switched_off_on_and_removed(server, tmp_path):
     assert not d.exists()
 
 
-def test_plugins_cannot_be_switched(server):
-    code, _ = _call(server, "/browser/library/toggle", {"tab": "plugins", "id": "x", "enabled": False})
-    assert code == 400
+def test_a_plugin_can_be_switched_off_and_on(server, tmp_path):
+    from axon.commands import marketplace, plugins
+    source = tmp_path / "source"
+    (source / ".claude-plugin").mkdir(parents=True)
+    (source / ".claude-plugin" / "plugin.json").write_text('{"name": "my-plugin", "version": "1.0.0"}')
+    (source / "commands").mkdir()
+    (source / "commands" / "hello.md").write_text("Say hello.")
+    plugins.install_plugin(str(source), marketplace.install_root(tmp_path, "user"), workspace=tmp_path)
+
+    def shown():
+        return {m["name"]: m["enabled"] for m in _call(server, "/browser/library?tab=plugins", method="GET")[1]["mine"]}
+    assert shown()["my-plugin"] is True
+    for state in (False, True):
+        assert _call(server, "/browser/library/toggle", {"tab": "plugins", "id": "my-plugin", "enabled": state})[1]["ok"] is True
+        assert shown()["my-plugin"] is state
+    assert _call(server, "/browser/library/toggle", {"tab": "plugins", "id": "nope", "enabled": False})[1]["ok"] is False
 
 
 def test_panel_files_are_wired_in():

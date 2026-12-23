@@ -90,6 +90,7 @@
         top.append(b);
       }
       row.append(top, h('div', 'lib-desc', e.description || ''));
+      if (e.note && !e.installed) row.append(h('div', 'lib-help', e.note));
       if (e.sign_in && !e.installed) row.append(h('div', 'lib-help', 'You will be asked to sign in the first time Axon uses it.'));
       if (asking === e.id) row.append(keyForm(e));
       return row;
@@ -119,7 +120,7 @@
       top.append(h('strong', null, m.name));
       top.append(h('span', 'lib-tag', m.scope === 'plugin' ? 'from a plugin' : m.scope === 'bundled' ? 'built in' : m.scope));
       top.append(h('span', 'spacer'));
-      if (tab !== 'plugins' && !m.managed) {
+      if (!m.managed) {
         top.append(h('button', 'ghost', m.enabled ? 'Turn off' : 'Turn on', { type: 'button', on: { click: () => act('toggle', { id: m.name, enabled: !m.enabled }) } }));
       }
       if (!m.managed) top.append(h('button', 'ghost', 'Remove', { type: 'button', on: { click: () => { if (row.dataset.sure) act('remove', { id: m.name }); else { row.dataset.sure = '1'; row.querySelector('.lib-rm').textContent = 'Really remove?'; } } } }));

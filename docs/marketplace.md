@@ -72,10 +72,10 @@ installed](#controlling-what-is-installed); the automatic behaviour is under [Au
 3. Axon connects once and lists the tools. The check has a hard time limit (default 20 seconds,
    change with `--timeout`), so an install never hangs.
 4. If the server cannot be reached, the message says which URL or command failed and the config
-   is rolled back. Pass `--keep` to keep the entry anyway. Saved keys are not deleted.
+   is rolled back. Pass `--keep` to keep the entry anyway. Otherwise nothing you typed is kept.
 5. Servers that use OAuth finish installing and tell you to run `/mcp login <id>`.
 
-`remove` deletes the entry from your config files; keys stay in `~/.axon/.env`.
+`remove` deletes the entry from your config files and its stored sign-in; keys stay in `~/.axon/.env`.
 
 ## Controlling what is installed
 
@@ -214,10 +214,10 @@ time and `suggest --reset` makes the project be told again. Nothing is installed
 are already available.
 
 **Updates.** Every `update_interval_days` the check compares your catalog connectors with the catalog (a
-changed address), your catalog skills with their copy on GitHub, and plugins with the plugin marketplaces you
-added. It only reports. `/marketplace updates` runs the check now, `/marketplace update <skill|plugin>` applies
-one update, and with `auto_update` on, skills and plugins are updated by the periodic check. Connectors are
-never changed by an update.
+changed address), your catalog skills with their copy on GitHub, and plugins with the built-in catalog and the
+marketplaces you added. It only reports. `/marketplace updates` runs the check now, `/marketplace update <skill|plugin>`
+applies one update, and with `auto_update` on, skills and plugins are updated by the periodic check. A connector is
+changed only by `/marketplace update <connector>`, after you have seen the new address.
 
 ## Creating things
 
@@ -261,3 +261,4 @@ Skills in the catalog are downloaded as a whole folder (see "Skills installed fr
 [extending.md](extending.md)). Catalog plugins are fetched from their git source, at the pinned commit, into the plugins folder.
 
 To add your own entry, add an object to the right JSON file and run `pytest tests/test_marketplace_catalog.py`.
+`python scripts/check_catalog.py --online` also asks every address in the catalog whether it answers.

@@ -499,7 +499,7 @@ SESSION_ENTRIES: dict[str, str] = {
     "todos.json": "todo list", "exports": "/export files", "debug.log": "--debug log",
     "legacy": "files kept by relayout when names clashed",
 }
-SECRET_HOME_FILES = (".env", "mcp-auth.json", "settings.local.json")
+SECRET_HOME_FILES = (".env", "mcp-auth.json", "settings.local.json", "browser_token")
 
 
 def state_dir() -> Path:
