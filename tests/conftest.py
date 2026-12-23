@@ -15,6 +15,16 @@ _root = _here.parent
 for p in [str(_root), str(_root / "src"), str(_here)]:
     if p not in sys.path:
         sys.path.insert(0, p)
+import atexit
+import shutil
+import tempfile
+
+# A thread that outlives its test runs after the fixture below is undone. It must then find this empty folder and not
+# your real home, where such threads used to leave project entries and usage records.
+_LEFTOVER_HOME = Path(tempfile.mkdtemp(prefix="axon-tests-home-"))
+atexit.register(shutil.rmtree, _LEFTOVER_HOME, True)
+Path.home = classmethod(lambda cls: _LEFTOVER_HOME)  # type: ignore[method-assign, assignment]
+
 import pytest
 from axon.config import Settings
 from axon.tools import create_default_registry
