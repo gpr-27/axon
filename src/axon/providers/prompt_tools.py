@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from dataclasses import replace
 from typing import Any
 
 from axon.providers.base import ToolUseBlock, parse_tool_arguments
@@ -26,8 +27,9 @@ OPEN_TAG = "<tool_call>"
 CLOSE_TAG = "</tool_call>"
 
 # A call runs to its closing tag; a reply that ends inside a call (cut off, or the model forgot the
-# closing tag) counts as a call too, and is reported as invalid JSON when it is incomplete.
-_CALL_RE = re.compile(r"<tool_call>(.*?)(?:</tool_call>|\Z)", re.DOTALL)
+# closing tag) counts as a call too, and is reported as invalid JSON when it is incomplete. The second
+# group is empty when the closing tag is missing: see ``cut_off`` in :func:`parse_reply`.
+_CALL_RE = re.compile(r"<tool_call>(.*?)(</tool_call>|\Z)", re.DOTALL)
 _FENCE_RE = re.compile(r"^```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?```\s*$", re.DOTALL)
 _NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
 
@@ -158,6 +160,12 @@ def _invalid_call(body: str, reason: str) -> ToolUseBlock:
     return ToolUseBlock(id=new_call_id(), name=name, input={"raw": body}, parse_error=reason)
 
 
+def _cut_call(body: str, cut_off: str, name: str = "") -> ToolUseBlock:
+    """A call the reply ended inside of. Its text may look complete, but what is missing is unknown: never run it."""
+    call = _invalid_call(body, f"The reply was cut off ({cut_off}) before this call was complete, so it was not run")
+    return replace(call, name=name) if name else call
+
+
 def parse_call(body: str) -> ToolUseBlock:
     """One ``<tool_call>`` body -> ToolUseBlock (``parse_error`` set when it is not usable)."""
     body = _strip_fence(body)
@@ -174,9 +182,9 @@ def parse_call(body: str) -> ToolUseBlock:
 
 # Claude models sometimes answer in the format they were trained on instead of <tool_call>:
 #   <function_calls><invoke name="Grep"><parameter name="pattern">x</parameter></invoke></function_calls>
-_BLOCK_RE = re.compile(r"<(?:\w+:)?function_calls>(.*?)(?:</(?:\w+:)?function_calls>|\Z)", re.DOTALL)
-_INVOKE_RE = re.compile(r'<(?:\w+:)?invoke name="([^"]+)">(.*?)(?:</(?:\w+:)?invoke>|\Z)', re.DOTALL)
-_PARAM_RE = re.compile(r'<(?:\w+:)?parameter name="([^"]+)">(.*?)(?:</(?:\w+:)?parameter>|\Z)', re.DOTALL)
+_BLOCK_RE = re.compile(r"<(?:\w+:)?function_calls>(.*?)(</(?:\w+:)?function_calls>|\Z)", re.DOTALL)
+_INVOKE_RE = re.compile(r'<(?:\w+:)?invoke name="([^"]+)">(.*?)(</(?:\w+:)?invoke>|\Z)', re.DOTALL)
+_PARAM_RE = re.compile(r'<(?:\w+:)?parameter name="([^"]+)">(.*?)(</(?:\w+:)?parameter>|\Z)', re.DOTALL)
 
 
 def _parameter_value(raw: str) -> Any:
@@ -188,21 +196,36 @@ def _parameter_value(raw: str) -> Any:
         return value
 
 
-def _parse_invoke_blocks(text: str) -> list[ToolUseBlock]:
-    calls = []
+def _parse_invoke_blocks(text: str, cut_off: str = "") -> list[ToolUseBlock]:
+    calls: list[ToolUseBlock] = []
     for block in _BLOCK_RE.finditer(text):
-        for name, body in _INVOKE_RE.findall(block.group(1)):
-            arguments = {key: _parameter_value(value) for key, value in _PARAM_RE.findall(body)}
+        inside, end = block.group(1), 0
+        for invoke in _INVOKE_RE.finditer(inside):
+            name, body, closed = invoke.groups()
+            end = invoke.end()
+            params = _PARAM_RE.findall(body)
+            if cut_off and not (closed and all(param_closed for _key, _value, param_closed in params)):
+                calls.append(_cut_call(body, cut_off, name))
+                continue
+            arguments = {key: _parameter_value(value) for key, value, _closed in params}
             calls.append(ToolUseBlock(id=new_call_id(), name=name, input=arguments))
+        rest = inside[end:].strip()
+        if cut_off and not block.group(2) and (end == 0 or (rest.startswith("<") and not rest.startswith("</"))):
+            calls.append(_cut_call(rest, cut_off))       # cut before the tool name was complete
     return calls
 
 
-def parse_reply(text: str) -> tuple[str, list[ToolUseBlock]]:
-    """Split the model's full reply into (text without call blocks, tool calls in order)."""
-    calls = [parse_call(match.group(1)) for match in _CALL_RE.finditer(text)]
+def parse_reply(text: str, cut_off: str = "") -> tuple[str, list[ToolUseBlock]]:
+    """Split the model's full reply into (text without call blocks, tool calls in order).
+
+    ``cut_off`` is why the endpoint ended the reply early (``max_tokens``, ``content_filter``), or empty when
+    the model finished by itself. A call that is still open in a cut reply gets a ``parse_error``, whatever its
+    text looks like: half a command must not run, and half a file must not be written."""
+    calls = [_cut_call(m.group(1), cut_off) if cut_off and not m.group(2) else parse_call(m.group(1))
+             for m in _CALL_RE.finditer(text)]
     clean = _CALL_RE.sub("", text)
     if not calls:
-        calls = _parse_invoke_blocks(clean)
+        calls = _parse_invoke_blocks(clean, cut_off)
         clean = _BLOCK_RE.sub("", clean)
     return clean.strip(), calls
 

@@ -1071,9 +1071,9 @@ class OpenAICompatProvider:
 
     def _assemble_prompt_tools(self, state: StreamState, stop_reason: StopReason) -> AssistantTurn:
         """Turn for a prompt-tools reply: ``<tool_call>`` blocks leave the text and become tool calls."""
-        text, calls = prompt_tools.parse_reply(state.text)
-        if stop_reason == "max_tokens":
-            calls = [c for c in calls if not c.parse_error]  # cut off mid-call: drop rather than leave it dangling
+        # a call the reply was cut off in comes back with a parse_error: the loop answers it and never runs it
+        cut_off = {"max_tokens": "max_tokens", "refusal": "content_filter"}.get(stop_reason, "")
+        text, calls = prompt_tools.parse_reply(state.text, cut_off)
         state.text_parts[:] = [text] if text else []
         turn = self._assemble(state, {}, stop_reason)
         if not calls:
