@@ -242,12 +242,13 @@ class Store:
         with self.db.writing():
             self.bury(self.note_scope(ws, kind), text, reason, mh._ACTOR.get())
 
-    def keep_out(self, ws: Path, body: str) -> tuple[str, int]:
-        """``body`` without the statements that were deleted on purpose (for text an automatic writer produced)."""
+    def keep_out(self, ws: Path, body: str, allow: Iterable[str] = ()) -> tuple[str, int]:
+        """``body`` without the statements that were deleted on purpose (for text an automatic writer produced), except
+        those whose norm is in ``allow``."""
         ids = self.visible(ws)
         if not ids or not self.db.one(f"SELECT 1 FROM tombstones WHERE scope_id IN ({_marks(ids)}) LIMIT 1", list(ids)):
             return body, 0
-        have = {r["norm"] for r in self.facts(ids)}                       # said again since, by the user: allowed
+        have = {r["norm"] for r in self.facts(ids)} | set(allow)          # said again since, by the user: allowed
         return tx.drop_units(body, {tx.norm(u.text) for u in tx.units(body) if tx.norm(u.text) not in have and self._graves(ids, u.text)})
 
     # ── reading ─────────────────────────────────────────────────────────────

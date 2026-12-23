@@ -31,6 +31,33 @@ function mgMemHistory(host, ref, label, onChange) {
   host.append(box); load();
 }
 
+// ---------- changes that wait for a yes or no, and erasing for good ----------
+function mgProposals(host) {
+  const list = h('div', { 'aria-live': 'polite' });
+  async function load() {
+    let d; try { d = await api('/api/manage/memory/proposals'); } catch (e) { list.replaceChildren(h('p', { class: 'muted' }, e.message)); return; }
+    const decide = (p, accept) => async () => { try { await api('/api/manage/memory/proposals/decide', { id: p.id, accept }); mgNotice(accept ? 'Changed.' : 'Rejected.'); } catch (e) { mgNotice(e.message, { error: true }); } load(); };
+    list.replaceChildren(...(d.proposals.length ? d.proposals.map(p => h('div', { class: 'mg-hist-row', style: 'margin:6px 0' },
+      h('div', { style: 'overflow-wrap:anywhere' }, p.text, ' ', h('span', { class: 'muted' }, p.reason + (p.file ? ' · ' + p.file : '') + (p.dream ? ' · dream ' + p.dream : ' · you typed it'))),
+      h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: decide(p, true) }, 'Accept'), h('button', { class: 'btn', type: 'button', onclick: decide(p, false) }, 'Reject'))))
+      : [h('p', { class: 'muted' }, 'No changes are waiting.')]));
+  }
+  host.append(h('h2', { style: 'margin-top:22px' }, 'Proposed changes'), h('p', { class: 'muted' }, 'Suggested by a dream, or typed by you and contradicting your own notes. Nothing changes until you accept it.'), list);
+  load();
+  return load;
+}
+function mgErase(host) {
+  const text = h('input', { type: 'text', 'aria-label': 'Text to erase', placeholder: 'Words the fact contains' });
+  const out = h('div', { 'aria-live': 'polite' });
+  const find = h('button', { class: 'btn danger', type: 'button', onclick: async () => {
+    let d; try { d = await api('/api/manage/memory/erase', { text: text.value }); } catch (e) { mgNotice(e.message, { error: true }); return; }
+    if (!d.facts.length) { out.replaceChildren(h('p', { class: 'muted' }, 'No saved fact contains that.')); return; }
+    if (!await mgConfirm('Erase ' + d.facts.length + ' fact(s) for good?', d.facts.map(f => f.text).join('\n') + '\n\nEvery version, what it replaced and every copy Axon keeps go too. This cannot be undone.', 'Erase')) return;
+    try { const r = await api('/api/manage/memory/erase', { ids: d.facts.map(f => f.id), confirm: true }); out.replaceChildren(...r.lines.map(x => h('p', { class: 'muted' }, x))); text.value = ''; } catch (e) { mgNotice(e.message, { error: true }); }
+  } }, 'Find and erase');
+  host.append(h('h2', { style: 'margin-top:22px' }, 'Erase for good'), h('p', { class: 'muted' }, 'Deleting a note keeps a copy in the trash. This removes the copies too.'), h('div', { class: 'acts' }, text, find), out);
+}
+
 // ---------- Dreams: consolidate notes from past sessions (dry run, then apply) ----------
 function mgDreamPanel(host) {
   const box = h('div', { class: 'mg-dream' });
@@ -61,9 +88,11 @@ function mgDreamPanel(host) {
       if (p.status === 'applied') out.append(h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: async () => {
         try { await api('/api/manage/memory/dream/apply', { id: p.id, undo: true }); mgNotice('Original notes restored.'); poll(); } catch (e) { mgNotice(e.message, { error: true }); } } }, 'Undo (restore the original notes)')));
     }
-    if (running) timer = setTimeout(poll, 1500);
+    if (running) timer = setTimeout(poll, 1500); else reloadProposals();
   }
   onLeave(() => clearTimeout(timer));
+  const reloadProposals = mgProposals(host);
+  mgErase(host);
   host.append(h('h2', { style: 'margin-top:22px' }, 'Dream'),
     h('p', { class: 'muted' }, 'Reads a bounded, secret-free sample of this project\'s past chats plus the notes, and proposes a tidier notes set: duplicates merged, stale notes replaced, insights surfaced. It is a dry run until you apply it, and the original is always kept.'),
     h('div', { class: 'acts' }, start, cancel), status, out);

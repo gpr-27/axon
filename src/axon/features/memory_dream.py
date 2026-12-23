@@ -180,14 +180,20 @@ def read_transcripts(ws: Path, *, max_sessions: int = MAX_SESSIONS, max_chars: i
     files.sort(reverse=True)
     parts: list[str] = []
     used = n = 0
+    from axon.memory import store as _st
+    st = _st.get()
     for _mt, name, f in files[:max_sessions]:
         lines: list[str] = []
         for rec in iter_records(f):
             data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
             if rec.get("type") == "user_message" and isinstance(data.get("content"), str):
-                lines.append("USER: " + _excerpt(data["content"], 600))
+                said = data["content"] if st is None else st.keep_out(ws, data["content"][:4800])[0]        # without what was deleted since
+                if said.strip():
+                    lines.append("USER: " + _excerpt(said, 600))
             elif rec.get("type") == "assistant_turn" and str(data.get("text") or "").strip():
-                lines.append("ASSISTANT: " + _excerpt(str(data["text"]), 400))
+                said = str(data["text"]) if st is None else st.keep_out(ws, str(data["text"])[:3200])[0]
+                if said.strip():
+                    lines.append("ASSISTANT: " + _excerpt(said, 400))
         if not lines:
             continue
         block = mf.redact(f"## session {name[:20]}\n" + "\n".join(lines))
@@ -396,7 +402,19 @@ def dream(ws: Path, provider: Any, model: str, *, ledger: Any = None, cancel: th
                  base={f: mh.sha(text) for f, text in originals.items()}, sessions=n_sessions, transcript_chars=len(transcript),
                  shown=[m.file for m in shown], untouched=untouched,
                  usage={"input": int(getattr(usage, "input", 0) or 0), "output": int(getattr(usage, "output", 0) or 0)}, cost=cost)
+    from axon.memory import proposals as _pr, store as _st
+    st = _st.get()
+    if st is not None:                                    # nothing you deleted comes back through a dream
+        from axon.memory import text as _tx
+        read = {_tx.norm(u.text) for m in shown for u in _tx.units(m.body)}       # a change to these meanwhile is found by apply
+        for n in p.notes:
+            n.body = st.keep_out(ws, n.body, read)[0]
+        p.notes = [n for n in p.notes if n.body.strip()]
+        if not p.notes and not p.dropped:
+            raise RuntimeError("The dream only suggested things you deleted before. Nothing was changed.")
     _save(ws, p, originals)
+    if st is not None:
+        _pr.from_dream(st, ws, p, originals)
     say("proposal saved")
     return p
 
@@ -439,6 +457,7 @@ def summary_line(d: list[dict[str, Any]]) -> str:
             + (f" ({skipped} not looked at: too long, too many for one dream, or holding a secret)" if skipped else ""))
 
 
+@mf._locked
 def apply(ws: Path, p: Proposal) -> dict[str, Any]:
     """Make the proposed changes. Refuses (changing nothing) if a note changed since the proposal was made."""
     ws = Path(ws)
@@ -478,6 +497,10 @@ def apply(ws: Path, p: Proposal) -> dict[str, Any]:
         raise
     p.applied, p.status = done, "applied"
     _save(ws, p)
+    from axon.memory import store as _st
+    st = _st.get()
+    for q in st.proposals(ws, batch=p.id) if st is not None else ():      # its single changes are all made now
+        st.settle(ws, q["id"], "accepted")
     return {"ok": True, "id": p.id, "written": wrote, "removed": len(drops), "kept_original": str(dreams_dir(ws) / p.id / "original")}
 
 
@@ -491,6 +514,7 @@ def _applied_from_history(ws: Path, p: Proposal) -> dict[str, str]:
     return out
 
 
+@mf._locked
 def undo(ws: Path, p: Proposal) -> dict[str, Any]:
     """Put back each note the dream changed, removed or added, as long as it is still as the dream left it. Notes written
     since are not touched. Raises :class:`UndoConflict` after that when some notes had changed again."""

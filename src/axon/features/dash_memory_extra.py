@@ -131,17 +131,63 @@ def dream_apply(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
+# ─── facts: proposals and erasing ───────────────────────────────────────────
+
+def _facts(srv: "DashServer") -> Any:
+    from axon.memory import store as ms
+    st = ms.get()
+    if st is None:
+        raise DashError(f"The memory database is not in use ({ms.why_off()}).", 409)
+    st.sync(srv.workspace)
+    return st
+
+
+def proposals(srv: "DashServer", qs: dict[str, str]) -> dict[str, Any]:
+    from axon.memory import proposals as pr
+    return {"proposals": [{"id": p["id"], "op": p["op"], "text": pr.describe(p), "reason": p["reason"], "file": p["file"], "dream": p["batch"]}
+                          for p in _facts(srv).proposals(srv.workspace)]}
+
+
+def decide(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
+    from axon.memory import proposals as pr
+    pid, st = body.get("id"), _facts(srv)
+    if not isinstance(pid, int) or not isinstance(body.get("accept"), bool):
+        raise DashError("'id' must be a number and 'accept' true or false")
+    text = _guard(lambda: (pr.accept if body["accept"] else pr.reject)(st, srv.workspace, pid))
+    _reload(srv)
+    return {"ok": True, "text": text}
+
+
+def erase(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
+    """Without ``confirm``: what would be erased. With the ``ids`` from that answer and ``confirm``: erase them for good."""
+    from axon.features import memory_files as mf
+    from axon.memory import purge
+    st = _facts(srv)
+    if body.get("confirm") is not True:
+        found = purge.matches(st, srv.workspace, _s(body, "text"))
+        return {"facts": [{"id": f["id"], "text": mf.redact(f["text"]), "scope": f["scope"], "status": f["status"]} for f in found]}
+    ids = body.get("ids")
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, int) for i in ids):
+        raise DashError("'ids' must be a list of fact numbers")
+    rep = _guard(lambda: purge.erase(st, srv.workspace, ids))
+    _reload(srv)
+    return {"ok": rep.complete, "facts": rep.facts, "lines": rep.lines()}
+
+
 def get(srv: "DashServer", route: str, qs: dict[str, str]) -> Any | None:
     if route == "/api/manage/memory/history":
         return history(srv, qs)
     if route == "/api/manage/memory/dream":
         return dream_state(srv, qs)
+    if route == "/api/manage/memory/proposals":
+        return proposals(srv, qs)
     return None
 
 
 _POST = {"/api/manage/memory/restore": restore, "/api/manage/memory/redact": redact,
          "/api/manage/memory/dream/start": dream_start, "/api/manage/memory/dream/cancel": dream_cancel,
-         "/api/manage/memory/dream/apply": dream_apply}
+         "/api/manage/memory/dream/apply": dream_apply, "/api/manage/memory/proposals/decide": decide,
+         "/api/manage/memory/erase": erase}
 
 
 def post(srv: "DashServer", route: str, body: dict[str, Any]) -> Any | None:
