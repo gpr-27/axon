@@ -321,8 +321,10 @@ def update_settings_file(updates: dict[str, Any], scope: str = "user", workspace
         else:
             node[parts[-1]] = value
     try:
+        from axon.hooks.trust import own_write
         from axon.session.store import atomic_write_text
-        atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        with own_write(path):
+            atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     except OSError:
         return None
     try:

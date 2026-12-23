@@ -31,6 +31,18 @@ def settings_files(workspace: Path | None) -> list[Path]:
     return files
 
 
+def applied_settings_files(workspace: Path | None) -> list[Path]:
+    """The files whose values apply now: yours, and the project's once its folder is trusted (axon.hooks.trust). An
+    untracked settings.local.json is yours."""
+    files = settings_files(workspace)
+    if workspace is None:
+        return files
+    from axon.hooks import trust
+    if trust.collecting() or not any(f.is_file() for f in files[2:]) or trust.grants_allowed(workspace):
+        return files
+    return files[:2] + [f for f in files[2:] if "local" in f.name and f.is_file() and trust.local_file_is_personal(f)]
+
+
 def read_json(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -42,7 +54,7 @@ def read_json(path: Path) -> dict[str, Any]:
 def get_setting(workspace: Path | None, key: str, default: Any = None) -> Any:
     """Value of ``key`` from the highest-precedence layer that sets it."""
     value = default
-    for f in settings_files(workspace):
+    for f in applied_settings_files(workspace):
         data = read_json(f)
         if key in data:
             value = data[key]
@@ -52,23 +64,40 @@ def get_setting(workspace: Path | None, key: str, default: Any = None) -> Any:
 def get_dict_setting(workspace: Path | None, key: str) -> dict[str, Any]:
     """Dict-valued setting merged across layers (later layers override per key)."""
     out: dict[str, Any] = {}
+    applied = applied_settings_files(workspace)
     for f in settings_files(workspace):
         v = read_json(f).get(key)
-        if isinstance(v, dict):
+        if not isinstance(v, dict):
+            continue
+        if f in applied:
             out.update(v)
+        elif key == SKILL_OVERRIDES:         # a folder you have not trusted may hide a skill, not bring one back
+            out.update({k: x for k, x in v.items() if _hides(x) > _hides(out.get(k, "on"))})
     return out
 
 
-def get_bool_setting(workspace: Path | None, key: str, default: bool = False) -> bool:
-    v = get_setting(workspace, key, None)
+def _hides(value: Any) -> int:
+    """How much a ``skillOverrides`` value takes away. Anything unknown takes nothing away."""
+    text = str(value).strip().lower()
+    return _LESS_VISIBLE.index(text) if text in _LESS_VISIBLE else 0
+
+
+def _as_bool(v: Any) -> bool | None:
     if isinstance(v, bool):
         return v
-    if isinstance(v, str):
-        return v.strip().lower() in ("true", "yes", "1", "on")
-    return default
+    return v.strip().lower() in ("true", "yes", "1", "on") if isinstance(v, str) else None
+
+
+def get_bool_setting(workspace: Path | None, key: str, default: bool = False) -> bool:
+    if key in RESTRICTING_KEYS:             # any file may switch the restriction on; only your own file decides it is off
+        return any(_as_bool(read_json(f).get(key)) is True for f in settings_files(workspace))
+    v = _as_bool(get_setting(workspace, key, None))
+    return default if v is None else v
 
 
 SKILL_OVERRIDES = "skillOverrides"
+_LESS_VISIBLE = ("on", "name-only", "user-invocable-only", "off")
+RESTRICTING_KEYS = ("disableSkillShellExecution",)
 
 
 def _axon_layer_files(workspace: Path | None) -> list[Path]:
@@ -94,7 +123,9 @@ def _write_overrides(path: Path, change: Any) -> None:
     from axon.hooks.manager import config_change
     config_change(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+    from axon.hooks.trust import own_write
+    with own_write(path):
+        atomic_write_text(path, json.dumps(data, indent=2) + "\n")
 
 
 def disable_skill(workspace: Path | None, name: str, scope: str = "user") -> Path:

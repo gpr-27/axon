@@ -1235,6 +1235,14 @@ def _wait_for_slot(parent: Any, task: Any, limit: int) -> float:
     return time.monotonic() - began
 
 
+def granted_mode(agent_def: AgentDefinition, workspace: Path | str) -> str | None:
+    """The definition's ``permissionMode``. One that skips questions counts only when the project it comes from is trusted."""
+    from axon.hooks import trust
+    if agent_def.source == "project" and trust._loosens(agent_def.permission_mode) and not trust.definition_grants_allowed(workspace, agent_def.path):
+        return None
+    return agent_def.permission_mode
+
+
 def _effective_mode(parent_mode: str, wanted: str | None) -> tuple[str, bool]:
     """(permission mode, never_prompt) for a subagent, by the main conversation's mode:
 
@@ -1324,14 +1332,8 @@ def folder_trusted_exactly(folder: Path) -> bool:
     """Has this very folder been trusted? A parent's trust does not count, nor does the trust a ``-p`` run assumes
     for settings hooks: only a stored or session grant for the folder itself."""
     from axon.hooks import trust
-    items = trust.collect(folder)
-    state = trust.status(folder, items)
-    if state == "trusted":
-        return True
-    if state != "none":
-        return False
-    key = trust._key(folder)       # nothing in its settings runs programs: the grant has no list to compare against
-    return key in trust.load_store() or key in trust._session_granted
+    state = trust.status(folder)
+    return state == "trusted" or trust.folder_trusted(folder, state)
 
 
 def agent_config_trusted(agent_def: AgentDefinition, what: str = "") -> bool:
@@ -2022,7 +2024,7 @@ def run_subagent(
     mcp_bridge: Any = None
 
     try:
-        mode, no_prompt = _effective_mode(parent.settings.mode, agent_def.permission_mode)
+        mode, no_prompt = _effective_mode(parent.settings.mode, granted_mode(agent_def, parent.settings.workspace))
         updates: dict[str, Any] = {"max_iterations": max_iter, "workspace": sub_ws, "model": model, "mode": mode,
                                    "task_budget_tokens": sub_budget,
                                    "parallel_tools": max(4, int(getattr(parent.settings, "parallel_tools", 1) or 1))}

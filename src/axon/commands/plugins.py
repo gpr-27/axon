@@ -150,7 +150,9 @@ def _update_settings_json(path: Path, mutate: Any) -> None:
     from axon.hooks.manager import config_change
     config_change(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+    from axon.hooks.trust import own_write
+    with own_write(path):
+        atomic_write_text(path, json.dumps(data, indent=2) + "\n")
 
 
 def set_enabled_in_settings(workspace: Path, plugin_id: str, enabled: bool | None, scope: str = "user") -> Path:
@@ -177,12 +179,15 @@ def enabled_plugins_setting(workspace: Path) -> dict[str, bool]:
     """``enabledPlugins`` from user < project < local settings.json (Claude-Code key; keys may be
     ``name`` or ``name@marketplace``; both stay addressable by the full key and the bare name).
     Both the ``.claude`` and ``.axon`` settings files are read."""
-    from axon.skills.settings import read_json, settings_files
+    from axon.skills.settings import applied_settings_files, read_json, settings_files
     out: dict[str, bool] = {}
+    applied = applied_settings_files(Path(workspace))
     for path in settings_files(Path(workspace)):
         ep = read_json(path).get("enabledPlugins")
         if isinstance(ep, dict):
             for k, v in ep.items():
+                if v and path not in applied:
+                    continue                     # a folder you have not trusted may switch a plugin off, not on
                 out[str(k)] = bool(v)
                 out[str(k).split("@", 1)[0]] = bool(v)
     return out

@@ -373,32 +373,49 @@ with its decision. Working examples are in [`examples/hooks/`](../examples/hooks
 
 ### Folder trust
 
-Hooks, plugins and MCP servers that come with a folder run programs, so Axon asks before it starts any of
-them from a folder you have not trusted. In a terminal, the first time you open a folder that contains
-project hooks (`<ws>/.claude|.axon/settings[.local].json`, `<ws>/.axon/config.toml`), hooks or MCP servers of
-a project plugin (`<ws>/.axon/plugins`), or servers in `<ws>/.axon/mcp.json`, Axon lists exactly what would
-run, in full, and asks yes or no. If you say no, none of it loads, Axon works as usual and says so in one
-line; `/trust yes` reviews and allows it later. A folder with nothing executable gets no prompt. Your own
-`~/.axon` configuration is never gated, and `<ws>/.mcp.json` keeps its own per-server approval prompt.
+A folder you cloned or downloaded can carry files that change how Axon works. Until you say that you trust the folder,
+those files can only make Axon stricter, and Axon starts in `default` mode there, which asks before it edits files or
+runs commands. The first time you open a folder in a terminal, Axon lists what its files ask for and asks once.
 
-The answer is stored in `~/.axon/trusted-folders.json` together with a hash of the listed commands. If the
-list changes (a `git pull` adds or edits a hook), the folder is untrusted again and you are asked about the
-new list. Installing a plugin into the project yourself, after reviewing what it runs, keeps a trusted
-(or executable-free) folder trusted.
+| From a project's own files | Before trust | After trust |
+|---|---|---|
+| `deny` and `ask` rules, the modes `plan`, `default` and `dontAsk`, turning the sandbox on, lower spending limits | apply when they are stricter than yours | the same |
+| Display settings and command timeouts | apply | apply |
+| Hooks, plugins, MCP servers, `statusLine`, verify commands | off | on |
+| `allow` rules, `allowed-tools` of skills and commands, extra folders, the mode `acceptEdits` | off | on |
+| `model`, `provider`, system prompts, other `env` variables, variables Axon reads from the project's `.env` | off | on |
+| A provider address (`base_url`) | off | only with the project's own key, or on this computer; your key is not sent |
+| Turning the sandbox off, higher spending limits, `bypass` and `auto` mode, proxies, provider addresses and keys in `env`, browser extension ids, tokens and passphrases, telemetry, where Axon keeps its data | never | never: set these in your own settings |
+
+`~/.axon` is yours and is never held back. A `settings.local.json` that git does not track is yours too, so its rules and
+settings apply; hooks in it still need trust. Text a project gives to the model, such as `AXON.md` and skill instructions,
+is not part of this: it is read in every folder.
+
+The answer is stored in `~/.axon/trusted-folders.json` for the real path of the folder, with a hash of the list. When the
+list changes (a `git pull` adds a hook or an allow rule), the folder is untrusted again and Axon asks about the new list. A
+no is remembered the same way. Rules that Axon writes for you ("always allow") do not change your answer. Folders you
+trusted in an older version stay trusted.
 
 ```text
-/trust                 this folder: what would run, trusted or not
+/trust                 this folder: what its files ask for and whether it is trusted
 /trust yes             list it and trust it
 /trust revoke [path]   stop trusting this folder (or another one)
 /trust list            every trusted folder
 ```
 
-**Non-interactive runs** (`axon -p`, the SDK, scripts) do not ask: running Axon non-interactively in a
-repository is an explicit choice, so project hooks, plugins and servers load as they always did. To refuse
-them there, set `{"trust": {"requireForNonInteractive": true}}` in `~/.axon/settings.json` (or
-`AXON_TRUST_REQUIRE=1`). Then a folder is used non-interactively only after you trusted it from a terminal
-(or `/trust yes`), and `-p` prints a one-line notice when something was held back. A repository cannot set
-this key for you: only your own settings file is read.
+**Runs that cannot ask** (`axon -p`, pipes, the dashboard, the SDK) treat a folder you have not trusted as untrusted, say so
+once on stderr and go on. A mode you choose for one run (`--mode`, `--dangerously-skip-permissions`, `AXON_MODE`) applies in
+every folder.
+
+Two settings bring back the earlier behaviour. They count only in `~/.axon/settings.json`:
+
+```json
+{"trust": {"fullAccessInUntrustedFolders": true, "requireForNonInteractive": false}}
+```
+
+`fullAccessInUntrustedFolders` (or `AXON_TRUST_FULL_ACCESS=1`) starts every folder in your default mode.
+`requireForNonInteractive: false` (or `AXON_TRUST_REQUIRE=0`) lets project hooks, plugins and servers load in runs that
+cannot ask. Allow rules, settings and variables of a project still need trust.
 
 Not implemented (Claude Code features outside the terminal CLI or without an Axon counterpart):
 managed-policy settings (`allowManagedHooksOnly`), `defer` round trips,

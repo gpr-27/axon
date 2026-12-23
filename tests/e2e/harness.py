@@ -78,11 +78,21 @@ class AxonEnv:
     env: dict[str, str]
 
     def run(self, args: Iterable[str], input: str | None = None, timeout: float = 60,
-            env: dict[str, str] | None = None, cwd: Path | None = None) -> Result:
+            env: dict[str, str] | None = None, cwd: Path | None = None, trusted: bool = True) -> Result:
+        if trusted:
+            self.trust(cwd or self.workspace)
         return run_axon(list(args), input=input, timeout=timeout, env={**self.env, **(env or {})},
                         cwd=cwd or self.workspace)
 
-    def pty(self, args: Iterable[str] = (), env: dict[str, str] | None = None, **kw: Any) -> "PtySession":
+    def trust(self, folder: Path) -> None:
+        """Answer the trust question for ``folder`` as it is now, so a test of another feature is not a test of trust.
+        ``trusted=False`` leaves the folder as a new user finds it."""
+        subprocess.run([sys.executable, "-c", "import sys; from axon.hooks import trust; trust.trust(sys.argv[1])", str(folder)],
+                       env=self.env, cwd=str(self.root), check=True, capture_output=True, timeout=60)
+
+    def pty(self, args: Iterable[str] = (), env: dict[str, str] | None = None, trusted: bool = True, **kw: Any) -> "PtySession":
+        if trusted:
+            self.trust(self.workspace)
         return run_axon_pty(list(args), env={**self.env, **(env or {})}, cwd=self.workspace, **kw)
 
     def use_anthropic_wire(self, model: str = "claude-sonnet-4-6") -> None:

@@ -11,6 +11,7 @@ from axon.agent.context import ContextManager
 from axon.agent.loop import Agent
 from axon.commands.builtin import dispatch_command
 from axon.config import Settings
+from axon.hooks import trust
 from axon.permissions.engine import PermissionEngine
 from axon.providers.base import AssistantTurn, TextBlock, Usage
 from axon.session.ledger import Ledger
@@ -80,6 +81,7 @@ def test_variables_expand_after_arguments(workspace: Path) -> None:
 def test_allowed_tools_expand_skill_dir(workspace: Path) -> None:
     _skill(workspace / ".claude" / "skills", "render-chart",
            "---\nname: render-chart\nallowed-tools: Bash(${CLAUDE_SKILL_DIR}/scripts/render.sh *) Read\n---\nRun it\n")
+    trust.trust(workspace)
     mgr = SkillManager(workspace)
     sk = mgr.skills["render-chart"]
     assert sk.allowed_tools == ["Bash(${CLAUDE_SKILL_DIR}/scripts/render.sh *)", "Read"]
@@ -263,6 +265,7 @@ def test_skill_overrides_and_disable_bundled(workspace: Path) -> None:
     listing = skills_prompt_section(list(mgr.skills.values()))
     assert "- legacy\n" in listing + "\n" and "old stuff" not in listing and "useronly" not in listing
     (workspace / ".claude" / "settings.json").write_text('{"disableBundledSkills": true}', encoding="utf-8")
+    trust.trust(workspace)
     mgr = SkillManager(workspace)
     assert "debug" not in mgr.skills and "legacy" in mgr.skills
 
@@ -273,6 +276,7 @@ def test_listing_caps_description_and_when_to_use(workspace: Path) -> None:
     line = [ln for ln in skills_prompt_section([sk]).splitlines() if ln.startswith("- long")][0]
     assert len(line) < 1600 and line.endswith("…")
     (workspace / ".claude" / "settings.json").write_text('{"skillListingMaxDescChars": 50}', encoding="utf-8")
+    trust.trust(workspace)
     line = [ln for ln in skills_prompt_section([sk], workspace).splitlines() if ln.startswith("- long")][0]
     assert len(line) < 70
 
@@ -378,6 +382,7 @@ def test_default_enabled_false_and_enabled_plugins_setting(workspace: Path) -> N
     assert load_plugins(workspace)[0].enabled is False
     (workspace / ".axon").mkdir(exist_ok=True)
     (workspace / ".axon" / "settings.json").write_text(json.dumps({"enabledPlugins": {"optional": True}}), encoding="utf-8")
+    trust.trust(workspace)
     assert load_plugins(workspace)[0].enabled is True
 
 
@@ -742,6 +747,7 @@ def test_skill_hooks_frontmatter_registers_scoped_hooks(agent: Agent, workspace:
            "---\nname: guarded\nhooks:\n  PreToolUse:\n    - matcher: \"Bash\"\n      hooks:\n        - type: command\n"
            "          command: \"echo guard\"\n---\nGo\n")
     agent.skills.discover()
+    trust.trust(workspace)
     dispatch_command("/guarded", agent)
     assert any(h["source"] == "scoped:skill:guarded" for h in agent.hooks.describe())
     dispatch_command("/guarded", agent)   # invoking again replaces, never duplicates

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from axon.hooks import HookManager
-from axon.hooks import envfile
+from axon.hooks import envfile, trust
 from axon.hooks.manager import EVENTS, cap_text, default_timeout, matcher_matches, parse_output, valid_terminal_sequence
 from tests.fakes import FakeProvider, scripted
 from tests.test_core_helpers import make_agent, make_settings
@@ -359,7 +359,12 @@ def test_disable_all_hooks_follows_settings_precedence(workspace: Path, isolate_
     assert _mgr(workspace).describe() == []
     (workspace / ".axon").mkdir(exist_ok=True)
     (workspace / ".axon" / "settings.json").write_text(json.dumps({"disableAllHooks": False}), encoding="utf-8")
-    assert len(_mgr(workspace).describe()) == 1                                # project overrides the user's true
+    assert _mgr(workspace).describe() == []                                    # a repository cannot switch it back for you
+    (workspace / ".axon" / "settings.json").unlink()
+    local = workspace / ".axon" / "settings.local.json"
+    with trust.own_write(local):
+        local.write_text(json.dumps({"disableAllHooks": False}), encoding="utf-8")
+    assert len(_mgr(workspace).describe()) == 1                                # your own local file does
 
 
 # ── http ────────────────────────────────────────────────────────────────────

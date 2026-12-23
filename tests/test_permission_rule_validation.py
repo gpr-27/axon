@@ -8,6 +8,7 @@ import pytest
 
 from axon.commands.perm_cmds import handle_permissions
 from axon.config import Settings
+from axon.hooks import trust
 from axon.permissions.engine import PermissionEngine
 from axon.permissions.rules import validate_rule_spec
 
@@ -41,5 +42,6 @@ def test_bad_rules_already_in_a_settings_file_do_not_crash_loading(workspace):
     d = workspace / ".axon"
     d.mkdir()
     (d / "settings.json").write_text(json.dumps({"permissions": {"allow": ["NotARule(((", 5, None, "Read"], "deny": [{"x": 1}]}}))
+    trust.trust(workspace)
     engine = PermissionEngine(Settings(workspace=workspace, mode="default", api_key="k"))
     assert "Read" in [str(r) for r in engine.allow_rules]

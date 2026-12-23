@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Folder trust covers everything a project's own files ask for, not only programs: allow rules, extra folders, `allowed-tools`, settings, `env` and Axon's variables in `.env` have no effect until you trust the folder; deny and ask rules always count. Some settings are never a project's to set (sandbox off, proxies, provider addresses and keys, browser extension ids). A folder you have not trusted starts in `default` mode instead of `bypass`; `trust.fullAccessInUntrustedFolders` in `~/.axon/settings.json` restores the old start. `-p`, the SDK and the dashboard treat such a folder as untrusted and say so once; `trust.requireForNonInteractive: false` lets project hooks load there as before.
+
 ## 0.34.0
 
 - Terminal, every step at `normal`: a subagent's steps are listed under that subagent even without the live monitor; retries during a fan-out are printed; the tool header names the rule that allowed a call ("allowed: rule Bash(git *)"); a cache miss says why; the goal check is shown. The `choose` line no longer repeats the narration above a batch, and the batch header says "one after another" when `parallel_tools` is 1.

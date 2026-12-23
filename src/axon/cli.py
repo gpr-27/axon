@@ -251,8 +251,9 @@ def _apply_agent_flag(settings: Settings, name: str, explicit_mode: bool = False
     if d.max_turns:
         updates["max_iterations"] = int(d.max_turns)
     if d.permission_mode and not explicit_mode:
+        from axon.agent.subagent import granted_mode
         from axon.config import normalize_mode
-        mode = normalize_mode(d.permission_mode)
+        mode = normalize_mode(granted_mode(d, settings.workspace))
         if mode and mode != "bypass":
             updates["mode"] = mode
     if d.effort:
@@ -725,6 +726,9 @@ def _resume(agent: Any, session_id: str, say: Callable[[str], None], restore_mod
     restored_mode = ""
     from axon.config import normalize_mode
     mode = normalize_mode(state.get("mode"))
+    from axon.hooks import trust
+    if trust._loosens(mode) and not (trust.full_access_everywhere() or trust.folder_trusted(agent.settings.workspace)):
+        mode = None                              # only a folder you trusted goes back to a mode that does not ask
     if restore_mode and mode and mode != agent.settings.mode and not getattr(agent.settings, "dangerously_skip_permissions", False):
         agent.settings = agent.settings.model_copy(update={"mode": mode})
         try:
@@ -2214,6 +2218,11 @@ def main(argv: list[str] | None = None) -> int:
         if early:
             return _startup_error(args, early, 2, "config_error")
 
+    # Folder trust comes first: before it, the project's own files may only restrict (axon.hooks.trust).
+    from axon.hooks import trust as _trust
+    at_prompt = bool(sys.stdin and sys.stdin.isatty()) and not (args.print_mode or prompt)
+    _trust.configure(at_prompt, ask=at_prompt)
+
     try:
         settings = Settings.load(_overrides_from_args(args))
         settings = _apply_prompt_flags(settings, args)
@@ -2273,21 +2282,6 @@ def main(argv: list[str] | None = None) -> int:
         _mcp_state.set_interactive(bool(interactive and not headless))
         _mcp_state.set_cli_settings(_settings_arg_data(args.settings_file))
         _mcp_state.set_skip_approval(settings.mode == "bypass" and _skip_dangerous_prompt())
-    except Exception:
-        pass
-    try:  # folder trust (axon.hooks.trust): project hooks, plugins and MCP servers load only in a trusted folder
-        from axon.hooks import trust as _trust
-        _trust.configure(bool(interactive and not headless))
-        if interactive and not headless:
-            _trust.prompt_if_needed(settings.workspace)
-            if _trust.status(settings.workspace) in ("none", "trusted"):
-                from axon.config import apply_held_project_env
-                apply_held_project_env()
-        else:
-            from axon.config import apply_held_project_env
-            apply_held_project_env()             # -p never shows the dialog, so a project's `env` applies at startup
-            if _trust.blocked_line(settings.workspace):
-                sys.stderr.write("axon: " + _trust.blocked_line(settings.workspace) + "\n")
     except Exception:
         pass
     on_approval = None

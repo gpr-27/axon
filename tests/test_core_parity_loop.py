@@ -15,6 +15,7 @@ from axon.agent.prompt import build_system
 from axon.agent.trace import SteerEvent, SubagentStep, ThinkingBoost
 from axon.config import Settings, map_json_settings, normalize_mode
 from axon.errors import ToolError
+from axon.hooks import trust
 from axon.providers.base import AssistantTurn, TextBlock, ToolUseBlock, Usage
 from axon.tools import create_default_registry, restrict_tools
 from axon.tools.base import Tool, ToolContext
@@ -72,6 +73,7 @@ def test_settings_json_layers_merge_ask_and_dirs(workspace: Path, isolate_user_h
     (workspace / ".axon").mkdir()
     (workspace / ".axon" / "settings.json").write_text(json.dumps({
         "permissions": {"ask": ["Write"], "additionalDirectories": [str(extra)]}, "fallbackModel": "gpt-4o"}), encoding="utf-8")
+    trust.trust(workspace)
     s = Settings.load({"workspace": workspace, "api_key": "k-123456789"}, require_api_key=False)
     assert s.permissions.ask == ["Bash", "Write"]
     assert s.additional_dirs == [extra.resolve()] and s.fallback_model == "gpt-4o"
