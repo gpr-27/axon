@@ -21,6 +21,9 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+from axon.session.activity import redact_text
+from axon.storage import private_opener
+
 # OSC (hyperlinks, titles) and CSI sequences; anything else ESC-prefixed is dropped as a 2-byte sequence.
 _TOKEN_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b[@-_]|\r|\n|[^\x1b\r\n]+",
                        re.DOTALL)
@@ -135,7 +138,8 @@ class ScreenLog:
         self.path = Path(path) if path is not None else None
         if self.path is not None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._file: Any = open(self.path, "a", encoding="utf-8", errors="replace", buffering=1)
+            self._file: Any = open(self.path, "a", encoding="utf-8", errors="replace", buffering=1,
+                                   opener=private_opener)
         else:                                  # no file: only the row tags (click-to-expand) are kept
             self._file = open(os.devnull, "w", encoding="utf-8")
         self.tags = tags if tags is not None else _TAGS
@@ -217,7 +221,7 @@ class ScreenLog:
     # ── line model ────────────────────────────────────────────────────────
     def _emit(self, row: str) -> None:
         try:
-            self._file.write(row.rstrip() + "\n")
+            self._file.write(redact_text(row.rstrip()) + "\n")
         except (OSError, ValueError):
             pass
 

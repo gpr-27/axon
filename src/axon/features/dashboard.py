@@ -5,8 +5,8 @@
 
 Security model (all of it is tested in tests/test_dashboard.py)
   * binds 127.0.0.1 only; there is no option to listen anywhere else
-  * the URL carries a random one-time-style token; ``/?t=<token>`` is exchanged for an
-    ``HttpOnly; SameSite=Strict`` cookie and redirects to ``/`` (no token left in the address bar)
+  * the URL carries a random token that works once, within 10 minutes; ``/?t=<token>`` is exchanged for a signed
+    ``HttpOnly; SameSite=Strict`` cookie that ends after a week without use, and redirects to ``/``
   * every request needs a loopback ``Host`` header (DNS rebinding) and the cookie; every POST
     additionally needs a same-origin ``Origin`` header and a JSON body (CSRF)
   * strict Content-Security-Policy (no inline script, no remote loads), nosniff, no-store
@@ -26,12 +26,14 @@ import errno
 import hashlib
 import hmac
 import html
+import io
 import json
 import os
 import queue
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -42,7 +44,7 @@ from types import SimpleNamespace
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from axon.features.dash_common import DashError
@@ -78,6 +80,8 @@ _EXTRA_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?i)\b([A-Z0-9_]*(?:PASS|CREDENTIAL|PRIVATE|AUTH|DSN|SALT|SIGNING|COOKIE|CONNECTION_STRING|DATABASE_URL)"
                 r"[A-Z0-9_]*)(\s*[=:]\s*)(['\"]?)[^\s'\"]{6,}\3"), r"\1\2\3" + REDACTED + r"\3"),
 ]
+_LOGIN_LINK = re.compile(r"([?&]t=)[A-Za-z0-9_\-]{20,}")          # a link that signs a browser or a phone in
+_EXTRA_PATTERNS.append((_LOGIN_LINK, r"\1" + REDACTED))
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{1,63})\s*=\s*(.*?)\s*$")
 _BENIGN = re.compile(r"^(true|false|yes|no|on|off|none|null|\d{1,6}|[a-z]{1,5})$", re.I)
 
@@ -135,7 +139,7 @@ def scrub_wire(text: str) -> str:
     the end of a JSON string and eat structure)."""
     try:
         from axon.session.activity import redact_text as base
-        return base(text)
+        return _LOGIN_LINK.sub(r"\1" + REDACTED, base(text))
     except Exception:  # pragma: no cover
         return text
 
@@ -1070,30 +1074,170 @@ def _slim(ev: dict[str, Any]) -> dict[str, Any] | None:
     return ev
 
 
-def load_secrets() -> tuple[str, str]:
-    """The dashboard's (url token, cookie secret), kept in AXON_HOME/dashboard-secret.json (0600) so a restart does not sign
-    out every open tab, and so two dashboards on this machine do not overwrite each other's cookie."""
-    import tempfile
-    from axon import storage
-    path = storage.axon_home() / "dashboard-secret.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        tok, cook = str(data.get("token", "")), str(data.get("cookie", ""))
-        if len(tok) >= 24 and len(cook) >= 32 and tok != cook:
-            return tok, cook
-    except (OSError, ValueError, AttributeError):
-        pass
-    tok, cook = secrets.token_urlsafe(24), secrets.token_urlsafe(32)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".dash-secret.", dir=str(path.parent))
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"token": tok, "cookie": cook}, f)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except OSError:
-        pass
-    return tok, cook
+class SignIns:
+    """Who may use the page on this computer: login links that work once, and signed cookies that end when unused.
+
+    A cookie is the time it was issued and a signature over it. The key is in AXON_HOME/dashboard-secret.json (0600), so
+    a restart signs nobody out and all of a person's dashboards accept the same browsers. A new key signs everyone out,
+    in every running dashboard: each looks at the file again when it changed. Links are kept in memory only."""
+    LINK_S = 600.0                # a login link nobody opened stops working after this
+    IDLE_S = 7 * 86400.0          # a browser that did not use the page for this long has to sign in again
+    RENEW_S = 3600.0              # a cookie older than this is replaced when it is used
+
+    def __init__(self) -> None:
+        from axon import storage
+        self.path = storage.axon_home() / "dashboard-secret.json"
+        self.lock = threading.RLock()
+        self.links: dict[str, float] = {}                  # token -> when it stops working
+        self._key = ""
+        self._seen: Any = None                             # the file as it was read last
+        if not self.key():
+            self._new_key()
+
+    # ── the key ──
+    def _stat(self) -> Any:
+        try:
+            st = self.path.stat()
+            return st.st_mtime_ns, st.st_ino, st.st_size
+        except OSError:
+            return None
+
+    def key(self) -> str:
+        """The current key. A file that is missing or damaged changes nothing: the last good key stays."""
+        with self.lock:
+            now = self._stat()
+            if now is not None and now != self._seen:
+                self._seen = now
+                try:
+                    data = json.loads(self.path.read_text(encoding="utf-8"))
+                    key = str(data.get("key") or "") if data.get("v") == 2 else ""
+                except (OSError, ValueError, AttributeError):
+                    key = ""
+                if len(key) >= 32 and key != self._key:
+                    self._key = key
+                    self.links.clear()
+            return self._key
+
+    def _new_key(self) -> None:
+        import tempfile
+        with self.lock:
+            self._key = secrets.token_urlsafe(32)
+            self.links.clear()
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp = tempfile.mkstemp(prefix=".dash-secret.", dir=str(self.path.parent))     # mkstemp makes it 0600
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump({"v": 2, "key": self._key}, f)
+                os.replace(tmp, self.path)
+                self._seen = self._stat()
+            except OSError:
+                pass                                       # a home that cannot be written: sign-ins last as long as this process
+
+    def sign_out_everywhere(self) -> None:
+        self._new_key()
+
+    # ── cookies ──
+    def _sign(self, when: str) -> str:
+        return hmac.new(self.key().encode(), b"browser|" + when.encode(), hashlib.sha256).hexdigest()
+
+    def cookie(self) -> str:
+        when = str(int(time.time()))
+        return f"{when}.{self._sign(when)}"
+
+    def age(self, cookie: str) -> float | None:
+        """Seconds since a cookie was issued; None when it is not ours or has run out."""
+        when, _, sig = cookie.partition(".")
+        if not re.fullmatch(r"[0-9]{1,12}", when) or not hmac.compare_digest(sig.encode("utf-8", "replace"), self._sign(when).encode()):
+            return None
+        age = time.time() - int(when)
+        return age if -300 <= age <= self.IDLE_S else None
+
+    def check(self, cookie: str) -> bool:
+        return self.age(cookie) is not None
+
+    # ── links ──
+    def link_token(self) -> str:
+        """The token of a login link that still works for a while: the last one if nobody used it, else a new one."""
+        with self.lock:
+            self.key()
+            now = time.time()
+            self.links = {t: end for t, end in self.links.items() if end > now}
+            for tok, end in reversed(self.links.items()):
+                if end - now > self.LINK_S / 2:
+                    return tok
+            tok = secrets.token_urlsafe(24)
+            self.links[tok] = now + self.LINK_S
+        from axon.session.activity import add_secret
+        add_secret(tok)                                    # masked wherever Axon writes or sends text
+        return tok
+
+    def use_link(self, token: str) -> bool:
+        with self.lock:
+            self.key()
+            found = next((t for t in self.links if hmac.compare_digest(t.encode(), token.encode("utf-8", "replace"))), None)
+            return found is not None and self.links.pop(found) > time.time()
+
+
+class Connections:
+    """Every open connection of the server: how many there may be, and a way to close them from outside.
+
+    A browser keeps about six connections per site. The limits are far above that and far below what would use up the
+    process's file handles, and phones together only get a part, so a flood on the network leaves this computer's own
+    browser working."""
+    PER_PHONE = 32
+    PHONES = 128
+    TOTAL = 512
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.open: dict[Any, tuple[str, bool]] = {}        # socket -> (peer address, came in on the phone listener)
+
+    def admit(self, sock: Any, peer: str, phone: bool) -> bool:
+        with self.lock:
+            phones = [a for a, p in self.open.values() if p]
+            if len(self.open) >= self.TOTAL or (phone and (len(phones) >= self.PHONES or phones.count(peer) >= self.PER_PHONE)):
+                return False
+            self.open[sock] = (peer, phone)
+            return True
+
+    def forget(self, sock: Any) -> None:
+        with self.lock:
+            self.open.pop(sock, None)
+
+    def close(self, phones_only: bool = False, keep: Any = None) -> int:
+        """End connections now, streams included; the thread behind each one finishes by itself. *keep* stays open."""
+        with self.lock:
+            socks = [s for s, (_, phone) in self.open.items() if s is not keep and (phone or not phones_only)]
+        for s in socks:
+            with contextlib.suppress(OSError):             # the other side closed it first
+                s.shutdown(socket.SHUT_RDWR)
+        return len(socks)
+
+
+class _TimedReader(io.RawIOBase):
+    """What a client sends, with a moment by which it has to be here while ``until`` is set. A socket's own timeout starts
+    again with every byte, so a client that sends one now and then would never reach it."""
+
+    def __init__(self, sock: socket.socket, timeout: float) -> None:
+        self.sock, self.timeout = sock, timeout
+        self.until = 0.0
+        self.late = False
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buf: Any) -> int:
+        if not self.until:
+            return self.sock.recv_into(buf)
+        try:
+            self.sock.settimeout(max(0.001, self.until - time.monotonic()))
+            return self.sock.recv_into(buf)
+        except TimeoutError:
+            self.late = True
+            raise
+        finally:
+            with contextlib.suppress(OSError):             # closed meanwhile
+                self.sock.settimeout(self.timeout)         # the answer is written with the usual limit
 
 
 class DashServer(ThreadingHTTPServer):
@@ -1101,9 +1245,8 @@ class DashServer(ThreadingHTTPServer):
     allow_reuse_address = True
     request_queue_size = 256            # the default of 5 reset most of 200 simultaneous connections (two tabs and a few streams are plenty, a burst is not)
 
-    def __init__(self, port: int, workspace: Path, agent: Any = None, token: str | None = None) -> None:
-        stored_token, self.cookie = load_secrets()
-        self.token = token or stored_token
+    def __init__(self, port: int, workspace: Path, agent: Any = None) -> None:
+        self.signins = SignIns()
         self.live: Any = None
         self.agent = agent
         self._workspace = Path(workspace).expanduser().resolve()
@@ -1126,6 +1269,7 @@ class DashServer(ThreadingHTTPServer):
         self.phone = PhoneAccess(self)
         self._settings_cache: dict[str, Any] = {}
         self.provider_choice: dict[str, Any] = {}      # what the person picked in this page; it beats environment defaults
+        self.conns = Connections()
         super().__init__((LOOPBACK_HOST, port), _Handler)
         if agent is not None:
             from axon.features.dash_runtime import Runtime
@@ -1138,6 +1282,25 @@ class DashServer(ThreadingHTTPServer):
                 add_secret(s.api_key.get_secret_value())
         except Exception:
             pass
+
+    # ── connections ──
+    def is_phone(self, sock: Any) -> bool:
+        """Whether a connection came in on the phone listener. Its port decides, not whether phone access is on now: a
+        connection that outlives the listener must never count as this computer's."""
+        try:
+            return int(sock.getsockname()[1]) != self.port
+        except OSError:                      # already gone: nothing it asked for can be answered
+            return True
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self.conns.admit(request, str(client_address[0]), self.is_phone(request)):
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request: Any) -> None:
+        self.conns.forget(request)
+        super().shutdown_request(request)
 
     @property
     def workspace(self) -> Path:
@@ -1216,6 +1379,20 @@ class DashServer(ThreadingHTTPServer):
     @property
     def url(self) -> str:
         return f"http://{LOOPBACK_HOST}:{self.port}"
+
+    @property
+    def token(self) -> str:
+        """The token of the current login link (see SignIns.link_token)."""
+        return self.signins.link_token()
+
+    @property
+    def cookie(self) -> str:
+        return self.signins.cookie()
+
+    def sign_out_everywhere(self) -> None:
+        """Every browser and phone has to sign in again, in every dashboard of this AXON_HOME, and unused links are dead."""
+        self.signins.sign_out_everywhere()
+        self.phone.stop()
 
     @property
     def open_url(self) -> str:
@@ -1575,7 +1752,54 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "axon-dash"
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True          # TCP_NODELAY: a small streamed frame leaves at once instead of waiting for an ACK
-    timeout = 120                           # a client that stalls mid-request (half a header, half a body) is dropped instead of holding a thread forever
+    timeout = 120                           # a client that stops reading its answer is dropped instead of holding a thread forever
+    HEAD_S = 10.0                           # the request line and headers have to arrive within this time, in all
+    IDLE_S = 60.0                           # a kept-alive connection may wait this long for its next request
+    BODY_S = 30.0                           # a body gets this long, and a second more for every BODY_RATE bytes of it
+    BODY_RATE = 32_768
+
+    def setup(self) -> None:
+        super().setup()
+        self.rfile.close()
+        self._raw = _TimedReader(self.connection, self.timeout)
+        self.rfile = io.BufferedReader(self._raw)
+        self._wait_s = self.HEAD_S
+        self._new_cookie = ""                              # goes out with the next answer
+
+    def handle_one_request(self) -> None:
+        self.close_connection = True                       # unless a whole request comes in
+        self._raw.until = time.monotonic() + self._wait_s
+        try:
+            if not self.rfile.peek(1):
+                return                                     # the client closed the connection
+        except OSError:                                    # nothing came in time, or the connection was reset
+            return
+        self._wait_s = self.IDLE_S
+        self._raw.until = time.monotonic() + self.HEAD_S
+        super().handle_one_request()
+
+    def parse_request(self) -> bool:
+        ok = super().parse_request()                       # this reads the headers
+        self._raw.until = 0.0
+        if ok:
+            size = self._int(self.headers.get("Content-Length"), 0, 0, 1 << 40)
+            if size:
+                self._raw.until = time.monotonic() + self.BODY_S + size / self.BODY_RATE
+        return ok
+
+    def _still_allowed(self) -> None:
+        """Checked again once a body is here: phone access may have been turned off while it was arriving."""
+        if not self._cookie_ok():
+            self.close_connection = True
+            raise DashError("missing or invalid dashboard cookie", 401)
+
+    def _failed(self, e: OSError) -> None:
+        """Answer a request that ended in an OSError."""
+        if self._raw.late:
+            self.close_connection = True
+            self._err(408, "The request took too long to arrive.")
+        else:
+            self._err(507 if e.errno == errno.ENOSPC else 500, _disk_message(e))
 
     def log_message(self, fmt: str, *args: Any) -> None:
         pass
@@ -1587,6 +1811,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(length))
         base = {"Cache-Control": "no-store", "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
                 "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin"}
+        if self._new_cookie:
+            base["Set-Cookie"] = f"{COOKIE_NAME}={self._new_cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age={int(SignIns.IDLE_S)}"
+            self._new_cookie = ""
         base.update(extra or {})                      # a route may replace a header, never repeat one
         for k, v in base.items():
             self.send_header(k, v)
@@ -1609,10 +1836,7 @@ class _Handler(BaseHTTPRequestHandler):
     @property
     def _lan(self) -> bool:
         """True when this request came in on the phone listener rather than loopback."""
-        try:
-            return self.server.phone.serves(int(self.request.getsockname()[1]))
-        except Exception:
-            return False
+        return self.server.is_phone(self.request)
 
     @property
     def _client(self) -> str:
@@ -1640,7 +1864,9 @@ class _Handler(BaseHTTPRequestHandler):
                 if self._lan:
                     if self.server.phone.cookie_ok(v):
                         return True
-                elif hmac.compare_digest(v.encode(), self.server.cookie.encode()):
+                elif (age := self.server.signins.age(v)) is not None:
+                    if age > SignIns.RENEW_S:
+                        self._new_cookie = self.server.cookie
                     return True
         return False
 
@@ -1668,7 +1894,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._lan:
             return False
         from axon.features.dash_phone import BLOCKED_PREFIXES
-        if route.startswith(BLOCKED_PREFIXES) or route.startswith("/api/phone"):
+        if route.startswith(BLOCKED_PREFIXES) or route.startswith("/api/phone") or route == "/api/signout":
             self._err(403, "not available from a phone: use the terminal or the browser on this computer")
             return True
         return False
@@ -1706,7 +1932,9 @@ class _Handler(BaseHTTPRequestHandler):
         if n <= 0 or n > limit:
             raise DashError(f"body must be JSON of at most {limit // 1024} KB", 413)
         try:
-            data = json.loads(self.rfile.read(n).decode("utf-8"))
+            raw = self.rfile.read(n)
+            self._still_allowed()
+            data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             raise DashError("invalid JSON body") from None
         if not isinstance(data, dict):
@@ -1732,20 +1960,26 @@ class _Handler(BaseHTTPRequestHandler):
                 tok = qs.get("t")
                 if tok is not None:
                     lan = self._lan
-                    if self.server.phone.consume(tok) if lan else hmac.compare_digest(tok.encode(), self.server.token.encode()):
-                        self.send_response(302)
-                        self.send_header("Location", "/")
-                        self.send_header("Set-Cookie", f"{COOKIE_NAME}={self.server.phone.cookie if lan else self.server.cookie}; Path=/; HttpOnly; SameSite=Strict")
-                        self._headers("text/plain; charset=utf-8", 0)
+                    if self.server.phone.consume(tok) if lan else self.server.signins.use_link(tok):
+                        extra = {"Set-Cookie": f"{COOKIE_NAME}={self.server.phone.cookie}; Path=/; HttpOnly; SameSite=Strict"} if lan else {}
+                        self._new_cookie = "" if lan else self.server.cookie
+                    elif self._cookie_ok():            # used before, by this browser: it is signed in already
+                        extra = {}
                     else:
-                        self._send(403, b"This link was already used or has expired. Run /phone in Axon for a new QR code." if lan else b"Invalid dashboard token. Use the URL printed by axon dash.", "text/plain; charset=utf-8")
+                        self._send(403, b"This link was already used or has expired. Run /phone in Axon for a new QR code." if lan else
+                                   b"This link was already used or has expired. Type /open in Axon, or press Enter where axon open is running, for a new one.",
+                                   "text/plain; charset=utf-8")
+                        return
+                    self.send_response(302)
+                    self.send_header("Location", "/")
+                    self._headers("text/plain; charset=utf-8", 0, extra)
                     return
                 if not self._cookie_ok():
                     page = (b"<!doctype html><meta charset=utf-8><title>Axon: signed out</title><meta name=viewport content='width=device-width'>"
                             b"<meta name=color-scheme content='light dark'><style>body{font:15px/1.55 ui-sans-serif,-apple-system,system-ui,sans-serif;max-width:56ch;margin:14vh auto;padding:0 24px}"
                             b"h1{font-size:22px;font-weight:600;margin:0 0 10px}code{font:13px ui-monospace,Menlo,monospace}</style>"
-                            b"<h1>This tab is signed out</h1><p>Open the link that <code>axon open</code> printed in your terminal (it ends "
-                            b"in <code>?t=...</code>), or type <code>/open</code> inside Axon. That signs this browser in again.</p>")
+                            b"<h1>This tab is signed out</h1><p>Type <code>/open</code> inside Axon, press Enter where "
+                            b"<code>axon open</code> is running, or run <code>axon open</code> again. That opens a new link, which signs this browser in.</p>")
                     self._send(401, page, "text/html; charset=utf-8")
                     return
                 from axon.features import dashboard_web as web
@@ -1779,7 +2013,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         except OSError as e:
-            self._err(507 if e.errno == errno.ENOSPC else 500, _disk_message(e))
+            self._failed(e)
         except Exception as e:
             self._err(500, f"internal error ({type(e).__name__})")
 
@@ -1896,8 +2130,16 @@ class _Handler(BaseHTTPRequestHandler):
         if self._lan_blocked(route):
             return
         try:
-            if route == "/api/phone":
-                self._json(200, self._phone_post(self._body()))
+            if route == "/api/phone":              # not masked: the link in this answer is what the dialog is for
+                self._send(200, json.dumps(self._phone_post(self._body())).encode(), "application/json; charset=utf-8")
+                return
+            if route == "/api/signout":
+                self._body()
+                srv.sign_out_everywhere()
+                self._new_cookie = srv.cookie      # the browser that asked for it stays
+                self._json(200, {"ok": True})
+                time.sleep(0.3)                    # its other tabs reconnect when they are cut off: let the new cookie arrive first
+                srv.conns.close(keep=self.connection)
                 return
             if route == "/api/attach":
                 self._json(200, self._attach({k: v[-1] for k, v in parse_qs(u.query).items()}))
@@ -1943,7 +2185,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         except OSError as e:
-            self._err(507 if e.errno == errno.ENOSPC else 500, _disk_message(e))
+            self._failed(e)
         except Exception as e:
             self._err(500, f"internal error ({type(e).__name__})")
 
@@ -2024,6 +2266,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise DashError(f"files over {MAX_UPLOAD // (1024 * 1024)} MB cannot be attached from the page; "
                             "reference them by path instead", 413)
         data = self.rfile.read(n)
+        self._still_allowed()
         rt = self.server.runtime(qs.get("session", ""), create=True)
         try:
             from axon import storage
@@ -2047,6 +2290,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             while True:
                 data, new, reset, finished = sess.read(since, timeout=10)
+                if not self._cookie_ok():                  # signed out meanwhile, maybe by another dashboard
+                    break
                 if data or reset:
                     payload = json.dumps({"b": encode_chunk(data), "reset": reset})
                     self.wfile.write(f"id: {new}\ndata: {payload}\n\n".encode("ascii"))
@@ -2092,6 +2337,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             while not (redo and epoch):
                 events, gap = hub.read(since, timeout=10)
+                if not self._cookie_ok():                  # signed out meanwhile, maybe by another dashboard
+                    break
                 if gap and epoch:
                     self.wfile.write(gap_frame.encode())
                     break
@@ -2173,7 +2420,7 @@ class _Handler(BaseHTTPRequestHandler):
 # ─── launching ───────────────────────────────────────────────────────────────
 
 def make_server(port: int = DEFAULT_PORT, workspace: Path | str | None = None, agent: Any = None,
-                host: str = LOOPBACK_HOST, token: str | None = None) -> DashServer:
+                host: str = LOOPBACK_HOST) -> DashServer:
     if host not in ("127.0.0.1", "::1") or not is_loopback(host):
         raise ValueError(f"the dashboard only listens on loopback, not {host!r}")
     ws = Path(workspace) if workspace else (getattr(getattr(agent, "settings", None), "workspace", None) or Path.cwd())
@@ -2183,7 +2430,7 @@ def make_server(port: int = DEFAULT_PORT, workspace: Path | str | None = None, a
         import axon.tools._files  # noqa: F401
     except Exception:
         pass
-    return DashServer(port, Path(ws), agent, token)
+    return DashServer(port, Path(ws), agent)
 
 
 def _bind(port: int, workspace: Path, agent: Any) -> DashServer:
@@ -2217,11 +2464,41 @@ def open_browser(url: str) -> bool:
         return False
 
 
+@contextlib.contextmanager
+def _unrecorded(out: Any, instead: str) -> Iterator[None]:
+    """What is written here shows in the terminal but is not kept in the session's screen log; *instead* is."""
+    if not all(callable(getattr(out, n, None)) for n in ("pause", "resume", "note")):       # a plain stream keeps nothing
+        yield
+        return
+    out.pause()
+    try:
+        yield
+    finally:
+        out.note(instead)
+        out.resume()
+
+
 def _announce(server: DashServer, opened: bool, out: Any) -> None:
-    out.write(f"Axon dashboard: {server.open_url}\n")
+    with _unrecorded(out, f"Axon dashboard: {server.url} (the sign-in link is not kept in this log)"):
+        out.write(f"Axon dashboard: {server.open_url}\n")
     out.write("  " + ("Opened in your browser." if opened else "Open that URL in a browser on this machine.") + "\n")
-    out.write(f"  workspace: {server.workspace}\n  Local only (127.0.0.1). The link carries a private token; don't share it.\n")
+    out.write(f"  workspace: {server.workspace}\n  Local only (127.0.0.1). The link signs one browser in, once, within 10 minutes; don't share it.\n")
     out.flush()
+
+
+def _new_link_on_enter(server: DashServer, no_open: bool) -> None:
+    """While `axon open` runs in a terminal, Enter there opens the page again with a fresh link."""
+    def wait() -> None:
+        for _ in sys.stdin:
+            opened = False if no_open else open_browser(server.open_url)
+            _announce(server, opened, sys.stdout)
+    try:
+        if sys.stdin is None or not sys.stdin.isatty():
+            return
+    except ValueError:                   # stdin is closed
+        return
+    threading.Thread(target=wait, name="axon-dash-enter", daemon=True).start()
+    sys.stdout.write("  Press Enter for a new link.\n")
 
 
 def _configure_gates() -> Callable[[], None]:
@@ -2265,6 +2542,7 @@ def dash_main(argv: list[str]) -> int:
     _start_scheduler()
     opened = False if args.no_open else open_browser(server.open_url)
     _announce(server, opened, sys.stdout)
+    _new_link_on_enter(server, args.no_open)
     sys.stdout.write("  Press Ctrl+C to stop.\n")
     sys.stdout.flush()
     try:
@@ -2313,6 +2591,14 @@ def _dash_command(agent: Any, arg: str) -> None:
     toks = (arg or "").split()
     srv: DashServer | None = _LIVE["server"]
     alive = srv is not None and _LIVE["thread"] is not None and _LIVE["thread"].is_alive()
+    if "signout" in toks:
+        if alive:
+            srv.sign_out_everywhere()  # type: ignore[union-attr]
+            srv.conns.close()  # type: ignore[union-attr]
+        else:
+            SignIns().sign_out_everywhere()          # other dashboards of this home notice the new key
+        print("Every browser and phone is signed out. Type /open to sign in again.")
+        return
     if "stop" in toks:
         if alive:
             srv.phone.stop()  # type: ignore[union-attr]
@@ -2359,13 +2645,14 @@ def _phone_command(agent: Any, arg: str) -> None:
         print(f"Could not open phone access: {e}")
         return
     link = srv.phone.pairing_url()
-    print("\nScan this with your phone's camera (same Wi-Fi as this computer):\n")
-    try:
-        from axon.features.qr import qr_terminal
-        print(qr_terminal(link))
-    except Exception:
-        pass
-    print(f"\n  {link}")
+    with _unrecorded(sys.stdout, "The phone sign-in code was shown here (it is not kept in this log)."):
+        print("\nScan this with your phone's camera (same Wi-Fi as this computer):\n")
+        try:
+            from axon.features.qr import qr_terminal
+            print(qr_terminal(link))
+        except Exception:
+            pass                                     # the link below does the same
+        print(f"\n  {link}")
     print("  The link works once and expires in 10 minutes; type /phone again for a new one.")
     print("  Your phone then chats in this same session: messages show live in the terminal, the browser and the phone.")
     print("  Only devices on your own network can connect. The raw terminal is not offered on the phone. '/phone stop' turns it off.\n")
@@ -2377,7 +2664,7 @@ try:
     from axon.features import FeatureCommand
     COMMANDS = [FeatureCommand(name="/open", handler=_dash_command, category="Integrations", aliases=("/dash", "/web"),
                                description="Open the Axon app in your browser (chat, files, shell, commands, usage)",
-                               usage="/open [port] [--no-open] | /open stop"),
+                               usage="/open [port] [--no-open] | /open signout | /open stop"),
                 FeatureCommand(name="/phone", handler=_phone_command, category="Integrations", aliases=("/mobile", "/qr"),
                                description="Continue this chat from your phone: scan a QR code (same Wi-Fi)",
                                usage="/phone | /phone stop")]

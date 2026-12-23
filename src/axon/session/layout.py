@@ -629,6 +629,40 @@ def _write_report(home: Path, stamp: str, report: dict[str, Any]) -> Path:
     return path
 
 
+# ─── Chats in a folder several projects used ────────────────────────────────
+
+CLAIM_QUIET_S = 600.0      # an older Axon takes no lease: a chat written this recently may be open in one
+
+
+def claim_old_chats(workspace: Path) -> list[str]:
+    """Move this project's chats out of the older folder it shared with other projects, or they would not be listed any
+    more. Each transcript says which project it belongs to; one that does not say stays, and so do notes, which carry no
+    such record. Whole folders are renamed, nothing is overwritten, and ``claimed.jsonl`` in the old folder says what went
+    where. A chat that is open now is moved at a later start."""
+    from axon.session import lease
+    old = storage.unclaimed_project_dir(workspace)
+    if old is None or not (old / "sessions").is_dir():
+        return []
+    root, moved = storage._project_root(Path(workspace)), []
+    target = storage.sessions_dir(workspace)
+    for src in sorted((old / "sessions").iterdir()):
+        transcript, dst = src / storage.SESSION_FILE, target / src.name
+        try:
+            with open(transcript, encoding="utf-8", errors="replace") as f:
+                said = json.loads(f.readline(65536)).get("data", {}).get("workspace")
+            if not said or storage._project_root(Path(said)) != root:
+                continue
+            if src.is_symlink() or dst.exists() or lease.holder(src) or time.time() - transcript.stat().st_mtime < CLAIM_QUIET_S:
+                continue
+            with open(old / "claimed.jsonl", "a", encoding="utf-8", opener=storage.private_opener) as log:
+                log.write(json.dumps({"session": src.name, "from": str(src), "to": str(dst)}, ensure_ascii=False) + "\n")
+            os.rename(src, dst)
+            moved.append(src.name)
+        except (OSError, ValueError, AttributeError):
+            continue                     # encrypted, damaged or taken by another Axon just now: it stays where it is
+    return moved
+
+
 # ─── Startup ────────────────────────────────────────────────────────────────
 
 def startup(workspace: Path) -> dict[str, Any]:
@@ -636,13 +670,15 @@ def startup(workspace: Path) -> dict[str, Any]:
     generated READMEs. Never raises; returns {"migration": report, "readmes": [...]}."""
     out: dict[str, Any] = {"migration": {}, "readmes": []}
     t0 = time.time()
-    for step in ("migrate", "root", "relayout", "touch", "readme", "index"):
+    for step in ("migrate", "root", "claim", "relayout", "touch", "readme", "index"):
         try:
             if step == "migrate":
                 out["migration"] = migrate_legacy_sessions()
             elif step == "root":
                 out["legacy_root"] = migrate_legacy_root_dirs()
                 storage.ensure_home_layout()
+            elif step == "claim":
+                out["claimed"] = claim_old_chats(workspace)
             elif step == "relayout":  # flat files -> one folder per session (idempotent, moves only)
                 from axon.session.relayout import migrate_project
                 out["relayout"] = migrate_project(storage.project_dir(workspace))
@@ -661,5 +697,5 @@ def startup(workspace: Path) -> dict[str, Any]:
 __all__ = [
     "UNSORTED", "project_name", "project_root", "git_info", "project_info", "touch_project", "update_index",
     "index_path", "render_home_readme", "render_project_readme", "write_readmes", "write_if_changed",
-    "migrate_legacy_sessions", "migrate_legacy_root_dirs", "startup", "session_count", "dir_size",
+    "migrate_legacy_sessions", "migrate_legacy_root_dirs", "claim_old_chats", "startup", "session_count", "dir_size",
 ]

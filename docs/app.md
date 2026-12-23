@@ -174,10 +174,15 @@ The server is meant for you alone on your own machine.
 
 - **Loopback only.** It binds to `127.0.0.1` and there is no option to listen on any other address. Asking for
   another host raises an error.
-- **Private link.** The link carries a random token (`?t=...`). The server swaps it for an `HttpOnly`,
-  `SameSite=Strict` cookie and redirects, so the token does not stay in the address bar. Every request needs the
-  cookie. Anyone who has the link before it is used, or can read your browser's cookies, has the access
-  described below, so do not share it.
+- **Private link.** The link carries a random token (`?t=...`) that works once, within 10 minutes. The server swaps
+  it for a signed, `HttpOnly`, `SameSite=Strict` cookie and redirects, so the token does not stay in the address bar.
+  Every request needs the cookie. A browser stays signed in, also after a restart of Axon, until it has not used the
+  app for 7 days. For a new link type `/open` in Axon, or press Enter where `axon open` is running. Links are not kept
+  in the screen log or the journal. Do not share a link before you used it.
+- **Sign out everywhere.** In the command palette (Ctrl/Cmd+K), or `/open signout` in a terminal: every other browser and
+  every phone has to sign in again, and their open pages stop receiving anything.
+- **Limits.** One phone may hold 32 connections, all phones 128, everyone together 512. A request that arrives too
+  slowly is dropped. Turning phone access off ends the phones' open connections at once.
 - **Request checks.** Requests must carry a loopback `Host` header (a defence against DNS rebinding). Every POST
   must also come from the same origin and carry a JSON body (a defence against cross-site requests).
 - **No outside loads.** The page, its script, styles, icon and colours are built into Axon and served by the
@@ -228,4 +233,4 @@ phone the section list becomes a menu.
 ## Known limits
 
 - The app is in development; see the status note above.
-- If a tab shows "signed out", run `axon open` or `/open` again for a fresh link.
+- If a tab shows "signed out", type `/open`, press Enter where `axon open` is running, or run `axon open` again: a used link does not work twice.

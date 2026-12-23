@@ -1,14 +1,18 @@
 """MEM-05: every project has its own folder; folders from older versions stay with the project they belong to."""
 from __future__ import annotations
 
+import io
 import json
+import os
 import re
+import time
 from pathlib import Path
 
 import pytest
 
 from axon import storage
 from axon.agent.memory import MemoryLoader
+from axon.session import layout, lease
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +70,6 @@ def test_an_existing_project_keeps_its_folder(tmp_path, axon_home):
     assert loaded(two) == ("", [])
     meta = json.loads((old / "project.json").read_text(encoding="utf-8"))
     assert meta["root"] == str(one) and meta["name"] == "n" and meta["created"] == "2026-01-01"
-    from axon.session import layout
     layout.touch_project(two)
     layout.touch_project(one)
     assert storage.project_dir(one) == old and storage.project_dir(two) != old
@@ -121,3 +124,39 @@ def test_long_paths_stay_within_a_file_name(tmp_path):
     base = Path("/" + "x" * 150) / ("y" * 150)
     keys = {storage.project_key(base / n) for n in ("a-b", "a b")}
     assert len(keys) == 2 and all(len(k) <= 220 for k in keys)
+
+
+def test_chats_in_a_shared_folder_go_to_the_project_each_one_names(tmp_path, axon_home):
+    """The real case: a home folder that once was a git repository, so every project below it wrote into its folder."""
+    one, two = folder(tmp_path / "my-app"), folder(tmp_path / "my app")
+    old = old_folder(axon_home, one, one, one, two, one, one)
+    sessions = old / "sessions"
+    (sessions / "s0" / "todos.json").write_text("[]", encoding="utf-8")
+    (sessions / "s2" / "session.jsonl").write_text("not json\n", encoding="utf-8")          # does not say whose it is
+    for i in range(3):
+        os.utime(sessions / f"s{i}" / "session.jsonl", (time.time() - 9999,) * 2)            # s3 was used just now
+    before = snapshot(sessions)
+    assert layout.startup(one)["claimed"] == ["s0"]
+    assert layout.startup(two)["claimed"] == ["s1"]
+    assert layout.startup(one)["claimed"] == []
+    mine, theirs = snapshot(storage.sessions_dir(one)), snapshot(storage.sessions_dir(two))
+    assert set(mine) == {"s0/session.jsonl", "s0/todos.json"} and set(theirs) == {"s1/session.jsonl"}
+    assert {**snapshot(sessions), **mine, **theirs} == before                                 # nothing lost or changed
+    assert (old / "memory" / "MEMORY.md").is_file()
+    log = [json.loads(line) for line in (old / "claimed.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [r["session"] for r in log] == ["s0", "s1"] and all(Path(r["to"]).is_dir() for r in log)
+    os.utime(sessions / "s3" / "session.jsonl", (time.time() - 9999,) * 2)
+    held = lease.acquire(sessions / "s3")
+    assert layout.startup(one)["claimed"] == []                                               # open in an Axon right now
+    held.release()
+    assert layout.startup(one)["claimed"] == ["s3"]
+
+
+def test_the_screen_log_holds_no_key(tmp_path, axon_home):
+    from axon.ui.screen_log import ScreenLog
+    key = "xapp-" + "1A2b3C4d5E" * 2
+    log = ScreenLog(io.StringIO(), tmp_path / "screen.log")
+    log.write(f"token is {key} here\n")
+    log.close()
+    said = (tmp_path / "screen.log").read_text(encoding="utf-8")
+    assert key not in said and "token is" in said

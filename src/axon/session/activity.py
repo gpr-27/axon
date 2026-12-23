@@ -33,6 +33,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from axon.storage import SECRET_FORMATS
+
 KINDS: dict[str, str] = {
     "prompt": "a prompt you sent (typed, queued, or headless)",
     "command": "a slash command and its outcome",
@@ -95,6 +97,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?i)\b([A-Z0-9_]*(?:API[_-]?KEY|ACCESS[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*)"
                 r"(\s*[=:]\s*)(['\"]?)[^\s'\"]{6,}\3"), r"\1\2\3" + REDACTED + r"\3"),
     (re.compile(r"(?i)(://[^/\s:@]+:)[^@\s/]{3,}@"), r"\1" + REDACTED + "@"),
+    (SECRET_FORMATS, REDACTED),
 ]
 _SECRET_KEY = re.compile(r"(?i)(api[_-]?key|secret|password|passwd|authorization|access[_-]?token|auth[_-]?token"
                          r"|refresh[_-]?token|^token$|^key$|private[_-]?key)")
