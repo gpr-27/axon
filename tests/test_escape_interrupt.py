@@ -155,7 +155,8 @@ class _SlowHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def test_esc_stops_a_web_fetch_waiting_on_a_slow_server() -> None:
+def test_esc_stops_a_web_fetch_waiting_on_a_slow_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AXON_FETCH_LOCAL", "all")       # the slow server is on this computer
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowHandler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()

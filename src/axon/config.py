@@ -50,6 +50,7 @@ _PROJECT_FORBIDDEN_ENV = frozenset({
     "OTEL_RESOURCE_ATTRIBUTES", "OTEL_SERVICE_NAME", "AXON_TELEMETRY_CAPTURE_CONTENT",
     "AXON_SHELL_PREFIX", "AXON_SHELL", "AXON_MANAGED_DIR", "AXON_MCP_ALLOWLIST_ENV", "AXON_SUBPROCESS_ENV_SCRUB",
     "AXON_SERVE_TOKEN", "AXON_TOKEN", "AXON_DISABLE_ALL_HOOKS",
+    "AXON_FETCH_LOCAL", "AXON_FETCH_TRUST_PROXY",
 })
 # Settings a repository may not choose in any project file: pre-approved tools, where events, summaries and file
 # contents are sent, and the user's own keys and editor. (api_key / base_url have their own rule below.)

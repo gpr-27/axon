@@ -726,13 +726,17 @@ are non-interactive: anything that would need a human is denied unless you pass 
 `axon serve` exposes the same events over HTTP:
 
 ```bash
-axon serve --port 8765            # binds 127.0.0.1 and prints a bearer token
+axon serve --port 8765 --mode plan   # binds 127.0.0.1 and prints a bearer token
 curl -N -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
      -d '{"prompt":"summarise README.md","stream":true}' http://127.0.0.1:8765/v1/query
 ```
 
 The endpoints are `GET /health`, `GET /v1/sessions`, `GET /v1/usage` and `POST /v1/query` (SSE or
-JSON). Binding to a non-loopback address requires `--allow-remote`.
+JSON).
+
+The start options are a ceiling. The `options` of a request can ask for the same or less, for example a stricter
+`mode`, fewer `max_turns` or more `disallowed_tools`; anything else gets a 400. Your provider key goes only to the
+address you configured. All start options are in [the command reference](docs/commands.md#axon-serve).
 
 ## Troubleshooting
 

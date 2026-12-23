@@ -1682,7 +1682,7 @@ axon doctor
 axon mcp <list|get|add|add-json|remove|login|logout|reset-project-choices|serve|...>
 axon stats [today|7d|30d|all]
 axon report [--days N] [--out PATH] [--all-projects] [--open]
-axon serve [--port 8765] [--host 127.0.0.1] [--token T] [--workspace DIR] [--mode M]
+axon serve [--port 8765] [--host 127.0.0.1] [--token-file FILE] [--workspace DIR] [--mode M]
 axon map [path]
 axon new <template> <dir>
 axon purge [project|caches|all] [--yes]
@@ -1692,6 +1692,32 @@ axon agents [--json] [--workspace DIR]   # list subagent definitions and skipped
 In print mode (`-p`), a prompt can be a slash command. The process exits with status 1 when the
 command fails. Piped standard input is placed before the prompt:
 `git diff | axon -p "review this"`.
+
+### axon serve
+
+The start options are the most a request can have. The `options` object of `POST /v1/query` can ask for the same or
+less; anything else is refused with status 400.
+
+| Start option | What a request may do |
+|---|---|
+| `--mode M` (default `acceptEdits`) | Choose a stricter `mode`. `plan` is the strictest |
+| `--allowed-tools RULE ...` | Name some of these rules in `allowed_tools`, never new ones |
+| `--disallowed-tools RULE ...` | Add rules in `disallowed_tools`. Yours always stay |
+| `--max-turns N`, `--max-budget-usd USD` | Lower them. The budget is per session, not for the whole server |
+| `--model M`, `--allow-model M2` | Choose `M` or an allowed one (`*` is a wildcard; repeat the option for more) |
+| `--workspace DIR`, `--allow-workspace DIR2` | Choose one of these folders. A subfolder is a different folder |
+| `--mcp` | Turn `connect_mcp` off for a query |
+| `--allow-system-prompt` | Replace Axon's system prompt. Without it only `append_system_prompt` works, after your own text |
+
+`effort` and `thinking` can go down from your settings, not up. `provider` and `base_url` cannot be changed.
+
+**Token.** Axon makes a random one and prints it. To choose it, set `AXON_SERVE_TOKEN` or use `--token-file FILE` (`-` reads
+standard input). `--token T` still works, with a warning: other users of the computer can see it in the process list.
+
+**Other computers.** The server speaks plain HTTP. `--allow-remote` therefore needs `--behind-tls-proxy`, with which you say that
+a proxy with HTTPS (Caddy, nginx, Tailscale Serve) is in front and that only it can reach the port.
+
+**Errors.** An internal error gives the client a short text and an error id. The details are in the server's own output.
 
 <!-- BEGIN GENERATED: cli-help -->
 ```text

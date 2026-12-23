@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import os
 import queue
 import re
 import threading
@@ -38,7 +39,7 @@ from typing import Any, Callable, Iterator
 PERMISSION_MODES = ("default", "acceptEdits", "plan", "dontAsk", "auto", "bypass")
 INTERRUPTED_TEXT = "[Response interrupted]"
 _FAILED_STOPS = {"error", "blocked", "interrupted", "budget_exceeded", "token_budget", "max_iterations", "loop"}
-# Options a remote caller (e.g. `axon serve`) may set; code-only hooks are excluded.
+# Options that may come as JSON; code-only hooks are excluded. `axon serve` also limits their values: OptionLimits.
 JSON_OPTION_FIELDS = (
     "model", "provider", "base_url", "workspace", "mode", "effort", "thinking", "allowed_tools",
     "disallowed_tools", "system_prompt", "append_system_prompt", "max_turns", "trace_level",
@@ -46,11 +47,25 @@ JSON_OPTION_FIELDS = (
 )
 
 
+_OPTION_ALIASES = {
+    "allowedTools": "allowed_tools", "disallowedTools": "disallowed_tools",
+    "systemPrompt": "system_prompt", "appendSystemPrompt": "append_system_prompt",
+    "maxTurns": "max_turns", "permissionMode": "mode", "permission_mode": "mode",
+    "cwd": "workspace", "traceLevel": "trace_level", "baseUrl": "base_url",
+    "continue": "continue_session", "forkIfBusy": "fork_if_busy", "maxBudgetUsd": "max_budget_usd",
+}
+
+
 class SDKError(Exception):
     """Invalid SDK options or a failure to assemble the agent."""
 
 
-class SessionInUseError(SDKError):
+class RequestError(SDKError):
+    """The caller asked for something wrong or not allowed. The message is written for the caller: it never holds the text
+    of another exception, so `axon serve` can send it to a client. Other SDKErrors can hold one and stay on the server."""
+
+
+class SessionInUseError(RequestError):
     """The session to resume is open in another live process. ``holder`` has its pid, host and owner."""
 
     def __init__(self, session_id: str, holder: dict[str, Any]) -> None:
@@ -87,19 +102,15 @@ class AxonOptions:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None, base: AxonOptions | None = None) -> AxonOptions:
-        """Options from untrusted JSON (only :data:`JSON_OPTION_FIELDS`), layered over ``base``."""
+        """Options from JSON (only :data:`JSON_OPTION_FIELDS`), layered over ``base``. Any value is taken, so this is for
+        a program that acts for its own user. For somebody else's request use :meth:`OptionLimits.apply`."""
         opts = dataclasses.replace(base) if base is not None else cls()
         if not data:
             return opts
         if not isinstance(data, dict):
             raise SDKError("options must be a JSON object")
-        aliases = {"allowedTools": "allowed_tools", "disallowedTools": "disallowed_tools",
-                   "systemPrompt": "system_prompt", "appendSystemPrompt": "append_system_prompt",
-                   "maxTurns": "max_turns", "permissionMode": "mode", "permission_mode": "mode",
-                   "cwd": "workspace", "traceLevel": "trace_level", "baseUrl": "base_url",
-                   "continue": "continue_session", "forkIfBusy": "fork_if_busy", "maxBudgetUsd": "max_budget_usd"}
         for key, value in data.items():
-            name = aliases.get(key, key)
+            name = _OPTION_ALIASES.get(key, key)
             if name not in JSON_OPTION_FIELDS:
                 raise SDKError(f"unknown or disallowed option: {key}")
             if name in ("allowed_tools", "disallowed_tools"):
@@ -109,6 +120,218 @@ class AxonOptions:
                     raise SDKError(f"{key} must be a list of strings")
             setattr(opts, name, value)
         return opts
+
+
+# ─── options from somebody else's request ──────────────────────────────────
+
+# mode of the server -> modes that allow nothing more
+_TIGHTER_MODES = {
+    "bypass": ("bypass", "auto", "acceptEdits", "default", "dontAsk", "plan"),
+    "auto": ("auto", "default", "dontAsk", "plan"),
+    "acceptEdits": ("acceptEdits", "default", "dontAsk", "plan"),
+    "default": ("default", "dontAsk", "plan"),
+    "dontAsk": ("dontAsk", "plan"),
+    "plan": ("plan",),
+}
+_EFFORT_ORDER = ("reflex", "balanced", "synapse", "quantum")
+_EFFORT_NAMES = {"low": "reflex", "medium": "balanced", "high": "synapse", "xhigh": "quantum", "max": "quantum",
+                 "hyper": "quantum", **{e: e for e in _EFFORT_ORDER}}
+
+
+class OptionLimits:
+    """What the options of a client's request may ask for: the owner's start options, or less.
+
+    The limits are read once, when the server starts. Every option has its own rule (a ``_take_<option>`` method); an
+    option without one is refused, so a new entry in :data:`JSON_OPTION_FIELDS` stays closed until somebody decides."""
+
+    def __init__(self, base: AxonOptions, *, models: list[str] | None = None, workspaces: list[str | Path] | None = None,
+                 system_prompt: bool = False) -> None:
+        from axon.permissions.engine import PermissionEngine
+        from axon.providers.registry import active_preset
+        fixed = dict(base.settings_overrides or {})
+        if base.mode is not None:           # a start mode counts, also when the settings say to skip permissions
+            fixed["dangerously_skip_permissions"] = False
+        if base.max_budget_usd:             # ... and a start budget stops the turn, whatever the settings do at their own cap
+            fixed["budget_action"] = "stop"
+        if base.max_turns:                  # ... and a start turn limit is exact, as with `axon --max-turns`
+            fixed["auto_continue"] = 0
+        settings = build_settings(dataclasses.replace(base, settings_overrides=fixed))
+        self.settings = settings
+        self.workspace = Path(settings.workspace).expanduser().resolve()
+        self.workspaces = [self.workspace, *(Path(w).expanduser().resolve() for w in workspaces or [])]
+        self.models = [str(settings.model), *([base.model] if base.model else []), *(models or [])]
+        self.system_prompt = system_prompt
+        self.mode = str(settings.mode)
+        if self.mode == "bypass" and PermissionEngine(settings).bypass_disabled:
+            self.mode = "default"           # the settings lock bypass: it already works like default, so nothing looser fits
+        self.max_turns = int(settings.max_iterations)
+        self.effort = _EFFORT_NAMES[str(settings.effort)]
+        self.thinking = bool(settings.thinking)
+        caps = [float(c) for c in (settings.budget_session_usd, settings.session_cost_ceiling) if c and float(c) > 0]
+        self.max_budget_usd = min(caps) if caps else None
+        self.connect_mcp = bool(base.connect_mcp)
+        preset = active_preset(settings)
+        self._providers = {str(p).lower() for p in (settings.provider, base.provider, getattr(preset, "id", None)) if p}
+        self._base_url = str(settings.base_url or "").rstrip("/")
+        self.base = dataclasses.replace(
+            base, workspace=self.workspace, mode=self.mode, max_turns=self.max_turns,
+            allowed_tools=_split_rules(base.allowed_tools), disallowed_tools=_split_rules(base.disallowed_tools),
+            max_budget_usd=self.max_budget_usd,
+            settings_overrides={**fixed, "dangerously_skip_permissions": False})
+
+    def apply(self, data: Any) -> AxonOptions:
+        """The options for one request. Raises :class:`RequestError` for anything the owner did not allow."""
+        opts = dataclasses.replace(self.base)
+        if data is None:
+            return opts
+        if not isinstance(data, dict):
+            raise RequestError("options must be a JSON object")
+        for key, value in data.items():
+            name = _OPTION_ALIASES.get(key, key)
+            take = getattr(self, f"_take_{name}", None) if name in JSON_OPTION_FIELDS else None
+            if take is None:
+                raise RequestError(f"unknown or disallowed option: {key}")
+            if value is not None:           # null means "not given": it must not clear what the owner set
+                take(opts, key, value)
+        return opts
+
+    @staticmethod
+    def _text(key: str, value: Any) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise RequestError(f"{key} must be a non-empty string")
+        return value.strip()
+
+    @staticmethod
+    def _flag(key: str, value: Any) -> bool:
+        if not isinstance(value, bool):
+            raise RequestError(f"{key} must be true or false")
+        return value
+
+    @staticmethod
+    def _rules(key: str, value: Any) -> list[str]:
+        value = [value] if isinstance(value, str) else value
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise RequestError(f"{key} must be a list of strings")
+        return _split_rules(value)
+
+    def _take_mode(self, opts: AxonOptions, key: str, value: Any) -> None:
+        mode = self._text(key, value)
+        if mode not in PERMISSION_MODES:
+            raise RequestError(f"invalid mode {mode!r} (expected one of {', '.join(PERMISSION_MODES)})")
+        if mode not in _TIGHTER_MODES[self.mode]:
+            raise RequestError(f"mode {mode!r} allows more than this server's mode {self.mode!r}. "
+                               f"You can use: {', '.join(_TIGHTER_MODES[self.mode])}")
+        opts.mode = mode
+
+    def _take_allowed_tools(self, opts: AxonOptions, key: str, value: Any) -> None:
+        from axon.permissions.rules import parse_rule
+        rules = self._rules(key, value)
+        extra = [r for r in rules if r not in self.base.allowed_tools]
+        if extra:
+            raise RequestError(f"{key}: this server does not allow {extra[0]!r}. A request can only pick from the rules the server "
+                               "was started with (--allowed-tools)")
+        kept = [r for r in self.base.allowed_tools if parse_rule(r).negated]      # the owner's exceptions always stay
+        opts.allowed_tools = list(dict.fromkeys([*rules, *kept]))
+
+    def _take_disallowed_tools(self, opts: AxonOptions, key: str, value: Any) -> None:
+        from axon.permissions.rules import parse_rule
+        rules = self._rules(key, value)
+        if any(parse_rule(r).negated for r in rules):       # "!pattern" is an exception to the owner's own deny rules
+            raise RequestError(f"{key}: a rule with ! makes an exception, and a request can only add restrictions")
+        opts.disallowed_tools = list(dict.fromkeys([*opts.disallowed_tools, *rules]))
+
+    def _take_workspace(self, opts: AxonOptions, key: str, value: Any) -> None:
+        try:
+            folder = Path(self._text(key, value)).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError):
+            folder = None
+        # A subfolder is not simply "less": it has its own settings, and the deny rules of the folder above do not apply in it.
+        if folder is None or folder not in self.workspaces:
+            raise RequestError(f"{key}: this server does not serve that folder (the owner can add one with --allow-workspace)")
+        opts.workspace = folder
+
+    def _take_model(self, opts: AxonOptions, key: str, value: Any) -> None:
+        from fnmatch import fnmatchcase
+        model = self._text(key, value)
+        if not any(model == m or fnmatchcase(model, m) for m in self.models):
+            raise RequestError(f"{key}: this server does not allow {model!r} (the owner can add a model with --allow-model)")
+        opts.model = model
+
+    def _take_provider(self, opts: AxonOptions, key: str, value: Any) -> None:
+        if self._text(key, value).lower() not in self._providers:
+            raise RequestError(f"{key}: a request cannot change the provider of this server")
+
+    def _take_base_url(self, opts: AxonOptions, key: str, value: Any) -> None:
+        if self._text(key, value).rstrip("/") != self._base_url:
+            raise RequestError(f"{key}: a request cannot change where this server sends its model calls")
+
+    def _take_effort(self, opts: AxonOptions, key: str, value: Any) -> None:
+        effort = _EFFORT_NAMES.get(self._text(key, value).lower())
+        if effort is None:
+            raise RequestError(f"invalid effort (expected one of {', '.join(_EFFORT_NAMES)})")
+        if _EFFORT_ORDER.index(effort) > _EFFORT_ORDER.index(self.effort):
+            raise RequestError(f"{key} is above this server's limit ({self.effort})")
+        opts.effort = effort
+
+    def _take_thinking(self, opts: AxonOptions, key: str, value: Any) -> None:
+        if self._flag(key, value) and not self.thinking:
+            raise RequestError(f"{key} is off on this server")
+        opts.thinking = value
+
+    def _take_max_turns(self, opts: AxonOptions, key: str, value: Any) -> None:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise RequestError(f"{key} must be a whole number of 1 or more")
+        if value > self.max_turns:
+            raise RequestError(f"{key} is above this server's limit ({self.max_turns})")
+        opts.max_turns = value
+        opts.settings_overrides = {**opts.settings_overrides, "auto_continue": 0}
+
+    def _take_max_budget_usd(self, opts: AxonOptions, key: str, value: Any) -> None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+            raise RequestError(f"{key} must be a number above 0")
+        if self.max_budget_usd is not None and value > self.max_budget_usd:
+            raise RequestError(f"{key} is above this server's limit ({self.max_budget_usd:g})")
+        opts.max_budget_usd = float(value)
+        opts.settings_overrides = {**opts.settings_overrides, "budget_action": "stop"}
+
+    def _take_system_prompt(self, opts: AxonOptions, key: str, value: Any) -> None:
+        if not self.system_prompt:
+            raise RequestError(f"{key}: this server keeps its own system prompt (use append_system_prompt, or the owner can start it "
+                               "with --allow-system-prompt)")
+        opts.system_prompt = self._text(key, value)
+
+    def _take_append_system_prompt(self, opts: AxonOptions, key: str, value: Any) -> None:
+        own = self.settings.append_system_prompt        # the owner's text stays in front
+        opts.append_system_prompt = "\n\n".join(t for t in (own, self._text(key, value)) if t)
+
+    def _take_connect_mcp(self, opts: AxonOptions, key: str, value: Any) -> None:
+        if self._flag(key, value) and not self.connect_mcp:
+            raise RequestError(f"{key}: MCP servers are off on this server (the owner can start it with --mcp)")
+        opts.connect_mcp = value
+
+    def _take_resume(self, opts: AxonOptions, key: str, value: Any) -> None:
+        name = self._text(key, value)
+        # The id becomes part of a file path: it must not lead to the sessions of another folder.
+        if name in (".", "..") or any(c in name for c in "/\\\0") or (os.name == "nt" and ":" in name):
+            raise RequestError(f"{key} must be a session id or a session name without slashes")
+        opts.resume = name
+
+    def _take_continue_session(self, opts: AxonOptions, key: str, value: Any) -> None:
+        opts.continue_session = self._flag(key, value)
+
+    def _take_fork_if_busy(self, opts: AxonOptions, key: str, value: Any) -> None:
+        opts.fork_if_busy = self._flag(key, value)
+
+    def _take_trace_level(self, opts: AxonOptions, key: str, value: Any) -> None:
+        level = self._text(key, value)          # only a label in the events: no level adds data to them
+        if level not in ("compact", "normal", "detailed", "debug"):
+            raise RequestError(f"invalid {key} (expected compact, normal, detailed or debug)")
+        opts.trace_level = level
+
+    def hold(self, agent: Any) -> None:
+        """Limits that the options do not carry: words like "ultrathink" in a prompt do not raise effort or thinking here."""
+        if self.effort != _EFFORT_ORDER[-1] or not self.thinking:
+            agent._apply_thinking_boost = lambda _prompt: None
 
 
 # ─── event serialization ───────────────────────────────────────────────────
@@ -246,10 +469,10 @@ def build_settings(options: AxonOptions) -> Any:
     from axon.config import ConfigError, PermissionConfig, Settings
 
     if options.mode is not None and options.mode not in PERMISSION_MODES:
-        raise SDKError(f"invalid mode {options.mode!r} (expected one of {', '.join(PERMISSION_MODES)})")
+        raise RequestError(f"invalid mode {options.mode!r} (expected one of {', '.join(PERMISSION_MODES)})")
     ws = Path(options.workspace).expanduser().resolve() if options.workspace else None
     if ws is not None and not ws.is_dir():
-        raise SDKError(f"workspace does not exist: {ws}")
+        raise RequestError(f"workspace does not exist: {ws}")
     overrides: dict[str, Any] = {
         "model": options.model,
         "provider": options.provider,
@@ -325,7 +548,7 @@ def _resume(agent: Any, options: AxonOptions) -> None:
     if options.continue_session and not options.resume:
         target = agent.session.latest()
         if not target:
-            raise SDKError("no previous session to continue in this workspace")
+            raise RequestError("no previous session to continue in this workspace")
     elif options.resume:
         try:
             from axon.cli import find_session
@@ -333,8 +556,8 @@ def _resume(agent: Any, options: AxonOptions) -> None:
         except ImportError:
             target, candidates = (options.resume if agent.session.exists(options.resume) else None), []
         if target is None:
-            raise SDKError(f"ambiguous session {options.resume!r}: {', '.join(candidates[:8])}" if candidates
-                           else f"no session found: {options.resume}")
+            raise RequestError(f"ambiguous session {options.resume!r}: {', '.join(candidates[:8])}" if candidates
+                               else f"no session found: {options.resume}")
     if not target:
         return
     holder = agent.session.held_by(target)      # asked first, so a refused session is not touched at all
@@ -480,6 +703,7 @@ class AxonSession:
         self._lock = threading.Lock()
         self._turn_cost = 0.0
         self._started = False
+        self.crash: BaseException | None = None      # what ended the last turn, when it was not the agent's own answer
         self.agent = agent if agent is not None else build_agent(self.options, on_event=self._on_event)
         if agent is not None:
             self.agent.on_event = self._on_event
@@ -547,6 +771,7 @@ class AxonSession:
             except BaseException as e:  # surfaced as a result event, never lost in the thread
                 from axon.agent.loop import TurnResult
                 from axon.providers.base import Usage
+                self.crash = e
                 result = TurnResult(final_text=f"Axon error: {type(e).__name__}: {e}", stop_reason="error",
                                     iterations=0, tool_calls_count=0, usage=Usage(), error=str(e))
             q.put((_DONE, result, time.time() - t0))
@@ -580,6 +805,7 @@ class AxonSession:
             self._cancel.clear()
             self._interrupted = self._closed = False
             self._turn_cost = 0.0
+            self.crash = None
             if not self._started:
                 self._started = True
                 try:
@@ -660,5 +886,5 @@ def run(prompt: str, options: AxonOptions | None = None, *, typed_text: str | No
     return Result.from_event(events[-1], events)
 
 
-__all__ = ["AxonOptions", "AxonSession", "Result", "SDKError", "SessionInUseError", "build_agent", "build_settings",
+__all__ = ["AxonOptions", "AxonSession", "OptionLimits", "RequestError", "Result", "SDKError", "SessionInUseError", "build_agent", "build_settings",
            "event_to_dict", "result_to_dict", "usage_to_dict", "query", "run"]

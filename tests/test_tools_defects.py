@@ -129,8 +129,12 @@ def test_webfetch_refuses_redirect_to_private(ctx, reg, monkeypatch):
         reg.get("WebFetch").run({"url": "http://public.example.com/"}, ctx)
 
 
-def test_webfetch_loopback_still_allowed(ctx, reg, monkeypatch):
+def test_webfetch_loopback_needs_the_owners_permission(ctx, reg, monkeypatch):
     monkeypatch.setattr(_http, "_TRANSPORT", httpx.MockTransport(lambda r: httpx.Response(200, text="hi", headers={"content-type": "text/plain"})))
+    monkeypatch.delenv("AXON_FETCH_LOCAL", raising=False)
+    with pytest.raises(ToolError, match="AXON_FETCH_LOCAL=8000"):
+        reg.get("WebFetch").run({"url": "http://127.0.0.1:8000/"}, ctx)
+    monkeypatch.setenv("AXON_FETCH_LOCAL", "8000")
     out = reg.get("WebFetch").run({"url": "http://127.0.0.1:8000/"}, ctx)
     assert "hi" in out
 
