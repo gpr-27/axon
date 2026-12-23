@@ -496,8 +496,9 @@ def _record(ws: Path, path: Path, action: str, scope: str) -> None:
 
 def write_memory(ws: Path, scope: str, *, name: str, body: str, description: str = "", type_: str = "project",
                  file: str = "", extra: dict[str, Any] | None = None, created: str = "",
-                 expected_sha: str | None = None) -> WriteResult:
+                 expected_sha: str | None = None, note: str = "") -> WriteResult:
     """Create or update one memory: secrets redacted, previous version trashed, written atomically, indexed.
+    ``note``: a remark for the history entry.
     ``expected_sha``: the sha256 of the file text the caller read; a different current text raises
     ``memory_history.Conflict`` and nothing is written."""
     scope = norm_scope(scope)
@@ -550,7 +551,7 @@ def write_memory(ws: Path, scope: str, *, name: str, body: str, description: str
     _write_atomic(path, text)
     _record(ws, path, action, scope)
     from axon.features import memory_history as _mh
-    _mh.record(ws, _mh.note_key(scope, path.name), before, text, action)
+    _mh.record(ws, _mh.note_key(scope, path.name), before, text, action, note=note)
     warning = upsert_index(ws, scope, name, path.name, desc)
     return WriteResult(path, action, backup, labels, warning)
 
@@ -593,10 +594,13 @@ def move_memory(ws: Path, mem: Memory, dest_scope: str) -> WriteResult:
         if cur is None or cur.body.strip() != mem.body.strip():
             file = f"{mem.path.stem}-{mem.scope}.md"
     res = write_memory(ws, dest_scope, name=mem.name, body=mem.body, description=mem.description,
-                       type_=mem.type, file=file, created=mem.created, extra=mem.meta)
+                       type_=mem.type, file=file, created=mem.created, extra=mem.meta, note=f"moved from {mem.scope}:{mem.id}")
     delete_kind = trash_copy(ws, mem.scope, mem.path, "moved")
     if delete_kind is None:
         raise OSError(f"Could not keep a copy of {mem.path}; it was copied to {res.path} but not removed.")
+    from axon.features import memory_history as _mh
+    _mh.record(ws, _mh.note_key(mem.scope, mem.file), delete_kind.read_text(encoding="utf-8", errors="replace"), None, "deleted",
+               note=f"moved to {dest_scope}:{res.path.stem}")
     try:
         mem.path.unlink()
     except FileNotFoundError:
@@ -700,11 +704,16 @@ def restore(ws: Path, ref: str) -> tuple[Path, Path | None] | None:
     target = scope_dir(ws, entry.scope) / entry.original
     target.parent.mkdir(parents=True, exist_ok=True)
     data = entry.path.read_bytes()
+    before = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else None
     backup = None
     if target.exists() and target.read_bytes() != data:
         backup = trash_copy(ws, entry.scope, target, "replaced")
-    _write_atomic(target, data.decode("utf-8", errors="replace"))
+    text = data.decode("utf-8", errors="replace")
+    _write_atomic(target, text)
     if target.name != INDEX:
+        from axon.features import memory_history as _mh
+        _mh.record(ws, _mh.note_key(entry.scope, target.name), before, text, "restored",
+                   note=f"from the trash ({entry.kind} {entry.when})")
         mem = parse_memory(target, entry.scope)
         if mem is not None:
             upsert_index(ws, entry.scope, mem.name, mem.file, mem.description)
