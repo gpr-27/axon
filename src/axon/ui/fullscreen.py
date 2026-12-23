@@ -226,7 +226,7 @@ class Screen:
         self.fd = os.dup(sys.__stdout__.fileno()) if fd is None else fd
         self.cols, self.height = _size(self.fd)
         self.lock = threading.RLock()            # the page and the view
-        self._tty = threading.RLock()            # what is written to the terminal
+        self._tty = threading.RLock()            # what is written to the terminal; taken last, never before `lock`
         self.page = Page(self.cols, self.height, self._current_tag, self._is_spinner, self._control)
         self.layout = Layout(getattr(agent, "tools", None))
         self.extra: dict[int, Any] = {}          # blocks that are not in the renderer's transcript (restored sessions, !cmd)
@@ -957,10 +957,16 @@ class Screen:
         return render_cells([(ch, apply_sgr(st, "7")) if lo <= i < hi else (ch, st) for i, (ch, st) in enumerate(cells)])
 
     def paint(self) -> None:
+        if not self._on or self._guest is not None:
+            return
+        size = (self.cols, self.height)
+        rows, cursor = self.compose()            # needs the page: never while holding the terminal, a writer does the reverse
         with self._tty:
             if not self._on or self._guest is not None:
                 return
-            rows, cursor = self.compose()
+            if size != (self.cols, self.height):     # resized in between: this frame is for the old window
+                self._dirty.set()
+                return
             buf: list[str] = []
             if len(self._last) != len(rows):
                 self._last = ["\0"] * len(rows)

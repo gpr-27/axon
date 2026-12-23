@@ -151,7 +151,8 @@ def test_new_output_does_not_pull_the_view_down(axon_env: AxonEnv) -> None:
         s.until("Axon v")
         s.settle(0.1)
         s.click(r"Bash +input")                               # a click while the answer streams
-        s.until("Output #1")
+        s.until("▾ ● Bash")
+        s.settle(0.1)
         seen = s.rows()[:20]
         s.until("new output", timeout=10)
         s.idle()

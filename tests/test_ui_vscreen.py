@@ -76,3 +76,32 @@ def test_keys_read_by_two_threads_keep_their_order() -> None:
         screen._stop.set()
         pump.join(5)
         os.close(null)
+
+
+def test_a_window_title_written_while_a_frame_is_drawn_does_not_freeze_the_screen() -> None:
+    """The writer holds the page and wants the terminal; the painter must not hold the terminal and want the page."""
+    null = os.open(os.devnull, os.O_WRONLY)
+    screen = Screen(fd=null)
+    screen._on = True
+    drawing, titled = threading.Event(), threading.Event()
+    compose, control = screen.compose, screen.page._control
+
+    def slow_compose():
+        drawing.set()
+        titled.wait(5)                            # the writer is inside write() now
+        return compose()
+
+    def title(seq: str) -> None:
+        titled.set()
+        time.sleep(0.05)
+        control(seq)
+
+    screen.compose, screen.page._control = slow_compose, title
+    painter = threading.Thread(target=screen.paint, daemon=True)
+    writer = threading.Thread(target=lambda: (drawing.wait(5), screen.write("\x1b]0;axon\x07")), daemon=True)
+    painter.start()
+    writer.start()
+    painter.join(5)
+    writer.join(5)
+    assert titled.is_set() and not painter.is_alive() and not writer.is_alive()
+    os.close(null)
