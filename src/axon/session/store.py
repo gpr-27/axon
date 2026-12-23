@@ -642,6 +642,7 @@ class SessionStore:
         messages: list[dict[str, Any]] = []
         prompt_start = 0          # len(messages) before the latest user_message record
         prev_type = ""
+        checkpoint: Any = None    # what the last compaction kept besides its messages (absent in older sessions)
         for entry in iter_records(target):
             t = entry.get("type")
             data = entry.get("data", {})
@@ -682,6 +683,8 @@ class SessionStore:
                         messages.append({"role": "assistant", "content": blocks or data.get("text", "")})
                 elif t in ("compaction", "rewind") and isinstance(data, dict) and isinstance(data.get("messages"), list):
                     messages = [dict(m) for m in data["messages"] if isinstance(m, dict)]
+                    if t == "compaction":
+                        checkpoint = data.get("checkpoint")
                     # A compaction at a turn's first model call keeps that turn's prompt as the last message: a
                     # rolled-back failure that follows must cut there, not at the length before the compaction.
                     prompt_start = next((i for i in range(len(messages) - 1, -1, -1) if is_user_prompt(messages[i])),
@@ -704,7 +707,9 @@ class SessionStore:
                         messages.append({"role": "user", "content": content})
             except (KeyError, TypeError):
                 continue
-        return Conversation(messages)
+        conv = Conversation(messages)
+        conv.checkpoint = checkpoint if isinstance(checkpoint, dict) else None  # type: ignore[attr-defined]
+        return conv
 
     def recorded_tool_outputs(self, session_id: str | None = None) -> list[dict[str, Any]]:
         """Tool results recorded in a transcript, oldest first, numbered from 1:
