@@ -878,6 +878,8 @@ class Agent:
     def set_mode(self, mode: str) -> None:
         """Switch the permission mode (settings + permission engine) and record it."""
         previous = self.settings.mode
+        if mode == "plan" and previous != "plan":
+            self._mode_before_plan = previous
         self.settings = self.settings.model_copy(update={"mode": mode})
         try:
             self.permissions.settings = self.settings
@@ -2311,6 +2313,7 @@ class Agent:
         goal_round = 0                # grader calls so far this turn (the round limit is in agent.goal_rounds)
         last_round: list[dict[str, Any]] = []
         system_blocks = self.system_blocks()
+        told_mode = self.settings.mode              # what the system prompt says about the permission mode
         tool_schemas = self.tool_schemas()
         limit = max(1, int(self.settings.max_iterations))
         auto_rounds = 0 if self.is_subagent else max(0, int(getattr(self.settings, "auto_continue", 0) or 0))
@@ -2631,6 +2634,9 @@ class Agent:
             self._append_results(results)
             last_round = self._observations(tool_uses, results, iterations)
             stop_continuations = 0
+            if self.settings.mode != told_mode:     # a plan was approved, or the user switched the mode meanwhile
+                told_mode = self.settings.mode
+                system_blocks = self.system_blocks()
             if cut_by == "model_context_window_exceeded" and overflow_retries < MAX_OVERFLOW_RETRIES:
                 # Same recovery as a text reply cut by a full context: without it the next call overflows again.
                 overflow_retries += 1
@@ -3540,7 +3546,10 @@ class Agent:
                     self._hook_stop = self._hook_stop or f"PermissionRequest hook denied {tool.name} and stopped: {why}"
                 self._perm_event(block, "deny", f"PermissionRequest hook: {why}", "hook")
                 return self._error_result(block, f"Permission denied by PermissionRequest hook: {why}")
-        comment = ""
+        if outcome == "ask" and tool.name == "ExitPlanMode" and self.settings.mode == "plan" \
+                and (self.is_subagent or self.on_approval is None):
+            outcome, reason = "allow", "Nobody can approve a plan here: it is reported and plan mode stays on."
+        comment, approved = "", False
         if self._declined:
             self._perm_event(block, "deny", "The user declined an earlier action in this step.", "user")
             return self._error_result(block, "Not run: the user declined an earlier action in this step and the turn stopped.")
@@ -3564,7 +3573,10 @@ class Agent:
                 # A reason lets the model carry on. A plain No stops the turn, in the main conversation only.
                 self._declined = not comment and self.decline_ends_turn and not self.is_subagent
                 return self._error_result(block, f"User declined this action. Their reason: {comment}" if comment else "User declined this action.")
-            if approval == "always":
+            approved = True
+            if tool.name == "ExitPlanMode":
+                pass                     # a yes is for this plan only
+            elif approval == "always":
                 self._grant_session(tool.name)
             elif approval == "rule":
                 self._grant_always(tool.name, tool_input)
@@ -3578,6 +3590,7 @@ class Agent:
             agent=self,
             checkpoints=self.checkpoints,
             tool_use_id=block.id,
+            approved=approved,
         )
         snapshot = self._snapshot_files(tool.name, tool_input)
         t_tool = time.monotonic()

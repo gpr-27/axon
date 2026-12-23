@@ -176,7 +176,15 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "") -> Appr
 
     comment = ""
     tool_name_s = _clean(tool_name)
-    header = [f"  {GOLD}{BOLD}⚠ Allow {tool_name_s}?{RST}", *_detail_lines(tool_name, args, reason), ""]
+    is_plan = tool_name == "ExitPlanMode"
+    if is_plan:
+        from axon.ui.render import format_markdown
+        width = max(20, plat.term_size()[0] - 6)
+        header = [f"  {GOLD}{BOLD}Axon's plan{RST}", "",
+                  *(f"    {r}" for r in format_markdown("\n".join(map(_clean, str(args.get("plan") or "").splitlines())), max_width=width).splitlines()), "",
+                  f"  {GOLD}{BOLD}Approve this plan?{RST}", ""]
+    else:
+        header = [f"  {GOLD}{BOLD}⚠ Allow {tool_name_s}?{RST}", *_detail_lines(tool_name, args, reason), ""]
     rule = narrow_rule_label(tool_name, args)
     explain = decision_help.approval_lines(tool_name, args, reason, rule)   # what is asked, why, what each answer does
     with pause_spinners(), paused(), live_status.waiting("user", what=f"approve {tool_name_s}"):
@@ -187,12 +195,15 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "") -> Appr
                            hint=f"every {tool_name_s} call until you exit · a"),
                 SelectItem("No", value="deny", hint="n · esc"),
             ]
-            if rule:
+            if is_plan:
+                items = [SelectItem("Yes, start working on it", value="once", hint="leaves plan mode · y"),
+                         SelectItem("No, keep planning", value="deny", hint="tab to say what to change · n · esc")]
+            elif rule:
                 items.append(SelectItem(f"Yes, always allow {_clean(rule)}", value="rule",
                                         hint="saved for this project (.axon/settings.local.json)"))
 
             comments = None if tool_name in _NO_COMMENT_TOOLS else _CommentField(
-                f"↑↓ move · enter choose · tab comment · 1-{len(items)} quick pick · y yes · a session · n/esc deny")
+                f"↑↓ move · enter choose · tab comment · 1-{len(items)} quick pick · y yes · {'' if is_plan else 'a session · '}n/esc deny")
             footer = comments.footer if comments is not None else (
                 f"↑↓ move · enter choose · 1-{len(items)} quick pick · y yes · a session · n/esc deny")
 
@@ -202,7 +213,9 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "") -> Appr
                 value = _KEYS.get(key.lower()) if len(key) == 1 else None
                 if value is None:
                     return False
-                sel.finish(next(it for it in sel.items if it.value == value))
+                found = next((it for it in sel.items if it.value == value), None)
+                if found is not None:
+                    sel.finish(found)
                 return True
 
             sys.stdout.write("\n" + "\n".join(header) + "\n")
@@ -223,7 +236,8 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "") -> Appr
         else:
             print("\n" + "\n".join(header))
             decision_help.show(explain)
-            print(f"  {MINT}[y]{RST} yes (this call)   {GOLD}[a]{RST} every {tool_name_s} call this session   {ROSE}[n]{RST} no")
+            every = "" if is_plan else f"   {GOLD}[a]{RST} every {tool_name_s} call this session"
+            print(f"  {MINT}[y]{RST} yes ({'start working on it' if is_plan else 'this call'}){every}   {ROSE}[n]{RST} no")
             if tool_name not in _NO_COMMENT_TOOLS:
                 print(f"  {SLATE}to add a note for the model: y: use staging   or   n: not on main{RST}")
             try:
@@ -232,10 +246,10 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "") -> Appr
                 typed = "n"
             answer, _, note = typed.partition(":")
             answer = answer.strip().lower()
-            result = "once" if answer in ("y", "yes") else ("always" if answer in ("a", "always") else "deny")
+            result = "once" if answer in ("y", "yes") else ("always" if answer in ("a", "always") and not is_plan else "deny")
             if result != "always" and tool_name not in _NO_COMMENT_TOOLS:    # the same options take a note as in the picker
                 comment = " ".join(note.split())
-    label = {"once": f"{MINT}✓ Allowed once",
+    label = {"once": f"{MINT}✓ Plan approved" if is_plan else f"{MINT}✓ Allowed once",
              "always": f"{GOLD}✓ Allowed for this session (all {tool_name_s} calls)",
              "rule": f"{GOLD}✓ Allowed {_clean(rule)} for this project",
              "deny": f"{ROSE}✗ Denied"}[result]

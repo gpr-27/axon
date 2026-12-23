@@ -64,8 +64,8 @@ def test_default_tool_set_is_compact(reg):
                     "UiPreview", "GoToDefinition", "FindReferences", "SemanticSearch", "Doctor"):
         assert removed not in names
     # 20 built-ins + feature TOOLS (UsageStats) + Monitor, Git, CheckpointList/Undo, EnterPlanMode, LSP (only with a server)
-    # + CronCreate/List/Delete, ScheduleWakeup
-    assert len(names) <= 32
+    # + CronCreate/List/Delete, ScheduleWakeup + StopSubagent (the lead manages its subagents)
+    assert len(names) <= 33
 
 
 @pytest.mark.parametrize("style", ["anthropic", "openai"])

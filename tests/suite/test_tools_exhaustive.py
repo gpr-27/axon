@@ -244,4 +244,4 @@ def test_exit_plan_mode_validation(tool_ctx: ToolContext):
         tool.run({}, tool_ctx)
 
     res = tool.run({"plan": "1. Research\n2. Implement\n3. Verify"}, tool_ctx)
-    assert "Plan proposed for approval" in res
+    assert "Plan mode is not on" in res and "1. Research" in res

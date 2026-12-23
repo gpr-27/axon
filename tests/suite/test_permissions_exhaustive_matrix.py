@@ -57,13 +57,17 @@ def test_plan_mode_denies_mutating_tools(permissions: PermissionEngine, tool_nam
     assert "plan mode prevents" in decision.reason.lower()
 
 @pytest.mark.parametrize("tool_name", [
-    "Read", "Ls", "Glob", "Grep", "CodeSearch", "ExitPlanMode", "Doctor"
+    "Read", "Ls", "Glob", "Grep", "CodeSearch", "Doctor"
 ])
-def test_plan_mode_allows_readonly_and_exit(permissions: PermissionEngine, tool_name: str):
+def test_plan_mode_allows_readonly(permissions: PermissionEngine, tool_name: str):
     reg = create_default_registry()
     tool = reg.get(tool_name)
     decision = permissions.check(tool, {"path": "test.txt"}, mode="plan")
     assert decision.outcome == "allow"
+
+def test_leaving_plan_mode_is_asked_every_time(permissions: PermissionEngine):
+    decision = permissions.check(create_default_registry().get("ExitPlanMode"), {"plan": "1. Do it"}, mode="plan")
+    assert decision.outcome == "ask" and decision.hard
 
 # ─── Path Jail & Traversal Security (15 tests) ──────────────────────────────
 @pytest.mark.parametrize("bad_path", [

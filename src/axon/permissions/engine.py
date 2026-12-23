@@ -48,7 +48,7 @@ RuleKind = Literal["allow", "deny", "ask"]
 RULE_KINDS: tuple[str, ...] = ("allow", "ask", "deny")
 
 # Task: subagents get read-only tools in plan mode. ScheduleWakeup only times a /loop the user started.
-PLAN_MODE_ALLOWED = frozenset({"ExitPlanMode", "TodoWrite", "Task", "ScheduleWakeup"})
+PLAN_MODE_ALLOWED = frozenset({"TodoWrite", "Task", "ScheduleWakeup"})
 PLAN_MODE_ASK = frozenset({"WebFetch", "WebSearch"})  # network reads: allowed to ask in plan mode
 READONLY_GIT = frozenset({"status", "diff", "log", "show", "branch", "blame", "remote", "describe", "rev-parse", "ls-files", "shortlog", "tag"})
 LOCAL_SETTINGS = Path(".axon") / "settings.local.json"
@@ -703,8 +703,13 @@ class PermissionEngine:
             return Decision("deny", f"Blocked by deny rule: {hit}", str(hit))
 
         # 3. Plan mode denies every mutating tool, shell commands included.
-        if mode == "plan" and not readonly and name not in PLAN_MODE_ALLOWED and name not in PLAN_MODE_ASK and not self._readonly_git(name, args):
+        if mode == "plan" and not readonly and name not in PLAN_MODE_ALLOWED and name not in PLAN_MODE_ASK and name != "ExitPlanMode" \
+                and not self._readonly_git(name, args):
             return Decision("deny", f"Plan mode prevents mutating action '{name}'.")
+
+        # Approving a plan is what lets the edits start, so a person answers it: no rule and no hook does.
+        if mode == "plan" and name == "ExitPlanMode":
+            return Decision("ask", "Approving the plan leaves plan mode, and the work on it starts.", hard=True)
 
         # 3a. No allow rule, hook or mode approves these.
         if command:

@@ -31,7 +31,7 @@ _EFFECTS: dict[str, tuple[str, str]] = {
     "WebFetch": ("fetches this page", "use the network; nothing on your disk changes"),
     "Http": ("sends this HTTP request", "use the network and maybe change things on the remote server"),
     "Task": ("starts a subagent for this job", "start a subagent whose own tool calls are checked one by one"),
-    "ExitPlanMode": ("shows its plan for your review", "nothing by itself; it only shows the plan"),
+    "ExitPlanMode": ("asks you to approve its plan", "leave plan mode and start working on the plan"),
 }
 
 

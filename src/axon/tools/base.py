@@ -31,6 +31,7 @@ class ToolContext:
     checkpoints: CheckpointManager | None = None
     tool_use_id: str = ""  # the model's id for this call (Task uses it to keep subagent numbers in call order)
     images: list[Any] = field(default_factory=list)  # ImageRef(s) a tool wants carried with its result
+    approved: bool = False  # a person answered yes to this very call
 
 
 class Tool(ABC):

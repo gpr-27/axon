@@ -167,8 +167,8 @@ class StopSubagentTool(Tool):
 class ExitPlanModeTool(Tool):
     name: ClassVar[str] = "ExitPlanMode"
     description: ClassVar[str] = (
-        "Propose a concrete plan and exit 'plan' mode. "
-        "Presents the finalized implementation plan for human review."
+        "Show the user your complete plan and ask to leave plan mode. If they approve, plan mode ends and you carry the "
+        "plan out right away. If they say no, plan mode stays on: change the plan to match what they said."
     )
     schema: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -182,21 +182,33 @@ class ExitPlanModeTool(Tool):
     default_permission: ClassVar[str] = "ask"
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        plan = args.get("plan", "")
-        if not plan:
+        plan = str(args.get("plan") or "")
+        if not plan.strip():
             raise ToolError("ExitPlanMode requires 'plan'.")
+        agent = getattr(ctx, "agent", None)
+        planning = getattr(getattr(agent, "settings", None), "mode", "") == "plan"
+        approved = ctx.approved and planning and not getattr(agent, "is_subagent", False)
+        path: Any = None
         try:
             import time as _time
             from axon import storage
             from axon.session.library import record_run
-            agent = getattr(ctx, "agent", None)
             path = storage.project_subdir(ctx.workspace, "plans") / f"{_time.strftime('%Y%m%d-%H%M%S')}-plan.md"
             path.write_text(plan + "\n", encoding="utf-8")
-            record_run("plan", {"action": "approved", "source": "ExitPlanMode", "path": str(path), "plan": plan},
+            record_run("plan", {"action": "approved" if approved else "proposed", "source": "ExitPlanMode", "path": str(path), "plan": plan},
                        agent=agent, workspace=ctx.workspace)
         except Exception:
-            pass
-        return f"Plan proposed for approval:\n\n{plan}"
+            pass                         # the plan is in the conversation too
+        saved = f" It is saved in {path}." if path is not None and path.is_file() else ""
+        if approved:
+            mode = getattr(agent, "_mode_before_plan", "") or "default"
+            agent.set_mode(mode)
+            return (f"The user approved the plan. Plan mode is off (permission mode: {mode}); what was said earlier about plan mode "
+                    f"no longer applies. Carry the plan out now, step by step.{saved}\n\n{plan}")
+        if planning:
+            return (f"Nobody can approve a plan here, so plan mode stays on and nothing may be changed.{saved} "
+                    f"Finish by giving the plan as your answer.\n\n{plan}")
+        return f"Plan mode is not on, so there is nothing to leave.{saved} The plan:\n\n{plan}"
 
 
 class EnterPlanModeTool(Tool):
