@@ -41,7 +41,7 @@ STATUS_GLYPHS = {
     "pending": ("☐", "[ ]"), "running": ("◐", "[~]"), "done": ("☑", "[x]"),
     "failed": ("✗", "[!]"), "skipped": ("⊘", "[-]"),
 }
-_FAILED_STOPS = {"error", "blocked", "interrupted", "budget_exceeded", "token_budget", "max_iterations"}
+_FAILED_STOPS = {"error", "blocked", "interrupted", "budget_exceeded", "token_budget", "max_iterations", "loop"}
 
 
 # ─── Model ────────────────────────────────────────────────────────────────

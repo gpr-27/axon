@@ -4036,7 +4036,7 @@ class Renderer:
     # ── footer ────────────────────────────────────────────────────────────
     _STOP_LABELS = {"error": "Failed", "interrupted": "Interrupted", "blocked": "Blocked", "declined": "Declined",
                     "budget_exceeded": "Stopped (budget)", "token_budget": "Stopped (token budget)",
-                    "max_iterations": "Stopped (iteration limit)"}
+                    "max_iterations": "Stopped (iteration limit)", "loop": "Stopped (repeating itself)"}
 
     def turn_footer(self, tool_count: int, usage: Any, cost: float, elapsed: float, llm_calls: int = 1,
                     stop_reason: str = "", error: str = "") -> None:

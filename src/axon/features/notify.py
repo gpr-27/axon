@@ -356,7 +356,7 @@ def emit_for_agent(agent: Any, kind: str, summary: str) -> dict[str, Any] | None
     return emit(kind, summary, session=sid, settings=getattr(agent, "settings", None))
 
 
-_WORDS = {"error": "stopped with an error", "max_iterations": "reached its step limit"}
+_WORDS = {"error": "stopped with an error", "max_iterations": "reached its step limit", "loop": "kept repeating the same step"}
 
 
 def turn_finished(agent: Any, result: Any) -> None:
@@ -370,7 +370,7 @@ def turn_finished(agent: Any, result: Any) -> None:
         if getattr(agent, "budget_pause", None) is None:       # a daily or monthly limit (a pause already announced itself)
             emit_for_agent(agent, "budget_reached", "A spending limit stopped the run")
         return
-    if stop in ("error", "max_iterations"):
+    if stop in _WORDS:
         emit_for_agent(agent, "run_failed", f"Axon {_WORDS[stop]}")
         return
     emit_for_agent(agent, "idle", "Axon finished and is waiting for you")

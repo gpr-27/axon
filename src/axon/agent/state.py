@@ -291,6 +291,24 @@ class Conversation:
         return fixes
 
 
+def answer_open_calls(messages: list[dict[str, Any]], known: dict[str, dict[str, Any]]) -> None:
+    """The last message is an assistant turn whose batch never ended: add its results, the *known* ones as they were saved."""
+    last = messages[-1] if messages else {}
+    if last.get("role") != "assistant":
+        return
+    content = last.get("content")
+    ids = [str(b.get("id")) for b in content if isinstance(b, dict) and b.get("type") == "tool_use"] if isinstance(content, list) else []
+    calls = [str(c.get("id")) for c in last.get("tool_calls") or [] if isinstance(c, dict) and c.get("id")]
+    if not any(i in known for i in (*ids, *calls)):
+        return
+    if calls:
+        messages.extend({"role": "tool", "tool_call_id": i, "content": known[i]["content"] if i in known else INTERRUPTED_RESULT} for i in calls)
+        return
+    messages.append({"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": i, "content": known[i]["content"] if i in known else INTERRUPTED_RESULT,
+         **({"is_error": True} if i not in known or known[i].get("is_error") else {})} for i in ids]})
+
+
 def _sha256_of(p: Path) -> str:
     """Hash a file in chunks: Read registers images, PDFs and binaries of any size, which must not be loaded whole."""
     h = hashlib.sha256()

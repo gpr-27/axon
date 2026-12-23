@@ -333,7 +333,7 @@ def sdk_runner(task: dict[str, Any], ctl: RunControl) -> dict[str, Any]:
     usage = res.usage or {}
     failure = {"budget": "cap_reached", "timeout": "timeout", "stopped": "cancelled"}.get(status, "")
     if status == "failed":
-        failure = "max_iterations" if stop == "max_iterations" else "model_error"
+        failure = stop if stop in ("max_iterations", "loop") else "model_error"
     return {"status": status, "cost_usd": float(res.cost_usd or 0.0), "session_id": res.session_id, "error": err, "stop_reason": stop,
             "failure": failure, "tokens_in": int(usage.get("input_tokens", 0) or 0), "tokens_out": int(usage.get("output_tokens", 0) or 0)}
 

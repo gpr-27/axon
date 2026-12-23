@@ -19,7 +19,7 @@ from axon.config import ConfigError, PermissionConfig, Settings
 from axon.errors import AxonError
 
 SUBCOMMANDS = ("mcp", "doctor", "purge", "agents")
-_FAILED_STOPS = {"error", "blocked", "interrupted", "budget_exceeded", "token_budget", "max_iterations", "declined"}
+_FAILED_STOPS = {"error", "blocked", "interrupted", "budget_exceeded", "token_budget", "max_iterations", "loop", "declined"}
 _ESCAPE_FRAGMENTS = {"[A", "[B", "[C", "[D", "OA", "OB", "OC", "OD", "\x1b"}
 
 
@@ -1546,7 +1546,7 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
         pass
     try:
         from axon.ui.notify import notify_event
-        failed = getattr(res, "stop_reason", "") in ("error", "blocked", "budget_exceeded", "max_iterations")
+        failed = getattr(res, "stop_reason", "") in ("error", "blocked", "budget_exceeded", "max_iterations", "loop")
         if failed:
             notify_event("turn_failed", f"{label} stopped ({getattr(res, 'stop_reason', '')})",   # the reason word only: never the model's text
                          settings=agent.settings, elapsed=elapsed)

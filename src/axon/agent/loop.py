@@ -29,6 +29,7 @@ from axon.agent import filechanges
 from axon.agent.state import Conversation, FileState, StopSafeLock, TodoState, record_usage
 from axon.agent import large_input, suggest
 from axon.agent import budget_pause
+from axon.agent.loop_guard import NOTE as LOOP_NOTE, STOP_AT, WARN_AT, LoopGuard
 from axon.tools import diagnostics
 from axon.agent.prompt import build_system
 from axon.agent.context import ContextManager
@@ -112,6 +113,9 @@ STEP_WARNING_SUB = ("[Axon: {left} step{s} left before your step limit ({limit})
                     "your final report.]")
 STEP_WARNING_MAIN = ("[Axon: {left} step{s} left before the step limit ({limit}). Finish the current change soon "
                      "and wrap up with a summary.]")
+LOOP_WRAP_UP_NOTE = ("[Axon: the same {tool} call was made {times} times with the same result, so this run is stopped. Tools are no longer "
+                     "available; do not call any. Write your final report now: what you found, what you did, what is left and what "
+                     "kept failing.]")
 WRAP_UP_NOTE = ("[Axon: you reached the step limit ({limit} steps). Tools are no longer available; do not call any. "
                 "Write your final report now: what you found (exact file paths and line numbers), what you did "
                 "(files changed, commands run and their results), and what remains undone or unverified.]")
@@ -466,9 +470,13 @@ class Agent:
         self._turn_counter = 0
         self._approval_lock = threading.Lock()
         self._partial_results: list[ToolResultBlock | None] = []
+        self._batch_cancel = threading.Event()              # set when the user stopped the tools that run now
+        self._batch_threads: dict[int, str] = {}            # thread id -> tool it runs
+        self._save_early = False                            # keep each finished result at once: a crash must not lose it
         self._last_cut_usage = Usage()
         self._cut_usage = Usage()       # tokens the provider reported before a stream was cut (still billed to the person)
         self._current_turn_prompt = ""
+        self._auto_blocked = ""              # auto mode blocked too much and nobody can be asked: why the run ends
         self._user_request = ""              # the person's own last request (never an agent's or a schedule's text)
         self._earlier_requests: list[str] = []          # and the ones before it
         # Set when the last turn ended on a provider error: {"prompt": str, "resume": bool}. /retry uses it.
@@ -2115,13 +2123,14 @@ class Agent:
             pass
 
     def _step_limit_wrap_up(self, system_blocks: list[dict[str, Any]], tool_schemas: list[dict[str, Any]],
-                            iterations: int, last_round: list[dict[str, Any]], user_input: str) -> tuple[str | None, Usage]:
+                            iterations: int, last_round: list[dict[str, Any]], user_input: str,
+                            note: str = "") -> tuple[str | None, Usage]:
         """At the step limit, one last call that asks for the final report (found / did / left undone) instead of
         losing the work. The tool definitions are still sent (Anthropic rejects tool_use history without them, and
         the prompt cache stays warm) but the note forbids calls and any that come back are dropped unexecuted.
         Returns (report or None when the call failed or wrote nothing, usage of the call)."""
         limit = max(1, int(self.settings.max_iterations))
-        note = WRAP_UP_NOTE.format(limit=limit)
+        note = note or WRAP_UP_NOTE.format(limit=limit)
         restore = self._merge_user_note(note)
         iteration = iterations + 1
         try:
@@ -2328,6 +2337,7 @@ class Agent:
         output_continuations = 0
         refusal_retried = False
         cut_text = ""                 # the part of the reply written before an output-limit cut
+        guard = LoopGuard()
 
         while True:
             if iterations >= limit:
@@ -2624,9 +2634,15 @@ class Agent:
                         results = self._with_note(results, f"<system-reminder>\n{batch.additional_context}\n</system-reminder>")
                     if batch.blocked or getattr(batch, "stop", False):
                         batch_stop = batch_stop or batch.message or getattr(batch, "stop_reason", "") or "Stopped by PostToolBatch hook"
+            repeated, times = ("", 0) if cut_by else guard.note(
+                (tu.name, tu.input, str(r.content), bool(r.is_error)) for tu, r in zip(tool_uses, results))
+            if WARN_AT <= times < STOP_AT:
+                results = self._with_note(results, LOOP_NOTE.format(n=times, tool=repeated, stop=STOP_AT))
             late = self._absorb_async_hooks()
             if late:
                 results = self._with_note(results, late)
+            if self._steer_pending():        # the user has just said something: that is news, not a loop
+                guard, times = LoopGuard(), 0
             results = self._deliver_steer(results, iterations)
             left = limit - iterations
             if not step_warned and 0 < left <= STEP_WARNING_LEFT and auto_used >= auto_rounds:   # only before the real stop
@@ -2653,6 +2669,20 @@ class Agent:
             if self._declined:
                 self._declined = False
                 return self._stop_result(final_text, "declined", iterations, total_tool_calls, total_usage)
+            if times >= STOP_AT:
+                self.journal("loop_stopped", {"tool": repeated, "times": times, "iterations": iterations})
+                why = f"[Axon stopped: the same {repeated} call was made {times} times in a row with the same result.]"
+                if self.is_subagent:         # its report is all the lead gets
+                    report, wrap_usage = self._step_limit_wrap_up(system_blocks, tool_schemas, iterations, last_round, user_input,
+                                                                  note=LOOP_WRAP_UP_NOTE.format(tool=repeated, times=times))
+                    total_usage = total_usage + wrap_usage
+                    return self._stop_result(f"{why}\n\n{report or final_text}".strip(), "loop", iterations, total_tool_calls, total_usage)
+                return self._stop_result((final_text + "\n\n" if final_text else "") + why + " Say what to try instead, or type continue.",
+                                         "loop", iterations, total_tool_calls, total_usage)
+            if self._auto_blocked:
+                why, self._auto_blocked = self._auto_blocked, ""
+                return self._stop_result((final_text + "\n\n" if final_text else "") + f"[Axon stopped: {why}]",
+                                         "blocked", iterations, total_tool_calls, total_usage)
 
         budget = int(self.settings.turn_token_budget or 0)
         over_budget = (ceiling > 0 and self.ledger.total() >= ceiling) or (
@@ -3152,6 +3182,9 @@ class Agent:
         results: list[ToolResultBlock | None] = [None] * len(tool_uses)
         self._partial_results = results
         self._batch_parallel = parallel
+        self._batch_cancel = threading.Event()
+        self._batch_threads = {}
+        self._save_early = len(tool_uses) > 1
 
         if parallel:
             pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="axon-tool")
@@ -3186,7 +3219,9 @@ class Agent:
                         except Exception as e:
                             results[idx] = self._error_result(tool_uses[idx], f"Tool error: {type(e).__name__}: {e}")
             except BaseException:
+                self._batch_cancel.set()
                 pool.shutdown(wait=False, cancel_futures=True)
+                self._cancel_server_calls()
                 if has_tasks:
                     # Nobody waits for the batch any more: stop the subagents it waited for instead of letting them
                     # keep calling the model and editing files. The ones in the background were meant to go on.
@@ -3208,6 +3243,30 @@ class Agent:
             final.append(r if r is not None else self._error_result(tu, "Tool execution did not produce a result."))
 
         return final
+
+    def _cancel_server_calls(self) -> None:
+        """Esc during a parallel batch: tell the MCP servers whose calls still run to stop working on them."""
+        for tid, name in list(self._batch_threads.items()):
+            try:
+                client = getattr(getattr(self.registry.get(name), "_connection", None), "client", None)
+                if client is not None:
+                    client.cancel_thread_call(tid, "interrupted by the user")
+            except Exception:
+                continue
+
+    def _save_result_early(self, res: ToolResultBlock, name: str) -> None:
+        """A call that may have changed something is finished while others of its batch still run: its result is saved at once,
+        so after a crash the model knows it was done. The batch's own record replaces it."""
+        if not self._save_early:
+            return
+        try:
+            if getattr(self.registry.get(name), "readonly", False) is True:
+                return
+            save = getattr(self.session, "append_early_result", None)
+            if callable(save):
+                save(res)
+        except Exception:
+            pass
 
     def _deliver_after_monitor(self, held: list[Any], tool_uses: list[ToolUseBlock], batch_nums: set[int]) -> None:
         """Print a fan-out once the live monitor closes: the summary of this batch's subagents, then each Task
@@ -3392,8 +3451,14 @@ class Agent:
     def _run_one(self, block: ToolUseBlock) -> ToolResultBlock:
         """Pipeline: PreToolUse hook -> permission check -> execution -> PostToolUse hook (Law 4)."""
         t0 = time.time()
-        res = self._run_one_inner(block)
+        me = threading.get_ident()
+        self._batch_threads[me] = block.name
+        try:
+            res = self._run_one_inner(block)
+        finally:
+            self._batch_threads.pop(me, None)
         t1 = time.time()
+        self._save_result_early(res, block.name)
         self._tool_timings[block.id] = t1 - t0
         text = str(res.content)
         try:
@@ -3511,8 +3576,14 @@ class Agent:
             auto = auto_mode.decide(self, tool, tool_input)
             self._emit(AutoPermissionEvent(id=block.id, tool=tool.name, outcome=auto.outcome, reason=auto.reason, source=auto.source,
                                            model=auto.model, usage=auto.usage, cost=auto.cost, duration_s=auto.duration_s))
+            too_many = auto_mode.count_denial(self, auto.outcome)
             if auto.outcome == "allow":
                 outcome, source, reason = "allow", "auto", auto.reason
+            elif auto.outcome == "deny" and too_many:
+                if self.on_approval is None:
+                    self._auto_blocked = too_many
+                reason = f"auto: asking — {too_many}; the last reason: {auto.reason}"
+                decision = _Decision("ask", reason)
             elif auto.outcome == "deny":
                 self._perm_event(block, "deny", auto.reason, "auto")
                 return self._error_result(block, f"Permission Denied: auto mode blocked this call ({auto.reason}). "
@@ -3570,6 +3641,8 @@ class Agent:
             self.notify(f"Axon needs your permission to use {tool.name}", "permission_prompt")
             with self._approval_lock, _pause_input():
                 approval = self.on_approval(tool.name, tool_input, decision)
+            if approval not in ("once", "always", "rule"):
+                approval = approval if approval == "deny" else "deny"          # anything that is not a clear yes is a no
             self._perm_event(block, "deny" if approval == "deny" else "allow", reason, "user", approval=str(approval),
                              rule=getattr(decision, "rule", None) or "")
             comment = str(getattr(approval, "comment", "") or "")
@@ -3595,7 +3668,10 @@ class Agent:
             checkpoints=self.checkpoints,
             tool_use_id=block.id,
             approved=approved,
+            cancelled=self._batch_cancel,
         )
+        if self._batch_cancel.is_set():
+            return self._error_result(block, "Not run: the user stopped the turn.")
         snapshot = self._snapshot_files(tool.name, tool_input)
         t_tool = time.monotonic()
         try:

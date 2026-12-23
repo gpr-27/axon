@@ -131,6 +131,12 @@ def run_call(connection: Any, tool: str, call: Callable[[], str], ctx: Any) -> s
     deadline = time.monotonic() + threshold_ms() / 1000.0
     try:
         while not done.wait(0.05):
+            stopped = getattr(ctx, "cancelled", None)
+            if stopped is not None and stopped.is_set():       # Esc while this call ran beside others
+                client = getattr(connection, "client", None)
+                if client is not None:
+                    client.cancel_thread_call(task.thread_id, "interrupted by the user")
+                raise ToolError("Interrupted by the user.")
             if time.monotonic() < deadline or elicit.dialog_open():
                 continue
             task.deliver = lambda t: _notify(agent, t)

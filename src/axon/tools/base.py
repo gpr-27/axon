@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,7 @@ class ToolContext:
     tool_use_id: str = ""  # the model's id for this call (Task uses it to keep subagent numbers in call order)
     images: list[Any] = field(default_factory=list)  # ImageRef(s) a tool wants carried with its result
     approved: bool = False  # a person answered yes to this very call
+    cancelled: threading.Event | None = None  # set when the user stopped the turn: a tool that waits or loops ends early
 
 
 class Tool(ABC):

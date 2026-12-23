@@ -36,7 +36,7 @@ from typing import Any, Iterator
 
 from axon import storage
 from axon.storage import axon_home as _axon_home
-from axon.agent.state import Conversation
+from axon.agent.state import Conversation, answer_open_calls
 from axon.providers.base import AssistantTurn, ToolResultBlock, Usage
 from axon.session.ledger import Ledger
 
@@ -665,6 +665,10 @@ class SessionStore:
             for r in results
         ])
 
+    def append_early_result(self, r: ToolResultBlock) -> None:
+        """One finished result of a batch that still runs (see read_conversation)."""
+        self.append("tool_result_early", {"tool_use_id": r.tool_use_id, "content": r.content, "is_error": r.is_error})
+
     def append_permission(self, tool_use_id: str, tool: str, outcome: str, reason: str, source: str = "",
                           approval: str | None = None) -> None:
         """Persist a permission decision for a tool call (shown by /inspect and resumes)."""
@@ -755,10 +759,18 @@ class SessionStore:
         prompt_start = 0          # len(messages) before the latest user_message record
         prev_type = ""
         checkpoint: Any = None    # what the last compaction kept besides its messages (absent in older sessions)
+        early: dict[str, dict[str, Any]] = {}     # results saved before their batch ended; needed only when it never did
         for entry in iter_records(target):
             t = entry.get("type")
             data = entry.get("data", {})
             try:
+                if t == "tool_result_early" and isinstance(data, dict):
+                    early[str(data["tool_use_id"])] = data
+                    continue
+                if early and t in ("tool_results", "user_message", "assistant_turn", "compaction", "rewind"):
+                    if t in ("user_message", "assistant_turn"):       # the batch was cut by a crash
+                        answer_open_calls(messages, early)
+                    early = {}
                 if t == "turn_failed" and isinstance(data, dict):
                     # The failed prompt is kept in the file (and the journal) but never replayed to the model.
                     if data.get("rolled_back"):
@@ -819,6 +831,8 @@ class SessionStore:
                         messages.append({"role": "user", "content": content})
             except (KeyError, TypeError):
                 continue
+        if early:
+            answer_open_calls(messages, early)
         conv = Conversation(messages)
         conv.checkpoint = checkpoint if isinstance(checkpoint, dict) else None  # type: ignore[attr-defined]
         return conv

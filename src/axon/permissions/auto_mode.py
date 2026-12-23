@@ -297,6 +297,28 @@ def parse_decision(text: str) -> tuple[str, str] | None:
     return None
 
 
+DENIALS_IN_A_ROW = 3
+DENIALS_IN_ALL = 20
+
+
+def count_denial(agent: Any, outcome: str) -> str:
+    """Count what the classifier blocked. When it keeps blocking, the person decides instead: returns why, or ""."""
+    st = _state(agent)
+    if outcome != "deny":
+        if outcome == "allow":
+            st["denied"] = 0
+        return ""
+    st["denied"] = st.get("denied", 0) + 1
+    st["denied_all"] = st.get("denied_all", 0) + 1
+    if st["denied"] >= DENIALS_IN_A_ROW:
+        n, st["denied"] = st["denied"], 0
+        return f"auto mode blocked {n} calls in a row"
+    if st["denied_all"] >= DENIALS_IN_ALL:
+        n, st["denied_all"] = st["denied_all"], 0
+        return f"auto mode blocked {n} calls"
+    return ""
+
+
 def _note(agent: Any, tool_name: str, args: dict[str, Any], outcome: str) -> None:
     st = _state(agent)
     brief = " ".join(_shown_input(tool_name, args)[0].split())[:80]

@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterator
 
 PERMISSION_MODES = ("default", "acceptEdits", "plan", "dontAsk", "auto", "bypass")
 INTERRUPTED_TEXT = "[Response interrupted]"
-_FAILED_STOPS = {"error", "blocked", "interrupted", "budget_exceeded", "token_budget", "max_iterations"}
+_FAILED_STOPS = {"error", "blocked", "interrupted", "budget_exceeded", "token_budget", "max_iterations", "loop"}
 # Options a remote caller (e.g. `axon serve`) may set; code-only hooks are excluded.
 JSON_OPTION_FIELDS = (
     "model", "provider", "base_url", "workspace", "mode", "effort", "thinking", "allowed_tools",

@@ -872,7 +872,7 @@ def _turn_failed(result: Any) -> bool:
     if getattr(result, "error", None):
         return True
     return str(getattr(result, "stop_reason", "")) in ("error", "blocked", "interrupted", "budget_exceeded",
-                                                       "token_budget", "max_iterations")
+                                                       "token_budget", "max_iterations", "loop")
 
 
 # ─── Rendering ────────────────────────────────────────────────────────────

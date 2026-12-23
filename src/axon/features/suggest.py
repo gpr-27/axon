@@ -46,7 +46,7 @@ _FAIL_RE = re.compile(
     r"(Command exited with non-zero code [1-9]|\b\d+ failed\b|\bFAILED\b|\bFAIL\b|AssertionError|"
     r"Traceback \(most recent call last\)|\berror(?:\[E\d+\])?:|--- FAIL|test result: FAILED|npm ERR!)"
 )
-FAILED_STOPS = frozenset({"error", "blocked", "max_iterations", "token_budget", "budget_exceeded"})
+FAILED_STOPS = frozenset({"error", "blocked", "max_iterations", "loop", "token_budget", "budget_exceeded"})
 INSTRUCTION_FILES = ("AXON.md", "axon.md", ".axon/AXON.md", "CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md")
 
 
