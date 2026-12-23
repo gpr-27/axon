@@ -19,6 +19,7 @@ from axon import platform as plat
 # OSC, CSI, other escapes, single control characters, or a run of printable text.
 TOKEN_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;:?<>=]*[ -/]*[@-~]|\x1b[()][A-Za-z0-9]|\x1b[^\[\]()]"
                       r"|[\x00-\x1a\x1c-\x1f\x7f]|[^\x00-\x1f\x7f]+")
+_FOR_TERMINAL = re.compile(r"\x1b\](?:0|2|9|777;notify);")       # window title and desktop notifications
 _PARTIAL_RE = re.compile(r"\x1b(?:\[[0-9;:?<>=]*[ -/]*|\][^\x07\x1b]{0,4096}\x1b?|[()]?)$")
 
 MAX_ROWS = 20_000        # rows kept; the oldest go first (the session file still has everything)
@@ -297,7 +298,7 @@ class Page:
         if tok.startswith("\x1b]"):
             if tok.startswith("\x1b]8;"):
                 self.style = _set_link(self.style, _osc_link(tok))
-            else:
+            elif _FOR_TERMINAL.match(tok):       # the rest (clipboard, colours, files) is never sent on: it may be a program's output
                 self._forward(tok)
             return
         if tok in ("\x1b7", "\x1b8"):

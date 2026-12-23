@@ -105,3 +105,12 @@ def test_a_window_title_written_while_a_frame_is_drawn_does_not_freeze_the_scree
     writer.join(5)
     assert titled.is_set() and not painter.is_alive() and not writer.is_alive()
     os.close(null)
+
+
+def test_printed_text_cannot_reach_the_clipboard_or_the_terminal_settings() -> None:
+    sent: list[str] = []
+    page = Page(80, 24, lambda: None, lambda: False, sent.append)
+    for seq in ("\x1b]52;c;aGk=\x07", "\x1b]52;c;aGk=\x1b\\", "\x1b]10;?\x07", "\x1b]1337;File=x:AA\x07", "\x1b]0;axon\x07", "\x1b]9;done\x07"):
+        for tok in page.tokens(seq):
+            page.feed(tok)
+    assert sent == ["\x1b]0;axon\x07", "\x1b]9;done\x07"]
