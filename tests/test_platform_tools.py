@@ -113,7 +113,7 @@ def test_process_tool_windows_tasklist_parsing(monkeypatch, tmp_path: Path) -> N
     import axon.tools.process_tool as pt
     csv = '"python.exe","1234","Console","1","50,000 K"\n"System","4","Services","0","1,000 K"\n'
     monkeypatch.setattr(pt.plat, "IS_WINDOWS", True)
-    monkeypatch.setattr(pt.plat, "run_text", lambda argv, timeout=10.0: SimpleNamespace(stdout=csv))
+    monkeypatch.setattr(pt.plat, "run_text", lambda argv, timeout=10.0, **_: SimpleNamespace(stdout=csv))
     out = pt.ProcessTool().run({"action": "find", "pattern": "python"}, SimpleNamespace(workspace=tmp_path))
     assert "1234" in out and "python.exe" in out and "System" not in out
 

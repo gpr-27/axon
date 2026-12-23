@@ -278,7 +278,7 @@ def _folder(ws: Path, sid: str = "") -> Path:
 
 @posix_only
 def test_foreground_record_exists_while_the_command_runs_and_then_goes(ctx, workspace):
-    t = threading.Thread(target=lambda: _tool("Bash").run({"command": "sleep 1", "description": "x"}, ctx))
+    t = threading.Thread(target=lambda: _tool("Bash").run({"command": "sleep 1", "description": "x", "timeout_s": 60}, ctx))
     t.start()
     _wait(lambda: children.load(_folder(workspace)))
     child = children.load(_folder(workspace))[0]
