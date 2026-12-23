@@ -26,7 +26,7 @@ from axon import interruptible
 from axon.config import Settings
 from axon.errors import ProviderError, ToolError
 from axon.agent import filechanges
-from axon.agent.state import Conversation, FileState, TodoState, record_usage
+from axon.agent.state import Conversation, FileState, StopSafeLock, TodoState, record_usage
 from axon.agent import large_input, suggest
 from axon.agent import budget_pause
 from axon.tools import diagnostics
@@ -243,17 +243,17 @@ def _debug_event(agent_name: str, event: Any) -> None:
     (_api_log if name in _API_EVENTS else _log).debug("[%s] %s %s", agent_name, name, text[:2000])
 
 
-_PROVIDER_LOCKS: dict[int, threading.RLock] = {}
+_PROVIDER_LOCKS: dict[int, StopSafeLock] = {}
 _PROVIDER_LOCKS_GUARD = threading.Lock()
 
 
-def _provider_lock(provider: Any) -> threading.RLock:
+def _provider_lock(provider: Any) -> StopSafeLock:
     """Providers keep per-call state between stream() and finalize(); calls on one
     shared provider instance (e.g. parallel subagents) must not interleave."""
     with _PROVIDER_LOCKS_GUARD:
         lock = _PROVIDER_LOCKS.get(id(provider))
         if lock is None:
-            lock = threading.RLock()
+            lock = StopSafeLock()
             _PROVIDER_LOCKS[id(provider)] = lock
             _forget_lock_when_collected(provider)
         return lock

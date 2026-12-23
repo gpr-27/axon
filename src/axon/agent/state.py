@@ -11,6 +11,39 @@ from typing import Any, Callable
 from axon.errors import StaleFileError
 from axon.providers.base import AssistantTurn, TextBlock, ToolResultBlock, ToolUseBlock
 
+class StopSafeLock:
+    """A re-entrant lock for ``with``, for state that threads share which can be stopped.
+
+    Stopping a turn or a subagent raises KeyboardInterrupt in its thread. When that thread is waiting for a plain lock,
+    Python raises right after the lock was taken and before the ``with`` block begins, so nothing releases it, and
+    everybody else waits forever. This one gives it back, and waits in short slices, so the stop lands at once."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        held = self._lock._is_owned()              # type: ignore[attr-defined]
+        try:
+            if not blocking or timeout >= 0:
+                return self._lock.acquire(blocking, timeout)
+            while not self._lock.acquire(timeout=0.1):
+                pass
+            return True
+        except BaseException:
+            if not held and self._lock._is_owned():    # type: ignore[attr-defined]
+                self._lock.release()
+            raise
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *_exc: Any) -> None:
+        self._lock.release()
+
+
 def _extract_images_and_text(text: str, vision: bool = True) -> list[dict[str, Any]] | str:
     """Detect image filepaths in user prompt and encode them into multimodal content blocks and OCR context."""
     from axon.agent.images import compact_image_paths
@@ -573,8 +606,7 @@ class MessageQueue:
     def __init__(self) -> None:
         self.items = []
         self._counter = 0
-        import threading
-        self._lock = threading.RLock()
+        self._lock = StopSafeLock()
 
     def push(self, text: str, steer: bool = False, plain: bool = False, origin: str = "", sender: str = "",
              quiet: bool = False) -> QueuedMessage:

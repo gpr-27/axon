@@ -391,3 +391,69 @@ def test_a_run_axon_never_saw_end_is_restored_as_failed_and_can_be_resumed(works
     assert task.status == "error" and "closed before it finished" in task.error_msg
     assert "Resumed" in send_message(again, "1", "finish")
     _wait(lambda: task.status == "completed")
+
+
+# ── stopping never freezes the others ─────────────────────────────────────────
+
+@pytest.mark.parametrize("which", ["manager", "queue", "files", "approval", "provider"])
+def test_a_stop_that_lands_while_waiting_for_a_shared_lock_leaves_it_free(which: str) -> None:
+    """The stop is an interrupt raised in the agent's thread. One that arrived while the thread waited for a lock left
+    that lock taken for good: every other agent, and the lead, then waited forever."""
+    import ctypes
+
+    from axon.agent.loop import _provider_lock
+    owner = FakeProvider([])
+    lock = {"manager": sa.SubagentManager()._lock, "queue": MessageQueue()._lock, "files": sa._FILES_LOCK,
+            "approval": sa._APPROVAL_LOCK, "provider": _provider_lock(owner)}[which]
+    for _ in range(5):
+        waiting, seen = threading.Event(), []
+
+        def agent(waiting: threading.Event = waiting, seen: list[str] = seen) -> None:
+            try:
+                waiting.set()
+                with lock:
+                    seen.append("in")
+            except KeyboardInterrupt:
+                seen.append("stopped")
+
+        with lock:
+            t = threading.Thread(target=agent, daemon=True)
+            t.start()
+            waiting.wait(5)
+            time.sleep(0.05)
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(t.ident), ctypes.py_object(KeyboardInterrupt))
+        t.join(5)
+        assert seen[-1] == "stopped"
+        free: list[bool] = []
+        other = threading.Thread(target=lambda free=free: free.append(lock.acquire(timeout=2) and (lock.release() or True)))
+        other.start()
+        other.join(5)
+        assert free == [True], f"the {which} lock was left taken by a stopped agent"
+
+
+def test_stopping_an_agent_that_waits_for_any_other_lock_does_not_take_that_lock_with_it() -> None:
+    """The storage, the session files and libraries use plain locks: the stop itself waits until the agent is past one."""
+    lock, mgr = threading.Lock(), sa.SubagentManager()
+    task = mgr.register("p", max_steps=1)
+    waiting, seen = threading.Event(), []
+
+    def agent() -> None:
+        mgr.bind_thread(task, threading.get_ident())
+        try:
+            waiting.set()
+            with lock:
+                pass
+            time.sleep(5)
+        except KeyboardInterrupt:
+            seen.append("stopped")
+
+    t = threading.Thread(target=agent, daemon=True)
+    with lock:
+        t.start()
+        assert waiting.wait(5)
+        time.sleep(0.05)
+        stop = threading.Thread(target=mgr.cancel, args=(task.id,), daemon=True)
+        stop.start()
+        time.sleep(0.2)
+    t.join(10)
+    assert seen == ["stopped"] and lock.acquire(timeout=2)

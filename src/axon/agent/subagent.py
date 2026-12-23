@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 from axon import interruptible
-from axon.agent.state import Conversation, record_usage
+from axon.agent.state import Conversation, StopSafeLock, record_usage
 from axon.errors import ToolError
 from axon.providers.base import Usage
 
@@ -664,7 +664,7 @@ class SubagentTask:
 class SubagentManager:
     """Thread-safe manager for tracking subagents and their progress."""
     def __init__(self) -> None:
-        self._lock = threading.RLock()
+        self._lock = StopSafeLock()
         self._tasks: list[SubagentTask] = []
         self._counter: int = 0
         self._threads: dict[str, int] = {}
@@ -791,8 +791,9 @@ class SubagentManager:
                 task.inbox.append((text, origin, sender))
                 state = "next_step"
             else:
-                item = queue.push(text, steer=True, origin=origin, sender=sender)
-                item.shown = True     # the entry below is where the person sees it: delivery does not repeat it
+                item = queue.push(text, steer=True, **({} if origin == "user" else {"origin": origin, "sender": sender}))
+                if item is not None:
+                    item.shown = True     # the entry below is where the person sees it: delivery does not repeat it
                 state = live.steer_state() if callable(getattr(live, "steer_state", None)) else "next_step"
                 if state == "interrupt" and origin != "user":
                     state = "next_step"           # only the person's words cut a streaming answer
@@ -925,9 +926,6 @@ class SubagentManager:
 
     def cancel(self, task_id: str, by: str = "user") -> bool:
         """Interrupt one running subagent (KeyboardInterrupt raised in its thread). *by*: user, lead or axon."""
-        import ctypes
-        # Signal under the lock: once bind_thread(task_id, None) has run, the thread can no longer be interrupted
-        # (an interrupt landing after the run would escape into the tool pool and the parent's turn).
         with self._lock:
             waiting = next((t for t in self._tasks if t.id == task_id and t.status == "queued"), None)
             if waiting is not None:        # it has no slot and no model call yet: just take it out of the queue
@@ -948,10 +946,18 @@ class SubagentManager:
             if task is not None:
                 task.stopped, task.stopped_by = True, by
                 live = task.live_agent
-            try:
-                signalled = ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(ident), ctypes.py_object(KeyboardInterrupt)) == 1
-            except Exception:
-                signalled = False
+        # Signal under the lock: once bind_thread(task_id, None) has run, the thread can no longer be interrupted
+        # (an interrupt landing after the run would escape into the tool pool and the parent's turn). Between two tries
+        # the lock is free, or a thread that waits for this very lock would never get to a place where it can stop.
+        give_up = time.monotonic() + SAFE_STOP_WAIT_S
+        while True:
+            with self._lock:
+                if self._threads.get(task_id) != ident:
+                    return True              # it ended by itself meanwhile
+                signalled = _interrupt(ident, anyway=time.monotonic() >= give_up)
+            if signalled is not None:
+                break
+            time.sleep(0.001)
         # The interrupt only fires when the subagent's thread runs Python again: abort its model
         # stream too, or a subagent waiting on the model keeps going until the reply arrives.
         abort = getattr(live, "_cancel_provider_stream", None)
@@ -967,6 +973,27 @@ class SubagentManager:
             running = [t.id for t in wanted if t.status == "queued"]
             running += [t.id for t in wanted if t.status == "running" and (t.id in self._threads or t.starting)]
         return sum(1 for tid in running if self.cancel(tid, by=by))
+
+
+SAFE_STOP_WAIT_S = 2.0      # how long a stop waits for the thread to be out of a lock's way before it is sent anyway
+
+
+def _interrupt(ident: int, anyway: bool = False) -> bool | None:
+    """Raise KeyboardInterrupt in that thread; False when it is gone. None (nothing sent) while the thread is entering a
+    lock: the interrupt would land after it took the lock and before it could give it back, and everyone who shares
+    that lock (the session files, the storage) would wait forever."""
+    import ctypes
+    import linecache
+    import sys
+    frame = sys._current_frames().get(ident)
+    if frame is not None and not anyway and frame.f_code.co_filename != StopSafeLock.acquire.__code__.co_filename:
+        line = linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip()
+        if line.startswith("with ") or ".acquire(" in line or ".__enter__(" in line:
+            return None
+    try:
+        return ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(ident), ctypes.py_object(KeyboardInterrupt)) == 1
+    except Exception:  # noqa: BLE001 - not CPython: the caller reports that it could not be stopped
+        return False
 
 
 def stopped_words(by: str) -> str:
@@ -991,7 +1018,7 @@ def _calls(n: int) -> str:
     return f"{n:,} tool call{'' if n == 1 else 's'}"
 
 
-_APPROVAL_LOCK = threading.Lock()
+_APPROVAL_LOCK = StopSafeLock()
 
 
 class ScreenGate:
@@ -1543,7 +1570,7 @@ def _agent_file(store: Any, parent_sess: str, index: int, name: str) -> Path:
     return Path(store._file(f"{parent_sess}_sub_{index}")).with_name(name)
 
 
-_FILES_LOCK = threading.Lock()
+_FILES_LOCK = StopSafeLock()
 
 
 def _save_report(store: Any, parent_sess: str, task: Any, status: str, prompt: str, text: str) -> None:
@@ -2272,7 +2299,7 @@ def _push_to(agent: Any, text: str, sender: str = "", quiet: bool = False) -> bo
     return True
 
 
-_WAKE_LOCK = threading.Lock()
+_WAKE_LOCK = StopSafeLock()
 
 
 def _wake_lead(main: Any) -> None:
