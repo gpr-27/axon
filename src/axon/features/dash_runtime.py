@@ -21,7 +21,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from axon.features.dash_ansi import ansi_to_html, strip_ansi
 from axon.features.dash_common import DashError
@@ -37,30 +37,61 @@ THIS_COMPUTER = "this computer"
 # ─── events ─────────────────────────────────────────────────────────────────
 
 class EventHub:
-    """Numbered ring buffer with blocking reads (one per runtime / shell job)."""
+    """Numbered ring buffer with blocking reads (one per runtime / shell job).
+
+    ``epoch`` names this buffer: numbers only compare within one epoch, so a page that comes back after the server was
+    restarted is told to read the record again. For a chat the numbers are also those of its record (see Runtime)."""
 
     def __init__(self, cap: int = 6000) -> None:
+        self.epoch = secrets.token_hex(6)
         self.seq = 0
-        self.buf: deque[tuple[int, dict[str, Any]]] = deque(maxlen=cap)
+        self.cap = cap
+        self.dropped = 0                  # the highest number that is not in the buffer any more
+        self.buf: deque[tuple[int, dict[str, Any]]] = deque()
+        self.order = threading.RLock()    # an event gets its number and its place in the record in one step
         self.cond = threading.Condition()
         self.closed = False
-        self.sink: Callable[[str, dict[str, Any]], None] | None = None
+        self.prepare: Callable[[], None] | None = None
+        self.sink: Callable[[str, dict[str, Any], int], None] | None = None
 
     def emit(self, kind: str, data: dict[str, Any] | None = None) -> int:
         d = dict(data or {})
         d["type"] = kind
         d.setdefault("ts", time.time())
+        with self.order:
+            self._prepare()
+            with self.cond:
+                self.seq += 1
+                n = self.seq
+                self.buf.append((n, d))
+                while len(self.buf) > self.cap:
+                    self.dropped = self.buf.popleft()[0]
+                self.cond.notify_all()
+            if self.sink is not None:
+                try:
+                    self.sink(kind, d, n)
+                except Exception:
+                    pass                  # the record is a convenience: a full disk must not stop the turn
+        return n
+
+    def _prepare(self) -> None:
+        if self.prepare is not None:
+            try:
+                self.prepare()
+            except Exception:
+                pass                      # no record can be opened: events are numbered without it
+
+    def take(self) -> int:
+        """A number for an event that goes to the record only."""
         with self.cond:
             self.seq += 1
-            self.buf.append((self.seq, d))
-            self.cond.notify_all()
-            n = self.seq
-        if self.sink is not None:
-            try:
-                self.sink(kind, d)
-            except Exception:
-                pass
-        return n
+            return self.seq
+
+    def start_at(self, seq: int) -> None:
+        """Go on from a record that already holds *seq* events; those are not in the buffer."""
+        with self.cond:
+            if seq > self.seq:
+                self.seq = self.dropped = seq
 
     def close(self) -> None:
         with self.cond:
@@ -68,15 +99,11 @@ class EventHub:
             self.cond.notify_all()
 
     def read(self, since: int, timeout: float = 15.0) -> tuple[list[tuple[int, dict[str, Any]]], bool]:
-        """(events after *since*, gap). ``gap`` means older events were dropped from the buffer."""
+        """(events after *since*, gap). ``gap`` means some events after *since* are not in the buffer any more."""
         with self.cond:
             if self.seq <= since and not self.closed:
                 self.cond.wait(timeout)
-            if not self.buf:
-                return [], False
-            first = self.buf[0][0]
-            gap = since + 1 < first and since < self.seq
-            return [e for e in self.buf if e[0] > since], gap
+            return [e for e in self.buf if e[0] > since], since < self.dropped
 
 
 class EventLog:
@@ -99,21 +126,84 @@ class EventLog:
         self.parent = ""
 
     def _last_seq(self) -> int:
+        import json
+        for line in self._lines_back():
+            try:
+                return int(json.loads(line).get("seq", 0))
+            except (ValueError, TypeError, AttributeError):
+                continue
+        return 0
+
+    def _lines_back(self, size: int | None = None) -> Iterator[bytes]:
+        """The lines of the record, last one first, without reading the whole file."""
         try:
             with open(self.path, "rb") as f:
-                f.seek(0, 2)
-                size = f.tell()
-                f.seek(max(0, size - 65536))
-                tail = f.read().decode("utf-8", "replace").splitlines()
-            import json
-            for line in reversed(tail):
-                try:
-                    return int(json.loads(line).get("seq", 0))
-                except (ValueError, TypeError, AttributeError):
-                    continue
+                pos = f.seek(0, 2) if size is None else size
+                rest: list[bytes] = []            # pieces of the line whose start is not read yet, last piece first
+                while pos > 0:
+                    step = min(262_144, pos)
+                    pos -= step
+                    f.seek(pos)
+                    parts = f.read(step).split(b"\n")
+                    if len(parts) == 1:
+                        rest.append(parts[0])
+                        continue
+                    tail = b"".join([parts[-1], *reversed(rest)])
+                    if tail.strip():
+                        yield tail
+                    for part in reversed(parts[1:-1]):
+                        if part.strip():
+                            yield part
+                    rest = [parts[0]]
+                last = b"".join(reversed(rest))
+                if last.strip():
+                    yield last
         except OSError:
-            pass
-        return 0
+            return                                # no record yet
+
+    def _first_ts(self) -> float | None:
+        import json
+        try:
+            with open(self.path, "rb") as f:
+                for line in f:
+                    try:
+                        return float(json.loads(line)["ts"])
+                    except (ValueError, TypeError, KeyError):
+                        continue
+        except OSError:
+            pass                                  # no record yet
+        return None
+
+    def page(self, before: int = 0, limit: int = 3000, max_bytes: int = 4_000_000, size: int | None = None) -> dict[str, Any]:
+        """The newest events (older than *before*), as whole turns: about *limit* events or *max_bytes*, going back to the
+        start of a turn. Turns that a rewind took back are left out, wherever in the record the rewind is."""
+        import json
+        if size is None:
+            self.flush()
+        out: list[dict[str, Any]] = []
+        cuts: list[tuple[int, int]] = []
+        used, more = 0, False
+        for raw in self._lines_back(size):
+            rewound = b'"rewound"' in raw[:400]
+            if before and not rewound and (m := re.match(rb'\{"seq": (\d+)', raw)) and int(m.group(1)) >= before:
+                continue
+            try:
+                rec = json.loads(raw)
+                seq = int(rec.get("seq", 0))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if rec.get("type") == "rewound" and isinstance((rec.get("data") or {}).get("cut_seq"), int):
+                cuts.append((rec["data"]["cut_seq"], seq))
+            if (before and seq >= before) or any(a <= seq < b for a, b in cuts):
+                continue
+            full = len(out) >= limit or used >= max_bytes
+            if full and (out[-1].get("type") == "user" or len(out) >= 4 * limit or used >= 4 * max_bytes):
+                more = True
+                break
+            out.append(rec)
+            used += len(raw)
+        out.reverse()
+        return {"events": out, "has_before": more, "first_ts": self._first_ts()}
 
     @staticmethod
     def _clean(value: Any) -> Any:
@@ -159,19 +249,26 @@ class EventLog:
                 self._write(self._pending)
                 self._pending = None
 
-    def append(self, etype: str, data: dict[str, Any], ts: float | None = None) -> None:
+    ROLL_S = 3.0          # a long answer goes to the disk at least this often, so a crash loses no more than that
+
+    def append(self, etype: str, data: dict[str, Any], ts: float | None = None, seq: int | None = None) -> None:
+        """Add an event. *seq* is its number in the live stream; without one the record counts on by itself."""
         with self.lock:
             if etype == "tool_write":                         # live progress only: the tool card is the record
                 return
             if etype in ("text_delta", "thinking_delta"):      # one line per burst of text, not per fragment
-                p = self._pending
-                if p is not None and p["type"] == etype and len(p["data"].get("text", "")) < 8000:
+                p, now = self._pending, ts or time.time()
+                self.seq = seq or self.seq + (p is None or p["type"] != etype)
+                if p is not None and p["type"] == etype:
                     p["data"]["text"] += str(data.get("text", ""))
+                    p["seq"] = self.seq                        # a burst has the number of its last fragment
+                    if len(p["data"]["text"]) >= 8000 or now - p["ts"] >= self.ROLL_S:
+                        self._write(p)
+                        self._pending = None
                     return
                 if p is not None:
                     self._write(p)
-                self.seq += 1
-                self._pending = {"seq": self.seq, "ts": ts or time.time(), "type": etype, "parent": self.parent,
+                self._pending = {"seq": self.seq, "ts": now, "type": etype, "parent": self.parent,
                                  "data": {"text": str(data.get("text", ""))}}
                 return
             if self._pending is not None:
@@ -180,7 +277,7 @@ class EventLog:
             if etype == "llm_call_start":
                 self.parent = f"call:{data.get('iteration', '')}"
             parent = data.get("tool_use_id") or data.get("id") if etype in ("tool_result", "tool_timing", "permission") else self.parent
-            self.seq += 1
+            self.seq = seq or self.seq + 1
             body = {k: v for k, v in data.items() if k not in ("type", "ts")}
             rec = {"seq": self.seq, "ts": ts or data.get("ts") or time.time(), "type": etype, "parent": parent or "",
                    "data": self._spill(self._clean(body))}
@@ -294,6 +391,7 @@ class Runtime:
         self._log_sid = ""
         self._next_display: str | None = None
         self._run_turn_orig: Any = None
+        self.hub.prepare = self._number_from_log
         self.hub.sink = self._to_log
         self._notify_fn: Callable[[dict[str, Any]], None] | None = None
 
@@ -328,16 +426,37 @@ class Runtime:
             self._log, self._log_sid = EventLog(folder), sid
         return self._log
 
-    def _to_log(self, kind: str, d: dict[str, Any]) -> None:
+    def _number_from_log(self) -> None:
+        """The live numbers go on from the record of the session the agent is in now."""
+        before = self._log
+        log = self.event_log()
+        if log is not None and log is not before:
+            self.hub.start_at(log.seq)
+
+    def _to_log(self, kind: str, d: dict[str, Any], seq: int) -> None:
         log = self.event_log()
         if log is not None:
-            log.append(kind, {k: v for k, v in d.items() if k not in ("type",)}, d.get("ts"))
+            log.append(kind, {k: v for k, v in d.items() if k not in ("type",)}, d.get("ts"), seq)
 
     def record(self, kind: str, data: dict[str, Any]) -> None:
         """Add an event to the record without sending it to the page (shell commands run from the Shell panel)."""
-        log = self.event_log()
-        if log is not None:
-            log.append(kind, data)
+        with self.hub.order:
+            self.hub._prepare()
+            log = self.event_log()
+            if log is not None:
+                log.append(kind, data, None, self.hub.take())
+
+    def snapshot(self, before: int = 0, limit: int = 3000) -> dict[str, Any]:
+        """A page of the record, and the number the live stream goes on from after it."""
+        with self.hub.order:                       # nothing gets a number between the flush and the reading of the size
+            self.hub._prepare()
+            log, seq, size = self.event_log(), self.hub.seq, 0
+            if log is not None:
+                log.flush()
+                with contextlib.suppress(OSError):  # no record yet
+                    size = log.path.stat().st_size
+        page = log.page(before, limit, size=size) if log is not None else {"events": [], "has_before": False, "first_ts": None}
+        return {**page, "seq": seq, "epoch": self.hub.epoch}
 
     # ── wiring ──
     def attach(self) -> None:
@@ -525,10 +644,13 @@ class Runtime:
         except Exception:
             pass
         with self.ask_lock:             # together: a page compares the number of a card it shows with this one
-            seq, asks = self.hub.seq, self.asks_state()
+            with self.hub.order:
+                self.hub._prepare()
+                seq = self.hub.seq
+            asks = self.asks_state()
         return {"key": self.key, "session": self.session_id, "busy": self.busy, "external": self.external,
                 "mode": s.mode, "model": s.model, "effort": getattr(s, "effort", ""), "workspace": str(self.workspace),
-                "queue": queue, "todos": todos, "context": self.context, "cost": cost, "seq": seq,
+                "queue": queue, "todos": todos, "context": self.context, "cost": cost, "seq": seq, "epoch": self.hub.epoch,
                 **asks, "background": bg,
                 "thinking": bool(getattr(s, "thinking", False)), "last": self.last_result,
                 "sandbox": bool(getattr(s, "sandbox_enabled", False)),

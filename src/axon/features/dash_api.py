@@ -605,6 +605,10 @@ def session_events(srv: "DashServer", sid: str, what: str, qs: dict[str, str]) -
         log = EventLog(ref.path.parent)
     if what == "blob":
         return log.blob(qs.get("id", ""), _int(qs.get("offset"), 0, 0, 10**10), _int(qs.get("limit"), 400_000, 1, 1_000_000))
+    if "tail" in qs or "before" in qs:            # the newest turns, or those before a number; "seq" is where the live stream goes on
+        before, limit = _int(qs.get("before"), 0, 0, 10**12), _int(qs.get("limit"), 3000, 1, 20_000)
+        page = rt.snapshot(before, limit) if rt is not None else {**log.page(before, limit), "seq": log.seq, "epoch": ""}
+        return {**page, "exists": log.path.exists()}
     evs = log.read(_int(qs.get("after"), 0, 0, 10**12), _int(qs.get("limit"), 4000, 1, 20_000))
     from axon.features.dash_js_chatx import apply_rewinds        # turns a rewind removed are not replayed
     evs = apply_rewinds(evs)

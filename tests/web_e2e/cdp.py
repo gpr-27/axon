@@ -207,7 +207,9 @@ class Page:
         self.cdp("Page.navigate", {"url": url})
 
     def reload(self) -> None:
+        self.js("window.__before = true")
         self.cdp("Page.reload")
+        self.wait("!window.__before", what="the new page")
 
     def key(self, key: str, *, alt: bool = False, ctrl: bool = False, shift: bool = False, code: str = "", repeat: bool = False) -> None:
         """One real key press: the page receives keydown, the text it types and keyup, as from a keyboard."""

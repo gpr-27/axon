@@ -2047,15 +2047,25 @@ class _Handler(BaseHTTPRequestHandler):
             since = int(self.headers.get("Last-Event-ID") or qs.get("since") or 0)
         except ValueError:
             since = 0
+        # Numbers only compare within one epoch. A page that names another one, or a number this buffer never gave, reads the
+        # record again; so does one whose next events have left the buffer. Its stream ends here and it opens a new one.
+        epoch = qs.get("epoch", "")
+        redo = since > hub.seq or bool(epoch and epoch != hub.epoch)
+        if redo and not epoch:
+            since = hub.seq
+        gap_frame = f"event: gap\ndata: {json.dumps({'epoch': hub.epoch})}\n\n"
         self.send_response(200)
         self._headers("text/event-stream; charset=utf-8", None, {"Connection": "close", "X-Accel-Buffering": "no"})
         self.close_connection = True
         try:
-            self.wfile.write(b"retry: 1500\n\n")
+            self.wfile.write(b"retry: 1500\n\n" + (gap_frame.encode() if redo else b""))
             self.wfile.flush()
-            while True:
+            while not (redo and epoch):
                 events, gap = hub.read(since, timeout=10)
-                frames: list[str] = ["event: gap\ndata: {}\n\n"] if gap else []
+                if gap and epoch:
+                    self.wfile.write(gap_frame.encode())
+                    break
+                frames: list[str] = [gap_frame] if gap else []
                 for seq, ev in events:
                     since = seq
                     frames.append(f"id: {seq}\ndata: {json.dumps(scrub_obj(ev), ensure_ascii=False, default=str)}\n\n")

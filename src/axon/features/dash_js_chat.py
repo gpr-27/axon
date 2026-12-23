@@ -149,31 +149,76 @@ function emptyChat(C) {
       h('div', null, 'Type while Axon works to steer it; ', h('span', { class: 'kbd' }, 'Stop'), ' interrupts the turn.')));
 }
 
-async function loadHistory(C) {
+// ----- what is saved, and where the live events go on -----
+// A chat is drawn from its record, newest turns first, and the reply says which event number comes next. The stream starts
+// there, so nothing is drawn twice and nothing is skipped. Live events that arrive while the record is read wait until it is drawn.
+const sessPath = (C, rest) => '/api/session/' + encodeURIComponent(C.sid) + rest;
+async function loadHistory(C, redraw) {
   if (!C.sid) return;
-  let log = null;
-  try { const r = await api('/api/session/' + encodeURIComponent(C.sid) + '/events?limit=20000'); if (r.events && r.events.length) log = r; } catch (e) { /* no record yet */ }
-  try {
-    const page = await api('/api/session/' + encodeURIComponent(C.sid) + '?limit=30' + (log ? '&before_ts=' + log.first_ts : ''));
-    C.meta = page.meta; C.first = page.first;
-    const frag = document.createDocumentFragment();
-    if (page.has_before) frag.append(h('button', { class: 'btn earlier', onclick: async (e) => {
-      const p = await api('/api/session/' + encodeURIComponent(C.sid) + '?limit=30&before=' + C.first + (log ? '&before_ts=' + log.first_ts : ''));
-      const f = document.createDocumentFragment(); historyNodes(p.entries, C).forEach(x => f.append(x)); e.target.after(f); C.first = p.first; e.target.hidden = !p.has_before; } }, 'Load earlier messages'));
-    historyNodes(page.entries, C).forEach(x => frag.append(x));
-    C.feed.append(frag);
+  const held = C.loading = [];
+  try { await drawSaved(C, redraw); }
+  finally { if (C.loading === held) { C.loading = null; for (const [id, ev] of held) liveEvent(C, id, ev); } }
+}
+async function drawSaved(C, redraw) {
+  let log = null, page = null, fail = null;
+  try { log = await api(sessPath(C, '/events?tail=1')); } catch (e) { if (redraw && !e.status) throw e; }   // no record yet; without a server a page keeps what it shows
+  const evs = (log && log.events) || [];
+  const old = !!(log && log.has_before);           // the record itself goes further back: the transcript before it comes later
+  try { page = await api(sessPath(C, '?limit=' + (old ? 1 : 30) + (evs.length ? '&before_ts=' + (old ? evs[0].ts : log.first_ts) : ''))); } catch (e) { fail = e; if (redraw && !e.status) throw e; }
+  if (redraw) clearFeed(C);
+  if (log) { C.epoch = log.epoch || ''; C.lastSeq = log.seq || 0; C.streamed = true; }
+  C.logFrom = old ? evs[0].seq : 0; C.logTs = evs.length ? log.first_ts : null;
+  if (page) {
+    C.meta = page.meta;
+    if (old || page.has_before) C.feed.append(h('button', { class: 'btn earlier', onclick: (e) => loadEarlier(C, e.target) }, 'Load earlier messages'));
+    if (old) C.first = nextIndex(page);
+    else { C.first = page.first; C.feed.append(...historyNodes(page.entries, C)); }
     if (page.entries.length) C.lastIdx = page.entries[page.entries.length - 1].i;
     wireHistory(C);
-  } catch (e) { if (/not found/i.test(e.message)) C.missing = true; else C.feed.append(errorBox(e.message)); }
-  if (log) replayLog(C, log.events);
-  // transcript entries written after the log (a turn the page did not see): fill the gap so nothing is missing
-  if (log) { try { const t = await api('/api/session/' + encodeURIComponent(C.sid) + '?limit=1'); C.lastIdx = t.total - 1; } catch (e) { /* ignore */ } }
+  } else if (/not found/i.test(fail.message)) C.missing = true; else C.feed.append(errorBox(fail.message));
+  if (evs.length) {
+    replayLog(C, evs);
+    // the transcript entries of these turns are on the page already: later reads start after them
+    try { const t = await api(sessPath(C, '?limit=1')); C.lastIdx = t.total - 1; } catch (e) { /* the next read starts a little earlier */ }
+  }
+}
+function clearFeed(C) { C.feed.replaceChildren(); Object.assign(C, { first: 0, lastIdx: -1, cur: null, steps: [], uses: {}, aps: {}, subBoard: {}, subLive: {} }); }
+const nextIndex = (page) => page.entries.length ? page.entries[page.entries.length - 1].i + 1 : 0;   // C.first: the oldest transcript entry on the page
+// Older messages: first the rest of the record, then the transcript from before the record began.
+async function loadEarlier(C, btn) {
+  if (btn.disabled) return; btn.disabled = true;
+  try {
+    let nodes = [];
+    if (C.logFrom) {
+      const r = await api(sessPath(C, '/events?before=' + C.logFrom)), evs = r.events;
+      const page = await api(sessPath(C, '?limit=1&before_ts=' + (r.has_before && evs.length ? evs[0].ts : r.first_ts)));
+      const F = { sid: C.sid, feed: h('div'), replaying: true, steps: [], uses: {}, touched: C.touched || {}, cur: null };
+      replayLog(F, evs); settleSpinners(F, false); nodes = [...F.feed.childNodes]; F.feed = C.feed;
+      C.logFrom = r.has_before && evs.length ? evs[0].seq : 0; C.first = nextIndex(page); btn.hidden = !C.logFrom && !page.entries.length;
+    } else {
+      const p = await api(sessPath(C, '?limit=30&before=' + C.first + (C.logTs != null ? '&before_ts=' + C.logTs : '')));
+      nodes = historyNodes(p.entries, C); C.first = p.first; btn.hidden = !p.has_before;
+    }
+    btn.after(...nodes);
+  } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+}
+// Draw the chat again from its record and go on from there: after a restart of the server, or when events were missed.
+// The feed is only replaced once the record is here, and the message box is not touched.
+async function resync(C) {
+  if (C.resyncing || C.closed) return; C.resyncing = true;
+  const bottom = C.atBottom;
+  try {
+    if (C.es) { C.es.close(); C.es = null; }
+    await loadHistory(C, true);
+    if (!C.feed.children.length) C.feed.append(emptyChat(C));
+    if (bottom) { C.atBottom = true; C.feed.scrollTop = C.feed.scrollHeight; }
+  } catch (e) { console.warn('resync', e); } finally { C.resyncing = false; }      // no answer: the state poll finds out again
+  await refreshState(C, true);
 }
 function replayLog(C, events) {
   C.replaying = true;
   try {
     for (const rec of events) {
-      C.replayTs = Math.max(C.replayTs || 0, rec.ts || 0);
       const d = Object.assign({}, rec.data, { type: rec.type, ts: rec.ts, seq: rec.seq, parent: rec.parent });
       for (const k of Object.keys(d)) { const v = d[k]; if (v && typeof v === 'object' && v.$blob) { d[k] = v.head; d['blob_' + k] = { id: v.$blob, len: v.len }; } }
       try { applyEvent(C, d); } catch (e) { console.warn('replay', rec.type, e); }
@@ -253,10 +298,12 @@ function wireHistory(C) {
 const MAX_STREAMS = 4;
 function openStreamCount(except) { return (UI.tabs || []).filter(t => t.C && t.C !== except && t.C.es && t.C.es.readyState !== 2).length; }
 async function refreshState(C, quiet) {
+  if (C.resyncing) return;
   try {
     const st = await api('/api/chat/state?session=' + encodeURIComponent(C.sid) + '&create=0');
-    if (st.none) { C.runtime = false; C.st = null; syncAsks(C, { asks: [], seq: Infinity }); return; }
-    C.st = st; const first = !C.runtime;
+    if (st.none) { C.runtime = false; C.st = null; syncAsks(C, { asks: [], seq: Infinity }); settleSpinners(C, false); return; }
+    if (C.epoch && st.epoch && st.epoch !== C.epoch) { resync(C); return; }      // another server process (or a reopened chat) counts anew
+    C.epoch = st.epoch || C.epoch; C.st = st; const first = !C.runtime;
     C.runtime = true;
     if (!C.sid) C.sid = st.session;
     settleSpinners(C, !!st.busy);
@@ -275,34 +322,37 @@ async function refreshState(C, quiet) {
   } catch (e) { if (!quiet) toast(e.message); }
 }
 
+function liveEvent(C, id, ev) {
+  if (id && id <= C.lastSeq) return;
+  if (id) { C.lastSeq = id; ev.seq = id; }
+  try { if (ev.type === 'session_changed') liveMoved(C, ev); else applyEvent(C, ev); } catch (e) { console.warn('bad event', e); }
+}
 function connectEvents(C, st) {
   if (C.closed) return;
   if (C.es) C.es.close();
-  // The first connection starts from now (history was loaded from the transcript). A later one, after the stream was let go of,
-  // resumes after the last event this page applied, so a turn that ended in the meantime is not skipped.
+  // The record was drawn up to event C.lastSeq: go on after it. Without a record it starts from now, or with the running turn.
   const since = C.streamed ? (C.lastSeq || 0) : (st && st.busy ? 0 : (st ? st.seq : 0));
   C.streamed = true;
   C.lastSeq = Math.max(C.lastSeq || 0, since);        // the newest event applied: a reconnect resumes after it, never replays it
-  const es = new EventSource('/api/events?session=' + encodeURIComponent(C.sid) + '&since=' + C.lastSeq);
+  const es = new EventSource('/api/events?session=' + encodeURIComponent(C.sid) + '&since=' + C.lastSeq + '&epoch=' + encodeURIComponent(C.epoch || (st && st.epoch) || ''));
   C.es = es;
   es.onmessage = (m) => {
-    const id = Number(m.lastEventId) || 0; if (id && id <= C.lastSeq) return;
-    if (id) C.lastSeq = id;
-    try { const ev = JSON.parse(m.data); if (id) ev.num = id; if (ev.type === 'session_changed') liveMoved(C, ev); else applyEvent(C, ev); } catch (e) { console.warn('bad event', e); }
+    if (C.es !== es) return;
+    try { const id = Number(m.lastEventId) || 0, ev = JSON.parse(m.data); if (C.loading) C.loading.push([id, ev]); else liveEvent(C, id, ev); } catch (e) { console.warn('bad event', e); }
   };
-  es.addEventListener('gap', () => { refreshState(C); tailHistory(C); });
+  es.addEventListener('gap', () => { if (C.es === es) resync(C); });
   es.onerror = async () => {
     if (C.closed) return;
     if (es.readyState === 2 && C.es === es) setTimeout(async () => {   // the browser gave up: resume from the last event id
       if (C.closed || C.es !== es) return;
       // the server may have restarted and forgotten this chat: stop asking (each try is a logged 404) until a message wakes it
-      try { const s = await api('/api/chat/state?session=' + encodeURIComponent(C.sid) + '&create=0'); if (s.none) { C.es = null; C.runtime = false; C.st = null; C.offline = false; C.offlineSince = 0; drawHeadStatus(C); return; } } catch (e) { /* server down: keep trying */ }
+      try { const s = await api('/api/chat/state?session=' + encodeURIComponent(C.sid) + '&create=0'); if (s.none) { C.es = null; C.runtime = false; C.st = null; C.offline = false; C.offlineSince = 0; C.epoch = ''; drawHeadStatus(C); resync(C); return; } } catch (e) { /* server down: keep trying */ }
       if (!C.closed && C.es === es) connectEvents(C, C.st || { busy: false, seq: C.lastSeq });
     }, 1500);
     C.offline = true; C.offlineSince = C.offlineSince || Date.now(); drawHeadStatus(C);
     try { const r = await fetch('/api/info', { credentials: 'same-origin' }); if (r.status === 401) authLost(); } catch (e) { /* server down: the pill says so */ }
   };
-  es.onopen = () => { if (C.offline) { C.offline = false; C.offlineSince = 0; drawHeadStatus(C); refreshState(C, true); } };   // missed events arrive by id; only a 'gap' reloads history
+  es.onopen = () => { if (C.offline) { C.offline = false; C.offlineSince = 0; drawHeadStatus(C); refreshState(C, true); } };   // missed events arrive by number; only a 'gap' reads the record again
 }
 
 function drawHeadStatus(C) {
@@ -569,7 +619,6 @@ function finishThink(C, cur, ts) {
 
 function applyEvent(C, ev) {
   const t = ev.type; const ts = evT(C, ev);
-  if (!C.replaying && C.replayTs && typeof ev.ts === 'number' && ev.ts <= C.replayTs) return;   // already drawn from the record
   if (!C.replaying) { C.lastEv = Date.now(); if (C.skew == null && typeof ev.ts === 'number') C.skew = Date.now() / 1000 - ev.ts; }
   if (typeof axOnEvent === 'function') axOnEvent(C, ev);
   if (C.cur && C.cur.live && t !== 'text_delta' && t !== 'thinking_delta') liveFlush(C, C.cur);   // show every word before the next card, the end or Stop
@@ -877,7 +926,7 @@ function askSeen(C, ev, ts) { (C.aps = C.aps || {})[ev.id] = { row: null, ev, ts
 function syncAsks(C, st) {
   const open = new Map((st.asks || []).map(a => [a.id, a]));
   for (const [id, ap] of Object.entries(C.aps || {})) {
-    if (open.has(id) || ap.done || (ap.ev.num || 0) > st.seq) continue;
+    if (open.has(id) || ap.done || (ap.ev.seq || 0) > st.seq) continue;
     ap.done = true; const c = askCard(C, ap.ev); if (c) c.remove();
     if (ap.row && ap.row.dataset.state === 'wait') { ap.row.classList.remove('hp'); setToolState(ap.row, 'stop'); permNote(ap.row, 'Not answered', true); }
   }
