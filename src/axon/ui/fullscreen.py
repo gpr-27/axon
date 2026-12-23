@@ -58,6 +58,9 @@ _SCREEN: "Screen | None" = None
 
 # ─── when it can run ────────────────────────────────────────────────────────
 
+_BATCH_HEAD = re.compile(r"[ │|]*(▣.*|TOOLS\b.*)?$")
+
+
 def _env_on(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() not in ("", "0", "false", "no", "off")
 
@@ -605,6 +608,10 @@ class Screen:
                     rows.append(Row(text, ln.tag, ln))
                 i += 1
                 continue
+            if known[ln.tag].kind == "tool" and _BATCH_HEAD.match(plain(ln.text())):
+                rows.append(Row(ln.text(), None, ln))              # the header above the calls is nobody's block
+                i += 1
+                continue
             tag, j = ln.tag, i
             while j < last and lines[j].tag == tag:
                 j += 1
@@ -1074,6 +1081,8 @@ class Screen:
                     return self._kept.popleft()
                 left = 0.1 if deadline is None else min(0.1, max(0.0, deadline - time.monotonic()))
                 with self._read_lock:
+                    if self._kept:               # the pump took a key while this waited for the lock: that one is older
+                        return self._kept.popleft()
                     key = self._real_read(left, report_resize)
                     key = self.filter_key(key) if key else None
                 if key:
