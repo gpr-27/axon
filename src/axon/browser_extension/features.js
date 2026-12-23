@@ -412,8 +412,9 @@
       recUi(); openSheet('record');
     }
     try {
-      chrome.runtime.onMessage.addListener((m) => {
+      chrome.runtime.onMessage.addListener((m, sender) => {
         if (!m || m.type !== 'axon-recorded' || !rec.on || !m.step) return;
+        if (sender.id !== chrome.runtime.id || !sender.tab || sender.tab.id !== rec.tabId) return;      // only the tab that is being recorded
         const s = m.step, last = rec.steps[rec.steps.length - 1];
         if (s.kind === 'input' && last && last.kind === 'input' && last.label === s.label && last.selector === s.selector) rec.steps[rec.steps.length - 1] = s;
         else rec.steps.push(s);
