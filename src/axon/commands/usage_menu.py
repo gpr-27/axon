@@ -47,7 +47,7 @@ OWN_MENU = {
 VIEWERS = {"transcript"}
 
 USAGE_MENU = {
-    "delete", "fast", "focus", "import", "init", "notify", "statusbar", "statusline", "stop",
+    "delete", "fast", "focus", "fullscreen", "import", "init", "notify", "statusbar", "statusline", "stop",
     "suggestions", "terminal-setup", "thinking", "vim", "search",
 }
 
@@ -204,6 +204,7 @@ OVERRIDES: dict[str, list[Choice]] = {
                ch("/notify terminal osc9", "terminal osc9", hint="notification code (iTerm2, kitty, WezTerm, Ghostty)"),
                ch("/notify terminal osc777", "terminal osc777", hint="notification code (urxvt style)"),
                ch("/notify test [message]", "test", "[message]", "send a test")],
+    "fullscreen": [ch("Turn full-screen mode on", "on"), ch("Go back to the normal inline mode", "off")],
     "statusbar": [ch("Show the current state"), ch("Turn the status bar on or off", "toggle")],
     "delete": [ch("Choose a session to delete…", hint="opens the session list"),
                ch("Delete every session", "--all")],
