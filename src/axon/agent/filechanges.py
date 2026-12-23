@@ -21,6 +21,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from axon import childenv
+
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache",
     ".ruff_cache", ".tox", ".nox", ".next", ".nuxt", ".gradle", ".idea", ".cache", "target", "dist", "build",
@@ -65,7 +67,7 @@ class Snapshot:
 def _git(root: Path, *args: str) -> bytes | None:
     try:
         r = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=TIME_BUDGET_S,
-                           stdin=subprocess.DEVNULL)
+                           stdin=subprocess.DEVNULL, env=childenv.without_axon_secrets())
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout if r.returncode == 0 else None

@@ -211,7 +211,7 @@ def plan_restore(cp: Any, n: int, ws: Path | None = None) -> dict[str, Any]:
             skipped.append({"rel": rel, "why": "outside this project"})
             continue
         now = _read(p)
-        if now is not None and len(now) > MAX_SNAPSHOT_BYTES:
+        if now is not None and len(now) > getattr(cp, "max_copy_bytes", MAX_SNAPSHOT_BYTES):
             skipped.append({"rel": rel, "why": "too large for Axon to keep a copy of what it replaces"})
             continue
         if now == want:
@@ -278,7 +278,7 @@ def restore(cp: Any, n: int, ws: Path | None = None, conflicts: str = "refuse") 
                 atomic_write_bytes(p, want)
                 restored.append(row["rel"])
         except Exception as e:
-            getattr(cp, "_pending_files", {}).pop(p.resolve(), None)   # nothing changed here, so no copy to keep
+            cp.discard(p)                          # nothing changed here, so no copy to keep
             failed.append(f"{row['rel']}: {e}")
     snap = cp.commit_turn_snapshot(label=f"{RESTORE_LABEL}{n}") if cp.pending_count() else None
     new_n = len(_snaps(cp)) if snap is not None else None

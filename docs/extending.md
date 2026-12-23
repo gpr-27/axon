@@ -171,6 +171,7 @@ a project server is recorded in the same state file, so the shared `.mcp.json` i
 | `MCP_TIMEOUT` (ms) | how long one server may take to start (default 30 s) |
 | `timeout` (server entry; values over 1000 are milliseconds, smaller ones seconds) | hard wall-clock limit per tool call; progress notifications do not extend it |
 | `MCP_TOOL_TIMEOUT` (ms) | the same limit for servers without their own `timeout` (default about 28 h) |
+| `AXON_MCP_ALLOWLIST_ENV` | a stdio server gets the basic variables (PATH, HOME, locale, proxy, certificates) and the ones in its `env`; `0` passes your whole environment except Axon's own keys, tokens and passphrases |
 | `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` (ms, 0 = off) | abort a call with no response and no progress for this long (default 5 min remote, 30 min stdio; never shorter than the server's `timeout`) |
 | `MAX_MCP_OUTPUT_TOKENS` | a result over this many tokens (default 25,000), or over 50,000 characters, is saved to a file in the session's `outputs` folder and replaced by a message naming it |
 | `anthropic/maxResultSizeChars` (tool `_meta`) | a tool's own threshold, up to 500,000 characters, replacing both |
@@ -321,7 +322,7 @@ tool event further, so the process is only spawned when the call matches. For Ba
 
 | `type` | Fields | Notes |
 |---|---|---|
-| `command` | `command`, `args`, `shell` (`bash`/`powershell`), `async`, `asyncRewake` | With `args` the command is spawned directly, no shell, `${CLAUDE_PROJECT_DIR}` / `${CLAUDE_PLUGIN_ROOT}` / `${CLAUDE_PLUGIN_DATA}` are substituted into each element. `async` runs in the background; its `additionalContext` / `systemMessage` reach the model on the next turn. `asyncRewake` is bounded by `timeout` and delivers stderr when it exits 2. |
+| `command` | `command`, `args`, `shell` (`bash`/`powershell`), `async`, `asyncRewake`, `allowedEnvVars` | Axon's own keys, tokens and passphrases, and model provider keys, are removed from the environment; list a name in `allowedEnvVars` to keep it. With `args` the command is spawned directly, no shell, `${CLAUDE_PROJECT_DIR}` / `${CLAUDE_PLUGIN_ROOT}` / `${CLAUDE_PLUGIN_DATA}` are substituted into each element. `async` runs in the background; its `additionalContext` / `systemMessage` reach the model on the next turn. `asyncRewake` is bounded by `timeout` and delivers stderr when it exits 2. |
 | `http` | `url`, `headers`, `allowedEnvVars` | POST with the event JSON. 2xx empty body = success, 2xx JSON object = output, anything else = error. |
 | `mcp_tool` | `server`, `tool`, `input` (`${tool_input.file_path}` is filled from the event JSON) | The tool's text is read like stdout. Not on `SessionStart` / `Setup`. |
 | `prompt` | `prompt` (`$ARGUMENTS`), `model`, `continueOnBlock` | One model call (small model by default) answering `{"ok": true}` or `{"ok": false, "reason": "..."}`; `impossible: true` lets `Stop` end the turn. |

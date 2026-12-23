@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from axon import childenv
+
 DEFAULT_ROUNDS = 3
 MAX_ROUNDS = 10
 GRADER_MAX_TOKENS = 1500
@@ -195,7 +197,7 @@ def turn_activity(agent: Any) -> tuple[list[str], list[dict[str, Any]], bool]:
 
 def _git(workspace: Path, *args: str, timeout: float = 8.0) -> str:
     try:
-        r = subprocess.run(["git", *args], cwd=str(workspace), capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(["git", *args], cwd=str(workspace), capture_output=True, text=True, timeout=timeout, env=childenv.without_axon_secrets())
         return r.stdout if r.returncode == 0 else ""
     except Exception:
         return ""

@@ -20,7 +20,6 @@ State: ``~/.axon/plugins/marketplaces.json`` (name -> source) and clones under
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 from axon.platform import rmtree as _rmtree
@@ -33,6 +32,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
+
+from axon import childenv
 
 from axon.storage import axon_home as _axon_home
 from axon.commands import plugins as pl
@@ -97,7 +98,7 @@ def parse_source(text: str) -> dict[str, Any]:
 
 
 def _run_git(git: str, args: list[str], cwd: Path | None = None, timeout: int = 180) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true"}
+    env = {**childenv.without_axon_secrets(), "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true"}
     return subprocess.run([git, *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=timeout, stdin=subprocess.DEVNULL, env=env)
 
@@ -376,7 +377,7 @@ def update_marketplace(name: str) -> int:
             raise MarketplaceError("git is required to update this marketplace")
         proc = subprocess.run([git, "-C", str(root), "pull", "--ff-only", "--quiet"], capture_output=True, text=True,
                               timeout=180, stdin=subprocess.DEVNULL,
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true"})
+                              env={**childenv.without_axon_secrets(), "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true"})
         if proc.returncode != 0:
             raise MarketplaceError(f"git pull failed: {(proc.stderr or proc.stdout).strip()[:300]}")
     elif kind == "url":

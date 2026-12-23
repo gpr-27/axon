@@ -6,6 +6,7 @@ code without colliding with the main working tree or other concurrent subagents.
 from __future__ import annotations
 import logging
 import os
+from axon import childenv
 from axon.platform import IS_WINDOWS, rmtree as _rmtree
 from typing import Any
 import subprocess
@@ -39,7 +40,7 @@ class WorktreeManager:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=3,
+                timeout=3, env=childenv.without_axon_secrets(),
             )
             if res.returncode != 0:
                 return False
@@ -51,7 +52,7 @@ class WorktreeManager:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=3,
+                timeout=3, env=childenv.without_axon_secrets(),
             )
             return head_res.returncode == 0
         except Exception:
@@ -62,7 +63,7 @@ class WorktreeManager:
         """The commit HEAD points at in *path* ('' when git cannot say)."""
         try:
             res = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(path), capture_output=True, text=True,
-                                 encoding="utf-8", errors="replace", timeout=5)
+                                 encoding="utf-8", errors="replace", timeout=5, env=childenv.without_axon_secrets())
         except Exception:
             return ""
         return res.stdout.strip() if res.returncode == 0 else ""
@@ -94,14 +95,14 @@ class WorktreeManager:
             cmd = ["git", "-c", "core.longpaths=true", "worktree", "add", "-b", branch_name, str(worktree_dir), "HEAD"]
             res = subprocess.run(cmd, cwd=str(workspace), capture_output=True, text=True,
                 encoding="utf-8",
-                errors="replace", timeout=10)
+                errors="replace", timeout=10, env=childenv.without_axon_secrets())
             if res.returncode != 0:
                 # If branch already exists, try without -b
                 if "already exists" in res.stderr:
                     cmd = ["git", "-c", "core.longpaths=true", "worktree", "add", "--force", str(worktree_dir), "HEAD"]
                     res = subprocess.run(cmd, cwd=str(workspace), capture_output=True, text=True,
                 encoding="utf-8",
-                errors="replace", timeout=10)
+                errors="replace", timeout=10, env=childenv.without_axon_secrets())
                 if res.returncode != 0:
                     logger.debug(f"Failed to create git worktree: {res.stderr}")
                     cls.cleanup_worktree_path(workspace, worktree_dir, branch_name)
@@ -133,7 +134,7 @@ class WorktreeManager:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=5,
+                timeout=5, env=childenv.without_axon_secrets(),
             )
             return res.stdout if res.returncode == 0 else ""
         except Exception:
@@ -156,7 +157,7 @@ class WorktreeManager:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=5,
+                timeout=5, env=childenv.without_axon_secrets(),
             )
             has_uncommitted = bool(status_res.stdout.strip())
             has_commits = bool(info.base_commit) and cls.head_commit(info.worktree_path) != info.base_commit
@@ -164,7 +165,7 @@ class WorktreeManager:
                 return True, "No changes made in worktree"
 
             if has_uncommitted:
-                subprocess.run(["git", "add", "-A"], cwd=str(info.worktree_path), capture_output=True, timeout=30)
+                subprocess.run(["git", "add", "-A"], cwd=str(info.worktree_path), capture_output=True, timeout=30, env=childenv.without_axon_secrets())
                 commit_res = subprocess.run(
                     ["git", "-c", "user.name=Axon", "-c", "user.email=axon@localhost", "commit", "--no-verify", "-m", f"subagent({info.task_id}): automated modifications"],
                     cwd=str(info.worktree_path),
@@ -172,7 +173,7 @@ class WorktreeManager:
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=5,
+                    timeout=5, env=childenv.without_axon_secrets(),
                 )
                 if commit_res.returncode != 0:
                     # Without a fresh commit, the diff below would re-apply the user's last real commit.
@@ -184,7 +185,7 @@ class WorktreeManager:
                 ["git", "diff", "--binary", info.base_commit or "HEAD~1", "HEAD"],
                 cwd=str(info.worktree_path),
                 capture_output=True,
-                timeout=30,
+                timeout=30, env=childenv.without_axon_secrets(),
             )
             if patch_res.returncode == 0 and patch_res.stdout.strip():
                 apply_res = subprocess.run(
@@ -192,7 +193,7 @@ class WorktreeManager:
                     input=patch_res.stdout,
                     cwd=str(info.base_workspace),
                     capture_output=True,
-                    timeout=30,
+                    timeout=30, env=childenv.without_axon_secrets(),
                 )
                 if apply_res.returncode == 0:
                     return True, "Changes successfully applied to workspace"
@@ -210,7 +211,7 @@ class WorktreeManager:
                 ["git", "worktree", "remove", "--force", str(worktree_path)],
                 cwd=str(base_workspace),
                 capture_output=True,
-                timeout=5,
+                timeout=5, env=childenv.without_axon_secrets(),
             )
         except Exception:
             pass
@@ -227,7 +228,7 @@ class WorktreeManager:
                     ["git", "branch", "-D", branch_name],
                     cwd=str(base_workspace),
                     capture_output=True,
-                    timeout=5,
+                    timeout=5, env=childenv.without_axon_secrets(),
                 )
             except Exception:
                 pass
@@ -328,7 +329,7 @@ def create_session_worktree(workspace: Path, name: str | None = None) -> Worktre
     for cmd in attempts:
         try:
             res = subprocess.run(cmd, cwd=str(workspace), capture_output=True, text=True,
-                                 encoding="utf-8", errors="replace", timeout=20)
+                                 encoding="utf-8", errors="replace", timeout=20, env=childenv.without_axon_secrets())
         except Exception as e:
             logger.debug(f"worktree add failed: {e}")
             return None

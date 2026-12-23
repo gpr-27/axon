@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from axon import childenv
+
 from axon.features import FeatureCommand
 
 INDEX_VERSION = 2
@@ -337,7 +339,7 @@ def _git_recent_files(root: Path, n_commits: int = 200) -> list[str]:
             [git, "-c", "core.quotepath=off", "log", f"-n{n_commits}", "--name-only", "--relative",
              "--format=", "--no-renames"],
             cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=10, stdin=subprocess.DEVNULL,
+            timeout=10, stdin=subprocess.DEVNULL, env=childenv.without_axon_secrets(),
         )
     except (OSError, subprocess.SubprocessError):
         return []

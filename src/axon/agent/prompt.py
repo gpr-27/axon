@@ -19,6 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from axon import childenv
 from axon.config import Settings
 from axon.tools.registry import ToolRegistry
 
@@ -121,7 +122,7 @@ def git_snapshot(workspace: Path, timeout: float = 2.0) -> str:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=timeout,
+                timeout=timeout, env=childenv.without_axon_secrets(),
             )
         except Exception:
             return None

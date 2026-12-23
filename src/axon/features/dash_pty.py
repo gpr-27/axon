@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from axon import childenv
 from axon.features.dash_common import DashError
 
 IS_POSIX = os.name == "posix"
@@ -40,9 +41,7 @@ class PtySession:
         self.base = 0                       # absolute offset of ring[0]
         self.ring = bytearray()
         self.cond = threading.Condition()
-        env = dict(os.environ)
-        for k in ("AXON_SERVE_TOKEN",):
-            env.pop(k, None)
+        env = childenv.without_axon_secrets()
         env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor", "LINES": str(rows), "COLUMNS": str(cols),
                     # programs that read COLORFGBG (Axon does) pick a palette that suits the page's theme
                     "COLORFGBG": "0;15" if theme == "light" else "15;0"})

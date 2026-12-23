@@ -50,6 +50,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+from axon import childenv
 from axon.storage import axon_home as _axon_home
 
 ShellGate = Callable[[str], bool]
@@ -455,7 +456,7 @@ def run_shell_capture(command: str, cwd: Path, timeout: float = SHELL_TIMEOUT, s
     try:
         proc = subprocess.run(
             shell_argv(command, shell), cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
+            encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=childenv.without_axon_secrets(),
         )
         return proc.returncode, (proc.stdout or "").strip()
     except subprocess.TimeoutExpired:

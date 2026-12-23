@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any, Iterable
 
+from axon import childenv
+
 from axon.storage import axon_home as _axon_home
 from axon.ui.theme import BOLD, DARK_SLATE, DIM, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, strip_ansi, term_width
 
@@ -393,7 +395,7 @@ def run_cmd(argv: list[str], cwd: Path, timeout: float = 30.0) -> subprocess.Com
     exe = shutil.which(argv[0]) or argv[0]
     return subprocess.run(
         [exe] + argv[1:], cwd=str(cwd), capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
+        encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL, env=childenv.without_axon_secrets(),
     )
 
 

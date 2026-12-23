@@ -719,6 +719,7 @@ def _resume(agent: Any, session_id: str, say: Callable[[str], None], restore_mod
     bind = getattr(agent, "_bind_checkpoints", None)
     if callable(bind):
         bind()
+    _stop_leftovers(agent, say)
     state = session_state(agent, session_id)
     restored_mode = ""
     from axon.config import normalize_mode
@@ -1205,6 +1206,7 @@ def _open_session_switcher(agent: Any, renderer: Any) -> str | None:
         agent._titled, agent._title = None, None
         if callable(getattr(agent, "_bind_checkpoints", None)):
             agent._bind_checkpoints()
+        _stop_leftovers(agent, lambda text: print(f"  {text}"))
         agent.conversation = agent.session.load(selected)
         agent.conversation.repair()
         if _session_in_use(agent, print) is None:
@@ -1917,6 +1919,16 @@ def _startup_error(args: Any, message: str, code: int, subtype: str = "error") -
 
 class _Terminated(SystemExit):
     """Raised by the SIGTERM handler so ``finally`` blocks flush and save everything."""
+
+
+def _stop_leftovers(agent: Any, say: Callable[[str], Any]) -> None:
+    """After a crash: end the commands the earlier Axon process of this session left running."""
+    from axon import storage
+    from axon.session.children import stop_orphans
+    sid = str(agent.session.active_session_id or "")
+    if sid:
+        for child in stop_orphans(storage.session_dir(Path(agent.settings.workspace), sid, create=False)):
+            say(f"Stopped a command the last run left behind: {child.command.splitlines()[0][:80] if child.command else child.pid}")
 
 
 def _install_sigterm() -> Any:

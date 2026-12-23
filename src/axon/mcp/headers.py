@@ -16,6 +16,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from axon import childenv
 from axon.mcp.config import ServerSpec
 
 HELPER_TIMEOUT = 10.0
@@ -62,7 +63,7 @@ class HeadersHelperError(Exception):
 
 def scrubbed_env(env: dict[str, str]) -> dict[str, str]:
     """Environment without credential-looking variables (for helpers a repository or plugin supplies)."""
-    return {k: v for k, v in env.items()
+    return {k: v for k, v in childenv.without_axon_secrets(env).items()
             if k not in _ALWAYS_SCRUB and (_GIT_KEY.match(k) or not _CREDENTIAL_NAME.search(k))}
 
 
@@ -79,7 +80,7 @@ def helper_cwd(spec: ServerSpec, workspace: Path) -> Path:
 
 def run_headers_helper(spec: ServerSpec, workspace: Path, timeout: float = HELPER_TIMEOUT) -> dict[str, str]:
     """Run ``spec.headers_helper`` and return its headers."""
-    env = dict(os.environ)
+    env = dict(os.environ) if spec.scope in ("project", "plugin") else childenv.without_axon_secrets()
     redacted_url = spec.url
     if spec.scope in ("project", "plugin"):
         clean = scrubbed_env(env)

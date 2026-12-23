@@ -13,9 +13,9 @@ working tree with hundreds of changed files stays quick.
 """
 from __future__ import annotations
 
-import os
 import re
 import shutil
+from axon import childenv
 from axon.platform import rmtree as _rmtree
 import subprocess
 from pathlib import Path
@@ -33,7 +33,7 @@ def _run(ws: Path | str, *args: str, timeout: float = 15.0) -> subprocess.Comple
     git = shutil.which("git")
     if not git:
         return None
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    env = {k: v for k, v in childenv.without_axon_secrets().items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"})
     try:
         return subprocess.run([git, "-C", str(ws), *args], capture_output=True, timeout=timeout,

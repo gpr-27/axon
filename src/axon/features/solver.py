@@ -24,6 +24,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from axon import childenv
+
 from axon.features import FeatureCommand
 
 KINDS = ("test", "lint", "typecheck", "build")
@@ -432,7 +434,7 @@ def run_check(check: Check, ws: Path | str, timeout: float = DEFAULT_TIMEOUT) ->
     and returns an interrupted result (it is re-raised by callers that need to stop)."""
     ws = Path(ws)
     argv, kwargs = _popen_args(check)
-    env = dict(os.environ)
+    env = childenv.without_axon_secrets()      # tests run code the model wrote
     env.update({"CI": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "NO_COLOR": "1",
                 "FORCE_COLOR": "0", "TERM": env.get("TERM", "dumb")})
     started = time.time()
@@ -1065,7 +1067,7 @@ def _git_stat(ws: Path) -> str:
         return ""
     try:  # also works when the workspace is a subdirectory of the repository
         res = subprocess.run([git, "diff", "--stat"], cwd=str(ws), capture_output=True, timeout=10,
-                             stdin=subprocess.DEVNULL)
+                             stdin=subprocess.DEVNULL, env=childenv.without_axon_secrets())
         return _decode(res.stdout).strip()[-2000:] if res.returncode == 0 else ""
     except Exception:
         return ""

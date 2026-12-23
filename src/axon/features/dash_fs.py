@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from axon import childenv
 from axon.features.dash_common import DashError
 
 MAX_TREE_ENTRIES = 25000
@@ -77,7 +78,7 @@ def _git(ws: Path, *args: str, timeout: float = 8.0, raw: bool = False) -> subpr
     git = shutil.which("git")
     if not git:
         return None
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    env = {k: v for k, v in childenv.without_axon_secrets().items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"})
     try:
         return subprocess.run([git, "-C", str(ws), *args], capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env)

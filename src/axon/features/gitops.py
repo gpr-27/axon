@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from axon import childenv
+
 from axon.features import FeatureCommand
 
 MAX_DIFF_CHARS = 14_000
@@ -37,7 +39,7 @@ def run_git(cwd: Path | str, *args: str, timeout: float = 30) -> subprocess.Comp
     git = shutil.which("git")
     if not git:
         return subprocess.CompletedProcess(["git", *args], 127, "", "git not found on PATH")
-    env = dict(os.environ)
+    env = childenv.without_axon_secrets()
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
     env.setdefault("GIT_PAGER", "cat")
     try:
@@ -596,7 +598,7 @@ def handle_pr(agent: Any, arg: str) -> None:
         try:
             r = subprocess.run([gh, "pr", "create", "--base", base_branch, "--title", title, "--body-file", tmp],
                                cwd=str(root), capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=180, stdin=subprocess.DEVNULL)
+                               errors="replace", timeout=180, stdin=subprocess.DEVNULL, env=childenv.without_axon_secrets())
         except (OSError, subprocess.SubprocessError) as e:
             _out(f"{c['ROSE']}gh pr create failed: {e}{c['RST']}")
             return

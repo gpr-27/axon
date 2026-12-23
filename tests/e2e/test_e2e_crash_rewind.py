@@ -1,4 +1,4 @@
-"""The real CLI, killed in the middle of a turn: a new process lists the edit, undoes it, and finds the command left running."""
+"""The real CLI, killed in the middle of a turn: a new process stops the command left running, lists the edit and undoes it."""
 from __future__ import annotations
 
 import os
@@ -39,9 +39,11 @@ def test_rewind_and_orphans_after_sigkill(axon_env: AxonEnv) -> None:
 
         listed = axon_env.run(["--resume", session.name, "-p", "/rewind list"])
         assert "a.txt" in listed.output, listed
+        assert "Stopped a command the last run left behind: sleep 67" in listed.output, listed
+        assert not left[0].alive()
         undone = axon_env.run(["--resume", session.name, "-p", "/rewind restore 1 --yes"])
         assert target.read_text(encoding="utf-8") == "before\n", undone
-        assert len(children.stop_orphans(session)) == 1 and not left[0].alive()
+        assert "left behind" not in undone.output and children.find_orphans(session) == []
     finally:
         proc.kill()
         for c in left:

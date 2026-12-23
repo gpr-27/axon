@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from axon import childenv
+
 from axon.features import FeatureCommand
 from axon.ui.theme import BOLD, DIM, GOLD, MINT, RST, SLATE, WHITE, glyph, safe_text
 
@@ -169,7 +171,7 @@ def git_dirty(workspace: Path | None, timeout: float = 2.0) -> bool:
     try:
         proc = subprocess.run(["git", "status", "--porcelain"], cwd=str(workspace), capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                              stdin=subprocess.DEVNULL)
+                              stdin=subprocess.DEVNULL, env=childenv.without_axon_secrets())
     except (OSError, subprocess.SubprocessError):
         return False
     return proc.returncode == 0 and bool(proc.stdout.strip())
