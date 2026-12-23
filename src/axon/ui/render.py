@@ -2489,6 +2489,7 @@ class Renderer:
         self._batch_next = 0
         self._batch_parallel = False
         self._batch_tasks = 0                            # Task calls in the current batch
+        self._late_subs: list[Any] = []                  # background subagents' lines that wait for the text to end
         self._sub_steps: dict[str, list[Any]] = {}       # normal: a subagent's steps held until it ends (parallel runs)
         self._step_said = ""                             # the text the model wrote in this step, as printed
         self._text_in_step = False
@@ -2811,6 +2812,8 @@ class Renderer:
     def _open_turn(self, prompt: str, model: str, mode: str) -> None:
         # `!cmd` output travels with the next prompt as context; the header shows what the user asked
         prompt = self._SHELL_CTX_RE.sub("", prompt or "").strip()
+        if prompt.startswith("[Written by subagents"):      # state.AGENT_NOTE: nobody typed this turn's text
+            prompt = "messages from subagents"
         # Number turns like the session does (/clear and /resume start over); count locally otherwise.
         traces = getattr(getattr(self, "_agent", None), "traces", None)
         self._turn_no = len(traces) if isinstance(traces, list) and traces else self._turn_no + 1
@@ -3156,6 +3159,9 @@ class Renderer:
                                         uid=getattr(self, "_text_uid", 0) or next(_UIDS)))
             if not self._railed:
                 self._gap()
+            late, self._late_subs = self._late_subs, []
+            for event in late:                       # subagents that ended while this text was streaming
+                self._on_trace_event(event)
 
     def _finish_stream(self) -> None:
         self._end_thinking()
@@ -3795,6 +3801,9 @@ class Renderer:
                        f"{_fmt_tokens(tb)} {glyph('arrow')} {_fmt_tokens(ta)} tokens {dot} {mb} {glyph('arrow')} {ma} messages"
                        + (f" {dot} {model}" if model else "") + (f" {dot} ${cost:.4f}" if cost else "") + RST, "  ")
         elif kind == "SubagentEvent":
+            if self._md is not None and self._sub_in_background(_get(e, "task_id", default="")):
+                self._late_subs.append(e)         # an answer is streaming: this line waits for its end, never cuts it
+                return
             phase = str(_get(e, "phase", default=""))
             title = _one_line(_get(e, "title", default="subagent"), 50)
             agent_type = _one_line(_get(e, "agent_type", default=""), 40)
@@ -3807,19 +3816,7 @@ class Renderer:
             elif phase == "start":
                 self._line(f"{CYAN}{glyph('play')} subagent started{RST} {TEXT}{label}{RST}" + (f" {MUTED}{dot} {_one_line(_get(e, 'model'), 60)}{RST}" if _get(e, "model") else ""), "  ")
             else:
-                status = str(_get(e, "status", default="done"))
-                color = SUCCESS if status in ("completed", "done", "ok") else (AMBER if status == "exhausted" else ERROR)
-                if status in ("error", "cancelled"):
-                    reason = _one_line(_get(e, "detail", default="") or "failed", 120)
-                    self._line(f"{ERROR}{glyph('fail')} subagent {status}{RST} {TEXT}{label}{RST} {MUTED}{dot} {reason}{RST}", "  ")
-                elif self.level == 0:
-                    self._line(f"{color}{glyph('ok') if color == SUCCESS else glyph('warn')} subagent {status}{RST} {TEXT}{label}{RST} {MUTED}{dot} "
-                               f"{float(_get(e, 'duration_s', default=0) or 0):.1f}s{RST}", "  ")
-                else:
-                    self._line(f"{color}{glyph('ok') if color == SUCCESS else glyph('warn')} subagent {status}{RST} {TEXT}{label}{RST} {MUTED}{dot} "
-                               f"{_plural(int(_get(e, 'iterations', default=0) or 0), 'step')} {dot} {_fmt_tokens(int(_get(e, 'input_tokens', default=0) or 0))} in {dot} "
-                               f"{_fmt_tokens(int(_get(e, 'output_tokens', default=0) or 0))} out {dot} {float(_get(e, 'duration_s', default=0) or 0):.1f}s {dot} "
-                               f"${float(_get(e, 'cost', default=0) or 0):.4f}{RST}", "  ")
+                self._subagent_end_line(e, label)
                 self._sub_step_out(self._sub_steps.pop(str(_get(e, "task_id", default="")), []))
         elif kind == "SubagentStep":
             # Each subagent's own LLM and tool calls. Normal: a lone subagent's steps are listed as they happen;
@@ -3829,7 +3826,7 @@ class Renderer:
                 return
             if self.level == 1:
                 task_id = str(_get(e, "task_id", default=""))
-                if self._batch_tasks > 1 or task_id in self._sub_steps:
+                if self._batch_tasks > 1 or task_id in self._sub_steps or self._sub_in_background(task_id):
                     self._sub_steps.setdefault(task_id, []).append(e)
                 else:
                     self._finish_stream()
@@ -3944,9 +3941,44 @@ class Renderer:
         for ev in steps:
             self._line(truncate(_subagent_step_row(ev), width), "    ")
 
+    def _sub_task(self, task_id: Any) -> Any:
+        get = getattr(getattr(self._agent, "subagents", None), "get_task", None)
+        return get(str(task_id)) if callable(get) and task_id else None
+
+    def _sub_in_background(self, task_id: Any) -> bool:
+        return bool(getattr(self._sub_task(task_id), "background", False))
+
+    def _subagent_end_line(self, e: Any, label: str) -> None:
+        """The one line a finished subagent leaves: how it ended, its time, tool calls and tokens, and its report."""
+        status = str(_get(e, "status", default="done"))
+        word = {"error": "failed", "cancelled": "stopped", "exhausted": "stopped at the step limit"}.get(status, status)
+        color = SUCCESS if status in ("completed", "done", "ok") else (AMBER if status == "exhausted" else ERROR)
+        mark = glyph("ok" if color == SUCCESS else "warn" if color == AMBER else "fail")
+        task = self._sub_task(_get(e, "task_id", default=""))
+        facts = [_fmt_secs(float(_get(e, "duration_s", default=0) or 0))]
+        if status in ("error", "cancelled"):
+            facts.insert(0, _one_line(_get(e, "detail", default="") or "failed", 120))
+        if self.level > 0 or status == "error":
+            if task is not None:
+                facts.append(_plural(int(getattr(task, "run_tool_calls", 0) or 0), "tool call"))
+            else:
+                facts.append(_plural(int(_get(e, "iterations", default=0) or 0), "step"))
+            tokens = int(getattr(task, "run_tokens", 0) or 0) or (
+                int(_get(e, "input_tokens", default=0) or 0) + int(_get(e, "output_tokens", default=0) or 0))
+            facts.append(f"{_fmt_tokens(tokens)} tokens")
+            if USAGE_SUMMARY:
+                facts.append(f"${float(_get(e, 'cost', default=0) or 0):.4f}")
+        if getattr(task, "report_path", ""):
+            facts.append(_tilde(task.report_path))
+        dot = f" {glyph('dot')} "
+        self._line(f"{color}{mark} subagent {word}{RST} {TEXT}{label}{RST}{MUTED}{dot}{dot.join(facts)}{RST}", "  ")
+
     def _flush_sub_steps(self) -> None:
-        """Held steps of subagents that have not ended (stopped, or still running in the background)."""
-        held, self._sub_steps = self._sub_steps, {}
+        """Held steps of subagents that have not ended (stopped before they could). One still working in the
+        background keeps its steps for the line that says it finished."""
+        keep = {i: steps for i, steps in self._sub_steps.items() if self._sub_in_background(i)
+                and self._sub_task(i).status in ("running", "queued")}
+        held, self._sub_steps = {i: s for i, s in self._sub_steps.items() if i not in keep}, keep
         for task_id, steps in held.items():
             num = _subagent_number(task_id)
             self._line(f"{CYAN}subagent {'#' + num if num else task_id}{RST} {MUTED}{glyph('dot')} {_plural(len(steps), 'step')} so far{RST}", "  ")
@@ -4591,6 +4623,11 @@ def _sub_state(status: str) -> tuple[str, str, str]:
     return glyph(g), color, word
 
 
+def _tilde(text: str) -> str:
+    """*text* with the home folder in its paths written as ``~``."""
+    return str(text).replace(os.path.expanduser("~").rstrip("/\\") + os.sep, "~" + os.sep)
+
+
 def _fmt_secs(s: float) -> str:
     """31.1s / 2m 05s / 1h 02m."""
     s = max(0.0, float(s or 0))
@@ -4862,6 +4899,7 @@ def render_subagent_transcript(task: Any, show_all: bool = True) -> None:
     _write("\n".join(out) + "\n")
 
 
+_SUB_RUN_RE = re.compile(r"\n*\[Run: ([^\n]*)\]\s*\Z")       # the last line of a result (axon.agent.subagent.run_facts)
 _SUB_HEADER_RE = re.compile(r"^\[Subagent #(\d+)\s*([^\]]*?)\]:\s*(.*)$", re.DOTALL)
 # '[Subagent #3 (title) failed: reason]' or '[Subagent #3 (title) failed after 7 steps: reason]', optionally
 # followed (inside or after the bracket) by '\n\nProgress before the failure:\n- Read a.py\n- ...'
@@ -4942,6 +4980,9 @@ def render_subagent_result_card(content: str, width: int = 84) -> str:
     │ → the parent agent sees this failure and can retry
     ╰──────────────────────────────────────────────"""
     raw = (content or "").strip()
+    run = _SUB_RUN_RE.search(raw)            # the facts at its end: shown as one row under the report
+    if run:
+        raw = raw[:run.start()].rstrip()
     idx, title, tokens, body, status, nsteps = "", "", "", raw, "ok", ""
     fm = _SUB_FAILED_RE.match(raw)
     hm = None if fm else _SUB_HEADER_RE.match(raw)
@@ -5001,4 +5042,6 @@ def render_subagent_result_card(content: str, width: int = 84) -> str:
             rows.append(f"{MUTED}{BOLD}Progress before the step limit{RST}")
             for item in progress:
                 rows += _hang(f"{MUTED}{_one_line(item, 1000)}{RST}", inner, f"  {SUBTLE}{glyph('bullet')}{RST} ", "    ")
+    if run:
+        rows += _hang(f"{MUTED}{_tilde(run.group(1))}{RST}", inner, "", "")
     return box(head, rows, width, color=color if status != "ok" else BORDER, head=40, tail=8)

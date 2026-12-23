@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -1097,15 +1098,17 @@ def _print_error(fmt: str, message: str, code: int, subtype: str) -> int:
 
 
 def _drain_print_queue(agent: Any, fmt: str, renderer: Any, code: int) -> int:
+    from axon.agent.state import queued_turn_text
     queue = getattr(agent, "message_queue", None)
     limit = max(1, int(getattr(agent.settings, "max_iterations", 50) or 50))
     ran = 0
-    while queue is not None and len(queue) and ran < limit:
-        item = queue.pop()
-        if item is None:
+    while queue is not None and ran < limit:
+        _wait_for_subagents(agent)           # a command may have started some; their reports are queued too
+        items = queue.pop_turn()
+        if not items:
             break
         ran += 1
-        code = _print_turn(agent, str(getattr(item, "text", item)), fmt, renderer)
+        code = _print_turn(agent, queued_turn_text(agent, items), fmt, renderer, plain=items[0].plain)
         if code == 130 or getattr(agent, "_last_print_stop", "") in ("budget_exceeded", "blocked"):
             break
     return code
@@ -1119,14 +1122,60 @@ def _stop_loops(agent: Any) -> None:
             pass
 
 
-def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None) -> int:
+def _wait_for_subagents(agent: Any) -> None:
+    """Until no background subagent runs any more (each has its own step limit) and its report is queued."""
+    tasks = getattr(getattr(agent, "subagents", None), "all_tasks", None)
+    while callable(tasks) and any(t.status in ("running", "queued") or t.reporting for t in tasks()):
+        time.sleep(0.05)
+
+
+def _answer_subagents(agent: Any, result: Any) -> Any:
+    """``-p`` ends with its subagents: wait for the ones still running, give the lead their reports in one more turn
+    and return its answer, all within the run's step limit and budget. The result counts every turn."""
+    from axon.agent.loop import TurnResult
+    from axon.agent.state import queued_turn_text
+    limit = max(1, int(getattr(agent.settings, "max_iterations", 50) or 50))
+    while result.stop_reason not in _FAILED_STOPS:
+        _wait_for_subagents(agent)
+        take = getattr(getattr(agent, "message_queue", None), "take_agent_items", None)
+        items = take() if callable(take) else []
+        if not items:
+            return result
+        left = limit - result.iterations
+        if left < 1:
+            return TurnResult(result.final_text, "max_iterations", result.iterations, result.tool_calls_count, result.usage,
+                              error=f"the step limit ({limit}) was reached before {len(items)} subagent report(s) could be read")
+        text, before = queued_turn_text(agent, items), agent.settings
+        agent._model_written_prompt = True
+        agent.settings = agent.settings.model_copy(update={"max_iterations": left})
+        try:
+            more = agent.run_turn(text)
+        finally:
+            agent.settings = agent.settings.model_copy(update={"max_iterations": before.max_iterations})
+        usage = type(result.usage)(**{f: (getattr(result.usage, f) or 0) + (getattr(more.usage, f) or 0)
+                                      for f in ("input", "output", "cache_read", "cache_write", "reasoning")})
+        result = TurnResult(more.final_text or result.final_text, more.stop_reason, result.iterations + more.iterations,
+                            result.tool_calls_count + more.tool_calls_count, usage, error=more.error)
+    if callable(getattr(getattr(agent, "subagents", None), "cancel_all", None)):
+        agent.subagents.cancel_all(by="axon")         # the run failed or hit a limit: nobody is left to read them
+        _wait_for_subagents(agent)
+    return result
+
+
+def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None, plain: bool = False) -> int:
     _journal("prompt", {"text": prompt, "source": "print", "format": fmt}, agent=agent)
-    prompt = expand_file_mentions(expand_agent_mentions(prompt, agent.settings.workspace), agent.settings.workspace,
-                                  warn_secrets=_warn_secret_in_mention)
+    if plain:
+        agent._model_written_prompt = True
+    else:
+        prompt = expand_file_mentions(expand_agent_mentions(prompt, agent.settings.workspace), agent.settings.workspace,
+                                      warn_secrets=_warn_secret_in_mention)
     t0 = time.time()
     try:
-        result = agent.run_turn(prompt)
+        result = _answer_subagents(agent, agent.run_turn(prompt))
     except KeyboardInterrupt:
+        if callable(getattr(getattr(agent, "subagents", None), "cancel_all", None)):
+            agent.subagents.cancel_all()
+            _wait_for_subagents(agent)
         sys.stderr.write("\n")
         return _print_error(fmt, "interrupted", 130, "interrupted")
     elapsed = time.time() - t0
@@ -1328,6 +1377,95 @@ def _report_interrupted_turn(agent: Any, renderer: Any, elapsed: float) -> None:
         print(f"\n\n  {TEAL}Stopped by user.{RST}\n")
 
 
+class PromptGate:
+    """The terminal prompt and the background subagents share one screen. While the prompt is up it owns the screen:
+    what subagents print is held until it steps aside, and a question of theirs is asked by the prompt's own thread.
+    A report wakes the lead here, without taking the line the user is typing."""
+
+    DRAFT_PAUSE_S = 1.5         # a draft that changed less than this ago is being typed: wait before stepping in
+
+    def __init__(self, agent: Any) -> None:
+        self.agent = agent
+        self.open = False               # the prompt is up (or about to be)
+        self._asking = False            # a worker thread has a question on the screen
+        self._lock = threading.Lock()
+
+    # the prompt's side (main thread)
+    def __enter__(self) -> PromptGate:
+        self.open = True
+        try:
+            while self._asking:         # a subagent's question from during the turn is still on the screen
+                time.sleep(0.05)
+        except KeyboardInterrupt:
+            self.open = False
+            raise
+        self.agent._held_events = []
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.open = False
+        held, self.agent._held_events = self.agent._held_events or [], None
+        while held:
+            self.agent._deliver(held.pop(0), held=True)
+
+    # the subagents' side (their threads)
+    def ask(self, question: Any) -> tuple[bool, str]:
+        """(True, the answer) when the prompt's thread asked it; (False, "") when a turn has the screen: the caller
+        asks as usual and says so with ``answered`` when it is done."""
+        from axon.agent.subagent import SCREEN_GATE
+        from axon.ui.repl_inbox import INBOX
+        req, state = None, {"taken": False, "withdrawn": False}
+
+        def run(_ctx: Any) -> str:
+            with self._lock:
+                if state["withdrawn"]:
+                    return "deny"           # the caller already asked it another way and ignores this
+                state["taken"] = True
+            return question()
+
+        while True:
+            if req is None and self.open and not SCREEN_GATE.attached():
+                req = INBOX.post(run)
+            if req is not None and req.done.wait(0.1):
+                return True, req.result if req.error is None and req.result else "deny"
+            if req is None:
+                time.sleep(0.05)
+            with self._lock:
+                turn = getattr(self.agent, "busy", False) or getattr(self.agent, "_turn_on_main", False) or not INBOX.active
+                if not state["taken"] and (SCREEN_GATE.attached() or (turn and not self.open)):
+                    state["withdrawn"] = True
+                    self._asking = True
+                    return False, ""
+
+    def answered(self) -> None:
+        self._asking = False
+
+    def wake(self) -> None:
+        """A report waits. Bring the prompt back to the main loop, which gives it to the lead."""
+        from axon.ui import input as prompt
+        from axon.ui.repl_inbox import INBOX
+        last, since = None, time.monotonic()
+        while self.open and self.agent.message_queue.has_agent_items():
+            draft = getattr(prompt._ACTIVE_EDITOR, "buf", "")
+            if draft != last:
+                last, since = draft, time.monotonic()
+            if not draft or time.monotonic() - since >= self.DRAFT_PAUSE_S:
+                if not INBOX.has_pending():
+                    INBOX.post(lambda _ctx: None)
+                return
+            time.sleep(0.2)
+
+
+def _carry_draft(listener: Any) -> None:
+    """A line the user was typing when a turn started by itself goes on in the box under that turn, not after it."""
+    from axon.ui import input as prompt
+    draft = prompt._RESIZE_DRAFT
+    if draft is None or draft[2] or not hasattr(listener, "_ed") or not sys.stdin.isatty():
+        return                                      # pasted blocks stay with the prompt, which can expand them
+    prompt._RESIZE_DRAFT = None
+    listener._ed.set_text(draft[0], draft[1])
+
+
 def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str) -> None:
     from axon.ui.theme import CYAN, ROSE, RST, SLATE
     try:
@@ -1336,6 +1474,7 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str) -> N
     except Exception:
         import contextlib
         listener = contextlib.nullcontext()
+    _carry_draft(listener)
     t0 = time.time()
     try:
         with listener:
@@ -1455,10 +1594,11 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
         line = new_prompt
 
     if plain:
-        _journal("prompt", {"text": line, "source": "scheduled"}, agent=agent)
+        _journal("prompt", {"text": line, "source": "agent" if agent.__dict__.get("_turn_origin") == "agent" else "scheduled"}, agent=agent)
         agent._model_written_prompt = True          # image paths in it are not attachments either
         _run_agent_turn(agent, renderer, line, "Queued prompt")
         agent.__dict__.pop("_model_written_prompt", None)    # a hook blocked it before the turn read the flag
+        agent.__dict__.pop("_turn_origin", None)
         return True
 
     if line.startswith("!"):
@@ -1524,9 +1664,18 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
 def drain_queue(agent: Any, renderer: Any) -> bool:
     """Process queued prompts in order. Returns False if a queued command ended the session."""
     from axon.ui.theme import CYAN, RST
-    while len(agent.message_queue) > 0 and not getattr(agent, "busy", False):
-        nxt = agent.message_queue.pop()
-        if not nxt or not nxt.text.strip() or nxt.text.strip() in _ESCAPE_FRAGMENTS:
+    from axon.agent.state import agents_heard, queued_turn_text
+    while not getattr(agent, "busy", False) and (items := agent.message_queue.pop_turn()):
+        nxt = items[0]
+        if nxt.origin == "agent":
+            print(f"\n  {CYAN}{agents_heard(items)}{RST}\n")
+            try:
+                process_line(agent, renderer, queued_turn_text(agent, items), from_queue=True, plain=True)
+            except KeyboardInterrupt:
+                print("\n  Stopped.\n")
+                return True
+            continue
+        if not nxt.text.strip() or nxt.text.strip() in _ESCAPE_FRAGMENTS:
             continue
         remaining = len(agent.message_queue)
         rem_str = f" · {remaining} remaining" if remaining else ""
@@ -1690,6 +1839,9 @@ def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
         pass
     agent.fires_scheduled_tasks = True   # the prompt below wakes for prompts that CronCreate jobs queue
     agent.decline_ends_turn = True       # a person is answering: a plain No means stop and wait for them
+    gate = PromptGate(agent)
+    if sys.stdin.isatty() and sys.stdout.isatty():      # someone is here to talk to while subagents work
+        agent.person_present, agent.prompt_gate, agent.on_agent_message = True, gate, gate.wake
     try:
         from axon.commands.workspace_cmds import restore_cron_jobs
         restore_cron_jobs(agent)         # --resume / --continue: the session's tasks come back
@@ -1727,21 +1879,26 @@ def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
             prefill = getattr(agent, "pending_input", None) or ""
             if prefill:
                 agent.pending_input = None
-            if log is not None:
-                log.pause()          # the prompt editor redraws on every key; the submitted text is noted below
-            try:
-                res_input = read_input(
-                    initial=prefill,
-                    mode=agent.settings.mode,
-                    effort=agent.settings.effort,
-                    plan_summary=plan_summary,
-                    queue_summary=queue_summary,
-                    subagent_label=subagent_label,
-                    session_id=curr_id,
-                )
-            finally:
-                if log is not None:
-                    log.resume()
+            with gate:
+                if agent.message_queue.has_agent_items() and not getattr(agent, "busy", False):
+                    agent.pending_input = prefill or None
+                    res_input = ("", None)      # it came in just before the prompt opened: run it first
+                else:
+                    if log is not None:
+                        log.pause()          # the prompt editor redraws on every key; the submitted text is noted below
+                    try:
+                        res_input = read_input(
+                            initial=prefill,
+                            mode=agent.settings.mode,
+                            effort=agent.settings.effort,
+                            plan_summary=plan_summary,
+                            queue_summary=queue_summary,
+                            subagent_label=subagent_label,
+                            session_id=curr_id,
+                        )
+                    finally:
+                        if log is not None:
+                            log.resume()
             line, toggled_mode = res_input[0], res_input[1]
             if line == RESIZE_REDRAW:
                 layout_width = term_width()

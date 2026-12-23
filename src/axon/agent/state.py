@@ -542,6 +542,21 @@ def agent_items_text(items: list[QueuedMessage]) -> str:
     return "\n\n".join([AGENT_NOTE, *texts]) if texts else ""
 
 
+def agents_heard(items: list[QueuedMessage]) -> str:
+    """'Reading 2 subagent messages: sub-1, sub-3'"""
+    who = ", ".join(dict.fromkeys(it.sender or "a subagent" for it in items))
+    return f"Reading {'a subagent message' if len(items) == 1 else f'{len(items)} subagent messages'}: {who}"
+
+
+def queued_turn_text(agent: Any, items: list[QueuedMessage]) -> str:
+    """The text of the next queued turn (what ``MessageQueue.pop_turn`` returned). A turn made of agent messages is
+    marked as such, so it neither counts as the user's request nor has anything in it expanded or run."""
+    if items[0].origin != "agent":
+        return str(items[0].text)
+    agent._turn_origin = "agent"
+    return agent_items_text(items)
+
+
 def _journal_queue(action: str, **data: Any) -> None:
     """Every queue change goes to the activity journal (nothing typed is ever silently lost)."""
     try:
@@ -561,14 +576,15 @@ class MessageQueue:
         import threading
         self._lock = threading.RLock()
 
-    def push(self, text: str, steer: bool = False, plain: bool = False, origin: str = "", sender: str = "") -> QueuedMessage:
+    def push(self, text: str, steer: bool = False, plain: bool = False, origin: str = "", sender: str = "",
+             quiet: bool = False) -> QueuedMessage:
         """Add one message. *origin* defaults to the person, or to a schedule for a ``plain`` prompt; an agent's
         message is always plain, so nothing in it is expanded or run as a command."""
         origin = origin or ("schedule" if plain else "user")
         with self._lock:
             self._counter += 1
             item = QueuedMessage(id=self._counter, text=text.strip(), steer=bool(steer), plain=bool(plain) or origin != "user",
-                                 origin=origin, sender=sender)
+                                 origin=origin, sender=sender, quiet=quiet)
             self.items.append(item)
         _journal_queue("push", id=item.id, text=item.text, steer=item.steer, origin=origin, pending=len(self.items))
         return item

@@ -523,9 +523,10 @@ class Agent:
     def _emit(self, event: Any) -> None:
         if _log.isEnabledFor(logging.DEBUG):
             _debug_event(self.agent_name, event)
-        if self._held_events is not None:
-            # The live subagent monitor owns the screen while it is drawn; worker threads must not print into it.
-            self._held_events.append(event)
+        holding = self._held_events          # read once: the view may close while a worker thread is in here
+        if holding is not None:
+            # The live subagent monitor (or the prompt) owns the screen while it is drawn; worker threads must not print into it.
+            holding.append(event)
             # An attached web page draws nothing into the terminal, so the hold must not delay it.
             mirror = getattr(self, "on_held_event", None)
             if mirror is not None:

@@ -179,7 +179,8 @@ def _doing(t: Any) -> tuple[str, str]:
     if status == "exhausted":
         return f"stopped at the step limit ({getattr(t, 'steps', 0)}/{getattr(t, 'max_steps', 0)})", TEXT
     if status == "cancelled":
-        return "stopped by you", MUTED
+        return {"lead": "stopped by the main agent", "axon": "stopped with its session"}.get(
+            getattr(t, "stopped_by", ""), "stopped by you"), MUTED
     act = _activity(t)
     return act, TEXT if act.lower().startswith(("retrying", "resuming")) else MUTED
 
@@ -564,6 +565,9 @@ def _detail_head(t: Any, width: int, now: float, room: int, expanded: bool) -> l
     elif t.status in ("running", "queued"):
         act = _activity(t)
         lines += _kv("now", [plat.truncate_ansi(act, room)], width, TEXT if act.lower().startswith(("retrying", "resuming")) else PRIMARY)
+    if getattr(t, "report_path", "") and t.status not in ("running", "queued"):
+        from axon.ui.render import _tilde
+        lines += _kv("report", _wrap(_tilde(t.report_path), room), width)
     return lines
 
 
@@ -618,7 +622,7 @@ def _detail(view: Any, tasks: list[Any], width: int, now: float, height: int, sc
 def _queue(agent: Any, width: int) -> list[str]:
     queue = getattr(agent, "message_queue", None) if agent is not None else None
     items = list(queue.items) if queue is not None else []
-    lines = [f"  {TEXT}{BOLD}◆ Queued prompts{RST} {MUTED}({len(items)}) · run after the subagents finish{RST}", ""]
+    lines = [f"  {TEXT}{BOLD}◆ Queued prompts{RST} {MUTED}({len(items)}) · read by the main agent next{RST}", ""]
     if not items:
         lines.append(f"    {MUTED}Empty. Type below and press ⏎ to queue a follow-up.{RST}")
     for i, it in enumerate(items, 1):
@@ -628,7 +632,7 @@ def _queue(agent: Any, width: int) -> list[str]:
     return [_fit(ln, width) for ln in lines]
 
 
-_INPUT_HINT = "type a note for the main agent (it runs after the subagents finish) · /btw asks a side question"
+_INPUT_HINT = "type a note for the main agent (it reads it now; the subagents go on in the background) · /btw asks a side question"
 
 
 def _input_hint(view: Any, tasks: list[Any]) -> str:
@@ -1040,8 +1044,8 @@ class MonitorKeys:
         item = _queue_note(line, self.agent)
         if item is not None:
             self.queued.append(item)
-            self.notice = (f"✓ Note #{item.id} queued for the main agent · runs after the subagents "
-                           f"finish (open an agent to message it)")
+            self.notice = (f"✓ Note #{item.id} for the main agent · it reads it now, the subagents go "
+                           f"on in the background (open an agent to message it)")
         return None
 
 
@@ -1075,7 +1079,7 @@ def queued_notes_line(items: list[Any]) -> str:
     """One line, printed when the monitor closes, naming the notes typed during the run and where they went."""
     texts = ", ".join(f'#{it.id} "{plat.truncate_ansi(" ".join(str(it.text).split()), 40)}"' for it in items)
     noun = "note" if len(items) == 1 else "notes"
-    return f"  {TEXT}✓ {len(items)} {noun} for the main agent{RST} {TEXT}{texts}{RST} {MUTED}· each runs as its own turn after this one{RST}"
+    return f"  {TEXT}✓ {len(items)} {noun} for the main agent{RST} {TEXT}{texts}{RST} {MUTED}· read with its next step{RST}"
 
 
 def _queue_command(line: str, agent: Any) -> str:
@@ -1094,9 +1098,13 @@ def _queue_command(line: str, agent: Any) -> str:
 
 
 def _queue_note(line: str, agent: Any) -> Any:
+    """A note for the main agent. It is a message typed while the agent works: the lead stops waiting for its
+    subagents (they go on in the background) and reads it."""
     try:
         if agent is not None and hasattr(agent, "message_queue"):
-            return agent.message_queue.push(line)
+            item = agent.message_queue.push(line, steer=True)
+            item.shown = True
+            return item
     except Exception:
         pass
     return None

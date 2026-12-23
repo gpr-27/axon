@@ -643,6 +643,7 @@ class SubagentTask:
     settled: bool = False     # the run's numbers are final (complete and fail then only set the status)
     report_path: str = ""     # the file with its full reports ("" when it could not be written)
     user_request: str = ""    # what the person typed to this subagent, in their words
+    reporting: bool = False   # its background thread has not handed over the report yet
     starting: bool = False    # its thread is running but it cannot be interrupted or messaged yet
     inbox: list[tuple[str, str, str]] = field(default_factory=list)   # (text, origin, sender) sent before it could read
 
@@ -1071,14 +1072,18 @@ def _subagent_approver(parent: Agent, task: SubagentTask | None = None) -> Calla
         if task is not None and task.background:       # nothing on screen says who asks: the question itself must
             decision = _asked_by(task, decision)
         with _APPROVAL_LOCK:
-            idle = getattr(parent, "ask_at_idle_prompt", None)      # the terminal, while it waits at its prompt
-            if callable(idle):
-                asked, choice = idle(lambda: cb(tool, args, decision))
+            terminal = getattr(parent, "prompt_gate", None)     # the terminal REPL: its prompt may own the screen
+            if terminal is not None and (terminal.open or (task is not None and task.background)):
+                asked, choice = terminal.ask(lambda: cb(tool, args, decision))
                 if asked:
                     return choice
-            coming = getattr(parent, "_held_events", None) is not None
-            with SCREEN_GATE.borrow(coming):      # the prompt must not be drawn under the live monitor
-                return cb(tool, args, decision)
+            try:
+                coming = getattr(parent, "_held_events", None) is not None
+                with SCREEN_GATE.borrow(coming):      # the prompt must not be drawn under the live monitor
+                    return cb(tool, args, decision)
+            finally:
+                if terminal is not None:
+                    terminal.answered()
 
     return approve
 
@@ -2261,7 +2266,7 @@ def _push_to(agent: Any, text: str, sender: str = "", quiet: bool = False) -> bo
     queue = getattr(agent, "message_queue", None)
     if queue is None:
         return False
-    queue.push(text, steer=True, origin="agent", sender=sender).quiet = quiet
+    queue.push(text, steer=True, origin="agent", sender=sender, quiet=quiet)
     if not quiet:
         _wake_lead(agent)
     return True
@@ -2336,7 +2341,7 @@ def spawn_background(prompt: str, parent: Agent, *, resume: SubagentTask | None 
     task.background = not wait
     if resume is None and (wait or all_tools):
         task.first_background = False
-    task.starting = True
+    task.starting = task.reporting = True
     if verb == "Queued":
         task.activity = f"Queued · waiting for a free slot ({_queue_note(parent, limit)})"
     ended = threading.Event()
@@ -2355,8 +2360,11 @@ def spawn_background(prompt: str, parent: Agent, *, resume: SubagentTask | None 
             box["report"] = report
             ended.set()
             waited_for = not task.background
-        if not waited_for:
-            _deliver_report(parent, task, report)
+        try:
+            if not waited_for:
+                _deliver_report(parent, task, report)
+        finally:
+            task.reporting = False
 
     # A waited-for subagent runs as if it were called here: with the caller's context variables.
     run = contextvars.copy_context().run if wait else (lambda fn: fn())
