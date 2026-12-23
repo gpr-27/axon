@@ -1498,7 +1498,15 @@ local copy per content hash. Files uploaded in a session are deleted when it end
 <details><summary><code>/phone</code> usage</summary>
 
 ```text
-/phone | /phone stop
+/phone                      show a QR code, then allow the phone
+/phone devices              paired phones, and what each may do
+/phone allow <six digits>   let a waiting phone in
+/phone deny <six digits>    turn it away
+/phone rename <phone> <new name>
+/phone can <phone> [+|-]chat|approve|files|control   change what it may do
+/phone revoke <phone>       it has to pair again
+/phone revoke all
+/phone stop                 turn phone access off; paired phones stay paired
 ```
 
 </details>
