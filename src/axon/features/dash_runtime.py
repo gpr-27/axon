@@ -335,9 +335,6 @@ class Runtime:
         if self.external:
             from axon.ui.repl_inbox import INBOX
             INBOX.on_session_change = self._live_session_changed
-        else:                                         # the terminal wakes its own lead; here the page is the person
-            self.agent.person_present = True
-            self.agent.on_agent_message = self.wake
 
     def _live_session_changed(self, session: str) -> None:
         """The terminal moved to another chat or folder: open pages follow it."""
@@ -386,6 +383,9 @@ class Runtime:
                 self.hub.emit("idle", {"queue": len(getattr(self.agent, "message_queue", []) or [])})
 
         self.agent.run_turn = run_turn
+        if not self.external:                         # the terminal wakes its own lead; here the page is the person
+            self.agent.person_present = True
+            self.agent.on_agent_message = self.wake
 
     def unhook_turns(self) -> None:
         orig = getattr(self, "_run_turn_orig", None)
@@ -395,6 +395,8 @@ class Runtime:
             except AttributeError:
                 pass
             self._run_turn_orig = None
+        if getattr(self.agent, "on_agent_message", None) == self.wake:
+            self.agent.on_agent_message, self.agent.person_present = None, False
 
     def detach(self) -> None:
         if self.attached and getattr(self.agent, "on_event", None) == self._tee:
@@ -402,8 +404,6 @@ class Runtime:
         if self.attached:
             self.agent.on_held_event = None
             self.agent.on_held_replay = None
-            if getattr(self.agent, "on_agent_message", None) == self.wake:
-                self.agent.on_agent_message, self.agent.person_present = None, False
         self.unhook_turns()
         self.attached = False
 

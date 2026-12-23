@@ -3,14 +3,20 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from fake_llm import FakeLLMServer, script_from_rules
-from harness import create_axon_env
-from test_e2e_d_helpers import open_repl, posix_only
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from fake_llm import FakeLLMServer, script_from_rules  # noqa: E402
+from harness import create_axon_env  # noqa: E402
+from test_dashboard_mirror import Web  # noqa: E402
+from test_e2e_d_helpers import open_repl, posix_only  # noqa: E402
 
 SURVEY = {"description": "Survey", "prompt": "job survey", "subagent_type": "general-purpose", "name": "scout"}
 
@@ -136,3 +142,50 @@ def test_print_mode_stops_at_its_step_limit_and_says_a_report_was_not_read(tmp_p
     out = json.loads(res.stdout)
     assert out["stop_reason"] == "max_iterations" and out["is_error"] is True and res.code == 1
     assert not _woken(llm)
+
+
+def test_the_web_app_wakes_its_lead_and_shows_the_facts_the_report_and_resume(tmp_path, llm) -> None:
+    """The real ``axon dash`` server over HTTP: background by default, an answer nobody asked for by hand, the same facts
+    as the terminal, the whole report, and a finished agent that goes on with its history."""
+    def rule(req: Any) -> Any:
+        if "Task" not in req.tool_names and "and the tests?" in (req.last_user_text() or ""):
+            return [{"text": "SECOND-REPORT"}]
+        return _rule(delay=2.0)(req)
+
+    llm.default_script = script_from_rules(rule)
+    env = create_axon_env(tmp_path, llm)
+    log = tmp_path / "dash.log"
+    with open(log, "w", encoding="utf-8") as out:
+        server = subprocess.Popen([sys.executable, "-m", "axon", "dash", "--no-open", "--port", "0"], env=env.env, cwd=env.workspace,
+                                  stdout=out, stderr=subprocess.STDOUT)
+    try:
+        def until(check: Any, timeout: float = 40.0) -> Any:
+            end = time.monotonic() + timeout
+            while not (got := check()):
+                assert time.monotonic() < end and server.poll() is None, log.read_text(encoding="utf-8")
+                time.sleep(0.1)
+            return got
+
+        url = until(lambda: re.search(r"http://127\.0\.0\.1:\d+/\?t=\S+", log.read_text(encoding="utf-8"))).group(0)
+        web = Web(url)
+
+        def api(path: str, body: dict[str, Any] | None = None) -> Any:
+            status, out = web.req("GET" if body is None else "POST", path, body)
+            assert status == 200, out
+            return out
+
+        sid = api("/api/chat/send", {"session": "", "text": "start the survey"})["session"]
+        until(lambda: _woken(llm))
+        until(lambda: not api(f"/api/chat/state?session={sid}")["busy"])
+        first = next(r for r in llm.completion_requests() if "Task" in r.tool_names and r.tool_results())
+        assert "SURVEY-REPORT" not in first.all_text(), "the lead waited for the agent instead of staying free"
+        row = api(f"/api/subagents?session={sid}")["subagents"][0]
+        assert row["outcome"] == "done" and row["elapsed"] >= 2 and row["tokens"] > 0 and row["report_path"].endswith("1.report.md")
+        assert "SURVEY-REPORT: 7 files" in api(f"/api/subagent/detail?session={sid}&n=1")["report"]
+        assert api("/api/subagent/say", {"session": sid, "n": 1, "text": "and the tests?"})["kind"] == "resumed"
+        until(lambda: "SECOND-REPORT" in api(f"/api/subagent/detail?session={sid}&n=1")["report"])
+        again = next(r for r in llm.completion_requests() if "and the tests?" in (r.last_user_text() or "") and "Task" not in r.tool_names)
+        assert "job survey" in again.all_text() and "SURVEY-REPORT" in again.all_text()          # its own history
+    finally:
+        server.terminate()
+        server.wait(15)
