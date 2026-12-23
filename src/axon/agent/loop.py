@@ -877,7 +877,12 @@ class Agent:
             self.journal("mode", {"from": previous, "to": mode})
 
     def end_session(self, reason: str = "exit") -> Any:
-        return self._hook("SessionEnd", {"reason": reason})
+        try:
+            return self._hook("SessionEnd", {"reason": reason})
+        finally:
+            release = getattr(self.session, "release", None)
+            if callable(release) and not self.busy:      # a turn that is still being stopped may write once more
+                release()
 
     def _provider_name(self, model: str) -> str:
         """Provider shown next to the model in the timeline; '' when it cannot be determined."""
@@ -2207,7 +2212,11 @@ class Agent:
         from axon.tools.pdf_render import agent_vision
         self.conversation.append_user(user_input, attach_images=not model_written, vision=agent_vision(self))
         prompt_message = self.conversation.messages[-1]
-        self.session.append_user(user_input)
+        try:
+            self.session.append_user(user_input)
+        except Exception:                   # not saved (another process has the session, a full disk): not sent either
+            self._drop_from(prompt_message)
+            raise
         self._current_turn_prompt = user_input
 
         total_tool_calls = 0

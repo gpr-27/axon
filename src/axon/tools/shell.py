@@ -629,14 +629,36 @@ class BashTool(Tool):
         capture = _Capture(window, stream_cb if callable(stream_cb) else None, spill_after=inline,
                            on_overflow=lambda: proc_box and plat.kill_process_tree(proc_box[0]))
         argv = _apply_shell_prefix(sandbox.wrap_argv(self._wrap(cmd, info), ctx.settings))
+        failed: list[Exception] = []
+        launched = threading.Event()
+
+        def launch() -> None:
+            try:
+                proc_box.append(subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                                 stderr=subprocess.STDOUT, **plat.new_process_group_kwargs()))
+            except Exception as e:  # noqa: BLE001 - raised again in the tool's thread
+                failed.append(e)
+            finally:
+                launched.set()
+
+        # Started on a helper thread: Esc raises KeyboardInterrupt in this one, and inside Popen() that would lose the
+        # only reference to a child that already runs.
         try:
-            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, **plat.new_process_group_kwargs())
+            threading.Thread(target=launch, daemon=True, name="bash-start").start()
+            while not launched.wait(interruptible.POLL_SECONDS):
+                pass
+            if failed:
+                raise failed[0]
+            proc = proc_box[0]
         except FileNotFoundError as e:
             raise ToolError(f"Shell not found ({info.name}): {e}. Set AXON_SHELL to a valid shell.") from e
         except OSError as e:
             raise ToolError(f"Failed to start {info.name}: {e}") from e
-        proc_box.append(proc)
+        except KeyboardInterrupt:
+            launched.wait(2.0)
+            if proc_box:
+                plat.kill_process_tree(proc_box[0])
+            raise
 
         def pump() -> None:
             dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -649,10 +671,10 @@ class BashTool(Tool):
                 pass
 
         reader = threading.Thread(target=pump, daemon=True, name="bash-output")
-        reader.start()
         started = time.monotonic()
         timed_out = False
         try:
+            reader.start()
             interruptible.wait_process(proc, timeout)   # in slices: on Windows one long wait would hold Esc
         except subprocess.TimeoutExpired:
             timed_out = True

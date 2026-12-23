@@ -159,6 +159,7 @@ def change_workspace(agent: Any, new_ws: Path) -> str:
                 new_store.active_file.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(old_file, new_store.active_file)
             agent.session = new_store
+            sess.release()               # this process no longer writes the copy in the old project
         except Exception:
             pass
     try:

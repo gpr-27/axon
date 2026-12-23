@@ -42,9 +42,9 @@ class SessionBusyError(AxonError):
     def __init__(self, session_id: str, holder: dict[str, Any] | None = None) -> None:
         self.session_id = session_id
         self.holder = holder
-        super().__init__(f"This session is open in {describe(holder)}. Writing from two places would mix their histories."
-                         if holder else "This session was changed by another process after it was opened here. "
-                                        "Resume it again to continue.")
+        what = (f"This session is open in {describe(holder)}. Writing from two places would mix their histories."
+                if holder else "This session was changed by another process after it was opened here.")
+        super().__init__(f"{what} Resume it again to continue here.")
 
 
 def describe(holder: dict[str, Any]) -> str:

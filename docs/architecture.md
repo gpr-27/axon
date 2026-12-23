@@ -134,11 +134,15 @@ outside the workspace.
 
 ### Session lease
 
-A process that opens a session writes `writer.lease` (pid, host, owner, start time) in the session folder.
-A lease whose process has ended counts as free, so a crash never locks a session; a lease from another
+A process that opens a session writes `writer.lease` (pid, process start time, machine id, host, owner) in the
+session folder and removes it when the session ends. While it is there, the store of any other process refuses to
+append to that session. A lease whose process has ended counts as free, also after the host was renamed or the
+pid was given to another program, so a crash never locks a session; a lease from another
 machine (a shared folder) cannot be checked and is assumed live. When you resume a session that another live
 process holds, an interactive terminal asks whether to fork into a new session (recommended), continue
-anyway, or quit; `-p` and scripts print a warning and continue. A read-only folder never blocks a session.
+anyway, or quit; `-p` and scripts print a warning and continue. Continuing takes the session over: the other
+process is refused at its next write and must resume the session again. The SDK raises `SessionInUseError`, or
+continues in a copy with `fork_if_busy`, and `axon serve` answers 409. A read-only folder never blocks a session.
 The lease keeps two writers from interleaving one history; it is not a security control.
 
 ### Providers

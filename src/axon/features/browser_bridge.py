@@ -1090,6 +1090,7 @@ class BridgeServer(ThreadingHTTPServer):
                 sid = ChatLog.session_id(chat_id) if (chat_id and not new) else ""
                 if sid:
                     changes["resume"] = sid        # a chat reopened from history continues its own conversation
+                    changes["fork_if_busy"] = True  # ... in a copy when a terminal has it open, not in an empty chat
                 try:
                     session = AxonSession(dataclasses.replace(self.defaults, **changes) if changes else self.defaults)
                 except Exception:

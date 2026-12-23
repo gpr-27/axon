@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -121,13 +122,22 @@ def test_provider_error_becomes_error_result(workspace: Path) -> None:
 
 
 def test_cancel_interrupts_turn(workspace: Path) -> None:
+    cancelled = threading.Event()
+
+    class AnswersAfterTheCancel(FakeProvider):
+        """A model that answers at once can finish the turn before the cancel arrives."""
+        def stream(self, **kw):
+            assert cancelled.wait(20)
+            yield from super().stream(**kw)
+
     turn = AssistantTurn(blocks=[TextBlock(text="a" * 10)], usage=Usage(input=1, output=1))
-    s = AxonSession(AxonOptions(workspace=workspace, provider_instance=FakeProvider([turn])))
+    s = AxonSession(AxonOptions(workspace=workspace, provider_instance=AnswersAfterTheCancel([turn])))
     out = []
     for ev in s.query("go"):
         out.append(ev)
         if ev["type"] == "llm_call_start":
             s.cancel()
+            cancelled.set()
     s.close()
     assert out[-1]["type"] == "result" and out[-1]["stop_reason"] == "interrupted"
 

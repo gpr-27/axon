@@ -662,8 +662,19 @@ def _session_file(agent: Any, session_id: str) -> Any:
     from axon.ui.history_view import session_file
     return session_file(agent, session_id)
 
+def _take_over_session(agent: Any) -> None:
+    """Continue in a session another process holds: that one can no longer write to it. Read again, because it may have
+    added something since."""
+    take_over = getattr(agent.session, "take_over", None)
+    if not callable(take_over):
+        return
+    take_over()
+    agent.conversation = agent.session.load(agent.session.active_session_id)
+    agent.conversation.repair()
+
+
 def _session_in_use(agent: Any, say: Callable[[str], None]) -> bool | None:
-    """Another live process is writing this session. Interactively, ask; otherwise warn and carry on, since a
+    """Another live process is writing this session. Interactively, ask; otherwise warn and take it over, since a
     script chose this session on purpose. True: forked into a new session. False: continue. None: cancelled."""
     holder = getattr(agent.session, "conflict", None)
     if not holder:
@@ -671,7 +682,9 @@ def _session_in_use(agent: Any, say: Callable[[str], None]) -> bool | None:
     who = f"the {holder.get('owner', 'terminal')} (process {holder.get('pid', '?')})"
     if not (sys.stdin and sys.stdin.isatty() and sys.stdout.isatty()):
         # stderr, not `say`: the json output formats mute `say`, and a script should still see the warning.
-        sys.stderr.write(f"Warning: this session is also open in {who}. Both will write to it.\n")
+        sys.stderr.write(f"Warning: this session is also open in {who}. It continues here; the other one can no longer "
+                         "add to it until it resumes it again.\n")
+        _take_over_session(agent)
         return False
     say(f"This session is open in {who}. Writing from two places would mix their histories.")
     try:
@@ -681,6 +694,7 @@ def _session_in_use(agent: Any, say: Callable[[str], None]) -> bool | None:
     if answer.startswith("q"):
         return None
     if answer.startswith("c"):
+        _take_over_session(agent)
         return False
     fork_session(agent, say)
     return True
@@ -1193,6 +1207,10 @@ def _open_session_switcher(agent: Any, renderer: Any) -> str | None:
             agent._bind_checkpoints()
         agent.conversation = agent.session.load(selected)
         agent.conversation.repair()
+        if _session_in_use(agent, print) is None:
+            agent.reset_for_new_session()
+            return None
+        selected = agent.session.active_session_id        # a fork has a new id
         agent.ledger = agent.session.load_ledger(selected, agent.settings.model)
         from axon.session.store import restore_retry_state
         restore_retry_state(agent, selected)
