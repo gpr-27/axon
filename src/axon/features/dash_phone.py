@@ -22,6 +22,7 @@ import time
 from typing import Any
 
 PAIR_TTL = 600.0
+IDLE_S = 7 * 86400.0             # phones that did not use the page for this long have to pair again
 PREFERRED_PORT_OFFSET = 1
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")     # Tailscale and carrier-grade NAT
 BLOCKED_PREFIXES = ("/api/term", "/api/shell", "/api/vault")
@@ -61,6 +62,8 @@ class PhoneAccess:
         self.devices = 0
         self._token = ""
         self._expires = 0.0
+        self._used = 0.0
+        self._key = ""
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -93,6 +96,8 @@ class PhoneAccess:
             sock.settimeout(0.5)
             self._sock, self.ip, self.port = sock, ip, sock.getsockname()[1]
             self.cookie = secrets.token_urlsafe(32)
+            self._used = time.time()
+            self._key = self.server.signins.key()      # "sign out everywhere" changes it, also from another dashboard
             self.devices = 0
             self.active = True
             self._thread = threading.Thread(target=self._serve, args=(sock,), name="axon-phone", daemon=True)
@@ -142,15 +147,21 @@ class PhoneAccess:
     def pairing_url(self) -> str:
         """A fresh one-time sign-in link (the QR code). Older unused links stop working."""
         self._token = secrets.token_urlsafe(24)
+        from axon.session.activity import add_secret
+        add_secret(self._token)             # masked wherever Axon writes text
         self._expires = time.monotonic() + PAIR_TTL
         return f"{self.url}/?t={self._token}"
 
     def consume(self, token: str) -> bool:
-        ok = bool(self._token) and time.monotonic() < self._expires and hmac.compare_digest(token.encode(), self._token.encode())
-        if ok:
-            self._token = ""            # single use
-            self.devices += 1
-        return ok
+        with self._lock:
+            ok = bool(self._token) and time.monotonic() < self._expires and hmac.compare_digest(token.encode("utf-8", "replace"), self._token.encode())
+            if ok:
+                self._token = ""            # single use
+                self.cookie_ok("")          # an idle sign-in ends here, not with the new phone
+                self.cookie = self.cookie or secrets.token_urlsafe(32)
+                self._used, self._key = time.time(), self.server.signins.key()
+                self.devices += 1
+            return ok
 
     # ── per-request checks ──
     def serves(self, local_port: int) -> bool:
@@ -163,7 +174,12 @@ class PhoneAccess:
         return {self.url} if self.active else set()
 
     def cookie_ok(self, value: str) -> bool:
-        return bool(self.cookie) and hmac.compare_digest(value.encode(), self.cookie.encode())
+        if self.cookie and (time.time() - self._used > IDLE_S or self._key != self.server.signins.key()):
+            self.cookie = ""                # unused for too long, or signed out everywhere
+        ok = bool(self.cookie) and hmac.compare_digest(value.encode("utf-8", "replace"), self.cookie.encode())
+        if ok:
+            self._used = time.time()
+        return ok
 
     def status(self) -> dict[str, Any]:
         return {"active": self.active, "url": self.url, "devices": self.devices, "ip": self.ip, "port": self.port}

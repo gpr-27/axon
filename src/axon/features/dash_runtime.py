@@ -949,6 +949,7 @@ TERMINAL_ONLY: dict[str, str] = {
     "quit": "Ends the terminal session. Close the terminal (or press Ctrl+C there); the page keeps running.",
     "paste": "Not needed here: paste straight into the message box (Ctrl+V or Cmd+V). /paste is for the terminal prompt.",
     "compare": "In the app, use Chat options > Compare models: the answers show side by side, with time, tokens and cost for each.",
+    "phone": "In the app, use More (top right) > Open on your phone, in the browser on this computer.",
     "terminal-setup": "This sets up key bindings for the terminal prompt, so it only applies in a terminal. The page needs no setup.",
 }
 # Commands that run here but only change the terminal prompt: the answer says so after the output.
@@ -1048,9 +1049,10 @@ class CommandRunner:
 
     # ── helpers ──
     def _hide_token(self, text: str) -> str:
-        tok = getattr(self.srv, "token", "") or ""
-        if tok:
-            text = text.replace(tok, "[hidden]")
+        links = list(getattr(getattr(self.srv, "signins", None), "links", ()))
+        for tok in [*links, getattr(getattr(self.srv, "phone", None), "_token", "")]:
+            if tok:
+                text = text.replace(tok, "[hidden]")
         return re.sub(r"([?&]t=)[A-Za-z0-9_\-]{12,}", r"\1[hidden]", text)
 
     @staticmethod
@@ -1112,6 +1114,8 @@ class CommandRunner:
             local = f"http://127.0.0.1:{port}" if port else ""
             if rest.split()[:1] == ["stop"]:
                 return self._quick(job, {"ok": False, "message": "This page is the app itself, so it can't be stopped from here. Close it from the terminal that started it."})
+            if rest.split()[:1] == ["signout"]:
+                return self._quick(job, {"ok": False, "message": "Use Sign out everywhere in the command palette (Ctrl/Cmd+K). In a terminal, /open signout does it."})
             return self._quick(job, {"ok": True, "message": "Axon is already open: you are looking at it." + (f" Its local address is {local}." if local else ""),
                                      "copy": local})
         if key in _GIT_COMMANDS and not (key == "diff" and re.match(r"T\d", rest)) and not self._in_git_repo(rt.workspace):
