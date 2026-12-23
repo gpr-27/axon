@@ -1008,6 +1008,7 @@ TERMINAL_ONLY: dict[str, str] = {
 }
 # Commands that run here but only change the terminal prompt: the answer says so after the output.
 TERMINAL_NOTES: dict[str, str] = {
+    "fullscreen": "This changes the terminal only; this page stays as it is.",
     "vim": "This changes the terminal prompt only; the message box in the page is not affected.",
     "statusline": "This is the terminal's status line; the page shows its own status bar.",
     "statusbar": "This is the terminal's status bar; the page shows its own status bar.",
