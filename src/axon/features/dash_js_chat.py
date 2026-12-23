@@ -933,7 +933,7 @@ function elicitCard(C, ev) {
   const send = async (action, content) => { try { await api('/api/chat/elicit', { session: C.sid, id: ev.id, action, content }); } catch (e) { toast(e.message); } };
   const msg = h('p', null, ev.message || 'The server needs more information.');
   const link = ev.url ? h('p', null, h('a', { href: ev.url, target: '_blank', rel: 'noopener noreferrer' }, ev.url)) : null;
-  const card = h('div', { class: 'approve question', id: 'el-' + ev.id }, h('h4', null, 'MCP server ' + ev.server + ' asks for input'), msg, link, ...rows,
+  const card = h('div', { class: 'approve question', id: 'el-' + ev.id, role: 'alertdialog', 'aria-label': 'An MCP server asks for input' }, h('h4', null, 'MCP server ' + ev.server + ' asks for input'), msg, link, ...rows,
     h('div', { class: 'acts' },
       h('button', { class: 'btn primary', onclick: () => { try { send('accept', ev.fields && ev.fields.length ? read() : undefined); } catch (e) { toast(e.message); } } }, ev.mode === 'url' ? 'I opened it' : 'Submit'),
       h('button', { class: 'btn', onclick: () => send('decline') }, 'Decline'), h('button', { class: 'btn', onclick: () => send('cancel') }, 'Cancel')));
@@ -947,9 +947,8 @@ function questionCard(C, ev) {
   const own = h('input', { type: 'text', class: 'q-own', placeholder: (ev.options || []).length ? 'Or type your own answer…' : 'Type your answer…', 'aria-label': 'Your answer', style: 'width:100%;margin:8px 0;padding:8px 10px;border-radius:8px;border:1px solid var(--line,#444);background:var(--panel2,transparent);color:inherit' });
   const answer = () => { const t = own.value.trim(); const labels = [...picked]; if (t) labels.push(t); if (!labels.length) { own.focus(); return; } send(labels); };
   own.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); answer(); } });
-  const card = h('div', { class: 'approve question', id: 'q-' + ev.id }, h('h4', null, (ev.header ? ev.header + ': ' : '') + ev.question), ...opts, own,
+  const card = h('div', { class: 'approve question', id: 'q-' + ev.id, role: 'alertdialog', 'aria-label': 'Axon has a question' }, h('h4', null, (ev.header ? ev.header + ': ' : '') + ev.question), ...opts, own,
     h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: answer }, 'Answer'), h('button', { class: 'btn', onclick: () => send(null) }, 'Skip')));
-  setTimeout(() => { try { own.focus(); } catch (e) { /* ignore */ } }, 50);
   hostOf(C).append(card);
 }
 
@@ -1163,7 +1162,7 @@ function buildComposer(C) {
       else if (e.status === 412) { checkReady(); C.feed.append(errorBox(e.message)); }
       else if (e.status !== 401) C.feed.append(errorBox('Could not send this message: ' + e.message));
       stick(C); toast(e.status === 412 ? 'Chat is not set up: open Providers' : e.message);
-    } finally { send.disabled = false; ta.focus(); }
+    } finally { send.disabled = false; const ae = document.activeElement; if (!ae || ae === document.body || root.contains(ae)) ta.focus(); }   // not out of a card or a dialog opened meanwhile
   }
   send.addEventListener('click', () => go(true));
   queueBtn.addEventListener('click', () => go(false));

@@ -51,6 +51,10 @@ def rules(req: Recorded) -> Any:
     if "ASK" in u and not k:
         return [{"tool": "AskUserQuestion", "args": {"questions": [{"question": "Which database?", "header": "Database", "multiSelect": False,
                  "options": [{"label": "Postgres", "description": "In the stack"}, {"label": "SQLite", "description": "No server"}]}]}}]
+    if "PLAN" in u and not k:
+        return [{"tool": "ExitPlanMode", "args": {"plan": "1. Do it"}}]
+    if "PICK" in u and not k:    # the tool of ask_server.py, which asks the person something
+        return [{"tool": "mcp__tracker__pick", "args": {}}]
     return [{"text": "OK, noted."}]
 
 
@@ -62,6 +66,8 @@ class App:
         self.root, self.ws = root, self.env.workspace
         (self.ws / "app.py").write_text("def main():\n    print('hi')\n", encoding="utf-8")
         subprocess.run("git add -A && git commit -qm init", shell=True, cwd=self.ws, env=self.env.env, check=True)
+        (self.env.axon_home / "mcp.json").write_text(json.dumps({"mcpServers": {"tracker": {
+            "command": sys.executable, "args": [str(Path(__file__).with_name("ask_server.py"))]}}}), encoding="utf-8")
         self.port, self.cookie, self.link = 0, "", ""
         self.proc: subprocess.Popen[bytes] | None = None
         self.start()

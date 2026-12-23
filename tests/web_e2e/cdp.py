@@ -209,13 +209,13 @@ class Page:
     def reload(self) -> None:
         self.cdp("Page.reload")
 
-    def key(self, key: str, *, alt: bool = False, shift: bool = False, code: str = "", repeat: bool = False) -> None:
+    def key(self, key: str, *, alt: bool = False, ctrl: bool = False, shift: bool = False, code: str = "", repeat: bool = False) -> None:
         """One real key press: the page receives keydown, the text it types and keyup, as from a keyboard."""
         vk, text = _KEYS.get(key, (ord(key.upper()) if len(key) == 1 else 0, key if len(key) == 1 else ""))
         name = " " if key == "Space" else key
         base = {"key": name, "code": code or ("Space" if name == " " else f"Key{key.upper()}" if len(key) == 1 and key.isalpha() else name),
-                "windowsVirtualKeyCode": vk, "modifiers": (1 if alt else 0) | (8 if shift else 0)}
-        text = "" if alt else text
+                "windowsVirtualKeyCode": vk, "modifiers": (1 if alt else 0) | (2 if ctrl else 0) | (8 if shift else 0)}
+        text = "" if alt or ctrl else text
         self.cdp("Input.dispatchKeyEvent", {**base, "type": "keyDown" if text else "rawKeyDown", "autoRepeat": repeat, **({"text": text} if text else {})})
         self.cdp("Input.dispatchKeyEvent", {**base, "type": "keyUp"})
 

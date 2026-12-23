@@ -216,8 +216,36 @@ JS_A11Y = r"""
   }
   document.addEventListener('focusin', (e) => { const n = e.target; if (n.matches && n.matches('.vwin .node') && n.getAttribute('tabindex') !== '0') { n.closest('.vwin').querySelectorAll('.node').forEach(x => x.setAttribute('tabindex', x === n ? '0' : '-1')); } });
 
-  // A permission request is an alert dialog: bring keyboard focus to it, and back to the message box afterwards.
-  function approvalAdded(card) { if (card.dataset.a11yFocus) return; card.dataset.a11yFocus = '1'; const b = card.querySelector('button'); if (b && (!document.activeElement || document.activeElement === body || document.activeElement.id === 'msg')) b.focus(); }
+  // ----- cards that appear by themselves: a permission, a plan, a question, an MCP server's request -----
+  // They are announced and say which keys go to them. Focus never leaves a text field for one, and when it does move it goes
+  // to the card, not to a button: a key that was meant for typing must not answer anything.
+  const CARD_KEYS = 'Ctrl+Shift+Enter', CARD_HOLD_MS = 500;
+  const alertBox = h('div', { id: 'sr-alert', class: 'sr-only', role: 'alert' }); body.append(alertBox);
+  const cardBorn = new WeakMap();
+  const waitingCards = () => [...document.querySelectorAll('.approve[role=alertdialog]')].filter(shown);
+  function cardAdded(card) {
+    if (cardBorn.has(card)) return; cardBorn.set(card, performance.now()); card.setAttribute('tabindex', '-1');
+    const keys = !matchMedia('(hover: none)').matches;      // a phone has no such keys
+    if (keys) card.append(h('div', { class: 'ap-key muted' }, h('span', { class: 'kbd' }, CARD_KEYS), ' ', h('span', null, 'goes to this request from the message box.')));
+    const hd = card.querySelector('h4'); const what = hd ? hd.textContent.trim().slice(0, 200) : L('Axon needs your answer');
+    const here = shown(card);
+    alertBox.textContent = here ? what + '. ' + (keys ? L('Press Ctrl+Shift+Enter to go to it.') : '') : L('Another chat is waiting for your answer.');
+    const ae = document.activeElement;
+    if (here && !modals().length && (!ae || ae === body || ae === document.documentElement)) card.focus({ preventScroll: true });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !e.ctrlKey || !e.shiftKey || e.altKey || e.metaKey || modals().length || (e.target.closest && e.target.closest('.tscreen'))) return;
+    const card = waitingCards()[0]; if (!card) return;
+    e.preventDefault(); e.stopImmediatePropagation(); card.focus({ preventScroll: true }); card.scrollIntoView({ block: 'nearest' });
+  }, true);
+  // For a moment after a card appears every key on it is dropped, and a key that is still held down never presses its buttons.
+  function cardKey(e) {
+    const card = e.target && e.target.closest ? e.target.closest('.approve[role=alertdialog]') : null; if (!card) return;
+    const born = cardBorn.get(card), fresh = born === undefined || performance.now() - born < CARD_HOLD_MS;
+    const held = e.repeat && (e.key === 'Enter' || (e.key === ' ' && !ownsKeys(e.target)));
+    if (fresh || held) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }
+  for (const t of ['keydown', 'keypress', 'keyup']) document.addEventListener(t, cardKey, true);
 
   // When a tab list was used from the keyboard and the page redrew it, put focus back on the selected tab.
   let keptTab = null;
@@ -235,7 +263,7 @@ JS_A11Y = r"""
         if (n.nodeType !== 1) return;
         n.querySelectorAll && n.querySelectorAll('[role=dialog][aria-modal=true]').forEach(dialogOpened); if (n.matches('[role=dialog][aria-modal=true]')) dialogOpened(n);
         const ms = n.matches('[role=menu]') ? [n] : (n.querySelectorAll ? [...n.querySelectorAll('[role=menu]')] : []); ms.forEach(menuOpened);
-        const ap = n.matches('.approve[role=alertdialog]') ? n : (n.querySelector && n.querySelector('.approve[role=alertdialog]')); if (ap) approvalAdded(ap);
+        if (n.matches('.approve[role=alertdialog]')) cardAdded(n); else n.querySelectorAll('.approve[role=alertdialog]').forEach(cardAdded);
       });
       m.removedNodes.forEach((n) => {
         if (n.nodeType !== 1) return;
@@ -256,6 +284,9 @@ A11Y_CSS = r"""
 .skip-link{position:fixed;left:8px;top:-60px;z-index:100;background:var(--surface);color:var(--ink);border:2px solid var(--primary);border-radius:6px;padding:8px 14px;text-decoration:none;font-weight:600}
 .skip-link:focus{top:8px}
 [tabindex="-1"]:focus{outline:none}
+.approve[role=alertdialog]:focus{outline:2px solid var(--primary);outline-offset:2px}
+.ap-key{font-size:12px;margin-top:8px}
+@media (hover:none){.ap-key{display:none}}
 /* a visible ring everywhere, on a halo so it shows on any background */
 :focus-visible{outline:2px solid var(--primary);outline-offset:2px;box-shadow:0 0 0 4px color-mix(in srgb,var(--page) 85%,transparent)}
 .tl:focus-visible,.tx:focus-visible,.node:focus-visible{outline-offset:-2px}
