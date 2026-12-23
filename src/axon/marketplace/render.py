@@ -11,6 +11,7 @@ import sys
 import textwrap
 from dataclasses import dataclass
 
+from axon.marketplace.catalog import Setup
 from axon.ui.theme import BOLD, DIM, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, term_width
 
 NARROW_WIDTH = 72
@@ -165,6 +166,32 @@ def info_lines(row: Row, extra: list[tuple[str, str]], width: int | None = None)
         if value:
             lines.append(f"  {SLATE}{label:<12}{RST}{value}")
     return lines + [""]
+
+
+def setup_lines(setup: Setup | None, width: int | None = None) -> list[str]:
+    """What to do before installing a connector: needs, numbered steps, values to enter, the provider's page."""
+    if setup is None:
+        return []
+    width = width or screen_width()
+    if not setup.usable:
+        return [f"  {GOLD}Cannot be used from Axon yet{RST}"] + _wrap(setup.reason, width, "    ") + [f"    More: {setup.docs_url}", ""]
+    lines = [f"  {GOLD}Set up first{RST}"] + _wrap(setup.summary, width, "    ") + ["    You need:"]
+    for need in setup.needs:
+        lines += _hang("- ", need, width)
+    lines.append("    Steps:")
+    for number, step in enumerate(setup.steps, 1):
+        lines += _hang(f"{number}. ", step, width)
+    if setup.values:
+        lines.append("    You will be asked for:")
+        for value in setup.values:
+            lines += _hang("- ", f"{value.name}: {value.help}", width)
+    return lines + [f"    Guide: {setup.docs_url} (read {setup.checked})", ""]
+
+
+def _hang(mark: str, text: str, width: int) -> list[str]:
+    """Wrapped text behind a bullet or number. A long address stays on one line so it can be copied."""
+    return textwrap.wrap(text, max(width - 2, 40), initial_indent="      " + mark, subsequent_indent=" " * (6 + len(mark)),
+                         break_long_words=False, break_on_hyphens=False)
 
 
 def category_lines(tab: str, names: list[str]) -> list[str]:

@@ -97,7 +97,9 @@ def bundle_from_folder(folder: Path, source: str = ""):
     total = 0
     for root, dirs, names in os.walk(folder):
         dirs[:] = [d for d in dirs if d != ".git"]
-        for n in names:
+        linked = [d for d in dirs if (Path(root) / d).is_symlink()]      # os.walk lists a linked folder here
+        dirs[:] = [d for d in dirs if d not in linked]
+        for n in linked + names:
             p = Path(root) / n
             rel = p.relative_to(folder).as_posix()
             if p.is_symlink():

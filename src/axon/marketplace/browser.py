@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from axon.marketplace import catalog, control, control_cli, installer
-from axon.marketplace.render import TAB_TITLES, info_lines
+from axon.marketplace.render import TAB_TITLES, info_lines, setup_lines
 from axon.ui.menus import Action, ask_text, choose_action, choose_value, confirm, run_action, run_with_spinner
 from axon.ui.picker import SelectItem, Selector
 
@@ -182,10 +182,14 @@ class Browser:
         installed = entry.id in self.shop.installed_ids(tab)
         row = self.shop._row(tab, entry, installed)
         self.shop.say(info_lines(row, self.shop.extra_facts(tab, entry)))
+        if tab == "connectors":
+            self.shop.say(setup_lines(entry.setup))
         if installed:
             self.item_actions(tab, entry.id, entry)
             return
         actions = [Action("Install", lambda: self.install(tab, entry), "guided"), Action("Back", lambda: None)]
+        if not getattr(entry, "usable", True):
+            actions = actions[1:]
         run_action(choose_action(entry.name, actions, subtitle="not installed"))
 
     def installed_panel(self, tab: str, row: Any) -> None:
@@ -199,6 +203,7 @@ class Browser:
     def installed_actions(self, tab: str, name: str, entry: Any) -> list[Action]:
         shop = self.shop
         enabled = self.is_enabled(tab, name)
+        newer = entry is not None and shop._row(tab, entry, True).update
         actions = [Action("Test", lambda: shop.run(["test", name, "--tab", tab]), "health check")]
         if tab == "connectors":
             actions.append(Action("Tools", lambda: shop.run(["test", name, "--tab", tab]), "connect and list them"))
@@ -209,6 +214,8 @@ class Browser:
             actions.append(Action("Disable", lambda: shop.run(["disable", name, "--tab", tab])))
         else:
             actions.append(Action("Enable", lambda: shop.run(["enable", name, "--tab", tab])))
+        if newer:
+            actions.append(Action("Update", lambda: shop.run(["update", name, "--tab", tab]), "shows the changes first"))
         actions.append(Action("Remove", lambda: shop.run(["remove", name, "--tab", tab]),
                               confirm=f"Remove '{name}'?"))
         actions.append(Action("Back", lambda: None))
@@ -250,7 +257,7 @@ class Browser:
                                       health_check=self.shop.health_check))
         name = result.name or name or entry.id
         if not result.ok and result.path is not None:
-            if not self.after_failed_check(name, scope, result.message):
+            if not self.after_failed_check(name, scope, result):
                 return
         else:
             self.shop.report_install(result)
@@ -266,20 +273,36 @@ class Browser:
         """Hidden input for each key that is not already known. None when cancelled."""
         values: dict[str, str] = {}
         for var in entry.env_vars:
-            if installer.known_value(var, {}):
+            if installer.known_value(var, {}, self.shop.workspace):
                 self.shop.say(f"  {var.name}: already set")
                 continue
             need = "required" if var.required else "optional, Enter to skip"
             label = f"{var.name} ({need})" + (f" - {var.help}" if var.help else "")
-            value = ask_text(label, secret=True)
+            value = ask_text(label, secret=var.secret)
             if value is None:
                 return None
             if value:
                 values[var.name] = value
         return values
 
-    def after_failed_check(self, name: str, scope: str, message: str) -> bool:
-        """Retry / Keep anyway / Cancel after a failed health check. True when the server stays."""
+    def after_failed_check(self, name: str, scope: str, result: installer.InstallResult) -> bool:
+        """Retry / Keep anyway / Cancel after a failed health check. True when the server stays; otherwise the config
+        and the keys that were typed for it are gone again, also when the question is interrupted."""
+        try:
+            stays = self._ask_after_failed_check(name, result.message)
+        except BaseException:
+            if result.changes is not None:
+                result.changes.undo()
+            raise
+        if not stays:
+            if result.changes is not None:
+                result.changes.undo()
+            else:
+                installer.remove_connector(name, self.shop.workspace, scope)
+            self.shop.say(f"  Removed '{name}'. The keys you typed for it were not kept.")
+        return stays
+
+    def _ask_after_failed_check(self, name: str, message: str) -> bool:
         while True:
             self.shop.say(f"  Problem: {message}")
             what = choose_value("The health check failed", [
@@ -297,7 +320,6 @@ class Browser:
             if what == "keep":
                 self.shop.say(f"  Kept '{name}'. Fix the problem, then use Test or /mcp reconnect {name}.")
                 return True
-            self.shop.say("  " + installer.remove_connector(name, self.shop.workspace, scope).message)
             return False
 
     def offer_sign_in(self, name: str) -> None:

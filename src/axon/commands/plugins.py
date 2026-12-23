@@ -31,8 +31,9 @@ import json
 import os
 import re
 import shutil
+import tempfile
+import time
 from axon.platform import rmtree as _rmtree
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,10 @@ KNOWN_MANIFEST_KEYS = {
     "monitors",
 }
 _NAME_BAD = re.compile(r"[\s@:/\\\x00-\x1f​-‏‪-‮⁦-⁩]")
+
+
+class InstallCancelled(RuntimeError):
+    """The person said no to the review; nothing was installed."""
 
 
 @dataclass
@@ -183,6 +188,14 @@ def enabled_plugins_setting(workspace: Path) -> dict[str, bool]:
     return out
 
 
+def forget_disabled(name: str) -> None:
+    """Drop ``name`` from ``plugins/disabled.json``, so a plugin installed again does not start switched off."""
+    d = _disabled()
+    if name in d:
+        d.discard(name)
+        _write_disabled(d)
+
+
 def set_enabled(name: str, enabled: bool, workspace: Path | None = None, scope: str | None = None) -> None:
     """Enable / disable a plugin. With a ``scope`` the ``enabledPlugins`` entry of that scope's settings
     file is written; otherwise ``plugins/disabled.json`` is used."""
@@ -197,6 +210,20 @@ def set_enabled(name: str, enabled: bool, workspace: Path | None = None, scope: 
     else:
         d.add(name)
     _write_disabled(d)
+
+
+def switch_plugin(plugin: Plugin, enabled: bool, workspace: Path, scope: str | None = None) -> None:
+    """Switch an installed plugin on or off, in ``scope`` or where it was installed, so that it really is on or off
+    here afterwards: the settings file of that scope, the user-wide ``disabled.json``, and when a file that is read
+    later (the project's or your local settings) says the opposite, your local settings for this project."""
+    where = scope or str(plugin.record.get("scope") or plugin.scope)
+    if plugin.marketplace or scope:
+        set_enabled(plugin.id, enabled, workspace, where)
+    if where == "user" or not (plugin.marketplace or scope):     # the list is user-wide: not for project / local installs
+        set_enabled(plugin.name, enabled)
+    now = next((p for p in load_plugins(workspace) if p.name == plugin.name), None)
+    if scope is None and now is not None and now.enabled is not enabled:
+        set_enabled(plugin.id, enabled, workspace, "local")
 
 
 # ─── loading ────────────────────────────────────────────────────────────────
@@ -896,50 +923,147 @@ def create_plugin(name: str, root: Path) -> Path:
     return d
 
 
-def install_plugin(source: str, root: Path) -> Plugin:
-    """Install from a local directory (copied) or an https git URL (shallow clone)."""
+# ─── links ──────────────────────────────────────────────────────────────────
+
+NOT_COPIED = (".git", "__pycache__", "node_modules")
+MAX_COPIED_FILES = 50_000
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or bool(getattr(os.path, "isjunction", lambda _p: False)(path))
+
+
+def plugin_links(root: Path) -> list[str]:
+    """The links inside a plugin folder, as ``path -> target`` lines. A link is installed as a copy of what it
+    points to, so one that leaves the folder would copy a private file of yours into the plugin: that raises
+    ValueError, and so does a link that contains itself."""
+    root = Path(root)
+    base = root.resolve()
+    found: list[str] = []
+    copied = 0
+
+    def visit(folder: Path, inside: tuple[Path, ...]) -> None:
+        nonlocal copied
+        for item in sorted(folder.iterdir()):
+            if item.name in NOT_COPIED:
+                continue
+            copied += 1
+            if copied > MAX_COPIED_FILES:
+                raise ValueError(f"the plugin has more than {MAX_COPIED_FILES} files (or its links repeat each other)")
+            rel = item.relative_to(root).as_posix()
+            try:
+                real = item.resolve()
+                item.stat()
+            except FileNotFoundError:
+                pass                                    # a link to nothing: listed below
+            except (OSError, RuntimeError) as e:        # a link that points at itself
+                raise ValueError(f"the link {rel} cannot be followed: {e}") from e
+            if _is_link(item):
+                target = os.readlink(item)
+                if base not in real.parents or ".git" in real.relative_to(base).parts:
+                    raise ValueError(f"the link {rel} points outside the plugin folder ({target})")
+                found.append(f"{rel} -> {target}" + ("" if item.exists() else "  (target missing: not installed)"))
+            if item.is_dir():
+                if real in inside:
+                    raise ValueError(f"the link {rel} points to a folder that contains it")
+                visit(item, (*inside, real))
+
+    visit(root, (base,))
+    return list(dict.fromkeys(found))
+
+
+def copy_plugin_tree(src: Path, dest: Path) -> list[str]:
+    """Copy a plugin folder after checking its links (:func:`plugin_links`, whose lines are returned)."""
+    links = plugin_links(src)
+    skip = shutil.ignore_patterns(*NOT_COPIED)
+
+    def ignored(folder: str, names: list[str]) -> set[str]:      # copytree's own check for dead links misreads relative ones
+        return set(skip(folder, names)) | {n for n in names if not os.path.exists(os.path.join(folder, n))}
+
+    shutil.copytree(src, dest, ignore=ignored)
+    return links
+
+
+def check_plugin_folder(folder: Path) -> list[str]:
+    """Checks made before anything in a fetched plugin is read or copied. Returns its links; raises ValueError."""
+    links = plugin_links(folder)
+    mp = _manifest_path(folder)
+    why = manifest_problem(mp) if mp else ""
+    if why:
+        raise ValueError(f"{mp.relative_to(folder)}{why[len(str(mp)):]}" if mp and why.startswith(str(mp)) else why)
+    if mp or _has_standard_layout(folder):
+        for error in validate_plugin_dir(folder)[0]:
+            if "path escapes" in error or "traversal" in error:
+                raise ValueError(error)
+    return links
+
+
+def _without_login(url: str) -> str:
+    """The URL without a user name or token, for the install record."""
+    parsed = urlparse(url)
+    return parsed._replace(netloc=parsed.netloc.rpartition("@")[2]).geturl()
+
+
+def install_plugin(source: str, root: Path, review: Any = None, workspace: Path | None = None) -> Plugin:
+    """Install from a local directory (copied) or an https git URL (shallow clone, kept at the commit it had).
+    ``review(lines) -> bool`` sees the commit, the links and what the plugin would run before it is copied in;
+    False raises :class:`InstallCancelled`. A failed install leaves nothing behind."""
+    from axon.commands import marketplace as mk      # imported here: that module imports this one
     root.mkdir(parents=True, exist_ok=True)
     src = Path(source).expanduser()
-    if src.is_dir():
-        mp = _manifest_path(src)
-        if mp is None and not _has_standard_layout(src):
-            raise ValueError(f"{src} has no plugin.json")
-        why = manifest_problem(mp) if mp else ""
-        if why:
-            raise ValueError(f"Not installed: {why}")
-        manifest = json.loads(mp.read_text(encoding="utf-8-sig")) if mp else {}
-        name = re.sub(r"[^A-Za-z0-9_-]+", "-", str(manifest.get("name") or src.name)).strip("-")
-        dest = root / name
-        if dest.exists():
-            raise FileExistsError(f"Plugin '{name}' already installed at {dest}")
-        shutil.copytree(src, dest, ignore=shutil.ignore_patterns(".git", "__pycache__", "node_modules"))
-    else:
-        parsed = urlparse(source)
-        host = (parsed.hostname or "").lower()
-        if parsed.scheme != "https" or host not in TRUSTED_GIT_HOSTS:
-            raise ValueError(f"Only https git URLs on {', '.join(sorted(TRUSTED_GIT_HOSTS))} or local folders are supported")
-        git = shutil.which("git")
-        if not git:
-            raise RuntimeError("git is required to install plugins from a URL")
-        repo = Path(parsed.path).name.removesuffix(".git")
-        name = re.sub(r"[^A-Za-z0-9_-]+", "-", repo).strip("-")
+    work = Path(tempfile.mkdtemp(prefix="axon-plugin-"))
+    commit = ""
+    try:
+        if src.is_dir():
+            mp = _manifest_path(src)
+            if mp is None and not _has_standard_layout(src):
+                raise ValueError(f"{src} has no plugin.json")
+            why = manifest_problem(mp) if mp else ""
+            if why:
+                raise ValueError(f"Not installed: {why}")
+            folder, origin = src, str(src.resolve())
+            fallback = str(((_read_json_dict(mp) if mp else None) or {}).get("name") or src.name)
+        else:
+            parsed = urlparse(source)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme != "https" or host not in TRUSTED_GIT_HOSTS:
+                raise ValueError(f"Only https git URLs on {', '.join(sorted(TRUSTED_GIT_HOSTS))} or local folders are supported")
+            folder, origin = work / "clone", _without_login(source)
+            fallback = Path(parsed.path).name.removesuffix(".git")
+        name = re.sub(r"[^A-Za-z0-9_-]+", "-", fallback).strip("-")
         if not name:
-            raise ValueError("Could not derive a plugin name from the URL")
+            raise ValueError("Could not derive a plugin name from the source")
         dest = root / name
         if dest.exists():
             raise FileExistsError(f"Plugin '{name}' already installed at {dest}")
-        proc = subprocess.run([git, "clone", "--depth", "1", "--", source, str(dest)], capture_output=True,
-                              text=True, encoding="utf-8", errors="replace", timeout=120, stdin=subprocess.DEVNULL)
-        if proc.returncode != 0:
+        if folder is not src:
+            mk.git_clone(source, folder)
+            commit = mk.head_sha(folder)
+            if _manifest_path(folder) is None and not _has_standard_layout(folder):
+                raise ValueError("Repository has no plugin.json - not an Axon/Claude plugin")
+        try:
+            links = check_plugin_folder(folder)
+        except ValueError as e:
+            raise ValueError(f"Plugin rejected: {e}") from e
+        runs = mk.plugin_runs(folder, workspace or Path.cwd(), name, {})
+        if review is not None and not review(mk.install_review_lines(name, runs, commit, links)):
+            raise InstallCancelled("installation cancelled; nothing was installed")
+        record = {"name": name, "source": origin, "scope": "user" if root == _axon_home() / "plugins" else "project",
+                  "installed_at": int(time.time()), "commit": commit}
+        try:
+            copy_plugin_tree(folder, dest)
+            record["content_hash"] = mk.content_hash(dest)
+            (dest / INSTALL_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+            forget_disabled(name)
+        except BaseException:
             _rmtree(dest, ignore_errors=True)
-            raise RuntimeError(f"git clone failed: {(proc.stderr or proc.stdout).strip()[:300]}")
-        if _manifest_path(dest) is None and not _has_standard_layout(dest):
-            _rmtree(dest, ignore_errors=True)
-            raise ValueError("Repository has no plugin.json - not an Axon/Claude plugin")
+            raise
+    finally:
+        _rmtree(work, ignore_errors=True)
     mp = _manifest_path(dest)
-    manifest = json.loads(mp.read_text(encoding="utf-8-sig")) if mp else {}
+    manifest = (_read_json_dict(mp) if mp else None) or {}
     return Plugin(name=dest.name, path=dest, scope="user", version=str(manifest.get("version", "")),
-                  description=str(manifest.get("description", "")), manifest=manifest)
+                  description=str(manifest.get("description", "")), manifest=manifest, record=record)
 
 
 def remove_plugin(plugin: Plugin) -> None:

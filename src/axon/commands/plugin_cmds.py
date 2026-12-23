@@ -8,7 +8,7 @@ dependencies and install scopes, ``userConfig`` options and ``validate``. Text b
   /plugin install <name> --marketplace <source>   add the marketplace first, then install
   /plugin install <folder | https git URL> [--project]     (a plain plugin, no marketplace)
   /plugin uninstall|enable|disable <name>   enable / disable accept --scope
-  /plugin update <name>                     /plugin info <name>      /plugin configure <name> [KEY=VALUE ...]
+  /plugin update <name> [--yes]             /plugin info <name>      /plugin configure <name> [KEY=VALUE ...]
   /plugin marketplace add|list|update|remove [<source|name>]          (also: /plugin market ...)
   /plugin validate <path>                   check a plugin, marketplace or skills directory
   /plugin create <name> [--global]          /plugin reload
@@ -58,10 +58,11 @@ def _split(arg: str) -> tuple[list[str], dict[str, str], set[str]]:
 
 
 def _find(installed: list[pl.Plugin], ref: str) -> pl.Plugin | None:
+    """By name, ``name@marketplace``, or the id the marketplace lists it under (``slack-plugin`` for slack)."""
     for p in installed:
         if ref in (p.name, p.id):
             return p
-    return None
+    return next((p for p in installed if p.marketplace == mk.BUILTIN_MARKETPLACE and ref == f"{p.name}-plugin"), None)
 
 
 def _scope_of(p: pl.Plugin) -> str:
@@ -110,7 +111,7 @@ def run_plugin_command(agent: Any, arg: str, refresh: Callable[[Any], None], rel
         elif sub in ("enable", "disable"):
             _toggle(agent, ws, installed, sub == "enable", rest, opts, refresh)
         elif sub == "update":
-            _update(agent, ws, installed, rest, refresh)
+            _update(agent, ws, installed, rest, flags, refresh)
         elif sub in ("info", "show", "details"):
             _info(ws, installed, rest)
         elif sub in ("configure", "config", "options"):
@@ -166,6 +167,8 @@ def _info(ws: Path, installed: list[pl.Plugin], rest: list[str]) -> None:
     if p.marketplace:
         kv("Marketplace", p.marketplace)
         kv("Install scope", _scope_of(p))
+    if p.record.get("commit"):
+        kv("Commit", p.record["commit"])
     for k, n in p.components().items():
         kv(k.capitalize(), n)
     deps = mk._normalize_deps(p.manifest.get("dependencies"), p.marketplace)
@@ -219,9 +222,21 @@ def _install(agent: Any, ws: Path, rest: list[str], opts: dict[str, str], flags:
         root = (ws / ".axon" / "plugins") if scope in ("project", "local") else (_axon_home() / "plugins")
         if not confirm(f"Install plugin from {spec}? Plugins can add commands, skills and hooks that run code.", default=not is_tty()):
             return info("Cancelled.")
-        p = pl.install_plugin(spec, root)
+
+        def review(lines: list[str]) -> bool:
+            if is_tty() and "--yes" not in flags:
+                return mk.interactive_review(lines, "Install and enable it?")
+            print("\n".join(lines))
+            return True
+
+        try:
+            p = pl.install_plugin(spec, root, review, ws)
+        except pl.InstallCancelled:
+            return info("Cancelled. Nothing was installed.")
         refresh(agent)
-        return ok(f"Installed {BOLD}{p.name}{RST} {SLATE}{p.version}{RST} → {p.path}")
+        commit = str(p.record.get("commit") or "")
+        return ok(f"Installed {BOLD}{p.name}{RST} {SLATE}{p.version}{RST}"
+                  + (f" at commit {commit}" if commit else "") + f" → {p.path}")
     name, market = mk.split_id(spec)
     market_name, entry = mk.find_plugin_entry(name, market)
     print(f"    {WHITE}{name}@{market_name}{RST} {SLATE}{entry.get('description', '')}{RST}")
@@ -275,33 +290,41 @@ def _toggle(agent: Any, ws: Path, installed: list[pl.Plugin], enable: bool, rest
             if dep is None:
                 return err(f"{p.name} depends on '{dn}', which is not installed. Install it first.")
             if not dep.enabled:
-                _set(ws, dep, True, scope)
+                pl.switch_plugin(dep, True, ws, scope)
                 ok(f"Enabled dependency {dep.name}")
-    _set(ws, p, enable, scope)
+    pl.switch_plugin(p, enable, ws, scope)
     refresh(agent)
     ok(f"{'Enabled' if enable else 'Disabled'} plugin {p.name}")
 
 
-def _set(ws: Path, p: pl.Plugin, enable: bool, scope: str | None) -> None:
-    if p.marketplace or scope:
-        where = scope or _scope_of(p)
-        pl.set_enabled(p.id, enable, ws, where)
-        if where == "user":    # the legacy list (~/.axon/plugins/disabled.json) is user-wide: never for project / local
-            pl.set_enabled(p.name, enable)
-    else:
-        pl.set_enabled(p.name, enable)
-
-
-def _update(agent: Any, ws: Path, installed: list[pl.Plugin], rest: list[str], refresh: Callable[[Any], None]) -> None:
+def _update(agent: Any, ws: Path, installed: list[pl.Plugin], rest: list[str], flags: set[str],
+            refresh: Callable[[Any], None]) -> None:
     if not rest:
         return usage("/plugin update <name>   (/plugin marketplace update <market> refreshes a listing first)")
     p = _find(installed, rest[0])
     if p is None:
         return err(f"No installed plugin named '{rest[0]}'.")
-    if mk.update_plugin(p, ws):
+    shown: list[mk.UpdateReview] = []
+
+    def review(change: mk.UpdateReview) -> bool:
+        shown.append(change)
+        if is_tty() and "--yes" not in flags:      # asked here even after a menu's Yes: only now is it known what changes
+            return mk.interactive_review(change.lines, "Apply this update?")
+        print("\n".join(change.lines))
+        if "--yes" in flags:
+            return True
+        if change.runs_changed or change.local_edits:      # nobody to ask, and the change needs a person
+            info("Not updated: the new version changes what the plugin runs, or overwrites files you edited. "
+                 f"To accept it: /plugin update {p.name} --yes")
+            return False
+        return True
+
+    if mk.update_plugin(p, ws, review):
         refresh(agent)
         newp = _find(pl.load_plugins(ws), p.name)
         ok(f"Updated {p.id} {SLATE}{p.version or '?'} → {newp.version if newp else '?'}{RST}  " + typed_only("Run /reload-plugins if anything looks stale."))
+    elif shown:
+        info(f"{p.id} was not changed.")
     else:
         info(f"{p.id} is already up to date ({p.version or 'no version'}).")
 

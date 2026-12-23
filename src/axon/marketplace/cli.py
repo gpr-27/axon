@@ -40,10 +40,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from axon.marketplace import catalog, control, control_cli, installer, plugin_tools, skill_tools
+from axon.marketplace import catalog, control, control_cli, installer, plugin_tools, skill_tools, updates
 from axon.marketplace.catalog import Connector, EnvVar, PluginEntry, SkillEntry
 from axon.marketplace.render import (
-    Row, category_lines, discover_lines, info_lines, yours_lines,
+    Row, category_lines, discover_lines, info_lines, setup_lines, yours_lines,
 )
 
 VALUE_OPTIONS = {
@@ -166,9 +166,9 @@ class Marketplace:
             return set(self.connector_specs())
         if tab == "skills":
             return set(skill_tools.installed_skills(self.workspace))
-        names = set(plugin_tools.installed_plugins(self.workspace))
+        plugins = plugin_tools.installed_plugins(self.workspace)
         # a catalog plugin whose id would clash with a connector (github, slack...) is listed as "<id>-plugin"
-        return names | {f"{n}-plugin" for n in names}
+        return set(plugins) | {f"{n}-plugin" for n in plugins} | {p.id for p in plugins.values()}
 
     def connector_specs(self) -> dict[str, Any]:
         specs = installer.installed_names(self.workspace)
@@ -222,6 +222,8 @@ class Marketplace:
             if row.tokens is None:
                 row.tokens = skill_tools.listing_tokens(entry.id, entry.description)
             row.update = installed and self.skill_has_update(entry)
+        elif tab == "skills" and entry.kind == "local":
+            row.update = installed and self.skill_has_update(entry)
         elif tab == "plugins" and installed:
             row.update = self.plugin_has_update(entry)
         if tab == "connectors":
@@ -236,16 +238,21 @@ class Marketplace:
 
     def skill_has_update(self, entry: Any) -> bool:
         found = skill_tools.installed_skills(self.workspace).get(entry.id)
-        if found is None or not entry.sha:
+        if found is None:
             return False
-        commit = str(skill_tools.read_origin(found[1].parent).get("commit") or "")
+        origin = skill_tools.read_origin(found[1].parent)
+        if entry.kind == "local":                 # a marketplace you added: compare the folder's content
+            latest = updates.folder_hash(entry.source) if origin.get("source") == entry.source else ""
+            return bool(latest and origin.get("content_hash")) and latest != origin["content_hash"]
+        commit = str(origin.get("commit") or "")
+        if not entry.sha:
+            return False
         return bool(commit) and not commit.startswith(entry.sha[:12])
 
     def plugin_has_update(self, entry: Any) -> bool:
-        plugin = plugin_tools.installed_plugins(self.workspace).get(entry.name)
-        sha = getattr(entry, "pinned_sha", "")
-        commit = str((plugin.record if plugin else {}).get("commit") or "")
-        return bool(sha and commit and not commit.startswith(sha[:12]))
+        market = entry.source.get("marketplace") if entry.kind == "marketplace" else plugin_tools.MARKETPLACE_NAME
+        plugin = plugin_tools.find_installed(f"{entry.name}@{market}", self.workspace)
+        return plugin is not None and updates.plugin_update(plugin) is not None
 
     def yours_rows(self, tab: str) -> list[Row]:
         if tab == "connectors":
@@ -370,6 +377,8 @@ class Marketplace:
         tab, entry = found
         row = self._row(tab, entry, entry.id in self.installed_ids(tab))
         self.say(info_lines(row, self.extra_facts(tab, entry)))
+        if tab == "connectors":
+            self.say(setup_lines(entry.setup))
         if tab == "connectors" and row.installed:
             self.say(self.installed_connector_lines(entry.id))
         return self.outcome
@@ -414,6 +423,8 @@ class Marketplace:
         facts = [("transport", entry.transport), ("target", target), ("auth", entry.auth),
                  ("cost", entry.free_note or ("free" if entry.free else ""))]
         for var in entry.env_vars:
+            if var.target != "env":           # listed with the setup steps
+                continue
             need = "required" if var.required else "optional"
             facts.append(("needs", f"{var.name} ({need}) {var.help}".strip()))
         return facts
@@ -433,17 +444,22 @@ class Marketplace:
         return self.install_plugin(entry, args)
 
     def secret_prompt(self, var: EnvVar) -> str:
-        if self.ask_secret is None:
+        ask = self.ask_secret if var.secret else self.ask_line
+        if ask is None:
             return ""
-        label = f"  {var.name}" + (f" ({var.help})" if var.help else "") + ": "
-        return self.ask_secret(label)
+        return ask(f"  {var.name}" + (f" ({var.help})" if var.help else "") + ": ")
 
     def install_connector(self, entry: Connector, args: Args, name: str = "") -> Outcome:
         timeout = parse_timeout(args.option("timeout"))
+        given = parse_env_options(args.option_list("env"))
+        name = name or args.option("name")
+        if entry.setup is not None and (name or entry.id) not in self.connector_specs():
+            if not entry.setup.values or not all(given.get(v.name) for v in entry.setup.values):
+                self.say(setup_lines(entry.setup))
         self.say(f"  Installing {entry.name}...")
         result = installer.install_connector(
-            entry, self.workspace, scope=args.option("scope", "user"), name=name or args.option("name"),
-            env=parse_env_options(args.option_list("env")), prompt=self.secret_prompt,
+            entry, self.workspace, scope=args.option("scope", "user"), name=name,
+            env=given, prompt=self.secret_prompt,
             keep="keep" in args.flags, check="no-check" not in args.flags, timeout=timeout,
             health_check=self.health_check)
         return self.report_install(result)
@@ -488,7 +504,7 @@ class Marketplace:
             return self.outcome
         except Exception as e:  # noqa: BLE001
             return self.fail(f"could not install skill '{entry.id}': {e}")
-        self.say(f"  OK: Installed skill '{entry.id}' at {path.parent} ({len(bundle.files)} files). {entry.note}".rstrip())
+        self.say(f"  OK: Installed skill '{path.parent.name}' at {path.parent} ({len(bundle.files)} files). {entry.note}".rstrip())
         return self.outcome
 
     def confirm(self, question: str) -> bool:
@@ -641,10 +657,10 @@ class Marketplace:
     def review_plugin_enable(self, name: str, args: Args) -> bool:
         """Before a plugin is switched on: list the hooks and MCP commands it runs."""
         from axon.commands import marketplace as plugin_market
-        plugin = plugin_tools.installed_plugins(self.workspace).get(name)
+        plugin = plugin_tools.find_installed(name, self.workspace)
         if plugin is None or plugin.enabled:
             return True
-        self.say(plugin_market.install_review_lines(plugin.id, plugin_market.plugin_runs(plugin.path, self.workspace, name),
+        self.say(plugin_market.install_review_lines(plugin.id, plugin_market.plugin_runs(plugin.path, self.workspace, plugin.name),
                                                     str(plugin.record.get("commit") or "")))
         if self.can_ask() and "yes" not in args.flags and not self.confirm("Enable it?"):
             self.say("  Not enabled.")

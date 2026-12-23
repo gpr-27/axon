@@ -29,15 +29,18 @@ import sys
 import tempfile
 import time
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from axon.storage import axon_home as _axon_home
 from axon.commands import plugins as pl
 
 MAX_MARKETPLACE_BYTES = 5_000_000
+BUILTIN_MARKETPLACE = "axon-marketplace"   # the catalog that ships with Axon; plugins installed from it carry this name
 COMMIT_SIDECAR = "commit.txt"          # next to the fetched plugin (not inside it): the commit it came from
+LINKS_SIDECAR = "links.txt"            # and the links it holds, one "path -> target" per line
 RESERVED_MARKETPLACE_ERROR = "The name '{name}' is reserved for official Anthropic marketplaces"
 
 
@@ -174,7 +177,7 @@ def find_skill_dirs(root: Path, limit: int = 200) -> list[Path]:
         return [root]
     found: list[Path] = []
     for base in (root / "skills", root):
-        if not base.is_dir():
+        if not base.is_dir() or (base != root and root.resolve() not in base.resolve().parents):     # a link out of the source
             continue
         for d in sorted(base.iterdir()):
             if d.name.startswith(".") or d.name in ("node_modules", "__pycache__") or d.is_symlink() or not d.is_dir():
@@ -312,6 +315,8 @@ def add_marketplace(source: str) -> tuple[str, dict[str, Any]]:
             raise MarketplaceError("marketplace.json has no valid 'name'")
         if name in pl.OFFICIAL_MARKETPLACES:
             raise MarketplaceError(RESERVED_MARKETPLACE_ERROR.format(name=name))
+        if name == BUILTIN_MARKETPLACE:
+            raise MarketplaceError(f"The name '{name}' is used by Axon's built-in catalog; rename the marketplace")
         errors, _ = validate_marketplace(root) if root is not None else ([], [])
         if errors:
             raise MarketplaceError("Invalid marketplace: " + "; ".join(errors[:3]))
@@ -409,9 +414,27 @@ def marketplace_plugins(name: str) -> list[dict[str, Any]]:
     return [e for e in read_marketplace(marketplace_dir(name, entry)).get("plugins", []) if isinstance(e, dict)]
 
 
+def builtin_plugin_entry(plugin: str) -> dict[str, Any] | None:
+    """The built-in catalog's entry for ``plugin`` (its name or its id), in marketplace.json form."""
+    from axon.marketplace import catalog
+    try:
+        entries = [e for e in catalog.load_plugins() if e.kind == "git"]
+    except catalog.CatalogError as e:
+        raise MarketplaceError(f"the built-in catalog cannot be read: {e}") from e
+    hit = next((e for e in entries if e.name == plugin), None) or next((e for e in entries if e.id == plugin), None)
+    return {"name": hit.name, "description": hit.description, "source": dict(hit.source)} if hit else None
+
+
 def find_plugin_entry(plugin: str, marketplace: str | None = None) -> tuple[str, dict[str, Any]]:
-    """(marketplace name, entry) for ``plugin`` (searching every marketplace when none is named)."""
+    """(marketplace name, entry) for ``plugin`` (searching every marketplace you added when none is named)."""
     state = load_state()
+    if marketplace == BUILTIN_MARKETPLACE:
+        entry = builtin_plugin_entry(plugin)
+        if entry is not None:
+            return BUILTIN_MARKETPLACE, entry
+        if marketplace not in state:
+            raise MarketplaceError(f'Plugin "{plugin}" is not in Axon\'s built-in catalog (any more). '
+                                   "A copy you already installed keeps working.")
     names = [marketplace] if marketplace else sorted(state)
     if marketplace and marketplace not in state:
         raise MarketplaceError(f"Marketplace '{marketplace}' is not added. /plugin marketplace add <source>")
@@ -433,12 +456,25 @@ def find_plugin_entry(plugin: str, marketplace: str | None = None) -> tuple[str,
 
 # ─── install / update / uninstall ───────────────────────────────────────────
 
-def _copy_plugin(src: Path, dest: Path) -> None:
-    shutil.copytree(src, dest, ignore=shutil.ignore_patterns(".git", "__pycache__", "node_modules"))
+def _copy_plugin(src: Path, dest: Path) -> list[str]:
+    """Copy a plugin folder; one with a link that leaves it is refused. Returns its links."""
+    try:
+        return pl.copy_plugin_tree(src, dest)
+    except ValueError as e:
+        raise MarketplaceError(f"Plugin rejected: {e}") from e
+
+
+def _take_out(folder: Path, workdir: Path) -> Path:
+    """``workdir/plugin``: a copy of the fetched plugin without links, with the links listed next to it."""
+    out = workdir / "plugin"
+    links = _copy_plugin(folder, out)
+    (workdir / LINKS_SIDECAR).write_text("\n".join(links), encoding="utf-8")
+    return out
 
 
 def materialize(marketplace: str, entry: dict[str, Any], workdir: Path) -> Path:
-    """Fetch the plugin source of ``entry`` into ``workdir`` and return the plugin root."""
+    """Fetch the plugin source of ``entry`` into ``workdir`` and return the plugin root (a copy without links:
+    see :func:`read_links`)."""
     src = entry.get("source")
     state = load_state()
     mroot = marketplace_dir(marketplace, state[marketplace]) if marketplace in state else None
@@ -455,19 +491,16 @@ def materialize(marketplace: str, entry: dict[str, Any], workdir: Path) -> Path:
             raise MarketplaceError(f"Source path escapes the marketplace: {src}") from e
         if not target.is_dir():
             raise MarketplaceError(f"Source path does not exist: {target}")
-        out = workdir / "plugin"
-        _copy_plugin(target, out)
-        return out
+        return _take_out(target, workdir)
     if not isinstance(src, dict):
         raise MarketplaceError("plugin entry has no source")
     kind = src.get("source")
     ref, sha = str(src.get("ref") or ""), str(src.get("sha") or "")
     if kind == "github":
-        out = workdir / "plugin"
-        git_clone(_github_url(str(src.get("repo"))), out, ref, sha)
-        (workdir / COMMIT_SIDECAR).write_text(head_sha(out), encoding="utf-8")
-        _rmtree(out / ".git", ignore_errors=True)
-        return out
+        clone = workdir / "clone"
+        git_clone(_github_url(str(src.get("repo"))), clone, ref, sha)
+        (workdir / COMMIT_SIDECAR).write_text(head_sha(clone), encoding="utf-8")
+        return _take_out(clone, workdir)
     if kind in ("url", "git-subdir"):
         url = str(src.get("url") or "")
         if kind == "git-subdir" and re.fullmatch(r"[\w.-]+/[\w.-]+", url):
@@ -486,11 +519,8 @@ def materialize(marketplace: str, entry: dict[str, Any], workdir: Path) -> Path:
                 raise MarketplaceError("git-subdir path escapes the repository") from e
             if not target.is_dir():
                 raise MarketplaceError(f"git-subdir path not found: {sub}")
-            out = workdir / "plugin"
-            _copy_plugin(target, out)
-            return out
-        _rmtree(clone / ".git", ignore_errors=True)
-        return clone
+            return _take_out(target, workdir)
+        return _take_out(clone, workdir)
     raise MarketplaceError(f"Plugin source type '{kind}' is not supported by Axon (use a path, github, git-subdir or url source)")
 
 
@@ -505,19 +535,37 @@ def content_hash(plugin_dir: Path) -> str:
     return bundle.hash_dir(plugin_dir, _RECORD_ONLY)
 
 
-def plugin_runs(plugin_dir: Path, workspace: Path, name: str = "") -> list[str]:
-    """Every hook command and MCP server a plugin folder would start, in full ("what enabling it runs")."""
+def plugin_runs(plugin_dir: Path, workspace: Path, name: str = "", entry: dict[str, Any] | None = None) -> list[str]:
+    """Every hook command and MCP server a plugin folder would start, in full ("what enabling it runs"). A
+    marketplace ``entry`` can add its own: for an installed plugin (None) it is read from the install record; for a
+    fetched one the caller passes it, because a record shipped inside the download must not be believed.
+    ``${CLAUDE_PLUGIN_ROOT}`` and ``${user_config.KEY}`` stay as written: the same command compares equal wherever the
+    folder is, and an option you saved (it may be a token) is not printed."""
     from axon.hooks import trust
     mp = pl._manifest_path(plugin_dir)
     manifest = (pl._read_json_dict(mp) if mp else {}) or {}
+    if entry is None:
+        recorded = pl.read_install_record(plugin_dir).get("entry")
+        entry = recorded if isinstance(recorded, dict) else {}
+    manifest = pl.merge_marketplace_entry(manifest, entry, mp is not None)
     plug = pl.Plugin(name=name or str(manifest.get("name") or plugin_dir.name), path=plugin_dir, scope="user",
                      manifest=manifest)
     try:
-        items = trust.hook_items(pl.plugin_hooks(plug, workspace), "hooks", "hook")
-        items += trust._mcp_items(pl.plugin_mcp_servers(plug, workspace), "mcp", "mcp")
+        items = []
+        for section in pl._json_sources(plug, "hooks/hooks.json", "hooks", "hooks"):
+            items += trust.hook_items(section, "hooks", "hook")
+        servers: dict[str, Any] = {}
+        for section in pl._json_sources(plug, ".mcp.json", "mcpServers", "mcpServers"):
+            servers.update(section)
+        items += trust._mcp_items(servers, "mcp", "mcp")
     except Exception:  # noqa: BLE001 - a broken manifest runs nothing
         return []
     return [i.line() for i in items]
+
+
+def _entry_parts(marketplace: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """What a marketplace entry adds to the plugin itself. The built-in catalog's text only describes the plugin."""
+    return {} if marketplace == BUILTIN_MARKETPLACE else {k: v for k, v in entry.items() if k != "source"}
 
 
 def interactive_review(lines: list[str], question: str = "Enable it?") -> bool:
@@ -531,9 +579,14 @@ def interactive_review(lines: list[str], question: str = "Enable it?") -> bool:
         return False
 
 
-def install_review_lines(name: str, runs: list[str], commit: str) -> list[str]:
+def link_lines(links: list[str]) -> list[str]:
+    return ["  Links inside the plugin (installed as copies of what they point to):"] + [f"    {x}" for x in links] if links else []
+
+
+def install_review_lines(name: str, runs: list[str], commit: str, links: list[str] | None = None) -> list[str]:
     head = f"  Plugin {name}" + (f" at commit {commit[:10]}" if commit else "") + " would run:"
-    return [head] + ([f"    {r}" for r in runs] if runs else ["    (no hooks and no MCP servers; commands, agents and skills only)"])
+    return ([head] + ([f"    {r}" for r in runs] if runs else ["    (no hooks and no MCP servers; commands, agents and skills only)"])
+            + link_lines(links or []))
 
 
 def read_commit(workdir: Path) -> str:
@@ -541,6 +594,54 @@ def read_commit(workdir: Path) -> str:
         return (workdir / COMMIT_SIDECAR).read_text(encoding="utf-8").strip()
     except OSError:
         return ""
+
+
+def read_links(workdir: Path) -> list[str]:
+    try:
+        return (workdir / LINKS_SIDECAR).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+
+
+def check_fetched(folder: Path) -> None:
+    """Refuse a fetched plugin with an unreadable manifest or a component path that leaves its folder."""
+    try:
+        pl.check_plugin_folder(folder)
+    except ValueError as e:
+        raise MarketplaceError(f"Plugin rejected: {e}") from e
+
+
+@contextmanager
+def undo_on_failure(workspace: Path, scope: str, dest: Path) -> Iterator[list[Path]]:
+    """Around the writing half of an install: when it fails (or is interrupted), the new folder is deleted and the
+    settings and disabled list go back to what they were. Folders added to the yielded list are deleted too."""
+    from axon.hooks import trust
+    from axon.session.store import atomic_write_text
+    files = {path: path.read_text(encoding="utf-8") if path.is_file() else None
+             for path in (pl.scope_settings_file(workspace, scope), pl._disabled_file())}
+    was_ok = scope != "user" and trust.status(workspace) in ("none", "trusted")
+    also: list[Path] = []
+    try:
+        yield also
+    except BaseException:
+        for folder in (dest, *also):
+            _rmtree(folder, ignore_errors=True)
+        for path, before in files.items():
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                atomic_write_text(path, before)
+        if was_ok and trust.collect(workspace):
+            trust.trust(workspace)
+        raise
+    if was_ok and trust.collect(workspace):      # the user just reviewed this install: the folder stays trusted
+        trust.trust(workspace)
+
+
+def installed_at(folder: Path, name: str, workspace: Path) -> pl.Plugin | None:
+    """The loaded plugin in ``folder`` (its manifest may call it something else than ``name``)."""
+    plugins = pl.load_plugins(workspace)
+    return next((p for p in plugins if p.path == folder), None) or next((p for p in plugins if p.name == name), None)
 
 
 def install_root(workspace: Path, scope: str) -> Path:
@@ -566,51 +667,45 @@ def install(spec: str, workspace: Path, scope: str = "user", _depth: int = 0,
     if dest.exists():
         raise MarketplaceError(f"Plugin '{name}' is already installed at {dest}")
     root.mkdir(parents=True, exist_ok=True)
-    from axon.hooks import trust
-    was_ok = scope != "user" and trust.status(workspace) in ("none", "trusted")
     work = Path(tempfile.mkdtemp(prefix="axon-plugin-"))
+    installed_deps: list[str] = []
     try:
         src_root = materialize(market_name, entry, work)
-        errors, _ = pl.validate_plugin_dir(src_root) if (pl._manifest_path(src_root) or pl._has_standard_layout(src_root)) else ([], [])
-        hard = [e for e in errors if "path escapes" in e or "traversal" in e]
-        if hard:
-            raise MarketplaceError("Plugin rejected: " + hard[0])
+        check_fetched(src_root)
         commit = read_commit(work)
-        runs = plugin_runs(src_root, workspace, name)
-        if review is not None and not review(install_review_lines(f"{name}@{market_name}", runs, commit)):
+        runs = plugin_runs(src_root, workspace, name, _entry_parts(market_name, entry))
+        if review is not None and not review(install_review_lines(f"{name}@{market_name}", runs, commit, read_links(work))):
             raise MarketplaceError("installation cancelled; nothing was installed")
-        _copy_plugin(src_root, dest)
+        with undo_on_failure(workspace, scope, dest) as also:
+            _copy_plugin(src_root, dest)
+            mp = pl._manifest_path(dest)
+            manifest = (pl._read_json_dict(mp) if mp else {}) or {}
+            record = {
+                "name": name, "marketplace": market_name, "scope": scope,
+                "version": str(manifest.get("version") or entry.get("version") or ""),
+                "source": entry.get("source"), "entry": _entry_parts(market_name, entry),
+                "installed_at": int(time.time()), "commit": commit, "content_hash": content_hash(dest),
+            }
+            (dest / pl.INSTALL_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+            plugin = installed_at(dest, name, workspace)
+            if plugin is None:
+                raise MarketplaceError(f"{name}@{market_name} could not be loaded after it was copied; nothing was installed")
+            pl.set_enabled_in_settings(workspace, f"{plugin.name}@{market_name}", True, scope)
+            pl.forget_disabled(plugin.name)
+            merged = pl.merge_marketplace_entry(manifest, record["entry"], mp is not None)
+            for dname, dmarket in _normalize_deps(merged.get("dependencies"), market_name) if _depth < 5 else []:
+                if any(p.name == dname for p in pl.load_plugins(workspace)):
+                    continue
+                try:
+                    p2, more = install(f"{dname}@{dmarket}", workspace, scope, _depth + 1, review)
+                except (MarketplaceError, ValueError, OSError) as e:
+                    raise MarketplaceError(f"{name}@{market_name} was not installed: its dependency {dname}@{dmarket} failed: {e}") from e
+                new = [p2.id, *more]
+                also += [root / split_id(x)[0] for x in new]
+                installed_deps += new
     finally:
         _rmtree(work, ignore_errors=True)
-    mp = pl._manifest_path(dest)
-    manifest = pl._read_json_dict(mp) if mp else {}
-    manifest = manifest or {}
-    record = {
-        "name": name, "marketplace": market_name, "scope": scope, "version": str(manifest.get("version") or entry.get("version") or ""),
-        "source": entry.get("source"), "entry": {k: v for k, v in entry.items() if k != "source"},
-        "installed_at": int(time.time()), "commit": commit, "content_hash": content_hash(dest),
-    }
-    (dest / pl.INSTALL_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    plugin_id = f"{name}@{market_name}"
-    pl.set_enabled_in_settings(workspace, plugin_id, True, scope)
-    if was_ok:                 # the user just reviewed this install: it does not make the folder untrusted
-        trust.trust(workspace)
-    installed_deps: list[str] = []
-    merged = pl.merge_marketplace_entry(manifest, record["entry"], mp is not None)
-    if _depth < 5:
-        for dep in _normalize_deps(merged.get("dependencies"), market_name):
-            dname, dmarket = dep
-            if any(p.name == dname for p in pl.load_plugins(workspace)):
-                continue
-            try:
-                p2, more = install(f"{dname}@{dmarket}", workspace, scope, _depth + 1, review)
-                installed_deps += [p2.id] + more
-            except MarketplaceError as e:
-                raise MarketplaceError(f"Installed {plugin_id}, but dependency {dname}@{dmarket} failed: {e}") from e
-    plugin = next((p for p in pl.load_plugins(workspace) if p.name == name), None)
-    if plugin is None:
-        raise MarketplaceError(f"Installed {plugin_id} but it could not be loaded from {dest}")
-    return plugin, installed_deps
+    return installed_at(dest, name, workspace) or plugin, installed_deps
 
 
 def _normalize_deps(deps: Any, default_market: str) -> list[tuple[str, str]]:
@@ -645,6 +740,10 @@ def uninstall(plugin: pl.Plugin, workspace: Path) -> None:
         except (OSError, ValueError):   # a settings file we must not rewrite: the stale entry is harmless
             pass
     pl.remove_plugin(plugin)
+    try:
+        pl.forget_disabled(plugin.name)          # installing it again later starts it switched on
+    except OSError:
+        pass                                     # the list is only read by name: a leftover entry can be removed by /plugin enable
     _rmtree(pl.plugin_data_dir(plugin), ignore_errors=True)
 
 
@@ -667,50 +766,81 @@ def update_plugin(plugin: pl.Plugin, workspace: Path, review: Any = None) -> boo
         raise MarketplaceError(f"'{plugin.name}' was not installed from a marketplace")
     from axon.skills import bundle as bundle_mod
     market = plugin.marketplace
-    _, entry = find_plugin_entry(plugin.name, market)
+    entry_name = str(plugin.record.get("name") or plugin.name)
+    _, entry = find_plugin_entry(entry_name, market)
+    old_commit = str(plugin.record.get("commit") or "")
+    source = entry.get("source")
+    pinned = str(source.get("sha") or "").lower() if isinstance(source, dict) else ""
+    recorded = str(plugin.record.get("content_hash") or "")
+    old_files = bundle_mod.read_dir(plugin.path, _RECORD_ONLY)
+    old_hash = bundle_mod.hash_files(old_files)
+    if market == BUILTIN_MARKETPLACE and pinned and pinned == old_commit and old_hash == recorded:
+        return False                             # exactly the pinned commit, unedited: nothing to download
     work = Path(tempfile.mkdtemp(prefix="axon-plugin-"))
     try:
         src_root = materialize(market, entry, work)
+        check_fetched(src_root)
         mp = pl._manifest_path(src_root)
         new_manifest = (pl._read_json_dict(mp) if mp else {}) or {}
         new_version = str(new_manifest.get("version") or entry.get("version") or "")
         new_commit = read_commit(work)
-        old_files = bundle_mod.read_dir(plugin.path, _RECORD_ONLY)
         new_files = bundle_mod.read_dir(src_root, _RECORD_ONLY)
-        same_content = bundle_mod.hash_files(old_files) == bundle_mod.hash_files(new_files)
-        if same_content or (new_version and new_version == plugin.version and not new_commit):
+        record = {**plugin.record, "source": source, "commit": new_commit}
+        old_runs = plugin_runs(plugin.path, workspace, plugin.name)
+        new_runs = plugin_runs(src_root, workspace, plugin.name, _entry_parts(market, entry))
+        runs_changed = sorted(old_runs) != sorted(new_runs)      # by the files, or by the marketplace entry alone
+        if bundle_mod.hash_files(new_files) == old_hash and not runs_changed:
+            if new_commit and new_commit != old_commit:      # the same files at a newer commit: only the record moves
+                _write_record(plugin.path, {**record, "content_hash": old_hash})
             return False
-        recorded = str(plugin.record.get("content_hash") or "")
-        local_edits = bool(recorded) and bundle_mod.hash_files(old_files) != recorded
-        old_runs, new_runs = plugin_runs(plugin.path, workspace, plugin.name), plugin_runs(src_root, workspace, plugin.name)
-        runs_changed = sorted(old_runs) != sorted(new_runs)
-        info = UpdateReview(plugin.name, [], runs_changed, local_edits, str(plugin.record.get("commit") or ""), new_commit)
+        record.update({"version": new_version, "entry": _entry_parts(market, entry)})
+        if new_version and new_version == plugin.version and not new_commit and not runs_changed:
+            return False
+        new_name = str(new_manifest.get("name") or "")
+        old_name = str(plugin.manifest.get("name") or "")
+        if new_name and old_name and new_name != old_name:
+            raise MarketplaceError(f"the new version of '{plugin.name}' calls itself '{new_name}'; not updated. "
+                                   "Remove the plugin and install the new one if you want it.")
+        local_edits = bool(recorded) and old_hash != recorded
+        info = UpdateReview(plugin.name, [], runs_changed, local_edits, old_commit, new_commit)
         info.lines = ([f"  {plugin.id}: {plugin.version or '?'}@{info.old_commit[:10] or '?'} -> "
                        f"{new_version or '?'}@{new_commit[:10] or '?'}"]
                       + (["  WARNING: installed files were edited after install; updating overwrites them."] if local_edits else [])
                       + bundle_mod.diff_summary(old_files, new_files)
                       + ([f"    now runs: {r}" for r in new_runs if r not in old_runs]
-                         + [f"    no longer runs: {r}" for r in old_runs if r not in new_runs] if runs_changed else []))
+                         + [f"    no longer runs: {r}" for r in old_runs if r not in new_runs] if runs_changed else [])
+                      + link_lines(read_links(work)))
         if review is not None and not review(info):
             return False
-        record = dict(plugin.record)
-        record["version"] = new_version
-        record["entry"] = {k: v for k, v in entry.items() if k != "source"}
-        record["source"] = entry.get("source")
         record["updated_at"] = int(time.time())
-        record["commit"] = new_commit
-        backup = plugin.path.with_name(plugin.path.name + ".old")
-        _rmtree(backup, ignore_errors=True)
-        plugin.path.rename(backup)
-        try:
-            _copy_plugin(src_root, plugin.path)
-            record["content_hash"] = content_hash(plugin.path)
-            (plugin.path / pl.INSTALL_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-        except Exception:
-            _rmtree(plugin.path, ignore_errors=True)
-            backup.rename(plugin.path)
-            raise
-        _rmtree(backup, ignore_errors=True)
+        _replace_plugin(plugin, src_root, record, workspace, reviewed=review is not None)
         return True
     finally:
         _rmtree(work, ignore_errors=True)
+
+
+def _write_record(folder: Path, record: dict[str, Any]) -> None:
+    from axon.session.store import atomic_write_text
+    atomic_write_text(folder / pl.INSTALL_RECORD, json.dumps(record, indent=2) + "\n")
+
+
+def _replace_plugin(plugin: pl.Plugin, new_files: Path, record: dict[str, Any], workspace: Path, reviewed: bool) -> None:
+    """Swap the installed folder for the new copy; whatever goes wrong, the old version is put back."""
+    from axon.hooks import trust
+    was_ok = reviewed and plugin.scope == "project" and trust.status(workspace) == "trusted"
+    backup = plugin.path.with_name(f".{plugin.path.name}.old")      # a dot name: never loaded as a second plugin
+    _rmtree(backup, ignore_errors=True)
+    plugin.path.rename(backup)
+    try:
+        _copy_plugin(new_files, plugin.path)
+        record["content_hash"] = content_hash(plugin.path)
+        _write_record(plugin.path, record)
+        if installed_at(plugin.path, plugin.name, workspace) is None:
+            raise MarketplaceError(f"the new version of '{plugin.name}' could not be loaded; the old one was kept")
+    except BaseException:
+        _rmtree(plugin.path, ignore_errors=True)
+        backup.rename(plugin.path)
+        raise
+    _rmtree(backup, ignore_errors=True)
+    if was_ok:
+        trust.trust(workspace)
