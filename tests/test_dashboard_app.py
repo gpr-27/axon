@@ -823,7 +823,7 @@ def test_secret_is_kept_across_restarts_and_private(env):
     s1.server_close()
     s2 = dash.make_server(0, env.ws)                      # "restart": a new server in the same AXON_HOME
     try:
-        assert s2.token == s1.token and s2.cookie == s1.cookie
+        assert s2.token != s1.token                        # links are for one server and one use; the sign-in is what lasts
         threading.Thread(target=s2.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         c2 = Client(s2)
         c2.cookie = c1.cookie                              # the tab opened before the restart

@@ -205,6 +205,13 @@ function quickForms(out) {
     card('Help', h('div', { class: 'formrow' }, btn('/help', () => show('/help')), btn('/doctor', () => show('/doctor')), btn('/status', () => show('/status')), btn('/context', () => show('/context')))),
   ];
 }
+// Everybody else is signed out; this browser gets a new sign-in with the answer. A request that left with the old one is refused
+// meanwhile: that is expected here, and must not turn the page into the signed-out screen.
+async function signOutElsewhere() {
+  AUTH_LOST = true;
+  try { await api('/api/signout', {}); toast('Every other browser and all phones are signed out.'); } catch (e) { toast(e.message); }
+  finally { setTimeout(() => { AUTH_LOST = false; }, 2000); }
+}
 // Cmd/Ctrl+K palette
 function openPalette() {
   if (document.querySelector('.palette')) return;
@@ -216,6 +223,7 @@ function openPalette() {
   const pages = [...NAV.map(([id, label]) => ({ label: 'Go to ' + label, hint: '#/' + id, run: () => { location.hash = '#/' + id; } })),
     ...NAV_PANELS.map(([id, label, , help]) => ({ label: 'Open ' + label, hint: help, run: () => { location.hash = '#/' + id; } })), ...(typeof projPaletteItems === 'function' ? projPaletteItems() : [])];
   pages.push({ label: 'Open Tasks', hint: 'scheduled and background tasks', run: () => wbOpen('tasks') });
+  if (IS_LOOPBACK_WB()) pages.push({ label: 'Sign out everywhere', hint: 'every other browser and all phones; this browser stays signed in', run: signOutElsewhere });
   allCommands().then((c) => { items = [...pages, ...c.map(x => ({ label: x.name, hint: x.description, cmd: x }))]; draw(); }).catch(() => { items = pages; draw(); });
   function matches() { const q = input.value.toLowerCase().trim(); return items.filter(i => !q || i.label.toLowerCase().includes(q.replace(/^\//, '')) || (i.hint || '').toLowerCase().includes(q)).slice(0, 40); }
   function draw() { const m = matches(); sel = Math.min(sel, Math.max(0, m.length - 1)); list.replaceChildren(...m.map((i, k) => h('div', { class: 'it', 'aria-selected': String(k === sel), onclick: () => choose(i) }, h('b', null, i.label), h('span', null, i.hint || '')))); }
