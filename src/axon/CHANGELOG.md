@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Phone access is HTTPS only. Every phone is paired on its own: it shows six digits, the computer shows the same ones, and it works after somebody presses Allow there. Phones that were connected before have to pair again.
+- Phones can be listed, renamed, limited and removed one by one, with `/phone devices`, `/phone can`, `/phone revoke`, or in the web page under More > Open on your phone.
+- A phone can see, chat and answer waiting requests. Settings, terminals, saving files and the rest are refused unless you turn them on for that phone. Work sent from a phone runs in `default` mode, never bypass.
+- Web page: each browser has to sign in once more after this update (`/open`). A copied cookie is no longer enough to use the page.
+- Web page: files that decide what runs on this computer (git hooks, settings, shell start-up files) can no longer be saved from the page.
+
 ## 0.34.0
 
 - Terminal, every step at `normal`: a subagent's steps are listed under that subagent even without the live monitor; retries during a fan-out are printed; the tool header names the rule that allowed a call ("allowed: rule Bash(git *)"); a cache miss says why; the goal check is shown. The `choose` line no longer repeats the narration above a batch, and the batch header says "one after another" when `parallel_tools` is 1.

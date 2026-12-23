@@ -173,14 +173,20 @@ always visible, controls are at least 24 by 24 pixels, the system's reduced-moti
 The server is meant for you alone on your own machine.
 
 - **Loopback only.** It binds to `127.0.0.1` and there is no option to listen on any other address. Asking for
-  another host raises an error.
+  another host raises an error. Only `/phone` opens a second listener, described below.
 - **Private link.** The link carries a random token (`?t=...`) that works once, within 10 minutes. The server swaps
   it for a signed, `HttpOnly`, `SameSite=Strict` cookie and redirects, so the token does not stay in the address bar.
   Every request needs the cookie. A browser stays signed in, also after a restart of Axon, until it has not used the
   app for 7 days. For a new link type `/open` in Axon, or press Enter where `axon open` is running. Links are not kept
   in the screen log or the journal. Do not share a link before you used it.
+- **Page key.** Browsers send a cookie to every port of `127.0.0.1`, so other local servers see it. Every API request
+  therefore also needs a key that the page keeps in its own storage. After updating to this version each browser signs in once more.
+- **Protected files.** The page does not save files that decide what runs on this computer: git hooks, Axon, Claude and editor
+  settings, shell start-up files. Change those in your own editor.
+- **Phones.** Off by default. `/phone` opens HTTPS on your own network, every phone is paired and confirmed on the computer, and can do only what you
+  gave it. See [Phone and remote access](engineering/MOBILE_AND_REMOTE_ACCESS.md).
 - **Sign out everywhere.** In the command palette (Ctrl/Cmd+K), or `/open signout` in a terminal: every other browser and
-  every phone has to sign in again, and their open pages stop receiving anything.
+  every phone has to pair again, and their open pages stop receiving anything.
 - **Limits.** One phone may hold 32 connections, all phones 128, everyone together 512. A request that arrives too
   slowly is dropped. Turning phone access off ends the phones' open connections at once.
 - **Request checks.** Requests must carry a loopback `Host` header (a defence against DNS rebinding). Every POST
