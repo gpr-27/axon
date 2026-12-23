@@ -1085,7 +1085,8 @@ class Agent:
                                     "elapsed_s": round(rec.ended_at - rec.started_at, 3)}, sync=True)
         self.notify(f"Background turn {rec.id} {rec.status}", "background_task")
 
-    def run_turn_threaded(self, user_input: str, poll_s: float = 0.1) -> TurnResult | None:
+    def run_turn_threaded(self, user_input: str, poll_s: float = 0.1, *, typed_text: str | None = None,
+                          origin: str = "unknown") -> TurnResult | None:
         """Run a turn on a worker thread so it can be backgrounded (Ctrl+B) or interrupted.
 
         Returns the TurnResult, or None when the turn was moved to the background. A Ctrl+C in the
@@ -1098,7 +1099,8 @@ class Agent:
         def work() -> None:
             try:
                 try:
-                    box["result"] = self.run_turn(user_input)
+                    said = {"typed_text": typed_text, "origin": origin} if typed_text else {}
+                    box["result"] = self.run_turn(user_input, **said)
                 except BaseException as e:  # noqa: BLE001 - re-raised in the waiting thread
                     box["error"] = e
                 finally:
@@ -1716,14 +1718,19 @@ class Agent:
         return True
 
     # ── main loop ───────────────────────────────────────────────────
-    def run_turn(self, user_input: str) -> TurnResult:
-        """Run the ReAct loop until the model stops, a limit is hit, or the user interrupts."""
+    def run_turn(self, user_input: str, *, typed_text: str | None = None, origin: str = "unknown") -> TurnResult:
+        """Run the ReAct loop until the model stops, a limit is hit, or the user interrupts.
+
+        ``typed_text`` is what a person typed, without anything code added to ``user_input`` (files, page text,
+        command templates); ``origin`` is "user" only then. Automatic memory reads nothing else."""
         on_main = threading.current_thread() is threading.main_thread()
+        self._typed_text = typed_text if origin == "user" else None        # for this turn only
         if on_main:
             self._turn_on_main = True           # cancel_current_turn may interrupt the main thread only now
         try:
             return self._traced_turn(user_input)
         finally:
+            self._typed_text = None
             from axon.agent import refusal as _refusal
             _refusal.restore(self)          # a one-off refusal fallback lasts for this turn only
             if on_main:
@@ -2215,8 +2222,9 @@ class Agent:
                 if res.additional_context:
                     user_input = f"{user_input}\n\n<user-prompt-submit-hook>\n{res.additional_context}\n</user-prompt-submit-hook>"
 
-        if not self.is_subagent and not self._model_written_prompt_flag():
-            self._auto_memory_capture(raw_prompt)
+        typed: str | None = getattr(self, "_typed_text", None)
+        if typed and not self.is_subagent and not self._model_written_prompt_flag():
+            self._auto_memory_capture(typed)
 
         pending = self.take_pending_context()
         late = self._absorb_async_hooks()

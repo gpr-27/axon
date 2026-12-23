@@ -468,6 +468,7 @@ class InFlightInputListener:
         queue = getattr(self.agent, "message_queue", None)
         if queue is not None:
             item = push_queued(queue, line, steer=steer)
+            item.typed_text = line              # typed by a person: automatic memory may read it
             from axon.agent.loop import STEER_STATE_TEXT
             state = STEER_STATE_TEXT.get(self._steer_state(), "") if steer else "runs after this answer"
             if footer is not None and footer.height():
@@ -532,6 +533,7 @@ class InFlightInputListener:
         else:
             text = line.split(maxsplit=1)[1].strip()
             item = queue.push(text)
+            item.typed_text = text
             _say(f"\n  {CYAN}📥 Queued #{item.id} ({len(queue)} pending):{RST} {WHITE}{text}{RST}\n")
 
     def _run_async_btw(self, question: str) -> None:
