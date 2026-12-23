@@ -369,6 +369,9 @@ def override_checks(ws: Path, settings: Any = None) -> list[Check] | None:
         except Exception:
             data = None
         items = data.get("verify") if isinstance(data, dict) else None
+        if items:
+            from axon.hooks import trust
+            items = items if trust.grants_allowed(ws) else None      # commands from the project's file wait for trust
         source = "workspace"
     if isinstance(items, (str, dict)):
         items = [items]

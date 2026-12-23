@@ -66,7 +66,8 @@ class SkillTool(Tool):
         if text.startswith("Unknown skill"):
             raise ToolError(text)
         hooks = getattr(agent, "hooks", None)
-        if skill is not None and getattr(skill, "hooks", None) and hasattr(hooks, "add_scoped"):
+        if (skill is not None and getattr(skill, "hooks", None) and hasattr(hooks, "add_scoped")
+                and (not hasattr(mgr, "grants_apply") or mgr.grants_apply(skill))):
             try:
                 hooks.add_scoped(skill.hooks, f"skill:{skill.name}")   # the skill's own hooks run while it is active
             except Exception:

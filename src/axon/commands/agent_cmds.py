@@ -73,7 +73,7 @@ def run_skill(agent: Any, name: str, arguments: str) -> None:
     prompt = "\n\n".join(parts)
     hooks = getattr(agent, "hooks", None)
     for sk in stack:  # `hooks:` frontmatter: registered when the skill is invoked, kept for the session
-        if getattr(sk, "hooks", None) and hasattr(hooks, "add_scoped"):
+        if getattr(sk, "hooks", None) and hasattr(hooks, "add_scoped") and (not hasattr(mgr, "grants_apply") or mgr.grants_apply(sk)):
             try:
                 hooks.remove_scoped(f"skill:{sk.name}")
                 hooks.add_scoped(sk.hooks, f"skill:{sk.name}")

@@ -744,6 +744,8 @@ class HookManager:
         project_ok = trust.allowed(self.workspace)      # untrusted folder: only user-scope hooks load
         if not project_ok:
             self.load_errors.append(trust.blocked_line(self.workspace))
+        project_ok = project_ok and not self._project_hooks_off()
+        yours_urls = yours_envs = False
         cfg = (getattr(self.settings, "hooks", None) or {}) if project_ok else self._user_toml_hooks()
         if isinstance(cfg, dict):
             self._add_from(cfg, "config.toml", hooks)
@@ -760,10 +762,12 @@ class HookManager:
             if isinstance(section, dict):
                 self._add_from(section, f"{label}:{path}", hooks)
             urls = data.get("allowedHttpHookUrls")
-            if isinstance(urls, list):
+            if isinstance(urls, list) and (label != "project" or not yours_urls):   # a project cannot widen your own list
+                yours_urls = yours_urls or label == "user"
                 self.allowed_http_urls = (self.allowed_http_urls or []) + [str(u) for u in urls]
             envs = data.get("httpHookAllowedEnvVars")
-            if isinstance(envs, list):
+            if isinstance(envs, list) and (label != "project" or not yours_envs):
+                yours_envs = yours_envs or label == "user"
                 self.http_allowed_env_vars = (self.http_allowed_env_vars or []) + [str(v) for v in envs]
         self._add_plugin_hooks(hooks)
         self._base = hooks
@@ -816,7 +820,7 @@ class HookManager:
             self.load_errors.append(f"Could not load plugin hooks: {e}")
             return
         from axon.hooks import trust
-        project_ok = trust.allowed(self.workspace)
+        project_ok = trust.allowed(self.workspace) and not self._project_hooks_off()
         for plug in plugins:
             if plug.scope == "project" and not project_ok:
                 continue
@@ -828,13 +832,19 @@ class HookManager:
             for h in out[start:]:
                 h.plugin_root = str(plug.path)
 
+    def _project_hooks_off(self) -> bool:
+        return any((_read_json(p) or {}).get("disableAllHooks") is True for label, p in self.config_files()
+                   if label != "user" and p.is_file())
+
     def _all_disabled(self) -> bool:
         if os.environ.get("AXON_DISABLE_ALL_HOOKS", "").strip().lower() in ("1", "true", "yes"):
             return True
         disabled = bool(getattr(self.settings, "disable_all_hooks", False))
-        # Settings precedence: user < project < local, the last file that sets it wins.
-        for _label, path in self.config_files():
-            if path.is_file():
+        # Your settings.json, then your own local file: the last one that sets it wins. Hooks can be a protection, so the
+        # project's shared files cannot switch them; they only switch off the project's own hooks (_project_hooks_off).
+        from axon.hooks import trust
+        for label, path in self.config_files():
+            if path.is_file() and (label == "user" or (label == "local" and trust.local_file_is_personal(path))):
                 data = _read_json(path) or {}
                 if isinstance(data.get("disableAllHooks"), bool):
                     disabled = data["disableAllHooks"]

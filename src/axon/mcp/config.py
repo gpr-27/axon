@@ -505,6 +505,7 @@ class MCPConfig:
                 del merged[name]
 
         off = mcp_state.disabled_servers(self.workspace)
+        from axon.hooks import trust
         interactive = mcp_state.approval_required()
         for name, spec in merged.items():
             if name in off and not spec.disabled:
@@ -512,7 +513,9 @@ class MCPConfig:
             if spec.needs_approval:
                 verdict = settings_approval(self.workspace, name) or mcp_state.project_choice(self.workspace, name)
                 if verdict is None:
-                    verdict = "pending" if interactive else "approved"
+                    # Nobody can answer in a -p or SDK run: an undecided server needs the folder trusted.
+                    held = trust.require_for_non_interactive() and trust.status(self.workspace) != "trusted"
+                    verdict = "pending" if interactive or held else "approved"
                 spec.approval = verdict
         if not include_disabled:
             merged = {k: v for k, v in merged.items() if not v.disabled}

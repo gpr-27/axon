@@ -678,7 +678,8 @@ class SkillManager:
         for _plugin, files in _plugin_skill_sources(self.workspace):
             for f in files:
                 stat(f)
-        for f in self._settings_files():
+        from axon.hooks.trust import store_path
+        for f in [*self._settings_files(), store_path()]:      # trusting the folder lets its settings apply
             stat(f)
         return tuple(sig)
 
@@ -1084,9 +1085,21 @@ class SkillManager:
         except Exception:
             return {}
 
+    def grants_apply(self, skill: Skill) -> bool:
+        """May this skill's ``allowed-tools`` and ``hooks`` apply? A project's skill needs its folder trusted."""
+        from axon.hooks import trust
+        if skill.scope == "project":
+            return trust.definition_grants_allowed(self.workspace, skill.path)
+        root = getattr(skill, "plugin_root", None)
+        if skill.scope == "plugin" and root is not None and Path(root).parent == self.workspace / ".axon" / "plugins":
+            return trust.grants_allowed(self.workspace)
+        return True
+
     def allowed_tools_for(self, skill: Skill, session_id: str = "") -> list[str]:
         """``allowed-tools`` with ``${CLAUDE_SKILL_DIR}`` etc. expanded (so a rule matches the exact
         script command the body tells the model to run)."""
+        if not self.grants_apply(skill):
+            return []
         vs = self.variables(skill, session_id)
         return [expand_variables(t, vs) for t in skill.allowed_tools]
 
