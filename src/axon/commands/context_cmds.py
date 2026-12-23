@@ -430,7 +430,7 @@ def handle_compact(agent: Any, arg: str) -> CommandResult:
     print(f"\n  {TEAL}⚡ Compacting {before_n} messages (~{fmt_tokens(before_tok)} tokens){'  · focus: ' + arg if arg else ''}…{RST}")
     ctx = getattr(agent, "context", None)
     original = list(conv.messages)
-    prev_receipt = getattr(ctx, "last_receipt", None)
+    prev_receipt, prev_checkpoint = getattr(ctx, "last_receipt", None), getattr(conv, "checkpoint", None)
     used_llm = False
     u = None
     manual_keep = agent._manual_keep("manual") if hasattr(agent, "_manual_keep") else None   # just the latest turn, unless set
@@ -461,12 +461,12 @@ def handle_compact(agent: Any, arg: str) -> CommandResult:
         except Exception:
             pass
     if conv.messages == original:
-        info("Nothing to compact yet: there are no older turns to summarize (the latest turn is always kept).")
+        info("Nothing to compact: it would free too little.")
         return CommandResult(handled=True)
     kept = next((k for k in range(min(after_n, before_n), -1, -1) if k == 0 or conv.messages[-k:] == original[-k:]), 0)
-    if after_n >= before_n and after_tok >= before_tok:
+    if after_tok >= before_tok:
         # The summary took more room than what it replaced: put the conversation back rather than grow it.
-        conv.messages = original
+        conv.messages, conv.checkpoint = original, prev_checkpoint
         if ctx is not None and hasattr(ctx, "last_receipt"):
             ctx.last_receipt = prev_receipt
         info(f"Conversation unchanged: the summary is not smaller than the {before_n - kept} older messages it would replace "
@@ -474,7 +474,7 @@ def handle_compact(agent: Any, arg: str) -> CommandResult:
         return CommandResult(handled=True)
     if isinstance(getattr(ctx, "last_receipt", None), dict):
         ctx.last_receipt["trigger"] = "manual"
-    record: dict[str, Any] = {"messages": conv.messages, "instructions": arg}
+    record: dict[str, Any] = {"messages": conv.messages, "instructions": arg, "checkpoint": getattr(conv, "checkpoint", None)}
     if u is not None and hasattr(u, "input"):
         # the summary call's usage, so a resumed session's ledger (/cost) still counts it
         record["model"] = agent.settings.model
@@ -486,7 +486,7 @@ def handle_compact(agent: Any, arg: str) -> CommandResult:
     except Exception as e:
         saved = False
         warn(f"The compaction could not be saved ({e}): resuming this session will bring back the full conversation.")
-    how = "LLM summary" if used_llm else "heuristic summary"
+    how = "LLM summary" if used_llm else "no model summary; the facts were kept by Axon"
     print(f"\n  {MINT}✓{RST} Compacted {before_n} → {after_n} messages · ~{fmt_tokens(before_tok)} → ~{fmt_tokens(after_tok)} tokens ({how})")
     print(f"      {SLATE}Summarised {before_n - kept} older messages into {after_n - kept}, kept the latest {kept} as they were"
           f"{' · saved to the transcript' if saved else ''}{RST}")
