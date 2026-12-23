@@ -37,7 +37,9 @@ function setConn(on, label) {
   if (on && !was) { loadModels().catch(() => {}); restoreLast().catch(() => {}); checkVersions().catch(() => {}); }
 }
 function base() { return (cfg.url || DEFAULT_URL).replace(/\/+$/, ''); }
+let trusted = false;          // the program on Axon's port has proved that it is the Axon this panel is paired with
 function api(path, opts = {}) {
+  if (!trusted) return Promise.reject(new Error('Axon is not connected'));
   return fetch(base() + path, {
     ...opts,
     headers: { 'Authorization': 'Bearer ' + cfg.token, 'Content-Type': 'application/json', ...(opts.headers || {}) },
@@ -74,6 +76,10 @@ async function testConn() {
   const msg = $('settingsMsg');
   msg.textContent = 'testing...';
   try {
+    const p = await axonPing(base(), cfg.token);
+    trusted = !!p.ours;
+    if (!p.up) throw new Error('Axon is not running');
+    if (!p.ours) throw new Error('this token does not belong to the Axon that is running');
     const r = await api('/browser/health');
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
@@ -96,6 +102,7 @@ $('save').addEventListener('click', async () => {
   if (tok) o.token = tok;
   await store.set(o);
   await loadCfg();
+  codeSkipped = false;
   $('settingsMsg').textContent = 'saved';
   toggleSettings(false);
   startPolling();
@@ -2356,54 +2363,98 @@ window.addEventListener('pagehide', () => {
 
 // ---------- automatic connection (no token to paste) ----------
 const NATIVE_HOST = 'ai.axon.browser';
-async function ping() {
-  try { const r = await fetch(base() + '/browser/ping', { cache: 'no-store' }); return r.ok; } catch (e) { return false; }
-}
-function nativeStart() {
+function nativeAsk(cmd) {
   return new Promise((res) => {
     try {
-      chrome.runtime.sendNativeMessage(NATIVE_HOST, { cmd: 'start' }, (r) => {
-        if (chrome.runtime.lastError) res({ ok: false, error: String(chrome.runtime.lastError.message || 'native host missing') });
+      chrome.runtime.sendNativeMessage(NATIVE_HOST, { cmd, port: Number((parseUrl(base()) || {}).port) || 80 }, (r) => {
+        if (chrome.runtime.lastError) res({ ok: false, missing: true, error: String(chrome.runtime.lastError.message || 'native host missing') });
         else res(r || { ok: false, error: 'no answer' });
       });
-    } catch (e) { res({ ok: false, error: String(e) }); }
+    } catch (e) { res({ ok: false, missing: true, error: String(e) }); }
   });
 }
 let connecting = null;
 let hinted = false;
-// Wake Axon if it is not running, then pair: the server hands its token to this extension (and only this
-// extension: the browser stamps our id on the request). Returns true when a token is in place.
+let codeCard = null;          // the open question for a pairing code
+let codeSkipped = false;      // the user closed it: do not ask again until something changes
+function hint(text) { if (!hinted) { hinted = true; addStep(text); } }
+async function pairWith(token) {
+  cfg.token = token;
+  trusted = !!(await axonPing(base(), token)).ours;
+  if (trusted) { hinted = false; await store.set({ token }); }
+  return trusted;
+}
+// Start Axon if needed and make sure it is ours. Chrome hands the token over through the launcher that
+// `axon browser install` registered (only this extension may talk to it). Without the launcher the user types a code
+// from the terminal, once.
 function ensureConnected() {
   if (connecting) return connecting;
   connecting = (async () => {
+    trusted = false;
     setConn(false, 'connecting…');
-    if (!(await ping())) {
-      const n = await nativeStart();
-      if (!n.ok) {
-        setConn(false, 'Axon not running');
-        if (!hinted) { hinted = true; addStep('Axon is not running and could not be started from Chrome (' + (n.error || 'unknown') + '). ' +
-          'Run `axon browser install` once in a terminal (or start `axon browser`), then reopen this panel.'); }
-        return false;
-      }
-      for (let i = 0; i < 24 && !(await ping()); i++) await sleep(500);
-      if (!(await ping())) { setConn(false, 'Axon did not start'); return false; }
-    }
-    try {
-      const r = await fetch(base() + '/browser/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      if (!j || !j.token) throw new Error('no token');
-      cfg.token = j.token;
-      await store.set({ token: j.token });
-      return true;
-    } catch (e) {
-      setConn(false, 'pairing failed');
-      addStep('Pairing with Axon failed (' + (e && e.message ? e.message : e) + '). You can paste the URL and token in Settings instead.');
+    let p = await axonPing(base(), cfg.token);
+    if (p.ours) { trusted = true; return true; }
+    const n = await nativeAsk('pair');              // starts Axon when it is not running
+    if (n.ok && n.token && await pairWith(n.token)) return true;
+    p = await axonPing(base(), cfg.token);
+    if (p.ours) { trusted = true; return true; }
+    if (!p.up) {
+      setConn(false, 'Axon not running');
+      hint('Axon is not running and could not be started from Chrome (' + (n.error || 'unknown') + '). ' +
+        'Run `axon browser install` once in a terminal (or start `axon browser`), then reopen this panel.');
       return false;
     }
+    if (p.old) {
+      setConn(false, 'older Axon running');
+      hint('An older Axon is still running. Run `axon browser stop` in a terminal, then reopen this panel.');
+      return false;
+    }
+    return askCode();
   })().finally(() => { connecting = null; });
   return connecting;
 }
+async function askCode() {
+  setConn(false, 'not paired');
+  if (codeSkipped) return false;
+  const answer = await askCard({
+    label: 'Connect to Axon', cancelValue: null, timeoutMs: 24 * 3600e3,
+    build: (card, finish) => {
+      codeCard = finish;
+      card.appendChild(el('div', null, 'Connect this panel to Axon. Run `axon browser pair` in a terminal and type the code here.'));
+      const code = document.createElement('input');
+      code.type = 'text'; code.autocomplete = 'off'; code.spellcheck = false; code.maxLength = 12; code.placeholder = 'XXXX-XXXX';
+      code.setAttribute('aria-label', 'Pairing code');
+      const msg = el('div', 'muted small', 'A code works once, for 5 minutes.');
+      msg.setAttribute('role', 'status');
+      const row = el('div', 'row');
+      const go = el('button', null, 'Connect'), later = el('button', 'ghost', 'Not now');
+      const send = async () => {
+        if (!code.value.trim()) { code.focus(); return; }
+        go.disabled = true;
+        let j = {};
+        try { j = await (await fetch(base() + '/browser/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: code.value }) })).json(); } catch (e) { j = { error: 'Axon did not answer. Try again.' }; }
+        go.disabled = false;
+        if (j.token) finish(j.token); else { msg.textContent = j.error || 'That did not work. Try again.'; code.select(); }
+      };
+      go.addEventListener('click', send);
+      code.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
+      later.addEventListener('click', () => finish(null));
+      row.append(go, later);
+      card.append(code, row, msg);
+    },
+  });
+  codeCard = null;
+  if (answer) return pairWith(answer);
+  codeSkipped = true;
+  addStep('Not connected. To try again, reopen this panel or press Save in Settings.');
+  return false;
+}
+// Paired in another panel: use the same token here.
+chrome.storage.onChanged.addListener((ch, area) => {
+  const t = area === 'local' && ch.token && ch.token.newValue;
+  if (!t || t === cfg.token) return;
+  if (codeCard) codeCard(t); else { cfg.token = t; codeSkipped = false; startPolling(); }
+});
 
 // ---------- poll loop ----------
 function startPolling() {
@@ -2411,7 +2462,7 @@ function startPolling() {
   const ctl = new AbortController();
   pollAbort = ctl;
   (async () => {
-    if (!cfg.token && !(await ensureConnected())) { await sleep(4000); if (!ctl.signal.aborted && pollAbort === ctl) startPolling(); return; }
+    if (!(await ensureConnected())) { await sleep(4000); if (!ctl.signal.aborted && pollAbort === ctl) startPolling(); return; }
     // Do not wait for the first long-poll answer (up to 25s) to say connected: ask the server right away.
     try { const h = await api('/browser/health'); if (h.ok) setConn(true); } catch (e) { /* the loop below retries */ }
     while (!ctl.signal.aborted) {
@@ -2419,8 +2470,7 @@ function startPolling() {
         const r = await api('/browser/poll', { method: 'POST', body: JSON.stringify({ panel: panelId, page: pageId, proto: 2, have: Array.from(holding) }), signal: ctl.signal });
         if (r.status === 204) { setConn(true); continue; }
         if (r.status === 401 || r.status === 403) {
-          // Token no longer valid (Axon restarted): pair again by itself.
-          cfg.token = ''; await store.remove('token');
+          // Another Axon is running there now: pair again.
           if (await ensureConnected()) continue;
           setConn(false, 'bad token'); await sleep(2000); continue;
         }
@@ -2431,9 +2481,10 @@ function startPolling() {
         else if (cmd && cmd.id && cmd.action) enqueue(cmd);
       } catch (e) {
         if (ctl.signal.aborted) return;
+        trusted = false;                      // whatever answers next has to prove itself first
         setConn(false);
         await sleep(2000);
-        if (!(await ping())) { cfg.token = ''; if (!(await ensureConnected())) await sleep(3000); }
+        if (!(await ensureConnected())) await sleep(3000);
       }
     }
   })().catch(() => {});

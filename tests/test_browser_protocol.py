@@ -2,7 +2,10 @@
 import http.client
 import json
 import os
+import signal
 import socket
+import subprocess
+import sys
 import threading
 import time
 
@@ -329,6 +332,45 @@ def test_stop_asks_the_daemon_and_never_signals_a_stored_pid(server, tmp_path, m
     assert bb.stop_daemon() is False and not bb.daemon_file().exists()
     bb._write_private(bb.daemon_file(), json.dumps({**info, "id": server.instance}))
     assert bb.stop_daemon() is True and not bb.daemon_file().exists() and killed == []
+
+
+RUN = """
+import sys
+from axon.features import vault
+vault.api_keys_for_environ = lambda names: {}
+from axon.features import browser_bridge as bb
+bb._vault = lambda: None
+sys.exit(bb.browser_main(["--daemon", "--port", sys.argv[1]]))
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="signals and owner-only files are for macOS and Linux")
+def test_a_real_daemon_ends_on_request_and_on_a_signal_and_tidies_up(tmp_path, monkeypatch):
+    monkeypatch.setenv("AXON_HOME", str(tmp_path / "h"))
+    for name in ("AXON_OFFLINE", "AXON_NO_UPDATE_CHECK"):
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("AXON_API_KEY", "sk-test")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    for stop in ("request", "signal"):
+        proc = subprocess.Popen([sys.executable, "-c", RUN, str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        try:
+            end = time.monotonic() + 60
+            while not bb.daemon_file().exists():
+                assert proc.poll() is None and time.monotonic() < end, proc.stderr.read()
+                time.sleep(0.1)
+            assert bb.daemon_file().stat().st_mode & 0o077 == 0
+            while bb.own_token(port) is None:
+                assert time.monotonic() < end
+                time.sleep(0.1)
+            assert bb.stop_daemon() if stop == "request" else proc.send_signal(signal.SIGTERM) is None
+            assert proc.wait(20) == 0
+            assert not bb.daemon_file().exists() and not bb.stop_daemon()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.stderr.close()
 
 
 def test_the_agent_cannot_add_files_it_may_upload(tmp_path, monkeypatch):

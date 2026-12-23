@@ -1311,6 +1311,10 @@ class BridgeServer(ThreadingHTTPServer):
     def url(self) -> str:
         return f"http://{self.server_address[0]}:{self.server_address[1]}"
 
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if not isinstance(sys.exc_info()[1], ConnectionError):     # a panel that closes its connection is no error
+            super().handle_error(request, client_address)
+
     def set_busy(self, chat_id: str | None, busy: bool) -> bool:
         """Mark a chat as running a turn. False when it already is (a second tab on the same chat)."""
         with self.session_lock:
@@ -2363,6 +2367,18 @@ def _write_native(obj: dict[str, Any]) -> None:
     sys.stdout.buffer.flush()
 
 
+def _replace_old_daemon(port: int) -> bool:
+    """After an update the background bridge of the earlier version may still run. It cannot prove who it is, so the
+    panel would not talk to it: end it, if it is one of ours. Always True: the start that follows says how it went."""
+    ping = _get_ping(port, "x")
+    if ping.get("axon") and not ping.get("proof") and "id" not in _daemon_info() and stop_daemon():
+        for _ in range(50):
+            if not bridge_alive(port, 0.5):
+                break
+            time.sleep(0.1)
+    return True
+
+
 def native_main() -> int:
     """Chrome starts this (via the native messaging manifest) when the panel asks Axon to wake up or to pair. Chrome only
     lets our extension talk to it, so this is where the panel gets its token."""
@@ -2370,7 +2386,7 @@ def native_main() -> int:
     port = msg.get("port") if isinstance(msg.get("port"), int) and 1024 <= msg["port"] <= 65535 else DEFAULT_PORT
     if msg.get("cmd") not in ("start", "pair"):
         _write_native({"ok": False, "error": "unknown command"})
-    elif not start_daemon(port):
+    elif not (_replace_old_daemon(port) and start_daemon(port)):
         _write_native({"ok": False, "error": "could not start axon"})
     elif msg["cmd"] == "start":
         _write_native({"ok": True, "port": port})

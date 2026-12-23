@@ -6,8 +6,10 @@ A Manifest V3 side panel that chats with your local Axon agent. The agent can li
 
 1. Open `chrome://extensions` (or your browser's equivalent) and turn on **Developer mode**.
 2. Click **Load unpacked** and choose this `browser_extension` directory. After updating, press reload on the extension.
-3. Run `axon browser` in a terminal. It prints a URL and a token.
-4. Click the Axon toolbar icon (pin it from the Extensions menu), open the `...` menu, choose **Settings**, paste URL and token, **Save**, **Test connection**.
+3. Run `axon browser install` in a terminal once. It registers a small launcher with your browser, so the panel can start Axon and connect by itself.
+4. Click the Axon toolbar icon (pin it from the Extensions menu).
+
+Without step 3, start `axon browser` yourself. The panel then asks for a code: run `axon browser pair` and type the code into the panel. A code works once, for 5 minutes. A paired panel stays paired when Axon restarts.
 
 ## Panel
 
@@ -53,7 +55,9 @@ it, in the selector; Axon never asks again for a site you have limited.
 
 ## Protocol
 
-Bearer-token JSON endpoints on the server: `GET /browser/health`, `GET /browser/models`, `POST /browser/poll` (long-poll, 204 = nothing), `POST /browser/result`, `POST /browser/chat` (SSE, optional `model` and `effort`). Actions: `tabs`, `navigate`, `read`, `fill`, `click`, `click_at`, `type`, `key`, `scroll`, `hover`, `drag`, `wait`, `extract`, `upload`, `screenshot`, `undo`, `highlight_clear`, `history`. Refs are `eN` in the top frame and `fF.eN` in frame F.
+The token is given only by the launcher (native messaging: Chrome lets no other extension or program use it) or for a pairing code, never because of an `Origin` header. Before the panel sends its token, the server has to prove that it knows it (`GET /browser/ping?nonce=`). The token is kept in `~/.axon/browser_token` (readable by you only).
+
+Bearer-token JSON endpoints on the server: `GET /browser/health`, `GET /browser/models`, `POST /browser/poll` (long-poll, 204 = nothing; the body names the panel, the page and the commands it holds), `POST /browser/progress` (`waiting` for the user, `running`, `acting`; the answer says whether the command is still alive), `POST /browser/result`, `POST /browser/cancel`, `POST /browser/panel_closed`, `POST /browser/chat` (SSE, optional `model` and `effort`). Actions: `tabs`, `navigate`, `read`, `fill`, `click`, `click_at`, `type`, `key`, `scroll`, `hover`, `drag`, `wait`, `extract`, `upload`, `screenshot`, `undo`, `highlight_clear`, `history`. Refs are `eN` in the top frame and `fF.eN` in frame F.
 
 ## Shortcuts, schedules, recording, replay (v0.4.0)
 

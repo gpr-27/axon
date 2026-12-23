@@ -1,4 +1,5 @@
 // Axon in Chrome service worker. Keep it restart-safe: all listeners are registered at top level and all state lives in storage.
+importScripts('bridge.js');
 const FILL_PROMPT = 'Fill every field on this page using my saved details and stop before submitting.';
 const TASK_PREFIX = 'axon-task:';
 const NOTE_ID = 'axon-run';
@@ -29,8 +30,9 @@ function enablePanel() {
 async function tellBridgeTabClosed(tabId) {
   try {
     const c = await chrome.storage.local.get(['serverUrl', 'token']);
-    if (!c.token) return;
-    await fetch((c.serverUrl || 'http://127.0.0.1:8799').replace(/\/+$/, '') + '/browser/panel_closed', {
+    const base = (c.serverUrl || 'http://127.0.0.1:8799').replace(/\/+$/, '');
+    if (!c.token || !(await axonPing(base, c.token)).ours) return;
+    await fetch(base + '/browser/panel_closed', {
       method: 'POST', headers: { 'Authorization': 'Bearer ' + c.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ panel: 'tab' + tabId }),
     });
   } catch (e) { /* the bridge is not running: nothing to clean up */ }

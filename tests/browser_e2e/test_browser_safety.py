@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -21,6 +23,68 @@ def test_the_real_side_panel_opens_and_connects(world):
                                   if t["targetId"] not in before and "sidepanel.html" in t["url"]), None), 20, "the side panel")
     s = world.chrome.attach(real["targetId"])
     wait_for(lambda: world.chrome.eval(s, "document.getElementById('connLabel').textContent") == "connected", 20, "connected")
+
+
+# ─── pairing (SEC-8) ──────────────────────────────────────────────────────
+
+def test_the_panel_pairs_through_the_launcher(world, tmp_path, monkeypatch):
+    """Chrome itself starts the launcher that `axon browser install` registers, and only for this extension."""
+    hosts = world.chrome.tmp / "profile" / "NativeMessagingHosts"
+    monkeypatch.setattr(world.bb, "_native_host_dirs", lambda: [hosts])
+    manifest = world.bb.install_native_host()[0]
+    launcher = Path(json.loads(manifest.read_text())["path"])
+    assert "AXON_HOME" in launcher.read_text()
+    # the same launcher without the rest of the program, which would look for keys in the real keychain
+    launcher.write_text(launcher.read_text().replace("-m axon browser native", '-c "from axon.features.browser_bridge import native_main; native_main()"'))
+    world.bb._write_private(world.bb.token_file(), world.server.token)
+    world.ext(f"chrome.storage.local.set({{serverUrl: {json.dumps(world.server.url)}, token: 'one-from-before'}}).then(() => 1)")
+    try:
+        p = world.panel(world.tab())
+        assert world.ext("chrome.storage.local.get('token').then((v) => v.token)") == world.server.token and p.cards() == []
+    finally:
+        manifest.unlink()
+
+
+def test_without_the_launcher_the_panel_asks_for_a_code(world):
+    world.ext("chrome.storage.local.remove('token').then(() => 1)")
+    a, b = world.panel(world.tab(), connected=False), world.panel(world.tab(host="localhost"), connected=False)
+    assert "axon browser pair" in a.wait_card(30)
+    b.wait_card(30)
+
+    def enter(code):
+        a.eval(f"document.querySelector('.confirm input').value = {json.dumps(code)}; 1")
+        a.press("Connect")
+    enter("AAAA-AAAA")
+    wait_for(lambda: "wrong" in a.cards()[0], 10, "the refusal")
+    enter(world.server.new_code())
+    wait_for(lambda: world.bridge.panel_connected(a.id) and world.bridge.panel_connected(b.id), 30, "both panels")   # one code for all panels
+    assert a.cards() == [] and b.cards() == []
+
+
+def test_the_token_is_not_sent_to_another_program_on_the_port(world):
+    seen = []
+
+    class Fake(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            seen.append((self.path, self.headers.get("Authorization")))
+            body = b'{"ok": true, "axon": true, "proof": "0000"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        do_POST = do_GET  # noqa: N815
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    try:
+        world.ext(f"chrome.storage.local.set({{serverUrl: 'http://127.0.0.1:{http.server_address[1]}'}}).then(() => 1)")
+        world.panel(world.tab(), connected=False).wait_card(30)
+        assert seen and all(auth is None for _, auth in seen)
+    finally:
+        http.shutdown()
+        http.server_close()
 
 
 # ─── site levels (BR-1, BR-2) ─────────────────────────────────────────────
@@ -277,7 +341,7 @@ def test_closing_the_panel_ends_its_command_and_its_turn_at_once(world):
     world.model._turns = scripted(("BrowserAct", {"action": "wait", "ms": 9000}), "done")
     p.send("wait on this page")
     busy = lambda: any(e.get("busy") for e in world.server.sessions.values())  # noqa: E731
-    wait_for(lambda: p.eval("!!current"), 20, "the command to start")
+    wait_for(lambda: p.eval("!!current && current.cmd.action === 'wait'"), 20, "the command to start")
     assert busy()
     t0 = time.time()
     p.close()

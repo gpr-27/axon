@@ -22,7 +22,7 @@ from typing import Any, Callable
 HERE = Path(__file__).resolve().parent
 EXTENSION = HERE.parent.parent / "src" / "axon" / "browser_extension"
 EXTENSION_ID = "occligmlneadmfiocbnbjjhalikkfemb"
-TOKEN = "e2e-token"
+TOKEN = "e2e-token-0123456789"
 
 try:      # the account's real home: tests may run with HOME pointed at a temp folder, where no browser is installed
     import pwd
@@ -312,11 +312,12 @@ class World:
         url = self.ext(f"chrome.tabs.get({tab}).then((t) => t.url)")
         return self.chrome.attach(next(t for t in self.chrome.targets() if t["type"] == "page" and t["url"] == url)["targetId"])
 
-    def panel(self, tab: int) -> Panel:
+    def panel(self, tab: int, connected: bool = True) -> Panel:
         url = f"chrome-extension://{EXTENSION_ID}/sidepanel.html?tab={tab}"
         target = self.chrome.cdp("Target.createTarget", {"url": url, "background": True})["targetId"]
         p = Panel(self, tab, target)
-        wait_for(lambda: self.bridge.panel_connected(p.id), 30, "the panel to connect")
+        if connected:
+            wait_for(lambda: self.bridge.panel_connected(p.id), 30, "the panel to connect")
         return p
 
     def call(self, action: str, params: dict[str, Any] | None = None, panel: Panel | None = None, **kw: Any) -> Call:
