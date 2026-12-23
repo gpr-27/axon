@@ -44,4 +44,6 @@ def world(chrome, tmp_path, monkeypatch):
     server.shutdown()
     server.server_close()
     site.close()
+    from axon.mcp.bridge import shutdown_mcp_bridge
+    shutdown_mcp_bridge()
     bb.TOOLS.clear()

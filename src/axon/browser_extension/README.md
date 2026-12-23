@@ -42,10 +42,14 @@ it, in the selector; Axon never asks again for a site you have limited.
 - **Sensitive sites** (banks, payments, brokerages, crypto exchanges, tax and health portals, and URLs containing /checkout, /payment, /billing, /wire, /trade) show a "sensitive site" note. Full control is effectively capped to Read + fill there: any click, click_at, drag or navigation always asks, whatever the approval mode.
 - **Purchases**: elements whose text looks like place/complete/confirm order or purchase, buy now, pay now, create account, sign up, trade or wire transfer are refused unless you press Allow on a card that says it is a purchase or account creation.
 - **Review drafts**: a fill with `review: true` shows an editable draft card; only approved text is filled.
-- **Uploads** always show a card listing the file names and the site (max 10MB).
-- **Stop Axon** (or Esc) aborts the chat, rejects pending and queued commands with `stopped by user` and pauses; further commands get `paused by user: press Resume in the Axon panel` until you press Resume. The in-page "Axon is acting" banner also has a Stop button.
+- **One rule for every way to press something**: a click, Space, Enter, the default button of a form, a click by coordinates and a typed line break in a one-line field ask in the same cases. The card names the button. Your approval counts only for that button: if the page puts something else there meanwhile, nothing happens.
+- **Uploads** always show a card with the full path of each file and the site (max 10MB). Only you can add files to the list Axon may upload (`axon browser profile --set file:resume=/path/cv.pdf`).
+- **Time limits**: the time in which Axon waits for your answer does not count. A card closes when its command has ended, and an answer that comes too late does nothing. When an action was started and no answer came back, the model is told that the result is unknown and to check the page.
+- **Stop** (or Esc) ends this tab's Axon: its turn, its open cards and the action that is running in the page, before its next step. The model is told what had been done. Further commands are refused until you press Resume. The Stop button in the page's banner does the same for that tab. **Stop Axon in all tabs** is in the `...` menu.
+- **Pictures** are taken only of the tab in front. When Axon's tab is not in front, it asks before it shows it, and puts your tab back.
+- **Tab list**: the model sees title and address only of tabs on sites it may read.
 - **Activity log**: every command (time, action, summary, site, result, duration) is kept (last 200) and can be exported as JSON. Fills have an Undo button. Fill values are not written to the log.
-- Page text is passed to the model as untrusted data; likely prompt-injection text on a page is flagged with a warning chip.
+- Page text and console messages are passed to the model as untrusted data; likely prompt-injection text on a page is flagged with a warning chip.
 
 ## Protocol
 
@@ -56,7 +60,7 @@ Bearer-token JSON endpoints on the server: `GET /browser/health`, `GET /browser/
 Files: `features.js`, `features.css`, `gif.js` (load after `sidepanel.js`; needs `window.AxonPanel`).
 
 - **Shortcuts**: type `/` in the message box for a filterable list (arrows, Enter, Esc). Manage them from the lightning button next to the composer tools; they are saved in `chrome.storage.local.shortcuts`. Built-ins: fill-form, summarize, extract-tables, find-problems, compare-tabs, explain-page.
-- **Scheduled tasks** (calendar button): once, daily, weekly on chosen days, or every N minutes (15 or more), using `chrome.alarms`. Tasks only run while Chrome is open. A due task shows a notification and a badge; opening the panel starts it after a 3 second countdown with Cancel and Run now (`pendingRun`).
+- **Scheduled tasks** (calendar button): once, daily, weekly on chosen days, or every N minutes (15 or more), using `chrome.alarms`. Tasks only run while Chrome is open. A due task shows a notification and a badge; opening the panel starts it after a 3 second countdown with Cancel and Run now (`pendingRun`). It runs in one panel, once.
 - **Record a workflow** (red dot button): captures clicks, typing, selections and submits on the active tab (never passwords), then saves a numbered natural-language shortcut. Typed values are replaced by "<ask me or use my profile>" unless "Keep typed values" is ticked.
 - **Replay GIF**: after a turn with 2 or more annotated frames, "Save replay (GIF)" renders up to 40 frames with captions (1.2 s each, 2.5 s on the last).
 - **Tab groups**: `AxonPanel.groupTab(tabId)` puts a tab in a grey "Axon" group per window.
