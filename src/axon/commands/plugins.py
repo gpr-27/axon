@@ -1045,7 +1045,7 @@ def install_plugin(source: str, root: Path, review: Any = None, workspace: Path 
             links = check_plugin_folder(folder)
         except ValueError as e:
             raise ValueError(f"Plugin rejected: {e}") from e
-        runs = mk.plugin_runs(folder, workspace or Path.cwd(), name)
+        runs = mk.plugin_runs(folder, workspace or Path.cwd(), name, {})
         if review is not None and not review(mk.install_review_lines(name, runs, commit, links)):
             raise InstallCancelled("installation cancelled; nothing was installed")
         record = {"name": name, "source": origin, "scope": "user" if root == _axon_home() / "plugins" else "project",

@@ -47,7 +47,7 @@ def install_plugin(entry: PluginEntry, workspace: Path, scope: str = "user", rev
         source_dir = _fetch(entry, work)
         links = _check_safe(source_dir) or plugin_market.read_links(work)
         commit = plugin_market.read_commit(work)
-        lines = plugin_market.install_review_lines(entry.id, plugin_market.plugin_runs(source_dir, workspace, entry.name),
+        lines = plugin_market.install_review_lines(entry.id, plugin_market.plugin_runs(source_dir, workspace, entry.name, {}),
                                                    commit, links)
         if review is not None and not review(lines):
             raise PluginInstallError("installation cancelled; nothing was installed")

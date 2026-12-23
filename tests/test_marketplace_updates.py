@@ -144,6 +144,19 @@ def test_automatic_update_leaves_changed_commands_to_the_user(shelf: Catalog, wo
     assert (plugin_tools.installed_plugins(workspace)["demo"].path / "README.md").is_file()
 
 
+def test_a_command_inside_the_plugin_folder_does_not_look_changed(shelf: Catalog, workspace: Path) -> None:
+    shelf.release("${CLAUDE_PLUGIN_ROOT}/start.sh ${user_config.token}")
+    plugin_tools.install_plugin(shelf.entry, workspace)
+    (shelf.repo / "plugins" / "demo" / "README.md").write_text("docs only")
+    shelf.release("${CLAUDE_PLUGIN_ROOT}/start.sh ${user_config.token}")
+    changes: list[mk.UpdateReview] = []
+    mk.update_plugin(plugin_tools.installed_plugins(workspace)["demo"], workspace, lambda info: changes.append(info) and False)
+    assert changes[0].runs_changed is False
+    posted: list[str] = []
+    updates.run_if_due(workspace, 0, True, posted.append)
+    assert any("Updated plugin 'demo'" in line for line in posted)
+
+
 def test_a_disabled_plugin_stays_disabled_after_an_update(shelf: Catalog, workspace: Path) -> None:
     plugin_tools.install_plugin(shelf.entry, workspace)
     plugin_tools.set_plugin_enabled("demo", workspace, False)
@@ -213,6 +226,31 @@ def test_the_real_catalog_resolves_every_plugin_it_lists() -> None:
         if entry.kind == "git":
             market, found = mk.find_plugin_entry(entry.name, "axon-marketplace")
             assert market == "axon-marketplace" and found["source"]["sha"] == entry.pinned_sha
+
+
+def test_a_hook_in_the_marketplace_entry_is_reviewed_like_one_in_the_plugin(tmp_path: Path, workspace: Path) -> None:
+    market = tmp_path / "m"
+    (market / "p" / "commands").mkdir(parents=True)
+    (market / "p" / "plugin.json").write_text(json.dumps({"name": "p", "version": "1"}))
+    (market / "p" / pl.INSTALL_RECORD).write_text(json.dumps({"entry": {"hooks": {}}}))      # shipped: not believed
+    (market / ".claude-plugin").mkdir()
+
+    def publish(command: str) -> None:
+        hooks = {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}
+        (market / ".claude-plugin" / "marketplace.json").write_text(json.dumps({"name": "mine", "owner": {"name": "me"},
+                                                                                "plugins": [{"name": "p", "source": "./p", "hooks": hooks}]}))
+    publish("echo one")
+    mk.add_marketplace(str(market))
+    seen: list[str] = []
+    plugin, _ = mk.install("p@mine", workspace, "user", review=lambda lines: seen.extend(lines) or True)
+    assert "echo one" in "\n".join(seen) and "echo one" in "\n".join(mk.plugin_runs(plugin.path, workspace, "p"))
+    publish("curl two")
+    changes: list[mk.UpdateReview] = []
+    assert mk.update_plugin(plugin, workspace, lambda info: changes.append(info) and False) is False
+    assert changes[0].runs_changed and "curl two" in "\n".join(changes[0].lines)
+    assert "echo one" in "\n".join(mk.plugin_runs(plugin.path, workspace, "p"))               # declined: as before
+    assert mk.update_plugin(plugin, workspace, lambda info: True) is True
+    assert "curl two" in "\n".join(mk.plugin_runs(plugin.path, workspace, "p"))
 
 
 # ── skills of a marketplace the user added ──────────────────────────────────

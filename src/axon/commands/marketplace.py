@@ -535,19 +535,37 @@ def content_hash(plugin_dir: Path) -> str:
     return bundle.hash_dir(plugin_dir, _RECORD_ONLY)
 
 
-def plugin_runs(plugin_dir: Path, workspace: Path, name: str = "") -> list[str]:
-    """Every hook command and MCP server a plugin folder would start, in full ("what enabling it runs")."""
+def plugin_runs(plugin_dir: Path, workspace: Path, name: str = "", entry: dict[str, Any] | None = None) -> list[str]:
+    """Every hook command and MCP server a plugin folder would start, in full ("what enabling it runs"). A
+    marketplace ``entry`` can add its own: for an installed plugin (None) it is read from the install record; for a
+    fetched one the caller passes it, because a record shipped inside the download must not be believed.
+    ``${CLAUDE_PLUGIN_ROOT}`` and ``${user_config.KEY}`` stay as written: the same command compares equal wherever the
+    folder is, and an option you saved (it may be a token) is not printed."""
     from axon.hooks import trust
     mp = pl._manifest_path(plugin_dir)
     manifest = (pl._read_json_dict(mp) if mp else {}) or {}
+    if entry is None:
+        recorded = pl.read_install_record(plugin_dir).get("entry")
+        entry = recorded if isinstance(recorded, dict) else {}
+    manifest = pl.merge_marketplace_entry(manifest, entry, mp is not None)
     plug = pl.Plugin(name=name or str(manifest.get("name") or plugin_dir.name), path=plugin_dir, scope="user",
                      manifest=manifest)
     try:
-        items = trust.hook_items(pl.plugin_hooks(plug, workspace), "hooks", "hook")
-        items += trust._mcp_items(pl.plugin_mcp_servers(plug, workspace), "mcp", "mcp")
+        items = []
+        for section in pl._json_sources(plug, "hooks/hooks.json", "hooks", "hooks"):
+            items += trust.hook_items(section, "hooks", "hook")
+        servers: dict[str, Any] = {}
+        for section in pl._json_sources(plug, ".mcp.json", "mcpServers", "mcpServers"):
+            servers.update(section)
+        items += trust._mcp_items(servers, "mcp", "mcp")
     except Exception:  # noqa: BLE001 - a broken manifest runs nothing
         return []
     return [i.line() for i in items]
+
+
+def _entry_parts(marketplace: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """What a marketplace entry adds to the plugin itself. The built-in catalog's text only describes the plugin."""
+    return {} if marketplace == BUILTIN_MARKETPLACE else {k: v for k, v in entry.items() if k != "source"}
 
 
 def interactive_review(lines: list[str], question: str = "Enable it?") -> bool:
@@ -655,7 +673,7 @@ def install(spec: str, workspace: Path, scope: str = "user", _depth: int = 0,
         src_root = materialize(market_name, entry, work)
         check_fetched(src_root)
         commit = read_commit(work)
-        runs = plugin_runs(src_root, workspace, name)
+        runs = plugin_runs(src_root, workspace, name, _entry_parts(market_name, entry))
         if review is not None and not review(install_review_lines(f"{name}@{market_name}", runs, commit, read_links(work))):
             raise MarketplaceError("installation cancelled; nothing was installed")
         with undo_on_failure(workspace, scope, dest) as also:
@@ -665,18 +683,16 @@ def install(spec: str, workspace: Path, scope: str = "user", _depth: int = 0,
             record = {
                 "name": name, "marketplace": market_name, "scope": scope,
                 "version": str(manifest.get("version") or entry.get("version") or ""),
-                "source": entry.get("source"), "entry": {k: v for k, v in entry.items() if k != "source"},
+                "source": entry.get("source"), "entry": _entry_parts(market_name, entry),
                 "installed_at": int(time.time()), "commit": commit, "content_hash": content_hash(dest),
             }
-            if market_name == BUILTIN_MARKETPLACE:      # the catalog's text is about the plugin, not part of it
-                record.pop("entry")
             (dest / pl.INSTALL_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
             plugin = installed_at(dest, name, workspace)
             if plugin is None:
                 raise MarketplaceError(f"{name}@{market_name} could not be loaded after it was copied; nothing was installed")
             pl.set_enabled_in_settings(workspace, f"{plugin.name}@{market_name}", True, scope)
             pl.forget_disabled(plugin.name)
-            merged = pl.merge_marketplace_entry(manifest, record.get("entry", {}), mp is not None)
+            merged = pl.merge_marketplace_entry(manifest, record["entry"], mp is not None)
             for dname, dmarket in _normalize_deps(merged.get("dependencies"), market_name) if _depth < 5 else []:
                 if any(p.name == dname for p in pl.load_plugins(workspace)):
                     continue
@@ -758,7 +774,7 @@ def update_plugin(plugin: pl.Plugin, workspace: Path, review: Any = None) -> boo
     recorded = str(plugin.record.get("content_hash") or "")
     old_files = bundle_mod.read_dir(plugin.path, _RECORD_ONLY)
     old_hash = bundle_mod.hash_files(old_files)
-    if len(pinned) == 40 and pinned == old_commit and old_hash == recorded:
+    if market == BUILTIN_MARKETPLACE and pinned and pinned == old_commit and old_hash == recorded:
         return False                             # exactly the pinned commit, unedited: nothing to download
     work = Path(tempfile.mkdtemp(prefix="axon-plugin-"))
     try:
@@ -769,15 +785,16 @@ def update_plugin(plugin: pl.Plugin, workspace: Path, review: Any = None) -> boo
         new_version = str(new_manifest.get("version") or entry.get("version") or "")
         new_commit = read_commit(work)
         new_files = bundle_mod.read_dir(src_root, _RECORD_ONLY)
-        record = dict(plugin.record)
-        record.update({"version": new_version, "source": source, "commit": new_commit})
-        if market != BUILTIN_MARKETPLACE:
-            record["entry"] = {k: v for k, v in entry.items() if k != "source"}
-        if bundle_mod.hash_files(new_files) == old_hash:
+        record = {**plugin.record, "source": source, "commit": new_commit}
+        old_runs = plugin_runs(plugin.path, workspace, plugin.name)
+        new_runs = plugin_runs(src_root, workspace, plugin.name, _entry_parts(market, entry))
+        runs_changed = sorted(old_runs) != sorted(new_runs)      # by the files, or by the marketplace entry alone
+        if bundle_mod.hash_files(new_files) == old_hash and not runs_changed:
             if new_commit and new_commit != old_commit:      # the same files at a newer commit: only the record moves
                 _write_record(plugin.path, {**record, "content_hash": old_hash})
             return False
-        if new_version and new_version == plugin.version and not new_commit:
+        record.update({"version": new_version, "entry": _entry_parts(market, entry)})
+        if new_version and new_version == plugin.version and not new_commit and not runs_changed:
             return False
         new_name = str(new_manifest.get("name") or "")
         old_name = str(plugin.manifest.get("name") or "")
@@ -785,8 +802,6 @@ def update_plugin(plugin: pl.Plugin, workspace: Path, review: Any = None) -> boo
             raise MarketplaceError(f"the new version of '{plugin.name}' calls itself '{new_name}'; not updated. "
                                    "Remove the plugin and install the new one if you want it.")
         local_edits = bool(recorded) and old_hash != recorded
-        old_runs, new_runs = plugin_runs(plugin.path, workspace, plugin.name), plugin_runs(src_root, workspace, plugin.name)
-        runs_changed = sorted(old_runs) != sorted(new_runs)
         info = UpdateReview(plugin.name, [], runs_changed, local_edits, old_commit, new_commit)
         info.lines = ([f"  {plugin.id}: {plugin.version or '?'}@{info.old_commit[:10] or '?'} -> "
                        f"{new_version or '?'}@{new_commit[:10] or '?'}"]
