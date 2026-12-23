@@ -3860,6 +3860,12 @@ class Renderer:
             from axon.agent.loop import STEER_STATE_TEXT
             texts = list(_get(e, "texts", default=()) or ())
             mode = str(_get(e, "mode", default="next_step") or "next_step")
+            told = [t for t in texts if t.startswith(("[Background subagent", "[Message from subagent"))]
+            texts = [t for t in texts if t not in told]
+            for t in told:                           # not typed by the person: never shown as "you"
+                self._line(f"{MUTED}{glyph('info')} read {_one_line(t.splitlines()[0].strip('[]'), 120)}{RST}", "  ")
+            if told and not texts:
+                return
             if _get(e, "shown", default=False):      # already printed where it was typed: only say it was read
                 self._line(f"{MUTED}{STEER_STATE_TEXT['next_step']}{RST}", "  ")
             else:

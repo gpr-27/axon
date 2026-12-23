@@ -457,3 +457,64 @@ def test_stopping_an_agent_that_waits_for_any_other_lock_does_not_take_that_lock
         time.sleep(0.2)
     t.join(10)
     assert seen == ["stopped"] and lock.acquire(timeout=2)
+
+
+def test_the_timeline_never_shows_a_subagents_message_as_typed_by_you(capsys: pytest.CaptureFixture[str]) -> None:
+    from axon.agent.trace import SteerEvent
+    from axon.ui.render import Renderer
+    r = Renderer()
+    r.on_event(SteerEvent(count=2, texts=("[Background subagent sub-1 (ann) finished]\n[Subagent #1 Result]", "use tabs")))
+    out = capsys.readouterr().out
+    assert "Background subagent sub-1 (ann) finished" in out and "use tabs" in out
+    assert "you:" not in next(ln for ln in out.splitlines() if "sub-1" in ln)
+
+
+def _renderer(task: Any) -> Any:
+    from types import SimpleNamespace
+
+    from axon.ui.render import Renderer
+    r = Renderer(trace_level="normal")
+    r._agent = SimpleNamespace(subagents=SimpleNamespace(get_task=lambda i: task if i == task.id else None, all_tasks=lambda: [task]))
+    return r
+
+
+def _ended(status: str = "completed", **kw: Any) -> tuple[Any, Any]:
+    from axon.agent.trace import SubagentEvent
+    mgr = sa.SubagentManager()
+    task = mgr.register("p", max_steps=9, title="Survey", agent_type="explore")
+    task.background, task.run_tool_calls, task.run_tokens, task.report_path = True, 4, 1234, "/tmp/s/subagents/1.report.md"
+    return task, SubagentEvent(phase="end", task_id=task.id, agent_type="explore", title="Survey", model="m", status=status,
+                               duration_s=12.3, cost=0.5, input_tokens=1000, output_tokens=234, **kw)
+
+
+def test_one_completion_line_has_the_outcome_time_calls_tokens_and_report_but_no_cost(
+        capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from axon.ui import render
+    task, event = _ended()
+    monkeypatch.setattr(render, "USAGE_SUMMARY", True)
+    _renderer(task).on_event(event)
+    assert "$0.5000" in capsys.readouterr().out             # only when the person asked for the usage summary
+    monkeypatch.setattr(render, "USAGE_SUMMARY", False)
+    _renderer(task).on_event(event)
+    out = " ".join(capsys.readouterr().out.split())
+    for fact in ("completed", "Survey", "12.3s", "4 tool calls", "1.2k tokens", "/tmp/s/subagents/1.report.md"):
+        assert fact in out
+    assert "$" not in out and out.count("Survey") == 1
+    task, event = _ended("cancelled", detail="Stopped by the lead agent")
+    _renderer(task).on_event(event)
+    out = capsys.readouterr().out
+    assert "subagent stopped" in out and "Stopped by the lead agent" in out
+
+
+def test_a_background_agent_that_ends_during_an_answer_does_not_cut_it(capsys: pytest.CaptureFixture[str]) -> None:
+    from axon.providers.base import TextDelta, TurnComplete
+    task, event = _ended()
+    r = _renderer(task)
+    r.on_event(TextDelta(text="First half of the sentence "))
+    r.on_event(event)
+    r.on_event(TextDelta(text="and the second half.\n"))
+    r.on_event(TurnComplete(stop_reason="end_turn", usage=Usage()))
+    r._finish_stream()
+    out = " ".join(capsys.readouterr().out.split())
+    assert "First half of the sentence and the second half." in out
+    assert out.index("second half") < out.index("12.3s")
