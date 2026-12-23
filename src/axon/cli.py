@@ -1502,7 +1502,8 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
     except Exception:
         import contextlib
         listener = contextlib.nullcontext()
-    _carry_draft(listener)
+    if agent.__dict__.get("_turn_origin") == "agent":       # any other turn leaves the draft to the next prompt
+        _carry_draft(listener)
     t0 = time.time()
     try:
         with listener:

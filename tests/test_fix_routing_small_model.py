@@ -195,4 +195,4 @@ def test_provider_lock_works_for_objects_that_cannot_be_weakly_referenced() -> N
     class Slotted:
         __slots__ = ()
 
-    assert isinstance(loop_mod._provider_lock(Slotted()), type(threading.RLock()))
+    assert isinstance(loop_mod._provider_lock(Slotted()), loop_mod.StopSafeLock)
