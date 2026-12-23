@@ -258,7 +258,8 @@ def permissions_view(srv: "DashServer", session: str) -> dict[str, Any]:
 
 # ─── POST ───────────────────────────────────────────────────────────────────
 
-def api_post(srv: "DashServer", route: str, body: dict[str, Any]) -> Any | None:
+def api_post(srv: "DashServer", route: str, body: dict[str, Any], client: str = "this computer") -> Any | None:
+    """*client* says who asks: "this computer", or "a phone" on the phone listener."""
     ws = srv.workspace
     if route.startswith(("/api/welcome/", "/api/project/")):
         from axon.features import dash_js_welcome
@@ -319,7 +320,7 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any]) -> Any | None:
         rt = srv.runtime(_s(body, "session", 300), create=False)
         if rt is None:
             raise DashError("no such session", 404)
-        rt.answer(_s(body, "id", 64), _s(body, "choice", 16))
+        rt.answer(_s(body, "id", 64), _s(body, "choice", 16), by=client)
         return {"ok": True}
     if route == "/api/chat/answer":
         rt = srv.runtime(_s(body, "session", 300), create=False)
@@ -328,7 +329,7 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any]) -> Any | None:
         labels = body.get("labels")
         if labels is not None and not (isinstance(labels, list) and all(isinstance(x, str) for x in labels)):
             raise DashError("labels must be a list of strings or null")
-        rt.answer_question(_s(body, "id", 64), labels)
+        rt.answer_question(_s(body, "id", 64), labels, by=client)
         return {"ok": True}
     if route == "/api/chat/elicit":
         rt = srv.runtime(_s(body, "session", 300), create=False)
@@ -340,7 +341,7 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any]) -> Any | None:
         content = body.get("content")
         if content is not None and not isinstance(content, dict):
             raise DashError("content must be an object")
-        rt.answer_elicit(_s(body, "id", 64), action, content)
+        rt.answer_elicit(_s(body, "id", 64), action, content, by=client)
         return {"ok": True}
     if route == "/api/subagent/stop":
         rt = srv.runtime(_s(body, "session", 300), create=False)

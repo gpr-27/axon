@@ -20,6 +20,7 @@ Security model (all of it is tested in tests/test_dashboard.py)
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import errno
 import hashlib
@@ -1008,14 +1009,29 @@ class Run:
         self.session_id = session_id
         self.q: queue.Queue[Any] = queue.Queue()
         self.approvals: dict[str, _Approval] = {}
+        self.settled: dict[str, dict[str, Any]] = {}
+        self.lock = threading.Lock()
         self.session: Any = None
         self.cancelled = False
 
+    def settle(self, aid: str, allow: bool, by: str) -> None:
+        """Answer a request: the first answer counts, a later one gets a 409 that names it."""
+        from axon.features.dash_runtime import AlreadySettled
+        with self.lock:
+            slot = self.approvals.pop(aid, None)
+            if slot is None:
+                if aid in self.settled:
+                    raise AlreadySettled(self.settled[aid])
+                raise DashError("no pending approval with that id", 404)
+            self.settled[aid] = {"choice": "once" if allow else "deny", "by": by}
+            slot.allow = allow
+            slot.event.set()
+
     def cancel(self) -> None:
         self.cancelled = True
-        for a in list(self.approvals.values()):
-            a.allow = False
-            a.event.set()
+        for aid in list(self.approvals):
+            with contextlib.suppress(DashError):          # answered a moment ago
+                self.settle(aid, False, "stop")
         s = self.session
         if s is not None:
             try:
@@ -1446,9 +1462,10 @@ class DashServer(ThreadingHTTPServer):
             shown = redact_text(json.dumps(args, ensure_ascii=False, default=str))
             run.q.put({"type": "approval_request", "id": aid, "tool": tool,
                        "input": shown[:3000], "truncated": len(shown) > 3000})
-            ok = slot.event.wait(APPROVAL_TIMEOUT_S) and slot.allow and not run.cancelled
-            run.approvals.pop(aid, None)
-            return bool(ok)
+            if run.cancelled or not slot.event.wait(APPROVAL_TIMEOUT_S):
+                with contextlib.suppress(DashError):          # answered in the same moment: that answer stands
+                    run.settle(aid, False, "stop" if run.cancelled else "timeout")
+            return slot.allow and not run.cancelled
 
         session = None
         try:
@@ -1566,6 +1583,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self.server.phone.serves(int(self.request.getsockname()[1]))
         except Exception:
             return False
+
+    @property
+    def _client(self) -> str:
+        return "a phone" if self._lan else "this computer"
 
     def _origins(self) -> set[str]:
         return self.server.phone.origins() if self._lan else self.server.allowed_origins()
@@ -1863,11 +1884,9 @@ class _Handler(BaseHTTPRequestHandler):
                     self._stream(res)
             elif route == "/api/approval":
                 run = srv.runs.get(str(body.get("run", "")))
-                slot = run.approvals.get(str(body.get("id", ""))) if run else None
-                if slot is None:
+                if run is None:
                     raise DashError("no pending approval with that id", 404)
-                slot.allow = body.get("allow") is True
-                slot.event.set()
+                run.settle(str(body.get("id", "")), body.get("allow") is True, self._client)
                 self._json(200, {"ok": True})
             elif route == "/api/cancel":
                 run = srv.runs.get(str(body.get("run", "")))
@@ -1885,12 +1904,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, self._share_gist(body))
             else:
                 from axon.features.dash_api import api_post
-                payload = api_post(srv, route, body)
+                payload = api_post(srv, route, body, client=self._client)
                 if payload is None:
                     raise DashError("not found", 404)
                 self._json(200, payload)
         except DashError as e:
-            self._err(e.status, str(e))
+            self._json(e.status, {"error": str(e), **(getattr(e, "data", None) or {})})
         except (BrokenPipeError, ConnectionResetError):
             pass
         except OSError as e:

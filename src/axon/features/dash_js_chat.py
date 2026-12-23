@@ -180,7 +180,7 @@ function replayLog(C, events) {
     }
   } finally {
     try { if (typeof saReplayDone === 'function') saReplayDone(C); } catch (e) { console.warn('subagent lanes', e); }
-    C.replaying = false; if (C.cur && C.cur.running) { for (const ap of Object.values(C.aps || {})) { if (ap.row && ap.row.dataset.state === 'wait') { try { buildApproval(C, ap.ev, ap.row); } catch (e) { /* the page shows it after the next state read */ } } } } else C.cur = null; C.steps = [];
+    C.replaying = false; if (!(C.cur && C.cur.running)) C.cur = null; C.steps = [];
   }
 }
 function historyEntry(e) {
@@ -255,7 +255,7 @@ function openStreamCount(except) { return (UI.tabs || []).filter(t => t.C && t.C
 async function refreshState(C, quiet) {
   try {
     const st = await api('/api/chat/state?session=' + encodeURIComponent(C.sid) + '&create=0');
-    if (st.none) { C.runtime = false; C.st = null; return; }
+    if (st.none) { C.runtime = false; C.st = null; syncAsks(C, { asks: [], seq: Infinity }); return; }
     C.st = st; const first = !C.runtime;
     C.runtime = true;
     if (!C.sid) C.sid = st.session;
@@ -270,6 +270,7 @@ async function refreshState(C, quiet) {
     else if (hiddenTab && openStreamCount(C) >= MAX_STREAMS) { if (C.es) { C.es.close(); C.es = null; } }
     else if (first || !C.es) connectEvents(C, st);
     if (!quiet) { drawHead(C); }
+    syncAsks(C, st);
     drawRail(C); drawHeadStatus(C); if (UI.chat === C || !UI.chat) { UI.chat = C; setStatus(st); }
   } catch (e) { if (!quiet) toast(e.message); }
 }
@@ -287,7 +288,7 @@ function connectEvents(C, st) {
   es.onmessage = (m) => {
     const id = Number(m.lastEventId) || 0; if (id && id <= C.lastSeq) return;
     if (id) C.lastSeq = id;
-    try { const ev = JSON.parse(m.data); if (ev.type === 'session_changed') liveMoved(C, ev); else applyEvent(C, ev); } catch (e) { console.warn('bad event', e); }
+    try { const ev = JSON.parse(m.data); if (id) ev.num = id; if (ev.type === 'session_changed') liveMoved(C, ev); else applyEvent(C, ev); } catch (e) { console.warn('bad event', e); }
   };
   es.addEventListener('gap', () => { refreshState(C); tailHistory(C); });
   es.onerror = async () => {
@@ -593,10 +594,10 @@ function applyEvent(C, ev) {
     case 'permission': { const cur = C.cur; const card = cur && cur.tools[ev.id]; if (card) permInfo(card, ev); break; }
     case 'approval_request': approvalCard(C, ev, ts); break;
     case 'approval_resolved': approvalDone(C, ev, ts); break;
-    case 'question_request': if (C.replaying) { hostOf(C).append(notice('Asked: ' + ev.question)); break; } questionCard(C, ev); break;
-    case 'elicit_request': if (C.replaying) { hostOf(C).append(notice('MCP server ' + ev.server + ' asked: ' + ev.message)); break; } elicitCard(C, ev); break;
-    case 'elicit_resolved': document.getElementById('el-' + ev.id)?.replaceWith(notice('Answered the MCP request: ' + ev.action, ev.action === 'accept' ? 'ok' : '')); break;
-    case 'question_resolved': document.getElementById('q-' + ev.id)?.replaceWith(notice('Answered: ' + (ev.labels ? ev.labels.join(', ') : 'skipped'), 'ok')); break;
+    case 'question_request': if (askCard(C, ev)) break; askSeen(C, ev, ts); if (C.replaying) { hostOf(C).append(notice('Asked: ' + ev.question)); break; } questionCard(C, ev); break;
+    case 'elicit_request': if (askCard(C, ev)) break; askSeen(C, ev, ts); if (C.replaying) { hostOf(C).append(notice('MCP server ' + ev.server + ' asked: ' + ev.message)); break; } elicitCard(C, ev); break;
+    case 'elicit_resolved': askDone(C, ev); document.getElementById('el-' + ev.id)?.replaceWith(notice(ASK_ENDED[ev.by] || 'Answered the MCP request: ' + ev.action, ev.action === 'accept' ? 'ok' : '')); break;
+    case 'question_resolved': askDone(C, ev); document.getElementById('q-' + ev.id)?.replaceWith(notice(ASK_ENDED[ev.by] || 'Answered: ' + (ev.labels ? ev.labels.join(', ') : 'skipped'), ASK_ENDED[ev.by] ? '' : 'ok')); break;
     case 'llm_call_end': { const cur = ensureTurn(C, ts); finishThink(C, cur, ts); const u = ev.usage || {};
       const st = cur.step || newStep(C, cur, { iteration: ev.iteration, model: ev.model }, ts);
       st.ended = true; st.expect = ev.stop_reason === 'tool_use'; st.modelDur = ev.duration_s != null ? ev.duration_s : null;
@@ -867,10 +868,41 @@ function narrowRule(tool, a) {
   if (path && ['Read', 'Ls', 'Glob', 'Grep'].includes(tool)) return 'Read(' + relPath(path) + ')';
   return tool + ' (every call)';
 }
+// Requests that wait for an answer: a permission, a question, an MCP server's form. C.aps knows every one this page has drawn.
+const ASK_ID = { approval_request: 'ap-', question_request: 'q-', elicit_request: 'el-' };
+function askCard(C, ev) { return C.feed && C.feed.querySelector('#' + (ASK_ID[ev.type] || 'ap-') + CSS.escape(ev.id)); }
+function askSeen(C, ev, ts) { (C.aps = C.aps || {})[ev.id] = { row: null, ev, ts }; }
+// What waits is what the server says waits. A card for anything else goes away, and a request without a card gets one.
+// The state may be older than the newest event: a card that came after it (a higher number) is left alone.
+function syncAsks(C, st) {
+  const open = new Map((st.asks || []).map(a => [a.id, a]));
+  for (const [id, ap] of Object.entries(C.aps || {})) {
+    if (open.has(id) || ap.done || (ap.ev.num || 0) > st.seq) continue;
+    ap.done = true; const c = askCard(C, ap.ev); if (c) c.remove();
+    if (ap.row && ap.row.dataset.state === 'wait') { ap.row.classList.remove('hp'); setToolState(ap.row, 'stop'); permNote(ap.row, 'Not answered', true); }
+  }
+  for (const a of open.values()) {
+    const known = C.aps && C.aps[a.id];
+    if ((known && known.done) || askCard(C, a) || !(known || a.seq <= (C.lastSeq || 0))) continue;   // its event is still on its way
+    try {
+      if (a.type === 'approval_request') { if (known) buildApproval(C, a, known.row); else approvalCard(C, a, a.ts); }
+      else (a.type === 'question_request' ? questionCard : elicitCard)(C, a);
+    } catch (e) { console.warn('request card', e); }
+  }
+}
+async function answerAsk(C, card, path, body) {
+  const off = (v) => card.querySelectorAll('button').forEach(b => { b.disabled = v; });
+  off(true);
+  try { await api(path, Object.assign({ session: C.sid }, body)); }
+  catch (e) { toast(e.message); if (e.status === 409 || e.status === 404) refreshState(C, true); else off(false); }   // 409: answered somewhere else
+}
+function askDone(C, ev) { const ap = C.aps && C.aps[ev.id]; if (ap) ap.done = true; }
+const ASK_ENDED = { stop: 'Stopped before an answer', timeout: 'No answer in time, so it was refused' };
 // Permission: a request waits on its own tool row (pending ones stay prominent); the decision becomes a small note on that row.
 function waitingRow(cur, tool) { return Object.values(cur.tools).reverse().find(c => c.axName === tool && c.axWaitAt == null && c.dataset.state === 'run'); }
 function approvalCard(C, ev, ts) {
   const cur = ensureTurn(C, ts);
+  if (askCard(C, ev)) return;
   const row = waitingRow(cur, ev.tool);
   (C.aps = C.aps || {})[ev.id] = { row: row || null, ev, ts };
   if (row) {
@@ -882,14 +914,13 @@ function approvalCard(C, ev, ts) {
   if (!C.replaying) buildApproval(C, ev, row);
 }
 function buildApproval(C, ev, row) {
-  const cur = ensureTurn(C);
   const a = ev.args || {};
   const body = [];
   if (ev.tool === 'ExitPlanMode' && a.plan) { const pm = h('div', { class: 'md' }); pm.append(pagedPre(String(a.plan), 'out')); body.push(h('div', { class: 'lbl' }, 'Plan'), pm); }
   else body.push(pagedPre(ev.input, 'out'));
   const card = h('div', { class: 'approve', id: 'ap-' + ev.id, role: 'alertdialog', 'aria-label': 'Permission needed' },
     h('h4', null, 'Axon wants to use ', h('code', null, ev.tool)), h('div', { class: 'why' }, (EXPLAIN[ev.tool] || 'This tool is not covered by your current permission rules.') + (ev.reason ? ' ' + ev.reason : '')), ...body);
-  const decide = async (choice) => { card.querySelectorAll('button').forEach(b => b.disabled = true); try { await api('/api/chat/approval', { session: C.sid, id: ev.id, choice }); } catch (e) { toast(e.message); card.querySelectorAll('button').forEach(b => b.disabled = false); } };
+  const decide = (choice) => answerAsk(C, card, '/api/chat/approval', { id: ev.id, choice });
   card.append(h('div', { class: 'acts' },
     h('button', { class: 'btn primary', onclick: () => decide('once') }, ev.tool === 'ExitPlanMode' ? 'Approve plan' : 'Allow once'),
     ev.tool === 'ExitPlanMode' ? null : h('button', { class: 'btn', title: 'Allow this tool for the rest of this session', onclick: () => decide('always') }, 'Always this session'),
@@ -900,13 +931,13 @@ function buildApproval(C, ev, row) {
 }
 function approvalDone(C, ev, ts) {
   const cur = C.cur; const ap = C.aps && C.aps[ev.id]; const row = ap && ap.row;
-  document.getElementById('ap-' + ev.id)?.remove();
+  document.getElementById('ap-' + ev.id)?.remove(); if (ap) { if (ap.done) return; ap.done = true; }
   if (cur && cur.waitStart && ts != null) { cur.waited += Math.max(0, ts - cur.waitStart); }
   if (cur) { cur.waitStart = 0; if (cur.running) cur.title.textContent = 'Working'; }
-  if (!row) { if (!ap) (cur ? hostOf(C) : C.feed).append(notice((ev.choice === 'deny' ? 'Denied ' : 'Allowed ') + ev.tool + ' (' + ev.choice + ')', ev.choice === 'deny' ? 'bad' : 'ok')); return; }
+  if (!row) { if (!ap) (cur ? hostOf(C) : C.feed).append(notice(ASK_ENDED[ev.by] || (ev.choice === 'deny' ? 'Denied ' : 'Allowed ') + ev.tool + ' (' + ev.choice + ')', ev.choice === 'deny' ? 'bad' : 'ok')); return; }
   row.classList.remove('hp'); row.axApproved = ts;
   const st = row.axStep; if (st) { st.waiting = Math.max(0, st.waiting - 1); if (!st.waiting) { st.hp = false; st.el.classList.remove('hp'); delete st.time.dataset.paused; if (ts != null && ap.ts != null) st.time.dataset.sub = String((+st.time.dataset.sub || 0) + Math.max(0, ts - ap.ts)); } }
-  permNote(row, CHOICE_NOTE[ev.choice] || 'You answered', ev.choice === 'deny');
+  permNote(row, ASK_ENDED[ev.by] || (CHOICE_NOTE[ev.choice] || 'You answered') + (ev.by === 'a phone' ? ' on a phone' : ''), ev.choice === 'deny');
   if (ev.choice === 'deny') { row.classList.add('denied'); setToolState(row, 'bad'); }
   else { setToolState(row, 'run'); if (ts != null) row.querySelector('.td').dataset.t0 = ts; }
 }
@@ -930,7 +961,7 @@ function elicitCard(C, ev) {
     }
     return out;
   };
-  const send = async (action, content) => { try { await api('/api/chat/elicit', { session: C.sid, id: ev.id, action, content }); } catch (e) { toast(e.message); } };
+  const send = (action, content) => answerAsk(C, card, '/api/chat/elicit', { id: ev.id, action, content });
   const msg = h('p', null, ev.message || 'The server needs more information.');
   const link = ev.url ? h('p', null, h('a', { href: ev.url, target: '_blank', rel: 'noopener noreferrer' }, ev.url)) : null;
   const card = h('div', { class: 'approve question', id: 'el-' + ev.id, role: 'alertdialog', 'aria-label': 'An MCP server asks for input' }, h('h4', null, 'MCP server ' + ev.server + ' asks for input'), msg, link, ...rows,
@@ -942,7 +973,7 @@ function elicitCard(C, ev) {
 function questionCard(C, ev) {
   const cur = ensureTurn(C); const picked = new Set();
   const opts = (ev.options || []).map((o, i) => { const inp = h('input', { type: ev.multi ? 'checkbox' : 'radio', name: 'q' + ev.id, onchange: () => { if (!ev.multi) picked.clear(); inp.checked ? picked.add(o.label) : picked.delete(o.label); } }); return h('label', null, inp, h('span', null, h('b', null, o.label), o.description ? h('div', { class: 'muted' }, o.description) : null)); });
-  const send = async (labels) => { try { await api('/api/chat/answer', { session: C.sid, id: ev.id, labels }); } catch (e) { toast(e.message); } };
+  const send = (labels) => answerAsk(C, card, '/api/chat/answer', { id: ev.id, labels });
   // your own words: always available, and the only choice when the question has no options
   const own = h('input', { type: 'text', class: 'q-own', placeholder: (ev.options || []).length ? 'Or type your own answer…' : 'Type your answer…', 'aria-label': 'Your answer', style: 'width:100%;margin:8px 0;padding:8px 10px;border-radius:8px;border:1px solid var(--line,#444);background:var(--panel2,transparent);color:inherit' });
   const answer = () => { const t = own.value.trim(); const labels = [...picked]; if (t) labels.push(t); if (!labels.length) { own.focus(); return; } send(labels); };

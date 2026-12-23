@@ -29,6 +29,9 @@ from axon.features.dash_common import DashError
 APPROVAL_TIMEOUT_S = 600
 MAX_EVENT_TEXT = 100_000
 APPROVAL_CHOICES = ("once", "always", "rule", "deny")
+CHOICE_WORDS = {"once": "allowed once", "always": "allowed for this session", "rule": "always allowed", "deny": "denied",
+                "accept": "accepted", "decline": "declined", "cancel": "cancelled", "skip": "skipped"}
+THIS_COMPUTER = "this computer"
 
 
 # ─── events ─────────────────────────────────────────────────────────────────
@@ -244,10 +247,24 @@ def web_event(ev: Any) -> dict[str, Any] | None:
 # ─── runtimes ───────────────────────────────────────────────────────────────
 
 class _Slot:
-    def __init__(self) -> None:
+    """One request that waits for the person. ``ask`` is the event the page drew its card from."""
+
+    def __init__(self, kind: str, ask: dict[str, Any]) -> None:
+        self.kind = kind                  # approval, question or elicit
+        self.ask = ask
         self.event = threading.Event()
-        self.choice = "deny"
-        self.value: Any = None
+        self.value: Any = None            # the answer, once there is one
+
+
+class AlreadySettled(DashError):
+    """A second answer to a request. ``data`` goes to the page: what was chosen, and by whom."""
+
+    def __init__(self, done: dict[str, Any]) -> None:
+        by, choice = done["by"], done["choice"]
+        text = {"stop": "This request ended when the turn was stopped.",
+                "timeout": "Nobody answered this request in time, so it was refused."}.get(by)
+        super().__init__(text or f"This was already answered on {by}: {CHOICE_WORDS.get(choice, choice)}.", 409)
+        self.data = dict(done)
 
 
 class Runtime:
@@ -261,6 +278,8 @@ class Runtime:
         self.external = external
         self.hub = EventHub()
         self.pending: dict[str, _Slot] = {}
+        self.settled: dict[str, dict[str, Any]] = {}     # the last answers, so that a second one can say what happened
+        self.ask_lock = threading.RLock()                # a request and its announcement change together
         self.lock = threading.Lock()
         self.turn_active = False          # a web-started turn loop is running
         self.cmd_thread: threading.Thread | None = None
@@ -505,10 +524,12 @@ class Runtime:
                   for b in shell_mod.BACKGROUND.all()]
         except Exception:
             pass
+        with self.ask_lock:             # together: a page compares the number of a card it shows with this one
+            seq, asks = self.hub.seq, self.asks_state()
         return {"key": self.key, "session": self.session_id, "busy": self.busy, "external": self.external,
                 "mode": s.mode, "model": s.model, "effort": getattr(s, "effort", ""), "workspace": str(self.workspace),
-                "queue": queue, "todos": todos, "context": self.context, "cost": cost, "seq": self.hub.seq,
-                "pending": [k for k in self.pending], "background": bg,
+                "queue": queue, "todos": todos, "context": self.context, "cost": cost, "seq": seq,
+                **asks, "background": bg,
                 "thinking": bool(getattr(s, "thinking", False)), "last": self.last_result,
                 "sandbox": bool(getattr(s, "sandbox_enabled", False)),
                 "goal": self._goal_state(), "budget": self._budget_state(),
@@ -536,57 +557,82 @@ class Runtime:
         except Exception:
             return None
 
-    # ── approvals ──
+    # ── requests that wait for the person ──
+    SETTLED_KEPT = 500
+    WAIT_SLICE_S = 0.5
+
+    def asks_state(self) -> dict[str, Any]:
+        """What waits for an answer right now: the ids, and the events a page needs to draw the cards again."""
+        with self.ask_lock:
+            return {"pending": list(self.pending), "asks": [dict(s.ask) for s in self.pending.values()]}
+
+    def _wait_for(self, kind: str, data: dict[str, Any], refusal: Any) -> Any:
+        """Show a request and wait until someone settles it. However the wait ends, nothing stays pending."""
+        aid, by = secrets.token_hex(6), "stop"
+        try:
+            with self.ask_lock:
+                slot = _Slot(kind, {**data, "id": aid, "type": kind + "_request"})
+                self.pending[aid] = slot
+                slot.ask["seq"] = self.hub.emit(kind + "_request", {"id": aid, **data})
+            end = time.monotonic() + APPROVAL_TIMEOUT_S
+            # In short waits: an interrupt sent to this thread is only raised between them.
+            while not slot.event.wait(min(self.WAIT_SLICE_S, max(0.0, end - time.monotonic()))):
+                if time.monotonic() >= end:
+                    by = "timeout"
+                    break
+        finally:
+            with contextlib.suppress(DashError):          # normally it is settled already, and this does nothing
+                self._settle(aid, kind, refusal, by)
+        return slot.value
+
+    def _settle(self, aid: str, kind: str, value: Any, by: str) -> None:
+        """Answer a request. The first answer counts and is announced; every later one gets a 409 that names it."""
+        with self.ask_lock:
+            slot = self.pending.get(aid)
+            if slot is None:
+                if aid in self.settled:
+                    raise AlreadySettled(self.settled[aid])
+                raise DashError("no pending request with that id", 404)
+            if slot.kind != kind:
+                raise DashError(f"that request does not take this kind of answer ({slot.kind})", 409)
+            del self.pending[aid]
+            slot.value = value
+            if kind == "approval":
+                choice, out = value, {"choice": value, "tool": slot.ask.get("tool")}
+            elif kind == "question":
+                choice, out = ", ".join(value) if value else "skip", {"labels": value}
+            else:
+                choice, out = value["action"], {"action": value["action"]}
+            self.settled[aid] = {"choice": choice, "by": by}
+            while len(self.settled) > self.SETTLED_KEPT:
+                del self.settled[next(iter(self.settled))]
+            self.hub.emit(kind + "_resolved", {"id": aid, **out, "by": by})
+            slot.event.set()
+
     def approver(self, tool: str, args: dict[str, Any], decision: Any) -> str:
-        aid = secrets.token_hex(6)
-        slot = _Slot()
-        self.pending[aid] = slot
         import json
         shown, total = _cap(json.dumps(args, ensure_ascii=False, default=str), 6000)
-        self.hub.emit("approval_request", {"id": aid, "tool": tool, "input": shown, "truncated": total > 6000,
-                                           "reason": str(getattr(decision, "reason", "") or ""),
-                                           "args": _small_args(args)})
-        ok = slot.event.wait(APPROVAL_TIMEOUT_S)
-        self.pending.pop(aid, None)
-        choice = slot.choice if ok else "deny"
-        self.hub.emit("approval_resolved", {"id": aid, "choice": choice, "tool": tool})
-        return choice
+        return str(self._wait_for("approval", {"tool": tool, "input": shown, "truncated": total > 6000,
+                                               "reason": str(getattr(decision, "reason", "") or ""),
+                                               "args": _small_args(args)}, "deny"))
 
-    def answer(self, aid: str, choice: str) -> None:
+    def answer(self, aid: str, choice: str, by: str = THIS_COMPUTER) -> None:
         if choice not in APPROVAL_CHOICES:
             raise DashError("choice must be once, always, rule or deny")
-        slot = self.pending.get(aid)
-        if slot is None:
-            raise DashError("no pending approval with that id", 404)
-        slot.choice = choice
-        slot.event.set()
+        self._settle(aid, "approval", choice, by)
 
     def ask(self, q: dict[str, Any], index: int, total: int) -> list[str] | None:
         """AskUserQuestion for a page-driven session: the question card in the page answers it."""
-        qid = secrets.token_hex(6)
-        slot = _Slot()
-        self.pending[qid] = slot
-        self.hub.emit("question_request", {"id": qid, "question": q.get("question", ""), "header": q.get("header", ""),
-                                           "options": q.get("options", []), "multi": bool(q.get("multiSelect")),
-                                           "index": index, "total": total})
-        ok = slot.event.wait(APPROVAL_TIMEOUT_S)
-        self.pending.pop(qid, None)
-        picked = slot.value if ok else None
-        self.hub.emit("question_resolved", {"id": qid, "labels": picked})
+        picked = self._wait_for("question", {"question": q.get("question", ""), "header": q.get("header", ""),
+                                             "options": q.get("options", []), "multi": bool(q.get("multiSelect")),
+                                             "index": index, "total": total}, None)
         return picked if isinstance(picked, list) else None
 
-    def answer_question(self, qid: str, labels: list[str] | None) -> None:
-        slot = self.pending.get(qid)
-        if slot is None:
-            raise DashError("no pending question with that id", 404)
-        slot.value = labels
-        slot.event.set()
+    def answer_question(self, qid: str, labels: list[str] | None, by: str = THIS_COMPUTER) -> None:
+        self._settle(qid, "question", labels, by)
 
     def elicit(self, server: str, params: dict[str, Any]) -> dict[str, Any]:
         """An MCP server asks for input mid-task: the page shows a form (or a link to open) and waits for the answer."""
-        eid = secrets.token_hex(6)
-        slot = _Slot()
-        self.pending[eid] = slot
         schema = params.get("requestedSchema") if isinstance(params.get("requestedSchema"), dict) else {}
         required = set(schema.get("required") or [])
         fields = []
@@ -596,25 +642,24 @@ class Runtime:
                            "description": str(f.get("description") or "")[:300], "enum": [str(e) for e in (f.get("enum") or [])][:50],
                            "default": f.get("default"), "required": key in required})
         url = str(params.get("url") or "")
-        self.hub.emit("elicit_request", {"id": eid, "server": server, "message": str(params.get("message") or "")[:2000],
-                                         "mode": str(params.get("mode") or "form"), "url": url if url.startswith(("http://", "https://")) else "",
-                                         "fields": fields})
-        ok = slot.event.wait(APPROVAL_TIMEOUT_S)
-        self.pending.pop(eid, None)
-        val = slot.value if ok and isinstance(slot.value, dict) else {"action": "cancel"}
-        action = val.get("action") if val.get("action") in ("accept", "decline", "cancel") else "cancel"
-        self.hub.emit("elicit_resolved", {"id": eid, "action": action})
-        out: dict[str, Any] = {"action": action}
-        if action == "accept" and fields and isinstance(val.get("content"), dict):
+        val = self._wait_for("elicit", {"server": server, "message": str(params.get("message") or "")[:2000],
+                                        "mode": str(params.get("mode") or "form"), "url": url if url.startswith(("http://", "https://")) else "",
+                                        "fields": fields}, {"action": "cancel"})
+        out: dict[str, Any] = {"action": val["action"]}
+        if val["action"] == "accept" and fields and isinstance(val.get("content"), dict):
             out["content"] = {k: v for k, v in val["content"].items() if k in {f["key"] for f in fields}}
         return out
 
-    def answer_elicit(self, eid: str, action: str, content: Any) -> None:
-        slot = self.pending.get(eid)
-        if slot is None:
-            raise DashError("no pending request with that id", 404)
-        slot.value = {"action": action, "content": content}
-        slot.event.set()
+    def answer_elicit(self, eid: str, action: str, content: Any, by: str = THIS_COMPUTER) -> None:
+        if action not in ("accept", "decline", "cancel"):
+            raise DashError("action must be accept, decline or cancel")
+        self._settle(eid, "elicit", {"action": action, "content": content}, by)
+
+    def _refuse_waiting(self) -> None:
+        """Stop: everything that waits for an answer is refused."""
+        with self.ask_lock:
+            for aid, slot in list(self.pending.items()):
+                self._settle(aid, slot.kind, {"approval": "deny", "question": None, "elicit": {"action": "cancel"}}[slot.kind], "stop")
 
     def install_web_tools(self) -> None:
         """Interactive tools ask through the page instead of the terminal's pickers."""
@@ -721,10 +766,7 @@ class Runtime:
 
     def cancel(self) -> bool:
         """Interrupt the running turn (or the slash command that is running a turn). Pending approvals are denied."""
-        for slot in list(self.pending.values()):
-            slot.choice = "deny"
-            slot.value = None
-            slot.event.set()
+        self._refuse_waiting()
         agent = self.agent
         if getattr(agent, "busy", False):
             try:
