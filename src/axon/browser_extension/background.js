@@ -1,8 +1,11 @@
 // Axon in Chrome service worker. Keep it restart-safe: all listeners are registered at top level and all state lives in storage.
+importScripts('bridge.js');
 const FILL_PROMPT = 'Fill every field on this page using my saved details and stop before submitting.';
 const TASK_PREFIX = 'axon-task:';
 const NOTE_ID = 'axon-run';
 let lastWindowId = null;
+// The token and the saved levels are for Axon's own pages, not for the scripts it puts into web pages.
+try { chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {}); } catch (e) { /* ignore */ }
 
 // ---------- one Axon per tab ----------
 // There is no global panel. Every tab gets its own panel page (sidepanel.html?tab=<id>): its own chat, bound to that
@@ -27,8 +30,9 @@ function enablePanel() {
 async function tellBridgeTabClosed(tabId) {
   try {
     const c = await chrome.storage.local.get(['serverUrl', 'token']);
-    if (!c.token) return;
-    await fetch((c.serverUrl || 'http://127.0.0.1:8799').replace(/\/+$/, '') + '/browser/panel_closed', {
+    const base = (c.serverUrl || 'http://127.0.0.1:8799').replace(/\/+$/, '');
+    if (!c.token || !(await axonPing(base, c.token)).ours) return;
+    await fetch(base + '/browser/panel_closed', {
       method: 'POST', headers: { 'Authorization': 'Bearer ' + c.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ panel: 'tab' + tabId }),
     });
   } catch (e) { /* the bridge is not running: nothing to clean up */ }
@@ -176,8 +180,24 @@ chrome.storage.onChanged.addListener((ch, area) => {
   if (area === 'local' && ch.pendingRun && !ch.pendingRun.newValue) clearBadge();
 });
 
-chrome.runtime.onMessage.addListener((m) => {
+// A due task is offered to every open panel. The first one to claim it here gets it, and it can be started once: this
+// worker answers one question at a time. A claim of a panel that is closed again no longer counts.
+let claims = Promise.resolve();
+async function claimRun(id, url, start) {
+  const { runClaim: c } = await chrome.storage.session.get('runClaim');
+  if (c && c.id === id) {
+    if (c.started) return false;
+    if (c.url !== url && (await chrome.runtime.getContexts({})).some((x) => x.documentUrl === c.url)) return false;
+  }
+  await chrome.storage.session.set({ runClaim: { id, url, started: !!start } });
+  return true;
+}
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (m && m.type === 'axon-schedule-sync') syncAlarms();
+  if (m && m.type === 'axon-claim-run' && sender.id === chrome.runtime.id && String(sender.url).startsWith(chrome.runtime.getURL(''))) {
+    claims = claims.then(() => claimRun(String(m.id), sender.url, m.start)).then(reply, () => reply(false));
+    return true;
+  }
   return false;
 });
 

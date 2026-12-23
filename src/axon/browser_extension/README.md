@@ -6,8 +6,10 @@ A Manifest V3 side panel that chats with your local Axon agent. The agent can li
 
 1. Open `chrome://extensions` (or your browser's equivalent) and turn on **Developer mode**.
 2. Click **Load unpacked** and choose this `browser_extension` directory. After updating, press reload on the extension.
-3. Run `axon browser` in a terminal. It prints a URL and a token.
-4. Click the Axon toolbar icon (pin it from the Extensions menu), open the `...` menu, choose **Settings**, paste URL and token, **Save**, **Test connection**.
+3. Run `axon browser install` in a terminal once. It registers a small launcher with your browser, so the panel can start Axon and connect by itself.
+4. Click the Axon toolbar icon (pin it from the Extensions menu).
+
+Without step 3, start `axon browser` yourself. The panel then asks for a code: run `axon browser pair` and type the code into the panel. A code works once, for 5 minutes. A paired panel stays paired when Axon restarts.
 
 ## Panel
 
@@ -17,15 +19,23 @@ A Manifest V3 side panel that chats with your local Axon agent. The agent can li
 
 ## Permission levels (per site)
 
-Set per origin from the selector under the header. Default is **Not allowed**.
+Each site (origin) has its own level, shown under the header. The first time Axon needs a site you have not decided
+about, it asks once: **Full control**, **Read only** or **Not allowed**. The answer is saved. After that only you change
+it, in the selector; Axon never asks again for a site you have limited.
 
 | Level | Allows |
 |---|---|
+| Ask first | nothing yet: Axon asks when it needs the site |
+| Not allowed | nothing: no reading, no actions, no script in the page |
 | Read only | tabs, read, extract, screenshot, wait, scroll, hover, history |
 | Read + fill | the above plus fill, upload, type, key, undo, highlight_clear |
 | Full control | the above plus click, click_at, drag, navigate |
 
-A denied call returns `site <origin> is <level>; '<action>' needs <needed>. Ask the user to raise it in the Axon panel.` Sites enabled with the old on/off toggle are migrated to Full control.
+- **Frames from another site** (an embedded form, a payment box) need the level of that site. Until then Axon does not read them, puts nothing into them and covers them in screenshots.
+- **Opening a page** needs at least Read only for the site it opens.
+- **New sites** in Settings can be set to Full control. Banks, payment and similar sites still ask.
+- A denied call returns `site <origin> is <level>; '<action>' needs <needed>. Ask the user to raise it in the Axon panel.`
+- Levels saved by earlier versions stay valid. Before, a site you had not set counted as full control; now Axon asks.
 
 ## Safety model
 
@@ -34,21 +44,27 @@ A denied call returns `site <origin> is <level>; '<action>' needs <needed>. Ask 
 - **Sensitive sites** (banks, payments, brokerages, crypto exchanges, tax and health portals, and URLs containing /checkout, /payment, /billing, /wire, /trade) show a "sensitive site" note. Full control is effectively capped to Read + fill there: any click, click_at, drag or navigation always asks, whatever the approval mode.
 - **Purchases**: elements whose text looks like place/complete/confirm order or purchase, buy now, pay now, create account, sign up, trade or wire transfer are refused unless you press Allow on a card that says it is a purchase or account creation.
 - **Review drafts**: a fill with `review: true` shows an editable draft card; only approved text is filled.
-- **Uploads** always show a card listing the file names and the site (max 10MB).
-- **Stop Axon** (or Esc) aborts the chat, rejects pending and queued commands with `stopped by user` and pauses; further commands get `paused by user: press Resume in the Axon panel` until you press Resume. The in-page "Axon is acting" banner also has a Stop button.
+- **One rule for every way to press something**: a click, Space, Enter, the default button of a form, a click by coordinates and a typed line break in a one-line field ask in the same cases. The card names the button. Your approval counts only for that button: if the page puts something else there meanwhile, nothing happens.
+- **Uploads** always show a card with the full path of each file and the site (max 10MB). Only you can add files to the list Axon may upload (`axon browser profile --set file:resume=/path/cv.pdf`).
+- **Time limits**: the time in which Axon waits for your answer does not count. A card closes when its command has ended, and an answer that comes too late does nothing. When an action was started and no answer came back, the model is told that the result is unknown and to check the page.
+- **Stop** (or Esc) ends this tab's Axon: its turn, its open cards and the action that is running in the page, before its next step. The model is told what had been done. Further commands are refused until you press Resume. The Stop button in the page's banner does the same for that tab. **Stop Axon in all tabs** is in the `...` menu.
+- **Pictures** are taken only of the tab in front. When Axon's tab is not in front, it asks before it shows it, and puts your tab back.
+- **Tab list**: the model sees title and address only of tabs on sites it may read.
 - **Activity log**: every command (time, action, summary, site, result, duration) is kept (last 200) and can be exported as JSON. Fills have an Undo button. Fill values are not written to the log.
-- Page text is passed to the model as untrusted data; likely prompt-injection text on a page is flagged with a warning chip.
+- Page text and console messages are passed to the model as untrusted data; likely prompt-injection text on a page is flagged with a warning chip.
 
 ## Protocol
 
-Bearer-token JSON endpoints on the server: `GET /browser/health`, `GET /browser/models`, `POST /browser/poll` (long-poll, 204 = nothing), `POST /browser/result`, `POST /browser/chat` (SSE, optional `model` and `effort`). Actions: `tabs`, `navigate`, `read`, `fill`, `click`, `click_at`, `type`, `key`, `scroll`, `hover`, `drag`, `wait`, `extract`, `upload`, `screenshot`, `undo`, `highlight_clear`, `history`. Refs are `eN` in the top frame and `fF.eN` in frame F.
+The token is given only by the launcher (native messaging: Chrome lets no other extension or program use it) or for a pairing code, never because of an `Origin` header. Before the panel sends its token, the server has to prove that it knows it (`GET /browser/ping?nonce=`). The token is kept in `~/.axon/browser_token` (readable by you only).
+
+Bearer-token JSON endpoints on the server: `GET /browser/health`, `GET /browser/models`, `POST /browser/poll` (long-poll, 204 = nothing; the body names the panel, the page and the commands it holds), `POST /browser/progress` (`waiting` for the user, `running`, `acting`; the answer says whether the command is still alive), `POST /browser/result`, `POST /browser/cancel`, `POST /browser/panel_closed`, `POST /browser/chat` (SSE, optional `model` and `effort`). Actions: `tabs`, `navigate`, `read`, `fill`, `click`, `click_at`, `type`, `key`, `scroll`, `hover`, `drag`, `wait`, `extract`, `upload`, `screenshot`, `undo`, `highlight_clear`, `history`. Refs are `eN` in the top frame and `fF.eN` in frame F.
 
 ## Shortcuts, schedules, recording, replay (v0.4.0)
 
 Files: `features.js`, `features.css`, `gif.js` (load after `sidepanel.js`; needs `window.AxonPanel`).
 
 - **Shortcuts**: type `/` in the message box for a filterable list (arrows, Enter, Esc). Manage them from the lightning button next to the composer tools; they are saved in `chrome.storage.local.shortcuts`. Built-ins: fill-form, summarize, extract-tables, find-problems, compare-tabs, explain-page.
-- **Scheduled tasks** (calendar button): once, daily, weekly on chosen days, or every N minutes (15 or more), using `chrome.alarms`. Tasks only run while Chrome is open. A due task shows a notification and a badge; opening the panel starts it after a 3 second countdown with Cancel and Run now (`pendingRun`).
+- **Scheduled tasks** (calendar button): once, daily, weekly on chosen days, or every N minutes (15 or more), using `chrome.alarms`. Tasks only run while Chrome is open. A due task shows a notification and a badge; opening the panel starts it after a 3 second countdown with Cancel and Run now (`pendingRun`). It runs in one panel, once.
 - **Record a workflow** (red dot button): captures clicks, typing, selections and submits on the active tab (never passwords), then saves a numbered natural-language shortcut. Typed values are replaced by "<ask me or use my profile>" unless "Keep typed values" is ticked.
 - **Replay GIF**: after a turn with 2 or more annotated frames, "Save replay (GIF)" renders up to 40 frames with captions (1.2 s each, 2.5 s on the last).
 - **Tab groups**: `AxonPanel.groupTab(tabId)` puts a tab in a grey "Axon" group per window.

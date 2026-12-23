@@ -326,8 +326,15 @@
     }
     function clearRunCard() { if (runTimer) { clearInterval(runTimer); runTimer = null; } if (runCard) { runCard.remove(); runCard = null; } }
     function consumePending() { localSet({ pendingRun: null }); try { chrome.storage.local.remove('pendingRun'); } catch (e) { /* ignore */ } try { chrome.action.setBadgeText({ text: '' }); } catch (e) { /* ignore */ } }
-    function execute(run) {
-      clearRunCard(); consumePending();
+    // One panel runs a due task, however many are open (background.js decides). A panel in view asks first.
+    async function claim(run, start) {
+      if (!start && document.visibilityState !== 'visible') await new Promise((r) => setTimeout(r, 700));
+      try { return (await chrome.runtime.sendMessage({ type: 'axon-claim-run', id: run.id, start: !!start })) === true; } catch (e) { return false; }
+    }
+    async function execute(run) {
+      clearRunCard();
+      if (!(await claim(run, true))) return;
+      consumePending();
       currentTaskId = run.taskId; setTaskStatus(run.taskId, 'started');
       P.send(run.prompt, { display: 'Scheduled task: ' + run.name });
     }
@@ -354,10 +361,12 @@
       tick(); runTimer = setInterval(tick, 1000);
       void waiting;
     }
-    function checkPending(run) {
+    async function checkPending(run) {
       if (!run || !run.prompt) return;
       if (Date.now() - (run.ts || 0) > 24 * 3600e3) { consumePending(); return; }
-      startRun(run, false);
+      if (runCard || !(await claim(run))) return;
+      const now = await localGet('pendingRun');
+      if (now && now.id === run.id) startRun(run, false);
     }
     localGet('pendingRun').then(checkPending);
 
