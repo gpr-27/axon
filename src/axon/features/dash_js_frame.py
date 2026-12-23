@@ -61,7 +61,7 @@ function ensureFrame() {
   if (innerWidth <= 900) { UI.rightWide = UI.rightOpen; UI.rightOpen = false; }
   const ws = state.ws || {};
   const logo = h('span', { html: state.logo || '' });
-  const nav = h('nav', { 'aria-label': 'Sections', class: 'side-nav' }, ...NAV.map(([id, label, keys]) => h('a', { href: '#/' + id, 'data-nav': id, title: label + (NAV_HELP[id] ? ': ' + NAV_HELP[id] : '') + '  (' + keys + ')' }, svgIcon(ICONS[id]), h('span', { class: 'lbl' }, label))));
+  const nav = h('nav', { 'aria-label': 'Sections', class: 'side-nav' }, ...NAV.filter(navOpen).map(([id, label, keys]) => h('a', { href: '#/' + id, 'data-nav': id, title: label + (NAV_HELP[id] ? ': ' + NAV_HELP[id] : '') + '  (' + keys + ')' }, svgIcon(ICONS[id]), h('span', { class: 'lbl' }, label))));
   const chip = h('a', { class: 'ws-chip', href: '#/chat', id: 'ws-chip', title: ws.workspace || '', 'aria-haspopup': 'menu', onclick: (e) => { e.preventDefault(); if (typeof projectMenu === 'function') projectMenu(e.currentTarget); else folderChooser(); } });
   const top = h('header', { class: 'top' }, h('a', { class: 'brand', href: '#/chat' }, logo, h('span', null, 'axon')), chip,
     h('button', { class: 'ctitle', id: 'chat-title', type: 'button', 'aria-haspopup': 'menu', onclick: (e) => wbTitleMenu(e.currentTarget) }),
@@ -109,6 +109,8 @@ function drawStatus() {
     h('span', { class: 'sp', style: 'flex:1' }), s.external ? item('', 'terminal session') : null, s.sandbox ? item('', 'sandbox on') : null,
     chat || !(ws.git && ws.git.repo && ws.git.branch) ? null : item('git', ws.git.branch), item('', 'axon ' + ((state.info || {}).version || '')));
 }
+// The pages that only change things on the computer are left out on a phone that may not change them.
+function navOpen([id]) { return phoneMay('control') || !['commands', 'memory', 'extensions', 'terminal', 'shell'].includes(id); }
 function setStatus(st) { UI.status = st || {}; drawStatus(); }
 
 // ----- tabs -----

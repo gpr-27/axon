@@ -26,7 +26,7 @@ function h(tag, props, ...kids) {
     if (k === 'class') el.className = v;
     else if (k === 'html') el.innerHTML = v;      // only ever server-escaped HTML or SVG
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else el.setAttribute(k, v === true ? '' : v);
+    else el.setAttribute(k, v === true ? '' : k === 'src' || k === 'href' ? keyed(v) : v);
   }
   for (const kid of kids.flat(3)) { if (kid == null || kid === false) continue; el.append(kid.nodeType ? kid : document.createTextNode(String(kid))); }
   return el;
@@ -37,8 +37,9 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* sto
 let AUTH_LOST = false;
 function authLost() {
   if (AUTH_LOST) return; AUTH_LOST = true;
+  if (onPhone()) { location.replace('/pair#signed-out'); return; }      // says how to pair again, and takes a code
   app.replaceChildren(h('div', { class: 'authlost' }, h('h1', null, 'This page is signed out'),
-    h('p', null, 'Axon no longer recognises this browser tab. That happens when the dashboard was started by someone else, or its secret was reset.'),
+    h('p', null, 'Axon no longer recognises this browser tab. It was signed out, was not used for a week, or was opened without a sign-in link.'),
     h('p', null, 'In your terminal, run ', h('code', null, 'axon open'), ' (or type ', h('code', null, '/open'), ' inside Axon). It opens a fresh link that signs this tab back in.'),
     h('div', { class: 'formrow' }, h('button', { class: 'btn primary', onclick: () => location.reload() }, 'Try again'))));
 }
@@ -47,7 +48,7 @@ async function api(path, body) {
   const opts = { credentials: 'same-origin' };
   if (body !== undefined) { opts.method = 'POST'; opts.headers = { 'Content-Type': 'application/json' }; opts.body = JSON.stringify(body); }
   let r;
-  try { r = await fetch(path, opts); } catch (e) { throw new ApiError('Could not reach Axon. Is it still running? Run axon open again if not.', 0); }
+  try { r = await fetch(path, opts); } catch (e) { throw new ApiError(onPhone() ? 'Could not reach the computer. Check that this phone is on the same network. If Axon was closed or phone access turned off there, type /phone in Axon to turn it on.' : 'Could not reach Axon. Is it still running? Run axon open again if not.', 0); }
   let data = null;
   try { data = await r.json(); } catch (e) { /* non-json */ }
   if (r.status === 401) { authLost(); throw new ApiError('Signed out', 401, data); }

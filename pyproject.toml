@@ -66,7 +66,7 @@ include = ["axon*"]
 "*" = ["*.md", "*.json", "*.toml", "*.txt", "py.typed"]
 "axon.evals" = ["*.jsonl"]
 "axon.browser_extension" = ["*", "icons/*"]
-"axon.features" = ["templates/*/template.json", "templates/**/*.tmpl", "agents/*.md", "i18n/*.json"]
+"axon.features" = ["templates/*/template.json", "templates/**/*.tmpl", "agents/*.md", "i18n/*.json", "icons/icon-*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

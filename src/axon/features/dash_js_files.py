@@ -108,7 +108,7 @@ function treeNode(r) {
       [e.type === 'dir' ? (TREE.open.has(e.path) ? 'Close folder' : 'Open folder') : 'Open', () => node.click()],
       ['Copy path', () => axCopy(((state.ws || {}).workspace || '').replace(/\/$/, '') + '/' + e.path)],
       ['Copy relative path', () => axCopy(e.path)],
-      [IS_MAC ? 'Reveal in Finder' : (/Win/i.test(navigator.platform || '') ? 'Show in Explorer' : 'Show in folder'), async () => { try { await api('/api/file/reveal', { path: e.path }); } catch (er) { toast(er.message); } }],
+      ...(phoneMay('control') ? [[IS_MAC ? 'Reveal in Finder' : (/Win/i.test(navigator.platform || '') ? 'Show in Explorer' : 'Show in folder'), async () => { try { await api('/api/file/reveal', { path: e.path }); } catch (er) { toast(er.message); } }]] : []),
     ]);
   });
   return node;
@@ -119,7 +119,7 @@ async function treeReload() { TREE.cache = {}; TREE.trunc = {}; await treeLoad('
 const PS = 1000;                       // lines per page; a 100,000-line file is never in the page at once
 const FIRST_LOAD = 3000;
 const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent || '');
-const rawUrl = (p, dl) => '/api/file/raw?path=' + encodeURIComponent(p) + (dl ? '&download=1' : '');
+const rawUrl = (p, dl) => keyed('/api/file/raw?path=' + encodeURIComponent(p) + (dl ? '&download=1' : ''));
 function fmtBytes(n) { if (n < 1024) return n + ' bytes'; const u = ['KB', 'MB', 'GB', 'TB']; let i = -1; do { n /= 1024; i++; } while (n >= 1024 && i < 3); return n.toFixed(n < 10 ? 1 : 0) + ' ' + u[i]; }
 function parseDelim(text, delim, maxRows) {
   const rows = []; let row = [], cur = '', q = false;
@@ -217,7 +217,7 @@ function fileInfoCard(f, why, acts) {
 function fileActions(f, primary) {
   const reveal = h('button', { class: 'btn', type: 'button', title: 'Show this file in your file manager', onclick: async () => { try { await api('/api/file/reveal', { path: f.path }); toast(IS_MAC ? 'Shown in Finder' : 'Opened the folder'); } catch (e) { toast(e.message); } } }, IS_MAC ? 'Reveal in Finder' : (/Win/i.test(navigator.platform || '') ? 'Show in Explorer' : 'Show in folder'));
   const dl = h('a', { class: 'btn' + (primary ? ' primary' : ''), title: 'Save a copy of this file to your Downloads folder', href: rawUrl(f.path, true), download: f.name }, 'Download');
-  return [dl, reveal];
+  return phoneMay('control') ? [dl, reveal] : [dl];
 }
 function imageView(f) {
   const img = h('img', { alt: f.name }); const stage = h('div', { class: 'imgstage fitmode' }, img); let fit = true, z = 1;
@@ -261,7 +261,8 @@ async function viewFile(rest) {
       if (text && f.redacted) bar.append(h('span', { class: 'notice warn', style: 'flex-basis:100%' }, 'Secrets in this file are hidden and it is read-only. ' + (/^\.env/i.test(f.name) ? 'Download is blocked for credential files too. ' : '') + 'To change it, open it in your own editor.'));
       if (text) {
         if (f.git) bar.append(h('button', { class: 'btn', onclick: () => showDiff(f) }, 'Diff'));
-        if (f.editable) bar.append(h('button', { class: 'btn', onclick: () => edit(f) }, 'Edit')); else bar.append(h('span', { class: 'muted', title: f.why_read_only || (f.total_lines == null ? 'Too large to edit here' : '') }, 'read-only'));
+        if (f.editable && !phoneMay('files')) bar.append(h('span', { class: 'muted' }, 'Read-only on this phone'));
+        else if (f.editable) bar.append(h('button', { class: 'btn', onclick: () => edit(f) }, 'Edit')); else bar.append(h('span', { class: 'muted', title: f.why_read_only || (f.total_lines == null ? 'Too large to edit here' : '') }, 'read-only'));
         bar.append(h('button', { class: 'btn', title: 'Reference this file in the chat', onclick: () => axAsk(f.path) }, 'Ask Axon'));
       }
       if (/\.ipynb$/i.test(f.path)) { const raw = F.asText && F.asText.has(path); bar.append(h('button', { class: 'btn', type: 'button', title: 'Switch between the notebook cells and its JSON source, which you can edit', onclick: () => { F.asText = F.asText || new Set(); if (raw) F.asText.delete(path); else F.asText.add(path); load(); } }, raw ? 'View cells' : 'Edit source')); }

@@ -9,6 +9,9 @@ Security model (all of it is tested in tests/test_dashboard.py)
     ``HttpOnly; SameSite=Strict`` cookie that ends after a week without use, and redirects to ``/``
   * every request needs a loopback ``Host`` header (DNS rebinding) and the cookie; every POST
     additionally needs a same-origin ``Origin`` header and a JSON body (CSRF)
+  * a browser sends a 127.0.0.1 cookie to every port, so whatever else listens there sees it. The API therefore also
+    needs the page key, which the page keeps in localStorage (separate for each port) and sends itself
+  * phones come in on their own HTTPS listener with their own credential and an allow-list (dash_phone.py)
   * strict Content-Security-Policy (no inline script, no remote loads), nosniff, no-store
   * transcript text is untrusted: it is escaped server-side before any HTML is built, secrets are
     redacted from everything that leaves the process, and session ids are looked up in an index
@@ -34,6 +37,7 @@ import re
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -53,6 +57,7 @@ from axon.features.server import is_loopback
 DEFAULT_PORT = 8787
 LOOPBACK_HOST = "127.0.0.1"
 COOKIE_NAME = "axon_dash"
+KEY_HEADER = "X-Axon-Key"              # the page key; an address that cannot carry a header (streams, pictures) has it as ?k=
 MAX_BODY = 1024 * 1024                 # JSON bodies; file saves and pasted-text uploads have their own limits below
 MAX_SAVE_BODY = 4 * 1024 * 1024
 MAX_TEXT_BODY = 96 * 1024 * 1024
@@ -67,7 +72,7 @@ SESSION_ID_RE = re.compile(r"[A-Za-z0-9_.\-]{1,200}")
 REPLY_MODES = ("default", "plan", "acceptEdits", "auto")   # bypass is never offered
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; "
-       "img-src 'self' data:; media-src 'self'; frame-src 'self' http://localhost:* http://127.0.0.1:*; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; "
+       "img-src 'self' data:; media-src 'self'; frame-src 'self' http://localhost:* http://127.0.0.1:*; connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; "
        "frame-ancestors 'none'; object-src 'none'")
 
 
@@ -82,6 +87,7 @@ _EXTRA_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 _LOGIN_LINK = re.compile(r"([?&]t=)[A-Za-z0-9_\-]{20,}")          # a link that signs a browser or a phone in
 _EXTRA_PATTERNS.append((_LOGIN_LINK, r"\1" + REDACTED))
+_EXTRA_PATTERNS.append((re.compile(r"(/pair#|/#k=|[?&]k=)[A-Za-z0-9_\-]{8,}"), r"\1" + REDACTED))      # a phone's code, a page key
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{1,63})\s*=\s*(.*?)\s*$")
 _BENIGN = re.compile(r"^(true|false|yes|no|on|off|none|null|\d{1,6}|[a-z]{1,5})$", re.I)
 
@@ -1144,6 +1150,11 @@ class SignIns:
         when = str(int(time.time()))
         return f"{when}.{self._sign(when)}"
 
+    def page_key(self, device: str = "") -> str:
+        """What the API needs besides the cookie: from this computer's own page, or from the page on one phone. It is
+        made from the sign-in key, so signing out everywhere ends it, and it cannot be worked out from a cookie."""
+        return hmac.new(self.key().encode(), b"page|" + device.encode(), hashlib.sha256).hexdigest()
+
     def age(self, cookie: str) -> float | None:
         """Seconds since a cookie was issued; None when it is not ours or has run out."""
         when, _, sig = cookie.partition(".")
@@ -1191,6 +1202,7 @@ class Connections:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.open: dict[Any, tuple[str, bool]] = {}        # socket -> (peer address, came in on the phone listener)
+        self.device: dict[Any, str] = {}                   # socket -> the paired phone that uses it
 
     def admit(self, sock: Any, peer: str, phone: bool) -> bool:
         with self.lock:
@@ -1203,14 +1215,42 @@ class Connections:
     def forget(self, sock: Any) -> None:
         with self.lock:
             self.open.pop(sock, None)
+            self.device.pop(sock, None)
+
+    def swap(self, old: Any, new: Any) -> None:
+        """The encrypted socket takes the place of the plain one it was made from."""
+        with self.lock:
+            if old in self.open:
+                self.open[new] = self.open.pop(old)
+
+    def tag(self, sock: Any, device: str) -> None:
+        with self.lock:
+            if sock in self.open:
+                self.device[sock] = device
+
+    def phones(self) -> list[str]:
+        """The paired phones with an open connection."""
+        with self.lock:
+            return sorted(set(self.device.values()))
+
+    def close_phone(self, device: str) -> int:
+        with self.lock:
+            socks = [s for s, d in self.device.items() if d == device]
+        return self._end(socks)
 
     def close(self, phones_only: bool = False, keep: Any = None) -> int:
         """End connections now, streams included; the thread behind each one finishes by itself. *keep* stays open."""
         with self.lock:
             socks = [s for s, (_, phone) in self.open.items() if s is not keep and (phone or not phones_only)]
+        return self._end(socks)
+
+    @staticmethod
+    def _end(socks: list[Any]) -> int:
         for s in socks:
             with contextlib.suppress(OSError):             # the other side closed it first
-                s.shutdown(socket.SHUT_RDWR)
+                # Not SSLSocket.shutdown: that drops the encryption first, and the thread that owns the connection could
+                # then still write to it in the clear.
+                socket.socket.shutdown(s, socket.SHUT_RDWR)
         return len(socks)
 
 
@@ -1270,6 +1310,7 @@ class DashServer(ThreadingHTTPServer):
         self._settings_cache: dict[str, Any] = {}
         self.provider_choice: dict[str, Any] = {}      # what the person picked in this page; it beats environment defaults
         self.conns = Connections()
+        self._asker = threading.local()                # .phone is set while a request from a phone that starts work is served
         super().__init__((LOOPBACK_HOST, port), _Handler)
         if agent is not None:
             from axon.features.dash_runtime import Runtime
@@ -1298,9 +1339,32 @@ class DashServer(ThreadingHTTPServer):
             return
         super().process_request(request, client_address)
 
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        if self.is_phone(request):               # encrypted before anything is read, here and not in the accept loop
+            now = [request]
+
+            def wrapped(new: Any) -> None:
+                self.conns.swap(request, new)
+                now[0] = new
+
+            if self.phone.secure(request, wrapped) is None:
+                self.shutdown_request(now[0])
+                return
+            request = now[0]
+        super().process_request_thread(request, client_address)
+
     def shutdown_request(self, request: Any) -> None:
         self.conns.forget(request)
+        if isinstance(request, ssl.SSLSocket):
+            with contextlib.suppress(OSError, ValueError):
+                request.settimeout(0)
+                request.unwrap()                 # says goodbye, so the phone can tell the end of an answer from a cut line
         super().shutdown_request(request)
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """A connection that broke is nobody's error; the default prints a traceback into the terminal's screen."""
+        if not isinstance(sys.exc_info()[1], OSError):
+            super().handle_error(request, client_address)
 
     @property
     def workspace(self) -> Path:
@@ -1392,6 +1456,7 @@ class DashServer(ThreadingHTTPServer):
     def sign_out_everywhere(self) -> None:
         """Every browser and phone has to sign in again, in every dashboard of this AXON_HOME, and unused links are dead."""
         self.signins.sign_out_everywhere()
+        self.phone.revoke_all()
         self.phone.stop()
 
     @property
@@ -1435,7 +1500,10 @@ class DashServer(ThreadingHTTPServer):
         return self.startup_mode()
 
     def startup_mode(self) -> str:
-        """The mode a new chat starts in: the saved Permission mode (Settings), except bypass, which the page never offers."""
+        """The mode a new chat starts in: the saved Permission mode (Settings), except bypass, which the page never offers.
+        A chat that a phone starts asks first, whatever is saved."""
+        if getattr(self._asker, "phone", False):
+            return "default"
         try:
             saved = str(getattr(self.settings_obj(), "mode", "") or "default")
         except DashError:
@@ -1516,6 +1584,23 @@ class DashServer(ThreadingHTTPServer):
         return None
 
     def runtime(self, sid: str = "", create: bool = True) -> Any:
+        """The runtime showing session *sid* (see :meth:`_runtime`). When a phone starts work in it, it asks first from here on."""
+        rt = self._runtime(sid, create)
+        if rt is not None and getattr(self._asker, "phone", False):
+            from axon.features.dash_phone_rules import lower_mode
+            lower_mode(rt)
+        return rt
+
+    @contextlib.contextmanager
+    def asked_by_phone(self) -> Iterator[None]:
+        """While this runs, the calling thread serves a phone that starts or steers work (tracker decision SEC-18)."""
+        self._asker.phone = True
+        try:
+            yield
+        finally:
+            self._asker.phone = False
+
+    def _runtime(self, sid: str = "", create: bool = True) -> Any:
         """The runtime showing session *sid*: the REPL's live agent, one this server built, or (create) a new
         one that resumes the stored session. An empty id means the live agent, else the current chat.
 
@@ -1765,6 +1850,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.rfile = io.BufferedReader(self._raw)
         self._wait_s = self.HEAD_S
         self._new_cookie = ""                              # goes out with the next answer
+        self._device: Any = None                           # the paired phone this request comes from
 
     def handle_one_request(self) -> None:
         self.close_connection = True                       # unless a whole request comes in
@@ -1779,16 +1865,18 @@ class _Handler(BaseHTTPRequestHandler):
         super().handle_one_request()
 
     def parse_request(self) -> bool:
+        self._unread = 0                                   # bytes of the body that nobody has read yet; -1: nobody knows how many
         ok = super().parse_request()                       # this reads the headers
         self._raw.until = 0.0
         if ok:
             size = self._int(self.headers.get("Content-Length"), 0, 0, 1 << 40)
+            self._unread = -1 if self.headers.get("Transfer-Encoding") else size
             if size:
                 self._raw.until = time.monotonic() + self.BODY_S + size / self.BODY_RATE
         return ok
 
     def _still_allowed(self) -> None:
-        """Checked again once a body is here: phone access may have been turned off while it was arriving."""
+        """Checked again once a body is here: the phone may have been revoked while it was arriving."""
         if not self._cookie_ok():
             self.close_connection = True
             raise DashError("missing or invalid dashboard cookie", 401)
@@ -1817,7 +1905,21 @@ class _Handler(BaseHTTPRequestHandler):
         base.update(extra or {})                      # a route may replace a header, never repeat one
         for k, v in base.items():
             self.send_header(k, v)
+        if self._unread and "Connection" not in base:
+            self._skip_body()
         self.end_headers()
+
+    def _skip_body(self) -> None:
+        """A request refused before its body was read: read a small one away, or close after the answer. What is left on a
+        kept-alive connection would be taken for the next request."""
+        left, self._unread = self._unread, 0
+        try:
+            while 0 < left <= 262_144 and (got := len(self.rfile.read1(min(65536, left)))):
+                left -= got
+        except OSError:                                    # it does not come: the answer goes out and the connection ends
+            pass
+        if left:
+            self.send_header("Connection", "close")
 
     def _send(self, status: int, body: bytes, ctype: str, extra: dict[str, str] | None = None) -> None:
         self.send_response(status)
@@ -1840,7 +1942,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     @property
     def _client(self) -> str:
-        return "a phone" if self._lan else "this computer"
+        if not self._lan:
+            return "this computer"
+        return f"a phone ({self._device.name})" if self._device is not None else "a phone"
 
     def _origins(self) -> set[str]:
         return self.server.phone.origins() if self._lan else self.server.allowed_origins()
@@ -1858,16 +1962,31 @@ class _Handler(BaseHTTPRequestHandler):
         return True
 
     def _cookie_ok(self) -> bool:
+        from axon.features.dash_phone import COOKIE
+        lan = self._lan
+        self._device = None
         for part in (self.headers.get("Cookie") or "").split(";"):
             k, _, v = part.strip().partition("=")
-            if k == COOKIE_NAME and v:
-                if self._lan:
-                    if self.server.phone.cookie_ok(v):
-                        return True
-                elif (age := self.server.signins.age(v)) is not None:
-                    if age > SignIns.RENEW_S:
-                        self._new_cookie = self.server.cookie
+            if lan and k == COOKIE and v:
+                if (device := self.server.phone.device(v)) is not None:
+                    self._device = device
+                    self.server.conns.tag(self.request, device.id)
                     return True
+            elif not lan and k == COOKIE_NAME and v and (age := self.server.signins.age(v)) is not None:
+                if age > SignIns.RENEW_S:
+                    self._new_cookie = self.server.cookie
+                return True
+        return False
+
+    def _key_ok(self, qs: dict[str, str]) -> bool:
+        """The page key, asked for on top of the cookie. Whoever only has the cookie (another server on 127.0.0.1 that
+        the browser visited, or a copy of it) does not have this."""
+        given = self.headers.get(KEY_HEADER) or qs.get("k") or ""
+        want = self.server.signins.page_key(self._device.id if self._device is not None else "")
+        qs.pop("k", None)
+        if hmac.compare_digest(given.encode("utf-8", "replace"), want.encode()):
+            return True
+        self._err(401, "this page is signed out")
         return False
 
     def _origin_ok(self) -> bool:
@@ -1889,38 +2008,83 @@ class _Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _lan_blocked(self, route: str) -> bool:
-        """The phone listener serves chat, files and commands, not the raw terminal/shell or the phone controls themselves."""
-        if not self._lan:
-            return False
-        from axon.features.dash_phone import BLOCKED_PREFIXES
-        if route.startswith(BLOCKED_PREFIXES) or route.startswith("/api/phone") or route == "/api/signout":
-            self._err(403, "not available from a phone: use the terminal or the browser on this computer")
-            return True
-        return False
-
+    # ── phones ──
     def _phone_post(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Phone access, managed from the page on this computer."""
         ph = self.server.phone
-        action = str(body.get("action") or "pair")
+        action, did = str(body.get("action") or "pair"), str(body.get("id") or "")
         if action == "stop":
             ph.stop()
-            return ph.status()
-        try:
-            ph.start(str(body.get("ip") or "") or None)
-        except OSError as e:
-            raise DashError(str(e)) from None
-        link = ph.pairing_url()
-        from axon.features.dash_phone import PAIR_TTL
-        from axon.features.qr import qr_svg
-        return {**ph.status(), "link": link, "svg": qr_svg(link), "expires_in": int(PAIR_TTL)}
+        elif action in ("allow", "deny"):
+            if ph.pairing.answer(did, action == "allow") is None:
+                raise DashError("That phone is not waiting any more. Make a new code and scan it again.", 409)
+        elif action in ("rename", "caps", "revoke"):
+            done = (ph.store.rename(did, str(body.get("name") or "")) if action == "rename" else
+                    ph.store.set_caps(did, body.get("caps")) if action == "caps" else ph.revoke(did))
+            if not done:
+                raise DashError("That phone is not paired any more.", 404)
+        elif action == "revoke_all":
+            ph.revoke_all()
+        elif action == "pair":
+            try:
+                ph.start(str(body.get("ip") or "") or None)
+            except OSError as e:
+                raise DashError(str(e)) from None
+            link = ph.pairing_url()
+            from axon.features.dash_phone import PAIR_TTL
+            from axon.features.qr import qr_svg
+            return {**self._phone_status(), "link": link, "svg": qr_svg(link), "expires_in": int(PAIR_TTL)}
+        else:
+            raise DashError("unknown phone action", 400)
+        return self._phone_status()
 
-    def _body(self, limit: int = MAX_BODY) -> dict[str, Any]:
+    def _phone_status(self) -> dict[str, Any]:
+        from axon.features.dash_devices import CAPS
+        return {**self.server.phone.status(), "caps": [{"id": k, "label": v} for k, v in CAPS.items()]}
+
+    def _private(self, payload: Any, extra: dict[str, str] | None = None) -> None:
+        """An answer whose secret is the point of it (a pairing link, a page key), so it is not masked."""
+        self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8", extra)
+
+    def _pair_post(self, route: str) -> None:
+        """The two requests a phone may make before it is paired: hand in the code, and ask what the computer said."""
+        from axon.features.dash_devices import PairError
+        from axon.features.dash_phone import COOKIE, COOKIE_AGE_S
+        ph, peer = self.server.phone, str(self.client_address[0])
+        body = self._body(4096, signed_in=False)
+        if route == "/pair/start":
+            try:
+                w = ph.pairing.begin(str(body.get("code") or ""), str(body.get("name") or ""), peer)
+            except PairError as e:
+                self._err(e.status, str(e))
+                return
+            self._private({"ticket": w.ticket, "digits": w.digits, "name": w.name, "expires_in": w.view()["expires_in"]})
+            return
+        state, device, secret = ph.pairing.collect(str(body.get("ticket") or ""), peer)
+        if device is None:
+            self._private({"state": state})
+            return
+        self._private({"state": state, "name": device.name, "key": self.server.signins.page_key(device.id)},
+                      {"Set-Cookie": f"{COOKIE}={device.id}.{secret}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={COOKIE_AGE_S}"})
+
+    def _public(self, route: str) -> bool:
+        """What is served before anybody signed in: the mark, the app manifest, and the pages that say how to sign in.
+        Nothing in it depends on who asks or on what is on this computer."""
+        from axon.features import dash_js_phone as pages
+        found = pages.public(route, self._lan)
+        if found is None:
+            return False
+        self._send(200, found[0], found[1])
+        return True
+
+    def _body(self, limit: int = MAX_BODY, signed_in: bool = True) -> dict[str, Any]:
         if "application/json" not in (self.headers.get("Content-Type") or "").lower():
             raise DashError("Content-Type must be application/json", 415)
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = -1
+        self._unread = 0                         # read below, or the connection ends
         if n > limit:
             left = min(n, 16 * 1024 * 1024)      # read what a browser is still sending, so it can see the 413 instead of a reset
             while left > 0:
@@ -1933,7 +2097,8 @@ class _Handler(BaseHTTPRequestHandler):
             raise DashError(f"body must be JSON of at most {limit // 1024} KB", 413)
         try:
             raw = self.rfile.read(n)
-            self._still_allowed()
+            if signed_in:
+                self._still_allowed()
             data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             raise DashError("invalid JSON body") from None
@@ -1956,48 +2121,41 @@ class _Handler(BaseHTTPRequestHandler):
         qs = {k: v[-1] for k, v in parse_qs(u.query).items()}
         route = u.path
         try:
+            if self._public(route):
+                return
             if route == "/":
-                tok = qs.get("t")
+                tok = None if self._lan else qs.get("t")
                 if tok is not None:
-                    lan = self._lan
-                    if self.server.phone.consume(tok) if lan else self.server.signins.use_link(tok):
-                        extra = {"Set-Cookie": f"{COOKIE_NAME}={self.server.phone.cookie}; Path=/; HttpOnly; SameSite=Strict"} if lan else {}
-                        self._new_cookie = "" if lan else self.server.cookie
-                    elif self._cookie_ok():            # used before, by this browser: it is signed in already
-                        extra = {}
-                    else:
-                        self._send(403, b"This link was already used or has expired. Run /phone in Axon for a new QR code." if lan else
-                                   b"This link was already used or has expired. Type /open in Axon, or press Enter where axon open is running, for a new one.",
+                    where = "/"
+                    if self.server.signins.use_link(tok):
+                        self._new_cookie = self.server.cookie
+                        where = "/#k=" + self.server.signins.page_key()      # behind the #: the page takes it from there
+                    elif not self._cookie_ok():        # else: used before, by this browser, which is signed in already
+                        self._send(403, b"This link was already used or has expired. Type /open in Axon, or press Enter where axon open is running, for a new one.",
                                    "text/plain; charset=utf-8")
                         return
                     self.send_response(302)
-                    self.send_header("Location", "/")
-                    self._headers("text/plain; charset=utf-8", 0, extra)
+                    self.send_header("Location", where)
+                    self._headers("text/plain; charset=utf-8", 0)
                     return
                 if not self._cookie_ok():
-                    page = (b"<!doctype html><meta charset=utf-8><title>Axon: signed out</title><meta name=viewport content='width=device-width'>"
-                            b"<meta name=color-scheme content='light dark'><style>body{font:15px/1.55 ui-sans-serif,-apple-system,system-ui,sans-serif;max-width:56ch;margin:14vh auto;padding:0 24px}"
-                            b"h1{font-size:22px;font-weight:600;margin:0 0 10px}code{font:13px ui-monospace,Menlo,monospace}</style>"
-                            b"<h1>This tab is signed out</h1><p>Type <code>/open</code> inside Axon, press Enter where "
-                            b"<code>axon open</code> is running, or run <code>axon open</code> again. That opens a new link, which signs this browser in.</p>")
-                    self._send(401, page, "text/html; charset=utf-8")
+                    from axon.features import dash_js_phone as pages
+                    self._send(401, pages.signed_out_page(self._lan), "text/html; charset=utf-8")
                     return
                 from axon.features import dashboard_web as web
                 self._send(200, web.index_html().encode("utf-8"), "text/html; charset=utf-8")
                 return
-            if route in ("/favicon.ico", "/static/icon.svg"):   # the mark only; browsers ask before any cookie exists
-                from axon.features import dashboard_web as web
-                self._send(200, web.asset("icon.svg")[0].encode("utf-8"), "image/svg+xml")  # type: ignore[index]
-                return
             if not self._cookie_ok():
                 self._err(401, "missing or invalid dashboard cookie")
                 return
-            if route.startswith("/api/") and not self._same_site_ok():
-                return
-            if self._lan_blocked(route):
-                return
+            if route.startswith("/api/"):
+                if not self._same_site_ok() or not self._key_ok(qs):
+                    return
+                if self._lan:
+                    from axon.features import dash_phone_rules as rules
+                    rules.gate_get(self.server, self._device, route, qs)
             if route == "/api/phone":
-                self._json(200, self.server.phone.status())
+                self._json(200, self._phone_status())
                 return
             if route.startswith("/static/"):
                 from axon.features import dashboard_web as web
@@ -2025,7 +2183,8 @@ class _Handler(BaseHTTPRequestHandler):
                              "project": srv.workspace.name, "live_session": srv.live_session_id(), "live": srv.live is not None,
                              "model": getattr(srv._safe_settings(), "model", ""), "mode": srv.effective_mode(),
                              "effort": getattr(srv._safe_settings(), "effort", ""),
-                             "gh": bool(shutil.which("gh")), "modes": list(REPLY_MODES)})
+                             "gh": bool(shutil.which("gh")), "modes": list(REPLY_MODES),
+                             "device": None if self._device is None else {"name": self._device.name, "caps": self._device.caps}})
         elif route == "/api/overview":
             self._json(200, overview_data(srv.workspace, qs.get("period", "30d"), qs.get("scope", "project")))
         elif route == "/api/sessions":
@@ -2069,6 +2228,9 @@ class _Handler(BaseHTTPRequestHandler):
             from axon.features.dash_api import api_get
             payload = api_get(srv, route, qs)
             if payload is not None:
+                if route == "/api/commands" and self._device is not None:      # a phone lists what it may send
+                    from axon.features.dash_phone_rules import usable_commands
+                    payload = usable_commands(self._device, payload)
                 self._json(200, payload)
                 return
             m = re.fullmatch(r"/api/session/([^/]+)(?:/(text))?", route)
@@ -2119,67 +2281,51 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         if not self._host_ok():
             return
-        if not self._cookie_ok():
-            self._err(401, "missing or invalid dashboard cookie")
-            return
-        if not self._origin_ok():
-            return
         u = urlsplit(self.path)
         route = u.path
         srv = self.server
-        if self._lan_blocked(route):
-            return
+        rules: Any = None                          # what a phone may do; None for this computer
         try:
-            if route == "/api/phone":              # not masked: the link in this answer is what the dialog is for
-                self._send(200, json.dumps(self._phone_post(self._body())).encode(), "application/json; charset=utf-8")
+            if self._lan and route in ("/pair/start", "/pair/wait"):
+                if self._origin_ok():
+                    self._pair_post(route)
+                return
+            if not self._cookie_ok():
+                self._err(401, "missing or invalid dashboard cookie")
+                return
+            if not self._origin_ok():
+                return
+            qs = {k: v[-1] for k, v in parse_qs(u.query).items()}
+            if not self._key_ok(qs):
+                return
+            if self._lan:
+                from axon.features import dash_phone_rules as rules
+                rules.check_route(self._device, "POST", route)
+            if route == "/api/phone":
+                self._private(self._phone_post(self._body()))
                 return
             if route == "/api/signout":
                 self._body()
                 srv.sign_out_everywhere()
                 self._new_cookie = srv.cookie      # the browser that asked for it stays
-                self._json(200, {"ok": True})
+                self._private({"ok": True, "key": srv.signins.page_key()})
                 time.sleep(0.3)                    # its other tabs reconnect when they are cut off: let the new cookie arrive first
                 srv.conns.close(keep=self.connection)
                 return
             if route == "/api/attach":
-                self._json(200, self._attach({k: v[-1] for k, v in parse_qs(u.query).items()}))
+                if rules is not None:
+                    rules.gate_post(srv, self._device, route, qs)
+                self._json(200, self._attach(qs))
                 return
             limit = MAX_SAVE_BODY if route == "/api/file/save" else MAX_TEXT_BODY if route == "/api/attach/text" else MAX_BODY
             body = self._body(limit)
-            m = re.fullmatch(r"/api/session/([^/]+)/reply", route)
-            if m:
-                ref = srv.index.lookup(unquote(m.group(1)))
-                res = srv.reply(ref, str(body.get("text", "")), str(body.get("mode") or "default"))
-                if isinstance(res, dict):
-                    self._json(200, res)
-                else:
-                    self._stream(res)
-            elif route == "/api/approval":
-                run = srv.runs.get(str(body.get("run", "")))
-                if run is None:
-                    raise DashError("no pending approval with that id", 404)
-                run.settle(str(body.get("id", "")), body.get("allow") is True, self._client)
-                self._json(200, {"ok": True})
-            elif route == "/api/cancel":
-                run = srv.runs.get(str(body.get("run", "")))
-                if run:
-                    run.cancel()
-                self._json(200, {"ok": True})
-            elif route == "/api/agentver/act":
-                if self._lan:        # rollback writes the agent file: this computer only
-                    raise DashError("Rolling back or pinning an agent is not available from a phone; use this computer.", 403)
-                from axon.features import dash_agentver
-                self._json(200, dash_agentver.post(srv, body))
-            elif route == "/api/share/preview":
-                self._json(200, self._share_preview(body))
-            elif route == "/api/share/gist":
-                self._json(200, self._share_gist(body))
-            else:
-                from axon.features.dash_api import api_post
-                payload = api_post(srv, route, body, client=self._client)
-                if payload is None:
-                    raise DashError("not found", 404)
-                self._json(200, payload)
+            if rules is not None:
+                rules.gate_post(srv, self._device, route, body)
+                if route in rules.WORK:
+                    with srv.asked_by_phone():
+                        self._answer(route, body)
+                    return
+            self._answer(route, body)
         except DashError as e:
             self._json(e.status, {"error": str(e), **(getattr(e, "data", None) or {})})
         except (BrokenPipeError, ConnectionResetError):
@@ -2188,6 +2334,42 @@ class _Handler(BaseHTTPRequestHandler):
             self._failed(e)
         except Exception as e:
             self._err(500, f"internal error ({type(e).__name__})")
+
+    def _answer(self, route: str, body: dict[str, Any]) -> None:
+        """Run a POST whose sender, origin, key and rights have been checked."""
+        srv = self.server
+        m = re.fullmatch(r"/api/session/([^/]+)/reply", route)
+        if m:
+            ref = srv.index.lookup(unquote(m.group(1)))
+            res = srv.reply(ref, str(body.get("text", "")), "default" if self._lan else str(body.get("mode") or "default"))
+            if isinstance(res, dict):
+                self._json(200, res)
+            else:
+                self._stream(res)
+        elif route == "/api/approval":
+            run = srv.runs.get(str(body.get("run", "")))
+            if run is None:
+                raise DashError("no pending approval with that id", 404)
+            run.settle(str(body.get("id", "")), body.get("allow") is True, self._client)
+            self._json(200, {"ok": True})
+        elif route == "/api/cancel":
+            run = srv.runs.get(str(body.get("run", "")))
+            if run:
+                run.cancel()
+            self._json(200, {"ok": True})
+        elif route == "/api/agentver/act":
+            from axon.features import dash_agentver
+            self._json(200, dash_agentver.post(srv, body))
+        elif route == "/api/share/preview":
+            self._json(200, self._share_preview(body))
+        elif route == "/api/share/gist":
+            self._json(200, self._share_gist(body))
+        else:
+            from axon.features.dash_api import api_post
+            payload = api_post(srv, route, body, client=self._client)
+            if payload is None:
+                raise DashError("not found", 404)
+            self._json(200, payload)
 
     def do_PUT(self) -> None:  # noqa: N802
         self._err(405, "method not allowed")
@@ -2265,6 +2447,7 @@ class _Handler(BaseHTTPRequestHandler):
         if n > MAX_UPLOAD:
             raise DashError(f"files over {MAX_UPLOAD // (1024 * 1024)} MB cannot be attached from the page; "
                             "reference them by path instead", 413)
+        self._unread = 0
         data = self.rfile.read(n)
         self._still_allowed()
         rt = self.server.runtime(qs.get("session", ""), create=True)
@@ -2627,35 +2810,9 @@ def _dash_command(agent: Any, arg: str) -> None:
 
 
 def _phone_command(agent: Any, arg: str) -> None:
-    toks = (arg or "").split()
-    srv: DashServer | None = _LIVE["server"]
-    if "stop" in toks or "off" in toks:
-        if srv is not None and srv.phone.stop():
-            print("Phone access is off. Phones that were signed in are signed out.")
-        else:
-            print("Phone access was not on.")
-        return
-    srv = _ensure_server(agent)
-    if srv is None:
-        return
-    ip = next((t for t in toks if t.count(".") == 3), None)
-    try:
-        srv.phone.start(ip)
-    except OSError as e:
-        print(f"Could not open phone access: {e}")
-        return
-    link = srv.phone.pairing_url()
-    with _unrecorded(sys.stdout, "The phone sign-in code was shown here (it is not kept in this log)."):
-        print("\nScan this with your phone's camera (same Wi-Fi as this computer):\n")
-        try:
-            from axon.features.qr import qr_terminal
-            print(qr_terminal(link))
-        except Exception:
-            pass                                     # the link below does the same
-        print(f"\n  {link}")
-    print("  The link works once and expires in 10 minutes; type /phone again for a new one.")
-    print("  Your phone then chats in this same session: messages show live in the terminal, the browser and the phone.")
-    print("  Only devices on your own network can connect. The raw terminal is not offered on the phone. '/phone stop' turns it off.\n")
+    from axon.features import dash_phone_cmd
+    running = _LIVE["server"] if _LIVE["thread"] is not None and _LIVE["thread"].is_alive() else None
+    dash_phone_cmd.run(running, lambda: _ensure_server(agent), arg)
 
 
 CLI_SUBCOMMANDS = {"open": dash_main, "dash": dash_main}
@@ -2667,7 +2824,13 @@ try:
                                usage="/open [port] [--no-open] | /open signout | /open stop"),
                 FeatureCommand(name="/phone", handler=_phone_command, category="Integrations", aliases=("/mobile", "/qr"),
                                description="Continue this chat from your phone: scan a QR code (same Wi-Fi)",
-                               usage="/phone | /phone stop")]
+                               usage="/phone                      show a QR code, then allow the phone\n"
+                                     "/phone devices              paired phones, and what each may do\n"
+                                     "/phone allow <six digits>   let a waiting phone in\n/phone deny <six digits>    turn it away\n"
+                                     "/phone rename <phone> <new name>\n"
+                                     "/phone can <phone> [+|-]chat|approve|files|control   change what it may do\n"
+                                     "/phone revoke <phone>       it has to pair again\n/phone revoke all\n"
+                                     "/phone stop                 turn phone access off; paired phones stay paired")]
 except (ImportError, AttributeError):
     COMMANDS = []
 
