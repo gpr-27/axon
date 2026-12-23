@@ -18,7 +18,9 @@ def trust_view(workspace: Path) -> dict[str, Any]:
     status = trust.status(workspace, items)
     return {"status": status, "allowed": trust.allowed(workspace), "gated": trust.is_interactive(),
             "sha": trust.fingerprint(items) if items else "",
-            "items": [{"kind": i.kind, "source": i.source, "detail": redact_text(i.detail)[:400]} for i in items[:200]]}
+            "full_access": trust.trust_gives_full_access(),
+            # complete: a yes covers the whole list, so nothing of it may be cut off
+            "items": [{"kind": i.kind, "source": i.source, "detail": redact_text(i.detail)} for i in items]}
 
 
 def trust_post(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:

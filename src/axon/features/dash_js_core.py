@@ -152,14 +152,14 @@ async function viewExtensions() {
       if (!t.items || !t.items.length) return;
       const list = h('pre', { class: 'cmd-out', style: 'max-height:180px' }); list.textContent = t.items.map(i => i.kind + '  ' + i.source + ': ' + i.detail).join('\n');
       if (t.status === 'trusted') {
-        trustBox.append(h('div', { class: 'notice' }, 'This folder is trusted: its ' + t.items.length + ' hook, plugin or server entries run. ',
+        trustBox.append(h('div', { class: 'notice' }, 'This folder is trusted: the ' + t.items.length + ' requests of its own files apply. ',
           h('button', { class: 'mini', type: 'button', onclick: async () => { if (!confirm('Stop trusting this folder?')) return; try { const r = await api('/api/extensions/trust', { action: 'revoke' }); toast(r.message); } catch (e) { toast(e.message); } reload(); } }, 'Stop trusting')));
         return;
       }
-      const why = t.status === 'changed' ? 'This folder was trusted before, but the list below changed since.' : 'This folder has project hooks, plugins or MCP servers that run programs on this computer.';
-      trustBox.append(h('div', { class: 'card' }, h('h3', null, 'Not loaded: this folder is not trusted'), h('p', null, why + (t.gated ? ' They stay off until you allow them.' : '')), list,
-        h('div', { class: 'formrow' }, h('button', { class: 'btn primary', type: 'button', onclick: async () => { try { const r = await api('/api/extensions/trust', { action: 'trust', sha: t.sha }); toast(r.message); } catch (e) { toast(e.message); } reload(); } }, 'Trust this folder and load them'),
-          h('span', { class: 'muted' }, 'Read the list first: trusting runs exactly these commands.'))));
+      const why = t.status === 'changed' ? 'This folder was trusted before, but the list below changed since.' : 'The files in this folder ask Axon for the things below: programs to run, permissions or settings.';
+      trustBox.append(h('div', { class: 'card' }, h('h3', null, 'Not loaded: this folder is not trusted'), h('p', null, why + (t.gated ? ' They stay off until you allow them.' : '') + (t.full_access ? ' If you trust it, new chats here edit files and run commands without asking you first.' : '')), list,
+        h('div', { class: 'formrow' }, h('button', { class: 'btn primary', type: 'button', onclick: async () => { try { const r = await api('/api/extensions/trust', { action: 'trust', sha: t.sha }); toast(r.message); } catch (e) { toast(e.message); } reload(); } }, 'Trust this folder'),
+          h('span', { class: 'muted' }, 'Read the list first: trusting allows everything on it.'))));
     }
 
     const addMcp = () => {

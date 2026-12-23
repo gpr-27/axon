@@ -63,7 +63,7 @@ def test_repl_lists_the_command_and_asks_before_running_it(axon_env: AxonEnv) ->
     s2.expect(r"(?i)(ask anything|❯)", timeout=25)
     assert "Trust this folder" not in s2.screen
     s2.sendline("/trust yes")
-    s2.expect(r"Trust this folder", timeout=25)
+    s2.expect(r"Trust this folder\? \[y/N\]", timeout=25)
     s2.sendline("y")
     s2.expect(r"Trusted\.", timeout=25)
     s2.sendline("/exit")

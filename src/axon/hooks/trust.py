@@ -94,6 +94,13 @@ def full_access_everywhere() -> bool:
     return _user_choice("fullAccessInUntrustedFolders", "AXON_TRUST_FULL_ACCESS") is True
 
 
+def trust_gives_full_access() -> bool:
+    """Would a yes also start this folder in a mode that does not ask? Every trust question says so."""
+    from axon import storage
+    from axon.config import _user_default_mode
+    return not full_access_everywhere() and _loosens(_user_default_mode(_read_toml(storage.user_file("config.toml"))))
+
+
 def reset_session() -> None:
     _personal_cache.clear()
     _session_granted.clear()
@@ -949,7 +956,7 @@ def run_command(arg: str, workspace: Path | str, *, ask: Callable[[str], str] | 
         if yes:
             out("  Already trusted.")
             return False
-        if _question(workspace, items, state, ask or input, out, False):
+        if _question(workspace, items, state, ask or input, out, trust_gives_full_access()):
             out("  Trusted. Hooks and allow rules are active now; MCP servers, settings and your default permission mode apply "
                 "when you restart Axon.")
             return True

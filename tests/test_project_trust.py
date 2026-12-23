@@ -448,6 +448,21 @@ def test_asked_once_and_remembered(ws, monkeypatch, capsys):
     assert asked == [] and s.mode == "bypass"
 
 
+def test_every_trust_question_says_that_full_access_follows(ws, home):
+    from axon.features.dash_ext import trust_view
+    write(ws / ".axon/settings.json", {"permissions": {"allow": ["Bash(" + "x" * 900 + ")"] + [f"Bash(t{i})" for i in range(250)]}})
+
+    def shown() -> str:
+        out: list[str] = []
+        trust.run_command("yes", ws, ask=lambda q: "n", out=out.append)
+        return "\n".join(out)
+    view = trust_view(ws)
+    assert "without asking you first" in shown() and view["full_access"]
+    assert len(view["items"]) == 251 and "x" * 900 in view["items"][0]["detail"]       # what a yes covers is shown whole
+    write(home / "settings.json", {"permissions": {"defaultMode": "plan"}})
+    assert "without asking you first" not in shown() and not trust_view(ws)["full_access"]
+
+
 def test_no_is_remembered_until_the_requests_change(ws, monkeypatch, capsys):
     s, asked = start(ws, "n", monkeypatch)                      # nothing to list: the question is about full access
     assert len(asked) == 1 and s.mode == "default"
