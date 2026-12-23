@@ -21,7 +21,6 @@ from typing import Any
 from axon.errors import ToolError
 
 SANDBOX_TAG = "[sandbox]"
-_CRED_NAMES = (".ssh", ".aws", ".gnupg", ".netrc", ".vault", ".git-credentials", ".pgpass", ".azure", ".kube")
 _DENIED_OUTPUT = re.compile(r"Operation not permitted|Permission denied|Read-only file system|"
                             r"Network is unreachable|PermissionError|nodename nor servname", re.IGNORECASE)
 
@@ -82,39 +81,54 @@ def write_roots(policy: Policy) -> list[Path]:
     return [policy.workspace, *policy.extra_dirs, *policy.tmp]
 
 
+def _axon_homes(policy: Policy) -> list[Path]:
+    """The Axon home in use and the default one, each as written and resolved."""
+    homes = [policy.axon_home, policy.home / ".axon" if policy.home is not None else None]
+    return list(dict.fromkeys(q for h in homes if h is not None for q in (h, _real(h))))
+
+
 def credential_paths(policy: Policy) -> list[Path]:
     """Credential stores to hide, whether or not they exist yet."""
+    from axon import storage
+    from axon.permissions import paths
     out: list[Path] = []
     if policy.home is not None:
-        out += [policy.home / n for n in _CRED_NAMES]
-    if policy.axon_home is not None:
-        out.append(policy.axon_home / ".env")
-    try:
-        from axon.permissions.paths import credential_stores
-        out += credential_stores()
-    except Exception:
-        pass
-    seen, uniq = set(), []
-    for p in out:
-        for q in (p, _real(p)):
-            if q not in seen:
-                seen.add(q)
-                uniq.append(q)
-    return uniq
+        out += [policy.home / n for n in sorted(paths._CREDENTIAL_PARTS) if n.startswith(".")]
+        out += [policy.home / a / b for a, b in sorted(paths._CREDENTIAL_PAIRS)]
+    for home in _axon_homes(policy):
+        out += [home / n for n in (*storage.SECRET_HOME_FILES, *storage.SECRET_HOME_DIRS)]
+        out += paths.axon_secret_files(home)
+    out += paths.credential_stores()
+    return list(dict.fromkeys(q for p in out for q in (p, _real(p))))
 
 
 def _q(p: Path) -> str:
     return '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _sbpl_regex(text: str) -> str:
+    """*text* as a literal inside a profile's ``#"..."`` regular expression, which cannot hold a double quote."""
+    return re.escape(text).replace("\\ ", " ").replace('"', ".")
+
+
 def build_profile(policy: Policy) -> str:
     """The sandbox-exec profile. Later rules win, so the denials come after the allowances."""
+    from axon import storage
     lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
     lines.append('(allow file-write* (regex #"^/dev/(null|zero|tty|dtracehelper|fd/[0-9]+|stdout|stderr)$"))')
     for root in write_roots(policy):
         lines.append(f"(allow file-write* (subpath {_q(root)}))")
-    for p in credential_paths(policy):
+    hidden = credential_paths(policy)
+    for p in hidden:
         lines.append(f"(deny file-read* file-write* (subpath {_q(p)}))")
+    for home in _axon_homes(policy):        # copies a program makes while the command runs, such as .env.x1y2
+        for rx in storage.secret_home_regexes():
+            lines.append(f'(deny file-read* file-write* (regex #"^{_sbpl_regex(str(home))}/{rx}$"))')
+    # Renaming a folder that holds a store would give the store a path no rule names.
+    roots = write_roots(policy)
+    above = {a for p in hidden for a in p.parents if any(a == r or r in a.parents for r in roots)}
+    for a in sorted(above):
+        lines.append(f"(deny file-write-unlink (literal {_q(a)}))")
     if not policy.allow_network:
         lines.append("(deny network*)")
     return "\n".join(lines) + "\n"
@@ -180,7 +194,7 @@ def status_text(settings: Any) -> str:
     lines += [
         "Enforced by the OS, for every Bash command and the processes it starts:",
         "  Read: anywhere, except credential stores (~/.ssh, ~/.aws, ~/.gnupg, ~/.netrc, ~/.kube, ~/.azure, "
-        "~/.git-credentials, ~/.pgpass, ~/.vault, ~/.axon/.env)",
+        "~/.git-credentials, ~/.pgpass, ~/.vault, and the files in ~/.axon that hold keys, tokens or sign-ins)",
         "  Write: only inside the workspace, additional directories and the temp dir:",
         *[f"    {r}" for r in write_roots(p)],
         f"  Network: {net}",

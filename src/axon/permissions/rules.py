@@ -723,7 +723,15 @@ def path_matches(pattern: str, path: str, workspace: Path | None = None, *, anch
     patterns = _rule_patterns(pattern, workspace, anchor, kind)
     hit_requested = any(_one_pattern_matches(p, requested) for p in patterns)
     hit_resolved = any(_one_pattern_matches(p, resolved) for p in patterns)
-    return (hit_requested and hit_resolved) if kind == "allow" else (hit_requested or hit_resolved)
+    if kind == "allow":
+        return hit_requested and hit_resolved
+    if hit_requested or hit_resolved:
+        return True
+    from axon.permissions.paths import fold, folds_case
+    if not folds_case(raw.parent):          # where SECRETS/ and secrets/ are one folder, a deny or ask rule covers both
+        return False
+    folded = [fold(p) for p in patterns]
+    return any(_one_pattern_matches(p, fold(t)) for p in folded for t in (requested, resolved))
 
 
 def domain_matches(rule_domain: str, host: str) -> bool:

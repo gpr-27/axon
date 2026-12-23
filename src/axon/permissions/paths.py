@@ -7,23 +7,29 @@ Design:
   (``~/.ssh``, ``~/.aws`` ...) and OS system directories.  With ``allow_outside=False``
   it additionally refuses anything that resolves outside the workspace (except the
   small read allowlist returned by :func:`outside_allowlist`).
-- ``is_within`` / ``is_in_workspace`` use ``os.path.commonpath`` on normalised,
-  case-folded (Windows) real paths, never ``str.startswith`` - so ``/work2`` is not
-  "inside" ``/work`` and ``C:\\Work`` equals ``c:/work``.  Different drives or UNC
-  shares are simply "outside".
+- ``is_within`` / ``is_in_workspace`` compare real paths part by part, never with
+  ``str.startswith`` - so ``/work2`` is not "inside" ``/work`` and ``C:\\Work`` equals
+  ``c:/work``.  Different drives or UNC shares are simply "outside".
+- Names that differ only in letter case or Unicode form are the same place when the file
+  system says so (:func:`same_place`): ``~/.SSH`` is ``~/.ssh`` on a usual macOS disk and
+  another folder on a usual Linux one.
 """
 from __future__ import annotations
 
 import os
+import stat
 import sys
+import unicodedata
 from pathlib import Path
+from typing import Callable, Collection
 
+from axon import storage
 from axon.storage import axon_home as _axon_home
 from axon.errors import PermissionDenied
 
 IS_WINDOWS = sys.platform == "win32"
 
-# Directory / file names that hold credentials. Compared case-insensitively on Windows.
+# Directory / file names that hold credentials.
 # "shadow"/"gshadow" are the POSIX password hashes; the Windows SAM/SYSTEM hives live under
 # %SystemRoot% which is blocked as a system directory (so no false positives for folders
 # that merely happen to be called "system").
@@ -31,6 +37,9 @@ _CREDENTIAL_PARTS = {".ssh", ".aws", ".gnupg", ".netrc", ".vault", ".git-credent
 
 # Credential folders that sit one level below a shared folder: ~/.config/gh holds the GitHub token.
 _CREDENTIAL_PAIRS = {(".config", "gh"), (".config", "gcloud"), (".config", "op"), (".docker", "config.json")}
+
+_DOT_CREDENTIAL_PARTS = frozenset(n for n in _CREDENTIAL_PARTS if n.startswith("."))
+_PAIR_FOLDERS = frozenset(a for a, _ in _CREDENTIAL_PAIRS)
 
 _POSIX_SYSTEM_DIRS = [
     "/etc",
@@ -43,6 +52,7 @@ _POSIX_SYSTEM_DIRS = [
     "/boot",
     "/private/var/root",
     "/private/var/db",
+    "/.vol",            # macOS: opens any file by its number, whatever its path
 ]
 
 
@@ -71,28 +81,146 @@ def _real(p: str | Path) -> Path:
         return Path(os.path.abspath(os.path.expanduser(str(p))))
 
 
+# ─── Same name, same place? ─────────────────────────────────────────────────
+
+_IGNORED_IN_NAMES = dict.fromkeys([0x200C, 0x200D, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF])
+_PC_CASE_SENSITIVE = 11        # macOS pathconf(2); Python has no name for it
+
+
+def fold(name: str) -> str:
+    """A file name with the differences removed that some file system ignores: letter case, Unicode form and (HFS+)
+    invisible characters. Equal folds only mean "maybe the same file": :func:`same_place` asks the file system."""
+    if IS_WINDOWS and len(name) > 3:       # "x::$DATA", "x." and "x " open x
+        name = name.split(":")[0].rstrip(". ")
+    if name.isascii():
+        return name.lower()
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold()).translate(_IGNORED_IN_NAMES)
+
+
+def folds_case(folder: str | Path) -> bool:
+    """True when names in ``folder`` (or its nearest existing parent) are found whatever their letter case."""
+    if IS_WINDOWS:
+        return True
+    d = Path(folder)
+    while not d.is_dir() and d.parent != d:
+        d = d.parent
+    if sys.platform == "darwin":
+        try:
+            return os.pathconf(d, _PC_CASE_SENSITIVE) == 0
+        except (OSError, ValueError):
+            pass                            # a network or foreign volume that does not say: try it out below
+    try:
+        dev = d.stat().st_dev
+        while d.parent != d and d.stat().st_dev == dev:
+            with os.scandir(d) as entries:
+                names = [e.name for _, e in zip(range(50), entries)]
+            for name in names:
+                if name.swapcase() != name and name.isascii():
+                    try:
+                        return os.path.samestat(os.lstat(d / name), os.lstat(d / name.swapcase()))
+                    except FileNotFoundError:
+                        return False
+            d = d.parent                    # nothing to try here; the folder above is on the same disk
+    except OSError:
+        pass                                # unreadable: use what is usual on this system
+    return sys.platform == "darwin"
+
+
+def same_place(a: Path, b: Path) -> bool:
+    """True when two resolved paths of the same length, spelled differently, lead to the same file, or would once it exists."""
+    if a == b:
+        return True
+    if len(a.parts) != len(b.parts) or any(x != y and fold(x) != fold(y) for x, y in zip(a.parts, b.parts)):
+        return False
+    try:
+        return os.path.samefile(a, b)
+    except (OSError, ValueError):
+        pass
+    if os.path.lexists(a) != os.path.lexists(b):
+        return False                        # one spelling finds a file and the other does not
+    if a.parent == a or not same_place(a.parent, b.parent):
+        return False
+    same_form = sys.platform == "darwin" and unicodedata.normalize("NFC", a.name) == unicodedata.normalize("NFC", b.name)
+    return a.name == b.name or same_form or folds_case(a.parent)
+
+
+def _below(root: Path, path: Path) -> tuple[str, ...] | None:
+    """The parts of ``path`` below ``root`` (both resolved), or None when it is not ``root`` or inside it."""
+    n = len(root.parts)
+    if len(path.parts) < n:
+        return None
+    return path.parts[n:] if path.parts[:n] == root.parts or same_place(root, Path(*path.parts[:n])) else None
+
+
+def named(path: Path, i: int, names: Collection[str]) -> str | None:
+    """The one of ``names`` (lower case) that part ``i`` of ``path`` is, by the rules of the disk it is on."""
+    part = path.parts[i]
+    if part in names:
+        return part
+    folded = fold(part)
+    if i == 0 or folded not in names:
+        return None
+    parent = Path(*path.parts[:i])
+    return folded if same_place(parent / part, parent / folded) else None
+
+
 def is_within(root: str | Path, path: str | Path) -> bool:
     """True when ``path`` is ``root`` or lies below it (symlinks resolved)."""
-    r = _norm(_real(root))
-    p = _norm(_real(path))
-    try:
-        return os.path.commonpath([r, p]) == r
-    except ValueError:  # different drives / UNC share vs local path
-        return False
+    return _below(_real(root), _real(path)) is not None
 
 
 def _is_credential_path(resolved: Path) -> str | None:
-    parts = [part.lower() for part in resolved.parts] if IS_WINDOWS else list(resolved.parts)
-    blocked = {b.lower() for b in _CREDENTIAL_PARTS} if IS_WINDOWS else _CREDENTIAL_PARTS
-    for part in parts:
-        if part in blocked:
-            return part
-    for a, b in zip(parts, parts[1:]):
-        if (a, b) in _CREDENTIAL_PAIRS:
-            return f"{a}/{b}"
-    # ~/.axon/.env holds provider API keys
-    if is_within(_axon_home(), resolved) and resolved.name.lower() == ".env":
+    for i, part in enumerate(resolved.parts):
+        # "shadow" is a password file only in that spelling: folders called Shadow are ordinary source code
+        hit = named(resolved, i, _DOT_CREDENTIAL_PARTS) or (part if part in _CREDENTIAL_PARTS else None)
+        if hit:
+            return hit
+        first = named(resolved, i, _PAIR_FOLDERS)
+        if first and i + 1 < len(resolved.parts):
+            second = named(resolved, i + 1, {b for a, b in _CREDENTIAL_PAIRS if a == first})
+            if second:
+                return f"{first}/{second}"
+    if named(resolved, len(resolved.parts) - 1, {".env"}) and is_within(_axon_home(), resolved):
         return ".axon/.env"
+    return axon_secret(resolved)
+
+
+def _axon_homes() -> list[Path]:
+    """The Axon home in use and the default one: with ``AXON_HOME`` set, ``~/.axon`` still holds its own keys."""
+    homes = [_real(_axon_home())]
+    try:
+        default = _real(Path.home() / ".axon")
+    except RuntimeError:
+        return homes
+    return homes if default == homes[0] else [*homes, default]
+
+
+def _file_id(path: Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) and st.st_ino else None
+
+
+def axon_secret(resolved: Path) -> str | None:
+    """".axon/<name>" when ``resolved`` is a file Axon keeps keys, tokens or sign-ins in (``storage.SECRET_HOME_FILES``),
+    by name, by a link that leads to it, or because it is the same file on disk under another name."""
+    file_id = _file_id(resolved)
+    for home in _axon_homes():
+        rel = _below(home, resolved)
+        if rel:
+            name = "/".join(map(fold, rel) if folds_case(home) else rel)
+            kind = storage.secret_home_kind(name)
+            if kind == "always" or (kind == "keyed" and storage.holds_key(resolved)):
+                return f".axon/{name}"
+        for name in (*storage.SECRET_HOME_FILES, *storage.SECRET_HOME_DIRS, *storage.KEYED_HOME_FILES):
+            store = home / name
+            same = file_id is not None and _file_id(store) == file_id
+            if not same and (store.is_symlink() or "/" in name):        # the store itself may be a link, even a broken one
+                same = _below(_real(store), resolved) is not None
+            if same and (name not in storage.KEYED_HOME_FILES or storage.holds_key(resolved)):
+                return f".axon/{name}"
     return None
 
 
@@ -175,6 +303,25 @@ def credential_location(raw: str | Path, root: Path | None = None) -> str | None
         return None
 
 
+def axon_secret_files(home: Path) -> list[Path]:
+    """The secret files and folders that exist in an Axon home, temporary and backup copies included."""
+    found = [home / n for n in (*storage.SECRET_HOME_FILES, *storage.SECRET_HOME_DIRS)]
+    found += [home / n for n in storage.KEYED_HOME_FILES if storage.holds_key(home / n)]
+    folds = folds_case(home)
+    for folder in ("", "plugins"):
+        try:
+            names = os.listdir(home / folder)
+        except OSError:
+            continue
+        for name in names:
+            p = home / folder / name
+            shown = fold(name) if folds else name
+            kind = storage.secret_home_kind(f"{folder}/{shown}" if folder else shown)
+            if p not in found and (kind == "always" or (kind == "keyed" and storage.holds_key(p))):
+                found.append(p)
+    return [p for p in found if os.path.lexists(p)]
+
+
 def credential_stores() -> list[Path]:
     """Credential files and directories that exist on this machine."""
     try:
@@ -184,21 +331,48 @@ def credential_stores() -> list[Path]:
     names = sorted(n for n in _CREDENTIAL_PARTS if n.startswith("."))
     stores = [home / n for n in names] if home is not None else []
     stores.extend(home / a / b for a, b in sorted(_CREDENTIAL_PAIRS)) if home is not None else None
-    stores.append(_axon_home() / ".env")
-    return [s for s in stores if s.exists()]
+    return [s for s in stores if s.exists()] + [s for h in _axon_homes() for s in axon_secret_files(h)]
 
 
-def holds_credentials(raw: str | Path, root: Path | None = None) -> str | None:
-    """The credential store a directory contains, for commands that read a whole tree (``grep -r``, ``tar``)."""
+def stores_inside(folder: Path) -> list[tuple[str, ...]]:
+    """The credential stores below a folder, each as its path parts relative to it."""
+    root = _real(folder)
+    out = [_below(root, _real(s.parent) / s.name) for s in credential_stores()]
+    return list(dict.fromkeys(rel for rel in out if rel))
+
+
+def store_test(folder: Path) -> Callable[[Path], bool] | None:
+    """A quick test for "is this path below the resolved ``folder`` a credential store?", or None when it holds none."""
+    stores = stores_inside(folder)
+    if not stores:
+        return None
+    key = fold if folds_case(folder) else str
+    known = {tuple(map(key, folder.joinpath(*rel).parts)) for rel in stores}
+    return lambda p: tuple(map(key, p.parts)) in known
+
+
+def search_exclusions(folder: Path) -> list[str]:
+    """ripgrep arguments that keep a search of ``folder`` out of the credential stores inside it."""
+    args: list[str] = []
+    for rel in stores_inside(folder):
+        name = "".join("\\" + c if c in "\\*?[]{}!" else c for c in "/".join(rel))
+        args += ["--iglob", f"!/{name}"]
+    return args
+
+
+def holds_credentials(raw: str | Path, root: Path | None = None, hidden: bool = True) -> str | None:
+    """The credential store a directory contains, for commands that read a whole tree (``grep -r``, ``tar``).
+    ``hidden=False`` leaves out stores below a dot name, for commands that skip those."""
     p = _expand(raw)
     if not p.is_absolute() and root is not None:
         p = Path(root) / p
     try:
         if not p.is_dir():
             return None
-        for store in credential_stores():
-            if is_within(p, store):
-                return ".axon/.env" if store.name == ".env" else store.name
+        for rel in stores_inside(p):
+            if hidden or not any(part.startswith(".") for part in rel):
+                in_axon = any(_below(h, _real(p) / Path(*rel)) for h in _axon_homes())
+                return f".axon/{rel[-1]}" if in_axon else rel[-1]
     except OSError:
         return None
     return None
@@ -244,14 +418,18 @@ def protected_write(raw: str | Path, root: Path | None = None) -> str | None:
     if not p.is_absolute() and root is not None:
         p = Path(root) / p
     for candidate in (Path(os.path.normpath(str(p))), _real(p)):
-        parts = [x.lower() for x in candidate.parts] if IS_WINDOWS else list(candidate.parts)
-        if parts and parts[-1] in PROTECTED_WRITE_FILES:
-            return parts[-1]
-        for a, b in zip(parts, parts[1:]):
-            if (a, b) == (".config", "git"):
+        parts = [fold(x) for x in candidate.parts] if IS_WINDOWS else list(candidate.parts)
+        last = len(parts) - 1
+        if last < 0:
+            continue
+        hit = named(candidate, last, PROTECTED_WRITE_FILES)
+        if hit:
+            return hit
+        for i in range(last):
+            if named(candidate, i, {".config"}) and named(candidate, i + 1, {"git"}):
                 return ".config/git"
-        for i, part in enumerate(parts[:-1] if parts else []):
-            if part in PROTECTED_WRITE_DIRS and not (part in (".axon", ".claude") and _protected_exception(parts, i)):
+            part = named(candidate, i, PROTECTED_WRITE_DIRS)
+            if part and not (part in (".axon", ".claude") and _protected_exception(parts, i)):
                 return part
     return None
 
@@ -282,7 +460,7 @@ def too_broad_for_workspace(raw: str | Path) -> str | None:
     if p.parent == p:
         return "That is the whole disk, which is too broad to work in. Pick a project folder instead."
     try:
-        if p in (_real(Path.home()), _real(os.path.expanduser("~"))):
+        if any(same_place(p, home) for home in (_real(Path.home()), _real(os.path.expanduser("~")))):
             return "That is your home folder, which is too broad to work in. Pick a project folder inside it instead."
     except Exception:
         pass
@@ -318,8 +496,7 @@ def resolve_in_workspace(
         raise PermissionDenied(f"Path '{raw}' accesses protected component '{part}'.")
 
     if not allow_git_read:
-        rel_parts = resolved.parts
-        if any((x.lower() if IS_WINDOWS else x) == ".git" for x in rel_parts):
+        if any(named(resolved, i, {".git"}) for i in range(len(resolved.parts))):
             raise PermissionDenied(f"Path '{raw}' accesses protected component '.git'.")
 
     if not allow_outside and not is_within(root_resolved, resolved) and not in_additional_dir(resolved):
