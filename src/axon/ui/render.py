@@ -1744,7 +1744,11 @@ def _summarize_tool_result(name: str, inp: dict[str, Any], content: str, is_erro
         # the card sits under the "⎿" gutter, so it gets the width left after that indent
         return [r[2:] for r in render_subagent_result_card(content, width=max(40, width - 6)).splitlines()]
     if name == "ExitPlanMode":
-        return [f"{ACCENT}{BOLD}Plan proposed for approval{RST}"] + format_markdown(content, max_width=width).splitlines()
+        said, _, plan = content.partition("\n\n")
+        if said.startswith("The user approved the plan"):       # the question just showed the plan itself
+            mode = re.search(r"permission mode: (\w+)", said)
+            return [f"{SUCCESS}Plan approved{RST}" + (f"{MUTED} · mode {mode[1]}{RST}" if mode else "")]
+        return [f"{ACCENT}{BOLD}Plan{RST}{MUTED} · not approved yet{RST}"] + format_markdown(plan or said, max_width=width).splitlines()
     if name == "Diff":
         return _preview([highlight(l, "diff") for l in lines], 20)
     if name == "Doctor":

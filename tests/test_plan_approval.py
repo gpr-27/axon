@@ -85,3 +85,12 @@ def test_where_nobody_can_answer_the_plan_is_the_result(workspace: Path, subagen
     agent.run_turn("plan it")
     assert not asked and agent.settings.mode == "plan" and not (workspace / "new.txt").exists()
     assert "plan mode stays on" in _said(prov)
+
+
+def test_an_approved_plan_is_not_shown_a_second_time() -> None:
+    from axon.ui.render import tool_result_rows
+    from axon.ui.tool_cards import CardCall, output_rows
+    said = f"The user approved the plan. Plan mode is off (permission mode: default); go.\n\n{PLAN}"
+    assert output_rows(CardCall(1, "ExitPlanMode", {"plan": PLAN}, content=said), 100) == ["Plan approved"]
+    shown = "\n".join(tool_result_rows("ExitPlanMode", {"plan": PLAN}, said, False, 100))
+    assert "Plan approved" in shown and "new.txt" not in shown

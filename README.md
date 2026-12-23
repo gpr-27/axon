@@ -493,7 +493,7 @@ Subcommands run outside the REPL: `axon setup`, `axon doctor`, `axon mcp …`, `
 | `SendMessage` | allow | Send a message to one, several or all subagents of this session; a finished one resumes with its history. |
 | `StopSubagent` | allow | Stop one subagent; the others keep running. |
 | `EnterPlanMode` | allow | Switch to read-only 'plan' mode for a non-trivial or risky task: explore, then present the plan with ExitPlanMode. |
-| `ExitPlanMode` | ask | Propose a concrete plan and exit 'plan' mode. |
+| `ExitPlanMode` | ask | Show you the complete plan. Your yes ends plan mode and starts the work; a no keeps planning. |
 | `Skill` | allow | Load the full instructions of a skill listed under 'Available Skills' in the system prompt. |
 | `AskUserQuestion` | allow | Ask the user 1-4 multiple-choice questions in the terminal when a decision genuinely needs their input (ambiguous requirements, choosing between approaches). |
 | `UsageStats` | allow | Report Axon's recorded LLM usage: cost, tokens, prompt-cache reads/writes, hit rate and cache savings, grouped by model, source (main agent vs each subagent / auxiliary call), day, tool or session. |

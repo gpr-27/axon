@@ -564,6 +564,8 @@ def output_rows(c: CardCall, width: int) -> list[str]:
         return []
     name = c.name
     text = sanitize(c.content or "")
+    if name == "ExitPlanMode" and text.startswith("The user approved the plan"):
+        return ["Plan approved"]             # the question just showed the plan itself
     if name in _SUBAGENT_TOOLS or name == "ExitPlanMode":
         return _generic_output(c, width) if not c.is_error else _error_output(c, _text_lines(text), width)
     if name == "TodoWrite" and not c.is_error:
