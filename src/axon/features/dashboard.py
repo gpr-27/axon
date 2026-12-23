@@ -20,6 +20,7 @@ Security model (all of it is tested in tests/test_dashboard.py)
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import errno
 import hashlib
@@ -1008,14 +1009,29 @@ class Run:
         self.session_id = session_id
         self.q: queue.Queue[Any] = queue.Queue()
         self.approvals: dict[str, _Approval] = {}
+        self.settled: dict[str, dict[str, Any]] = {}
+        self.lock = threading.Lock()
         self.session: Any = None
         self.cancelled = False
 
+    def settle(self, aid: str, allow: bool, by: str) -> None:
+        """Answer a request: the first answer counts, a later one gets a 409 that names it."""
+        from axon.features.dash_runtime import AlreadySettled
+        with self.lock:
+            slot = self.approvals.pop(aid, None)
+            if slot is None:
+                if aid in self.settled:
+                    raise AlreadySettled(self.settled[aid])
+                raise DashError("no pending approval with that id", 404)
+            self.settled[aid] = {"choice": "once" if allow else "deny", "by": by}
+            slot.allow = allow
+            slot.event.set()
+
     def cancel(self) -> None:
         self.cancelled = True
-        for a in list(self.approvals.values()):
-            a.allow = False
-            a.event.set()
+        for aid in list(self.approvals):
+            with contextlib.suppress(DashError):          # answered a moment ago
+                self.settle(aid, False, "stop")
         s = self.session
         if s is not None:
             try:
@@ -1099,6 +1115,7 @@ class DashServer(ThreadingHTTPServer):
         self.started_at = time.time()
         from axon.features.dash_runtime import Attachments, CommandRunner, ShellRunner
         self.rts: dict[str, Any] = {}
+        self.builds: dict[str, threading.Lock] = {}      # one per chat that is being opened
         self.default_rt: Any = None
         self.commands = CommandRunner(self)
         self.shell = ShellRunner()
@@ -1307,30 +1324,53 @@ class DashServer(ThreadingHTTPServer):
             pass
         return rt
 
-    def runtime(self, sid: str = "", create: bool = True) -> Any:
-        """The runtime showing session *sid*: the REPL's live agent, one this server built, or (create) a new
-        one that resumes the stored session. An empty id means the live agent, else the current chat."""
-        sid = (sid or "").strip()
+    def _open_runtime(self, sid: str) -> Any:
+        """The runtime that already shows session *sid* (an empty id: the live agent, else the current chat), or None."""
         with self.lock:
             if self.live is not None and sid in ("", "live", self.live.session_id):
                 return self.live
             if not sid:
-                if self.default_rt is None and create:
-                    self.default_rt = self._build_runtime(self.workspace, None)
-                    self.rts[self.default_rt.key] = self.default_rt
                 return self.default_rt
             if sid in self.rts:
                 return self.rts[sid]
             for r in self.rts.values():      # a runtime that moved to another session (/clear, /branch) answers to its new id too
                 if sid == r.session_id:
                     return r
-        if not create:
-            return None
-        ref = self.index.lookup(sid)
-        ws = Path(ref.workspace) if ref.workspace and Path(ref.workspace).is_dir() else self.workspace
-        rt = self._build_runtime(ws, sid)
+        return None
+
+    def runtime(self, sid: str = "", create: bool = True) -> Any:
+        """The runtime showing session *sid*: the REPL's live agent, one this server built, or (create) a new
+        one that resumes the stored session. An empty id means the live agent, else the current chat.
+
+        Requests that ask for the same chat at once wait for the first one to build it; other chats go on meanwhile."""
+        sid = (sid or "").strip()
+        rt = self._open_runtime(sid)
+        if rt is not None or not create:
+            return rt
+        ref = self.index.lookup(sid) if sid else None
+        sid = ref.id if ref is not None else ""
         with self.lock:
-            return self.rts.setdefault(rt.key, rt)
+            build = self.builds.setdefault(sid, threading.Lock())
+        with build:
+            rt = self._open_runtime(sid)
+            if rt is not None:
+                return rt
+            if sid in self.busy:
+                raise DashError("a reply is already running for this session", 409)
+            home = self.workspace
+            rt = self._build_runtime(Path(ref.workspace) if ref is not None and ref.workspace and Path(ref.workspace).is_dir() else home, sid or None)
+            with self.lock:
+                if self.workspace != home:
+                    moved = True
+                else:
+                    moved = False
+                    self.rts[rt.key] = rt
+                    if not sid:
+                        self.default_rt = rt
+            if moved:                        # the page went to another folder meanwhile: this agent belongs to the old one
+                rt.close()
+                raise DashError("The project folder was changed. Try again.", 409)
+            return rt
 
     def new_runtime(self) -> Any:
         rt = self._build_runtime(self.workspace, None)
@@ -1420,6 +1460,12 @@ class DashServer(ThreadingHTTPServer):
             return {"queued": True, "live": True, "busy": busy,
                     "message": ("Delivered to the running turn." if busy else
                                 "Queued on the live terminal session. It runs when that session next reads its queue.")}
+        rt = self._open_runtime(ref.id)
+        if rt is not None:                   # the chat is open in this app: its own agent takes the message
+            busy = rt.busy
+            rt.send(text)
+            return {"queued": True, "live": True, "busy": busy,
+                    "message": "Delivered to the running turn." if busy else "Sent to the chat that is open in the app."}
         other = held_by(ref.path.parent)
         if other:
             raise DashError(f"This session is open in another terminal (pid {other['pid']}); it is read-only here. "
@@ -1446,9 +1492,10 @@ class DashServer(ThreadingHTTPServer):
             shown = redact_text(json.dumps(args, ensure_ascii=False, default=str))
             run.q.put({"type": "approval_request", "id": aid, "tool": tool,
                        "input": shown[:3000], "truncated": len(shown) > 3000})
-            ok = slot.event.wait(APPROVAL_TIMEOUT_S) and slot.allow and not run.cancelled
-            run.approvals.pop(aid, None)
-            return bool(ok)
+            if run.cancelled or not slot.event.wait(APPROVAL_TIMEOUT_S):
+                with contextlib.suppress(DashError):          # answered in the same moment: that answer stands
+                    run.settle(aid, False, "stop" if run.cancelled else "timeout")
+            return slot.allow and not run.cancelled
 
         session = None
         try:
@@ -1566,6 +1613,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self.server.phone.serves(int(self.request.getsockname()[1]))
         except Exception:
             return False
+
+    @property
+    def _client(self) -> str:
+        return "a phone" if self._lan else "this computer"
 
     def _origins(self) -> set[str]:
         return self.server.phone.origins() if self._lan else self.server.allowed_origins()
@@ -1863,11 +1914,9 @@ class _Handler(BaseHTTPRequestHandler):
                     self._stream(res)
             elif route == "/api/approval":
                 run = srv.runs.get(str(body.get("run", "")))
-                slot = run.approvals.get(str(body.get("id", ""))) if run else None
-                if slot is None:
+                if run is None:
                     raise DashError("no pending approval with that id", 404)
-                slot.allow = body.get("allow") is True
-                slot.event.set()
+                run.settle(str(body.get("id", "")), body.get("allow") is True, self._client)
                 self._json(200, {"ok": True})
             elif route == "/api/cancel":
                 run = srv.runs.get(str(body.get("run", "")))
@@ -1885,12 +1934,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, self._share_gist(body))
             else:
                 from axon.features.dash_api import api_post
-                payload = api_post(srv, route, body)
+                payload = api_post(srv, route, body, client=self._client)
                 if payload is None:
                     raise DashError("not found", 404)
                 self._json(200, payload)
         except DashError as e:
-            self._err(e.status, str(e))
+            self._json(e.status, {"error": str(e), **(getattr(e, "data", None) or {})})
         except (BrokenPipeError, ConnectionResetError):
             pass
         except OSError as e:
@@ -2028,15 +2077,25 @@ class _Handler(BaseHTTPRequestHandler):
             since = int(self.headers.get("Last-Event-ID") or qs.get("since") or 0)
         except ValueError:
             since = 0
+        # Numbers only compare within one epoch. A page that names another one, or a number this buffer never gave, reads the
+        # record again; so does one whose next events have left the buffer. Its stream ends here and it opens a new one.
+        epoch = qs.get("epoch", "")
+        redo = since > hub.seq or bool(epoch and epoch != hub.epoch)
+        if redo and not epoch:
+            since = hub.seq
+        gap_frame = f"event: gap\ndata: {json.dumps({'epoch': hub.epoch})}\n\n"
         self.send_response(200)
         self._headers("text/event-stream; charset=utf-8", None, {"Connection": "close", "X-Accel-Buffering": "no"})
         self.close_connection = True
         try:
-            self.wfile.write(b"retry: 1500\n\n")
+            self.wfile.write(b"retry: 1500\n\n" + (gap_frame.encode() if redo else b""))
             self.wfile.flush()
-            while True:
+            while not (redo and epoch):
                 events, gap = hub.read(since, timeout=10)
-                frames: list[str] = ["event: gap\ndata: {}\n\n"] if gap else []
+                if gap and epoch:
+                    self.wfile.write(gap_frame.encode())
+                    break
+                frames: list[str] = [gap_frame] if gap else []
                 for seq, ev in events:
                     since = seq
                     frames.append(f"id: {seq}\ndata: {json.dumps(scrub_obj(ev), ensure_ascii=False, default=str)}\n\n")
