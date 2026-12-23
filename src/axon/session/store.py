@@ -22,6 +22,7 @@ Robustness:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -42,6 +43,9 @@ from axon.session.ledger import Ledger
 _IS_WINDOWS = sys.platform == "win32"
 _RETRY_DELAYS = (0.02, 0.05, 0.1, 0.2, 0.4)
 _CONTENT_TYPES = ("user_message", "assistant_turn", "tool_results")
+# Notes about a session, not part of its conversation. One such line does no harm in a session another process is
+# writing, and lists let you rename, tag and star a chat that is open elsewhere.
+_LABEL_TYPES = ("session_rename", "session_tag", "session_star")
 _LEGACY_ERROR_PREFIX = "[Provider error:"
 
 
@@ -384,7 +388,22 @@ def _scan(path: Path, default_model: str | None) -> _Summary:
     return s
 
 
+def _size(path: Path) -> int | None:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
 class SessionStore:
+    # The writer lease of the active session (see axon.session.lease). Defaults for a store that has not taken one yet.
+    lease_owner = "terminal"                         # how other processes name this one: "open in the terminal"
+    conflict: dict[str, Any] | None = None           # the other live process that holds the active session
+    _lease: Any = None
+    _lease_file: Path | None = None                  # the transcript `_lease` was last taken for
+    _seen_size: int | None = None                    # its size when this store last read or wrote it
+    _overridden: dict[str, Any] | None = None        # a holder the user chose to ignore, where its lease cannot be replaced
+
     def __init__(self, workspace: Path, session_dir: Path | None = None) -> None:
         self.workspace = Path(workspace)
         self.session_dir = Path(session_dir) if session_dir is not None else default_session_dir(self.workspace)
@@ -457,24 +476,109 @@ class SessionStore:
         return self.active_session_id
 
     def _take_lease(self) -> None:
-        """Note who else is writing this session (``conflict``); the caller decides what to do about it.
+        """Take the active session, or note who else is writing it (``conflict``): the caller decides what to do
+        about it, and until then appends are refused.
         A subagent's store (explicit dir) writes its own transcript under its parent's lease."""
         if self._explicit_dir:
             return
         from axon.session import lease
-        previous = getattr(self, "_lease", None)
+        previous, folder = self._lease, lease.folder_for(self.active_file)
+        self._lease = lease.acquire(folder, self.lease_owner)
         if previous is not None:
             previous.release()
-        folder = self.active_file.parent
-        self._lease = lease.acquire(folder)
-        self._lease_file = self.active_file
+        self._lease_file, self._seen_size, self._overridden = self.active_file, _size(self.active_file), None
         self.conflict = lease.holder(folder) if self._lease is None else None
 
     def _ensure_lease(self) -> None:
         """A session that was never ``open``ed (the one a fresh process starts with) takes its lease when it first writes,
         so a second terminal or page that resumes it is told it is in use instead of interleaving two histories."""
-        if not self._explicit_dir and getattr(self, "_lease_file", None) != self.active_file:
+        if not self._explicit_dir and self._lease_file != self.active_file:
             self._take_lease()
+
+    def held_by(self, session_id: str) -> dict[str, Any] | None:
+        """The other live process writing ``session_id`` (pid, host, owner), or None when this process may open it."""
+        from axon.session import lease
+        info = lease.holder(lease.folder_for(self._file(session_id)))
+        return info if info is not None and not lease.is_mine(info) else None
+
+    def take_over(self) -> dict[str, Any] | None:
+        """Continue here although another live process holds the active session: only for an explicit choice of the
+        user. That process is refused at its next write. Returns who held it. Load the session again afterwards: the
+        other process may have added to it since it was read."""
+        if self._explicit_dir:
+            return None
+        from axon.session import lease
+        folder = lease.folder_for(self.active_file)
+        before = self.held_by(self.active_session_id)
+        previous, self._lease = self._lease, lease.acquire(folder, self.lease_owner, force=True)
+        if previous is not None:
+            previous.release()
+        self._lease_file, self.conflict = self.active_file, None
+        self._overridden = self.held_by(self.active_session_id)        # still there: the folder is read-only
+        return before
+
+    def changed(self) -> bool:
+        """Has something else written to the active transcript since this store last read or wrote it?"""
+        return self._lease_file == self.active_file and _size(self.active_file) != self._seen_size
+
+    def release(self) -> None:
+        """The session ended here: another process may open it. A later append takes it again if it is still free."""
+        from axon.session import lease
+        held, self._lease = self._lease, None
+        if held is None:
+            return
+        info = lease.holder(held.path.parent)
+        if not held.stored or (info is not None and lease.is_mine(info)):      # else somebody took it over and may have written
+            self._seen_size = _size(self.active_file)
+        held.release()
+
+    def _refuse_if_held(self, folder: Path, session_id: str) -> bool:
+        """Raise SessionBusyError when another live process holds the session. Otherwise: is there a live lease?"""
+        from axon.session import lease
+        info = lease.holder(folder)
+        if info is not None and not lease.is_mine(info) and info != self._overridden:
+            if session_id == self.active_session_id:
+                self.conflict = info
+            raise lease.SessionBusyError(session_id, info)
+        return info is not None
+
+    @contextlib.contextmanager
+    def _writing(self, target: Path) -> Iterator[None]:
+        """Around one append to the conversation: raises SessionBusyError unless this process may write it. The lease
+        file stays locked meanwhile, so nobody can take the session over between the check and the write."""
+        from axon.session import lease
+        folder = lease.folder_for(target)
+        if self._explicit_dir or target != self.active_file:
+            self._refuse_if_held(folder, session_id_of(target))
+            yield
+            return
+        self._ensure_lease()
+        if self._lease is None or not self._lease.stored:
+            self._refuse_if_held(folder, self.active_session_id)
+        if self._lease is not None and not self._lease.stored:
+            yield                                    # a read-only folder holds no lease, and never blocks a session
+            self._seen_size = _size(target)
+            return
+        with lease._exclusive(folder):
+            if not self._refuse_if_held(folder, self.active_session_id) or self._lease is None:
+                self._claim_again(folder, target)
+            yield
+            self._seen_size = _size(target)
+
+    def _claim_again(self, folder: Path, target: Path) -> None:
+        """The session is free and this store has no lease on it: it was released, taken over and left again, or its
+        holder ended. Take it, unless somebody else wrote in between."""
+        from axon.session import lease
+        size = _size(target)
+        if lease.holder(folder) is None and size is not None and size != self._seen_size:
+            raise lease.SessionBusyError(self.active_session_id)
+        taken = lease.acquire_locked(folder, self.lease_owner)
+        if taken is None:                            # only where the system has no file locks: somebody was faster
+            raise lease.SessionBusyError(self.active_session_id, lease.holder(folder))
+        previous, self._lease = self._lease, taken
+        if previous is not None:
+            previous.release()
+        self.conflict = None
 
     # ── writing ──
     def _encode(self, entry: dict[str, Any]) -> str:
@@ -487,8 +591,15 @@ class SessionStore:
 
     def _write_record(self, target: Path, record_type: str, data: Any) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target == self.active_file:
-            self._ensure_lease()
+        if record_type in _LABEL_TYPES:
+            if target == self.active_file:
+                self._ensure_lease()
+            self._put(target, record_type, data)
+            return
+        with self._writing(target):
+            self._put(target, record_type, data)
+
+    def _put(self, target: Path, record_type: str, data: Any) -> None:
         if not target.exists() or target.stat().st_size == 0:
             meta = {"type": "session_meta", "timestamp": time.time(),
                     "data": {"workspace": str(self.workspace), "version": 1}}
@@ -501,7 +612,8 @@ class SessionStore:
         _append_line(target, self._encode(entry))
 
     def append(self, record_type: str, data: Any) -> None:
-        """Append one JSON line + fsync for crash durability (ADR-007)."""
+        """Append one JSON line + fsync for crash durability (ADR-007). Raises SessionBusyError, and writes nothing,
+        while another live process holds the session (see :meth:`take_over`)."""
         self._write_record(self.active_file, record_type, data)
 
     def append_user(self, text: str) -> None:
@@ -768,8 +880,11 @@ class SessionStore:
 
     def load(self, session_id: str) -> Conversation:
         """Reconstruct Conversation and make it the active session."""
+        size = _size(self._file(session_id))
         conv = self.read_conversation(session_id)
         self.open(session_id)
+        if self._seen_size is not None and self._seen_size != size:
+            conv = self.read_conversation(session_id)      # another process added to it before it was ours
         return conv
 
     def _subagent_files(self, session_id: str) -> list[Path]:
