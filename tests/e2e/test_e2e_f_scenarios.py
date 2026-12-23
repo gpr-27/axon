@@ -355,7 +355,7 @@ def test_compact_summarises_older_turns_and_persists_across_continue(axon_env: A
     """Three turns, then `/compact` in a --continue run: one summarisation call is made, older turns are
     replaced by the summary, and the next --continue request carries the summary instead of them."""
     for i, word in enumerate(("ALPHA", "BRAVO", "CHARLIE")):
-        axon_env.llm.enqueue([{"text": f"answer-{word}"}])
+        axon_env.llm.enqueue([{"text": f"answer-{word} " + "a detail of the work. " * 400}])      # long enough that a summary saves room
         r = axon_env.run(["-p", *(["--continue"] if i else []), f"prompt-{word} please"])
         _ok(r)
     n = len(axon_env.llm.completion_requests())
@@ -370,7 +370,8 @@ def test_compact_summarises_older_turns_and_persists_across_continue(axon_env: A
     _ok(axon_env.run(["-p", "--continue", "what next"]))
     last = _flat(axon_env.llm.completion_requests()[-1])
     assert "SUMMARY-OF-EARLIER-WORK" in last
-    assert "prompt-ALPHA" not in last and "answer-ALPHA" not in last
+    assert "answer-ALPHA" not in last
+    assert last.count("prompt-ALPHA") == 1           # what the person asked is kept word for word, in the checkpoint
     assert "prompt-CHARLIE" in last                  # the latest turn is kept verbatim
 
 

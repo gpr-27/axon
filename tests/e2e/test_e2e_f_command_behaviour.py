@@ -71,6 +71,7 @@ class Case:
     steps: list[list[str] | str]
     check: Callable[[Ctx], None]
     seed: bool = False
+    seed_answer: str = SEED_ANSWER
     git: bool = False
     setup: Callable[[AxonEnv], None] | None = None
     replies: list[Any] = field(default_factory=list)
@@ -107,7 +108,7 @@ def _run_case(case: Case, root: Path) -> Ctx:
         if case.setup:
             case.setup(env)
         if case.seed:
-            llm.enqueue(*SEED_SCRIPTS)
+            llm.enqueue(*SEED_SCRIPTS[:-1], [{"text": case.seed_answer}])
             r = env.run(["-p", "create seed.py"])
             assert r.code == 0, str(r)
         llm.reset()
@@ -530,6 +531,7 @@ CASES: list[Case] = [
     Case("tips", ["/tips", "/tips off", "/tips"], _tips),
     Case("new", ["/new", "/new python-lib mylib"], _new),
     Case("compact", ["second prompt", "/compact", "/history"], _compact, seed=True,
+         seed_answer=SEED_ANSWER + " A detail of the work." * 400,           # long enough that a summary saves room
          replies=[[{"text": "second answer"}], [{"text": "COMPACT-SUMMARY of it all"}]]),
     Case("btw", ["/btw what is seed.py", "/history"], _btw, seed=True, replies=[[{"text": "BTW-ANSWER"}]]),
     Case("fast", ["/fast", ["--settings", json.dumps({"smallModel": "fake-model"}), "-p", "/fast"]], _fast),
