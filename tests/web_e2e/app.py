@@ -68,7 +68,7 @@ class App:
         subprocess.run("git add -A && git commit -qm init", shell=True, cwd=self.ws, env=self.env.env, check=True)
         (self.env.axon_home / "mcp.json").write_text(json.dumps({"mcpServers": {"tracker": {
             "command": sys.executable, "args": [str(Path(__file__).with_name("ask_server.py"))]}}}), encoding="utf-8")
-        self.port, self.cookie, self.link = 0, "", ""
+        self.port, self.cookie, self.key, self.link = 0, "", "", ""
         self.proc: subprocess.Popen[bytes] | None = None
         self.start()
         self.cookie = self.sign_in(self.link)
@@ -110,7 +110,8 @@ class App:
     def http(self, method: str, path: str, body: Any = None, port: int = 0, cookie: str | None = None) -> tuple[int, dict[str, str], bytes]:
         port = port or self.port
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
-        head = {"Cookie": f"{COOKIE}={self.cookie if cookie is None else cookie}", "Origin": f"http://127.0.0.1:{port}"}
+        head = {"Cookie": f"{COOKIE}={self.cookie if cookie is None else cookie}", "Origin": f"http://127.0.0.1:{port}",
+                "X-Axon-Key": self.key}
         data = None
         if method == "POST":
             data = json.dumps(body or {})
@@ -131,6 +132,7 @@ class App:
         port, path = re.match(r"http://127\.0\.0\.1:(\d+)(/.*)", link).groups()  # type: ignore[union-attr]
         st, head, raw = self.http("GET", path, port=int(port), cookie="")
         assert st == 302, (st, raw)
+        self.key = head["location"].split("#k=")[1]
         return re.search(rf"{COOKIE}=([^;]+)", head["set-cookie"]).group(1)  # type: ignore[union-attr]
 
     # ── pages ──
@@ -139,6 +141,7 @@ class App:
         p = browser.page(**kw)
         url = f"http://127.0.0.1:{port or self.port}"
         p.cdp("Network.setCookie", {"name": COOKIE, "value": cookie or self.cookie, "url": url, "httpOnly": True, "sameSite": "Strict"})
+        p.cdp("Page.addScriptToEvaluateOnNewDocument", {"source": f"if (!localStorage.getItem('axon-page-key')) localStorage.setItem('axon-page-key', '{self.key}')"})
         p.goto(url + path)
         ready(p)
         return p

@@ -87,7 +87,8 @@ _EXTRA_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 _LOGIN_LINK = re.compile(r"([?&]t=)[A-Za-z0-9_\-]{20,}")          # a link that signs a browser or a phone in
 _EXTRA_PATTERNS.append((_LOGIN_LINK, r"\1" + REDACTED))
-_EXTRA_PATTERNS.append((re.compile(r"(/pair#|/#k=|[?&]k=)[A-Za-z0-9_\-]{8,}"), r"\1" + REDACTED))      # a phone's code, a page key
+_KEY_LINK = re.compile(r"(/pair#|/#k=|[?&]k=)[A-Za-z0-9_\-]{8,}")          # a phone's pairing code, a page key
+_EXTRA_PATTERNS.append((_KEY_LINK, r"\1" + REDACTED))
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{1,63})\s*=\s*(.*?)\s*$")
 _BENIGN = re.compile(r"^(true|false|yes|no|on|off|none|null|\d{1,6}|[a-z]{1,5})$", re.I)
 
@@ -145,7 +146,7 @@ def scrub_wire(text: str) -> str:
     the end of a JSON string and eat structure)."""
     try:
         from axon.session.activity import redact_text as base
-        return _LOGIN_LINK.sub(r"\1" + REDACTED, base(text))
+        return _KEY_LINK.sub(r"\1" + REDACTED, _LOGIN_LINK.sub(r"\1" + REDACTED, base(text)))
     except Exception:  # pragma: no cover
         return text
 

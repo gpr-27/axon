@@ -31,11 +31,12 @@ class Web:
         r = conn.getresponse()
         r.read()
         self.cookie = re.search(r"axon_dash=([^;]+)", r.getheader("Set-Cookie")).group(1)  # type: ignore[union-attr]
+        self.key = r.getheader("Location").split("#k=")[1]
         conn.close()
 
     def req(self, method: str, path: str, body: dict | None = None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
-        h = {"Host": f"127.0.0.1:{self.port}", "Cookie": f"axon_dash={self.cookie}", "Origin": f"http://127.0.0.1:{self.port}"}
+        h = {"Host": f"127.0.0.1:{self.port}", "Cookie": f"axon_dash={self.cookie}", "X-Axon-Key": self.key, "Origin": f"http://127.0.0.1:{self.port}"}
         data = None
         if body is not None:
             data = json.dumps(body)
@@ -49,7 +50,7 @@ class Web:
     def stream(self, path: str, sink: list) -> threading.Thread:
         def run() -> None:
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=120)
-            conn.request("GET", path, headers={"Host": f"127.0.0.1:{self.port}", "Cookie": f"axon_dash={self.cookie}"})
+            conn.request("GET", path, headers={"Host": f"127.0.0.1:{self.port}", "Cookie": f"axon_dash={self.cookie}", "X-Axon-Key": self.key})
             r = conn.getresponse()
             while True:
                 line = r.fp.readline()

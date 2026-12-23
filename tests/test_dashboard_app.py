@@ -451,6 +451,7 @@ def _upload(c: Client, name: str, data: bytes, ctype: str = "application/octet-s
     conn.putrequest("POST", f"/api/attach?name={name}", skip_host=True)
     conn.putheader("Host", f"127.0.0.1:{c.srv.port}")
     conn.putheader("Cookie", f"{dash.COOKIE_NAME}={c.cookie}")
+    conn.putheader(dash.KEY_HEADER, c.srv.signins.page_key())
     conn.putheader("Origin", f"http://127.0.0.1:{c.srv.port}")
     conn.putheader("Content-Type", ctype)
     conn.putheader("Content-Length", str(len(data)))
