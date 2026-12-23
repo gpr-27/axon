@@ -12,9 +12,11 @@ import time
 
 import pytest
 
+from fake_llm import script_from_rules
 from fullscreen_term import CLEAN, FullPty, open_full, save_screen
 from harness import AxonEnv
 from test_e2e_d_helpers import posix_only
+from test_e2e_lead_agents import _rule, _write_rule
 
 pytestmark = [pytest.mark.e2e, posix_only]
 
@@ -343,6 +345,75 @@ def test_commands_menus_and_the_transcript_view_come_back_to_the_prompt(opened: 
     assert s.term.state()["alt"] and s.term.state()["mouse"] == [1000, 1002, 1006]
 
 
+# ─── subagents that work beside the lead ────────────────────────────────────
+
+def test_a_report_wakes_the_lead_and_the_half_typed_line_stays(axon_env: AxonEnv) -> None:
+    axon_env.llm.default_script = script_from_rules(_rule())
+    s = open_full(axon_env)
+    try:
+        s.ask("start the survey")
+        s.until("main idle now", timeout=20)
+        s.idle()
+        s.until("1 agent running")
+        s.send("half a tho")
+        s.until("LEAD-SAYS the survey found 7 files", timeout=20)
+        s.until(r"✓ Done in .*\n+ *─+\n *❯ half a tho")         # the turn is over and the line is in the prompt again
+        text = s.text()
+        assert text.count("subagent completed") == 1 and "agent running" not in text
+        assert len(re.findall(r"half a tho", text)) == 1      # one prompt box, nothing left over from the other
+        s.send("ught")
+        s.until("❯ half a thought")
+        s.settle(0.2)
+        s.send("\r")
+        s.until("› half a thought")
+        s.idle()
+        assert any("half a thought" in (r.last_user_text() or "") for r in axon_env.llm.completion_requests())
+    finally:
+        s.close()
+
+
+def test_a_background_agents_question_is_asked_over_the_idle_prompt(axon_env: AxonEnv) -> None:
+    axon_env.llm.default_script = script_from_rules(_write_rule)
+    s = open_full(axon_env, ("--mode", "default"))
+    try:
+        s.ask("start the writer")
+        s.until("main idle now", timeout=20)
+        s.until("Allow Write", timeout=20)
+        s.until("subagent #1")
+        s.until("Yes, don't ask again")
+        assert "Ask anything" not in s.text()                 # the menu is there instead of the prompt
+        time.sleep(0.6)
+        s.send("y")
+        s.until("heard: WROTE", timeout=25)
+        s.idle()
+        assert "◆ Permission" not in s.text()
+        assert (axon_env.workspace / "notes.md").exists()
+    finally:
+        s.close()
+
+
+def test_a_note_typed_in_the_subagent_view_reaches_the_lead(axon_env: AxonEnv) -> None:
+    axon_env.llm.default_script = script_from_rules(_rule(delay=8.0, run_in_background=False))
+    s = open_full(axon_env)
+    try:
+        s.ask("start the survey")
+        s.until("◆ Subagents", timeout=15)
+        s.settle(0.3)
+        s.send("HURRY-NOTE")
+        s.until("HURRY-NOTE")
+        s.send("\r")
+        s.until("main idle now", timeout=7)                   # the agent itself needs 8 s
+        s.until("◆ Subagents", gone=True)
+        assert any("HURRY-NOTE" in r.all_text() for r in axon_env.llm.completion_requests())
+        s.idle()
+        s.wheel(up=True, times=3)
+        s.until("HURRY-NOTE")                                 # what was typed is in the timeline
+        s.send("\x1b[F")
+        s.until("LEAD-SAYS the survey found 7 files", timeout=20)
+    finally:
+        s.close()
+
+
 # ─── the terminal afterwards ────────────────────────────────────────────────
 
 def test_exit_restores_the_terminal_and_leaves_the_conversation(opened: FullPty) -> None:
@@ -494,6 +565,18 @@ def test_the_command_switches_and_the_choice_is_saved(axon_env: AxonEnv) -> None
         assert s.term.state()["mouse"] == []
         assert "INLINE-ANSWER" in s.text()
         assert '"terminalMode": "inline"' in (axon_env.axon_home / "settings.json").read_text()
+    finally:
+        s.close()
+
+
+def test_the_command_outside_the_prompt_only_saves_the_choice(axon_env: AxonEnv) -> None:
+    """``axon -p "/fullscreen on"`` in a terminal (the web page takes the same path): the window is not taken over."""
+    s = FullPty(["-p", "/fullscreen on"], axon_env.env, axon_env.workspace)
+    try:
+        assert s.wait(30) == 0
+        assert "next terminal session" in s.text()
+        assert "\x1b[?1049h" not in s._raw.decode("utf-8", "replace") and s.term.state() == CLEAN
+        assert '"terminalMode": "fullscreen"' in (axon_env.axon_home / "settings.json").read_text()
     finally:
         s.close()
 
