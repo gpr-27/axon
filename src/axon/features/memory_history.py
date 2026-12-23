@@ -165,6 +165,15 @@ def record(ws: Path, key: str, before: str | None, after: str | None, action: st
     """Log one write. ``before`` is the text on disk just before (None: it did not exist), ``after`` the text written
     (None: the file was deleted). A change made outside Axon since the last logged version is logged first, so no
     version is ever lost. Never raises: history must not break a write."""
+    from axon.memory import store as _st
+    try:
+        with _st.lock():                                  # the log is read, extended and written back
+            return _record(ws, key, before, after, action, note)
+    except Exception:
+        return None
+
+
+def _record(ws: Path, key: str, before: str | None, after: str | None, action: str, note: str) -> Entry | None:
     try:
         entries = _load(ws, key)
         nxt = (entries[-1].v if entries else 0) + 1
@@ -233,8 +242,13 @@ def _current_text(ws: Path, key: str) -> tuple[Path | None, str | None]:
 
 def apply_text(ws: Path, key: str, text: str, *, action: str, note: str = "", expected_sha: str | None = None) -> str:
     """Make ``text`` the content of the memory ``key`` (file scope or note). Returns the new sha."""
+    from axon.memory import store as _st
+    with _st.lock():
+        return _apply_text(ws, key, text, action, note, expected_sha)
+
+
+def _apply_text(ws: Path, key: str, text: str, action: str, note: str, expected_sha: str | None) -> str:
     from axon.features import memory_hub as hub, memory_files as mf
-    from axon.session.store import atomic_write_text
     p, cur = _current_text(ws, key)
     assert p is not None
     if expected_sha is not None and sha(cur) != expected_sha:
@@ -246,11 +260,7 @@ def apply_text(ws: Path, key: str, text: str, *, action: str, note: str = "", ex
     if cur is not None:
         mf.trash_copy(ws, scope, p, "replaced")
     p.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(p, text)
-    mem = mf.parse_memory(p, scope)
-    if mem is not None:
-        mf.upsert_index(ws, scope, mem.name, mem.file, mem.description)
-    record(ws, key, cur, text, action, note=note)
+    mf._put(ws, scope, p, cur, text, action, note)
     return file_sha(p)
 
 
