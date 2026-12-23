@@ -1065,8 +1065,9 @@ def _result_payload(agent: Any, result: Any, elapsed: float) -> dict[str, Any]:
     }
 
 
-def run_print_mode(agent: Any, prompt: str, fmt: str, renderer: Any = None) -> int:
-    """Headless single-prompt execution. Slash commands and '#' quick memories are dispatched like
+def run_print_mode(agent: Any, prompt: str, fmt: str, renderer: Any = None, typed_text: str | None = None) -> int:
+    """Headless single-prompt execution. ``typed_text``: the part of the prompt given on the command line, without piped
+    input; only that is read by automatic memory. Slash commands and '#' quick memories are dispatched like
     in the REPL; prompts they queue (e.g. /loop 2x) run before exit, within --max-turns and the budget."""
     if not prompt.strip():
         return _print_error(fmt, "no prompt given (pass it as an argument or pipe it on stdin)", 2, "no_prompt")
@@ -1079,7 +1080,7 @@ def run_print_mode(agent: Any, prompt: str, fmt: str, renderer: Any = None) -> i
                 return _drain_print_queue(agent, fmt, renderer, code)
             finally:
                 _stop_loops(agent)
-    return _print_turn(agent, prompt, fmt, renderer)
+    return _print_turn(agent, prompt, fmt, renderer, typed_text)
 
 
 def _print_error(fmt: str, message: str, code: int, subtype: str) -> int:
@@ -1105,7 +1106,7 @@ def _drain_print_queue(agent: Any, fmt: str, renderer: Any, code: int) -> int:
         if item is None:
             break
         ran += 1
-        code = _print_turn(agent, str(getattr(item, "text", item)), fmt, renderer)
+        code = _print_turn(agent, str(getattr(item, "text", item)), fmt, renderer, getattr(item, "typed_text", None))
         if code == 130 or getattr(agent, "_last_print_stop", "") in ("budget_exceeded", "blocked"):
             break
     return code
@@ -1119,13 +1120,13 @@ def _stop_loops(agent: Any) -> None:
             pass
 
 
-def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None) -> int:
+def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None, typed_text: str | None = None) -> int:
     _journal("prompt", {"text": prompt, "source": "print", "format": fmt}, agent=agent)
     prompt = expand_file_mentions(expand_agent_mentions(prompt, agent.settings.workspace), agent.settings.workspace,
                                   warn_secrets=_warn_secret_in_mention)
     t0 = time.time()
     try:
-        result = agent.run_turn(prompt)
+        result = agent.run_turn(prompt, **_typed(typed_text))
     except KeyboardInterrupt:
         sys.stderr.write("\n")
         return _print_error(fmt, "interrupted", 130, "interrupted")
@@ -1328,7 +1329,12 @@ def _report_interrupted_turn(agent: Any, renderer: Any, elapsed: float) -> None:
         print(f"\n\n  {TEAL}Stopped by user.{RST}\n")
 
 
-def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str) -> None:
+def _typed(text: str | None) -> dict[str, Any]:
+    """run_turn's arguments for words a person typed. Empty for a prompt that code, a file or a schedule wrote."""
+    return {"typed_text": text, "origin": "user"} if text else {}
+
+
+def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, typed_text: str | None = None) -> None:
     from axon.ui.theme import CYAN, ROSE, RST, SLATE
     try:
         from axon.ui.in_flight import InFlightInputListener
@@ -1340,9 +1346,9 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str) -> N
     try:
         with listener:
             if _use_turn_thread(agent):
-                res = agent.run_turn_threaded(turn_input)
+                res = agent.run_turn_threaded(turn_input, **_typed(typed_text))
             else:
-                res = agent.run_turn(turn_input)
+                res = agent.run_turn(turn_input, **_typed(typed_text))
     except KeyboardInterrupt:
         _report_interrupted_turn(agent, renderer, time.time() - t0)
         return
@@ -1416,8 +1422,11 @@ def report_background(agent: Any, renderer: Any) -> int:
 _BUSY_BLOCKED = ("/clear", "/new", "/reset", "/compact", "/resume", "/rewind", "/branch", "/fork", "/model", "/exit", "/quit")
 
 
-def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False, plain: bool = False) -> bool:
+def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False, plain: bool = False,
+                 typed_text: str | None = None) -> bool:
     """Handle one REPL input line. Returns False when the session should end.
+
+    *typed_text*: for a queued line, the words a person typed (None: code queued it). A line from the prompt is typed.
 
     *plain*: the text was not typed by the person (a scheduled prompt the model wrote, a loop.md from the repository).
     It goes to the model as it is: no shell, command, memory or @file handling, each of which would skip the
@@ -1476,6 +1485,7 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
                 print(f"  {SLATE}A background turn is still running; press Ctrl+C twice to quit anyway.{RST}\n")
                 return True
             item = agent.message_queue.push(line)
+            item.typed_text = line
             print(f"  {CYAN}Queued #{item.id}: it runs when the background turn finishes.{RST}\n")
             return True
 
@@ -1494,13 +1504,14 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
         if len(parts) > 1:
             line, follow_ups = parts[0], parts[1:]
 
+    typed = typed_text if from_queue else line         # before the content of mentioned files becomes part of it
     _journal("prompt", {"text": line, "source": "queue" if from_queue else "typed"}, agent=agent)
     line = expand_file_mentions(expand_agent_mentions(line, agent.settings.workspace), agent.settings.workspace,
                                 warn_secrets=_warn_secret_in_mention)
 
     if follow_ups:
         for extra in follow_ups:
-            agent.message_queue.push(extra)
+            agent.message_queue.push(extra).typed_text = extra
         n = len(follow_ups)
         print(f"\n  {MINT}Queued {n} follow-up question{'s' if n > 1 else ''} (in queue: {len(agent.message_queue)}){RST}\n")
 
@@ -1517,7 +1528,7 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
             print(f"    {GOLD}{att.label}{RST} {WHITE}{BOLD}{Path(att.original_path).name}{RST} {SLATE}({att.size_bytes / 1024:.1f} KB{dim_str}){RST}")
         print()
 
-    _run_agent_turn(agent, renderer, line, "Queued prompt" if from_queue else "Turn")
+    _run_agent_turn(agent, renderer, line, "Queued prompt" if from_queue else "Turn", typed)
     return True
 
 
@@ -1539,7 +1550,8 @@ def drain_queue(agent: Any, renderer: Any) -> bool:
         from axon.commands.workspace_cmds import after_queued_run, before_queued_run
         before_queued_run(agent, nxt.id)
         try:
-            if not process_line(agent, renderer, nxt.text, from_queue=True, plain=getattr(nxt, "plain", False)):
+            if not process_line(agent, renderer, nxt.text, from_queue=True, plain=getattr(nxt, "plain", False),
+                                typed_text=getattr(nxt, "typed_text", None)):
                 return False
         except KeyboardInterrupt:
             print("\n  Stopped queued prompt.\n")
@@ -1657,7 +1669,8 @@ def _serve_page_requests(agent: Any, renderer: Any, log: Any) -> bool:
     from axon.ui.theme import RST, TEAL
     if not INBOX.has_pending():
         return True
-    ctx = ReplContext(agent, lambda text: _run_agent_turn(agent, renderer, text, "Turn"),
+    ctx = ReplContext(agent, lambda text, typed_text=None, origin="": _run_agent_turn(
+                          agent, renderer, text, "Turn", typed_text if origin == "user" else None),
                       lambda: _redraw_for_new_size(agent, renderer, log, note="Chat opened from the web page"))
     try:
         INBOX.run_pending(ctx)
@@ -1958,7 +1971,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    prompt = " ".join(args.prompt).strip()
+    prompt = typed_prompt = " ".join(args.prompt).strip()
     stdin_content = read_piped_stdin()
     if stdin_content:
         prompt = f"{stdin_content}\n\n{prompt}".strip() if prompt else stdin_content
@@ -2177,7 +2190,7 @@ def main(argv: list[str] | None = None) -> int:
     exit_reason = "exit"
     try:
         if headless:
-            return run_print_mode(agent, prompt, fmt, renderer)
+            return run_print_mode(agent, prompt, fmt, renderer, typed_text=typed_prompt)
         return run_repl(agent, renderer)
     except KeyboardInterrupt:
         exit_reason = "interrupt"

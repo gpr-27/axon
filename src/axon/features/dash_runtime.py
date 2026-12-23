@@ -349,14 +349,14 @@ class Runtime:
             return
         self._run_turn_orig = orig
 
-        def run_turn(user_input: str) -> Any:
+        def run_turn(user_input: str, **typed: Any) -> Any:          # typed_text and origin pass through
             shown = self._next_display if self._next_display is not None else user_input
             self._next_display = None
             self.hub.emit("user", {"text": shown[:20000], "chars": len(shown)})
             self.hub.emit("turn_start", {})
             t0 = time.time()
             try:
-                res = orig(user_input)
+                res = orig(user_input, **typed)
             except KeyboardInterrupt:
                 self.last_result = {"stop": "interrupted"}
                 self.hub.emit("interrupted", {"message": "Stopped."})
@@ -626,14 +626,20 @@ class Runtime:
             pass
 
     # ── turns ──
-    def send(self, line: str, display: str | None = None, steer: bool = True) -> dict[str, Any]:
-        """Start a turn, or queue the message when one is running (like typing during a turn in the terminal)."""
+    def send(self, line: str, display: str | None = None, steer: bool = True, typed: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Start a turn, or queue the message when one is running (like typing during a turn in the terminal).
+        ``display`` is what the person typed, before mentions and attachments became part of ``line``; it is also what
+        automatic memory reads, unless ``typed`` (run_turn's ``typed_text`` and ``origin``) says otherwise."""
+        if typed is None:
+            typed = {"typed_text": display, "origin": "user"} if display else {}
         agent = self.agent
         with self.lock:
             if self.busy:
                 from axon.ui.in_flight import push_queued
                 item = push_queued(agent.message_queue, line, steer=steer)
                 from axon.agent.loop import STEER_STATE_TEXT
+                if typed.get("origin") == "user":
+                    item.typed_text = typed.get("typed_text")     # read when the queue is drained after the turn
                 try:
                     item.shown = True     # the page shows it as soon as it is queued: delivery does not repeat it
                 except Exception:
@@ -646,10 +652,10 @@ class Runtime:
         if self.external:
             from axon.ui.repl_inbox import INBOX
             if INBOX.active:         # the terminal's main loop runs it: that thread owns the screen
-                req = INBOX.post(lambda ctx: self._turn_on_terminal(ctx, line, display), cancel=self._turn_cancelled)
+                req = INBOX.post(lambda ctx: self._turn_on_terminal(ctx, line, display, typed), cancel=self._turn_cancelled)
                 threading.Thread(target=self._note_if_terminal_holds, args=(req,), name="axon-dash-wait", daemon=True).start()
                 return {"queued": False}
-        threading.Thread(target=self._turn_loop, args=(line, display), name="axon-dash-turn", daemon=True).start()
+        threading.Thread(target=self._turn_loop, args=(line, display, typed), name="axon-dash-turn", daemon=True).start()
         return {"queued": False}
 
     WAIT_NOTE_S = 2.0
@@ -664,7 +670,7 @@ class Runtime:
     def _turn_cancelled(self) -> None:
         self.turn_active = False
 
-    def _turn_on_terminal(self, ctx: Any, line: str, display: str | None) -> None:
+    def _turn_on_terminal(self, ctx: Any, line: str, display: str | None, typed: dict[str, Any] | None = None) -> None:
         """A turn sent from the page, shown in the terminal like a typed one. The page still answers its approvals."""
         agent = self.agent
         prev_approval = agent.on_approval
@@ -677,12 +683,12 @@ class Runtime:
         self._next_display = display
         print("\n  From the web page:", flush=True)
         try:
-            ctx.run_turn(line)
+            ctx.run_turn(line, **(typed or {}))
         finally:
             agent.on_approval = prev_approval
             self.turn_active = False
 
-    def _turn_loop(self, line: str, display: str | None) -> None:
+    def _turn_loop(self, line: str, display: str | None, typed: dict[str, Any] | None = None) -> None:
         agent = self.agent
         swapped = False
         prev_approval = agent.on_approval
@@ -698,10 +704,11 @@ class Runtime:
         try:
             text: str | None = line
             shown = display
+            said = dict(typed or {})
             while text is not None:
                 self._next_display = shown
                 try:
-                    res = agent.run_turn_threaded(text)
+                    res = agent.run_turn_threaded(text, **said)
                 except KeyboardInterrupt:
                     pass                                   # the wrapper already announced it
                 except Exception as exc:                   # a turn that crashed must say so, or the page just stops
@@ -710,10 +717,13 @@ class Runtime:
                     if res is None:
                         self.hub.emit("note", {"message": "The turn moved to the background."})
                 text = shown = None
+                said = {}
                 if not self.external:                      # the REPL drains its own queue
                     nxt = agent.message_queue.pop()
                     if nxt is not None and nxt.text.strip():
                         text = nxt.text
+                        words = getattr(nxt, "typed_text", None)
+                        said = {"typed_text": words, "origin": "user"} if words else {}
         finally:
             if swapped:
                 agent.on_approval = prev_approval
@@ -948,7 +958,7 @@ class CommandRunner:
             t0 = time.time()
             buf = _PageOut()
             ok, message, exit_req = True, "", False
-            captured: list[str] = []
+            captured: list[tuple[str, dict[str, Any]]] = []       # prompts the command wanted to run, and what of them was typed
             if not _RUN_LOCK.acquire(timeout=5):
                 job.finish({"ok": False, "html": "", "message": "Another command is still running. Wait for it to finish, or press Stop.", "ms": 0})
                 return
@@ -963,7 +973,7 @@ class CommandRunner:
 
             def capture(user_input: str, *a: Any, **k: Any) -> Any:
                 if threading.current_thread() is me:
-                    captured.append(user_input)
+                    captured.append((user_input, k))
                     return None
                 return (orig_turn or type(agent).run_turn.__get__(agent))(user_input, *a, **k)
 
@@ -1049,9 +1059,9 @@ class CommandRunner:
                 rt.cmd_thread = None
             if captured:
                 try:
-                    rt.send(captured[0], display=line)
-                    for extra in captured[1:]:
-                        rt.send(extra, steer=False)
+                    rt.send(captured[0][0], display=line, typed=captured[0][1])
+                    for extra, typed in captured[1:]:
+                        rt.send(extra, steer=False, typed=typed)
                 except Exception as e:  # noqa: BLE001
                     rt.hub.emit("error", {"message": f"{type(e).__name__}: {e}"})
 

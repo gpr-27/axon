@@ -471,10 +471,11 @@ class AxonSession:
         """Interrupt the running turn (takes effect at the next streamed event)."""
         self._cancel.set()
 
-    def _work(self, prompt: str, q: queue.Queue[Any]) -> None:
+    def _work(self, prompt: str, q: queue.Queue[Any], typed_text: str | None = None, origin: str = "unknown") -> None:
         t0 = time.time()
         try:
-            result = self.agent.run_turn(prompt)
+            said = {"typed_text": typed_text, "origin": origin} if typed_text else {}
+            result = self.agent.run_turn(prompt, **said)
         except KeyboardInterrupt:
             from axon.agent.loop import TurnResult
             from axon.providers.base import Usage
@@ -487,8 +488,11 @@ class AxonSession:
                                 iterations=0, tool_calls_count=0, usage=Usage(), error=str(e))
         q.put((_DONE, result, time.time() - t0))
 
-    def query(self, prompt: str) -> Iterator[dict[str, Any]]:
-        """Run one turn, yielding events as they happen; the last one has ``type == "result"``."""
+    def query(self, prompt: str, *, typed_text: str | None = None, origin: str = "unknown") -> Iterator[dict[str, Any]]:
+        """Run one turn, yielding events as they happen; the last one has ``type == "result"``.
+
+        Automatic memory learns only from ``typed_text`` with ``origin="user"``: pass the words a person typed, without
+        what your program added to the prompt. Left out, the turn runs the same and nothing is remembered from it."""
         if not isinstance(prompt, str) or not prompt.strip():
             raise SDKError("prompt must be a non-empty string")
         with self._lock:
@@ -504,7 +508,7 @@ class AxonSession:
                     self.agent.start_session("resume" if (self.options.resume or self.options.continue_session) else "startup")
                 except Exception:
                     pass
-            self._worker = threading.Thread(target=self._work, args=(prompt, q), name="axon-sdk-turn", daemon=True)
+            self._worker = threading.Thread(target=self._work, args=(prompt, q, typed_text, origin), name="axon-sdk-turn", daemon=True)
         yield self.init_event()
         self._worker.start()
         finished = False
@@ -522,8 +526,8 @@ class AxonSession:
                 self.cancel()  # consumer stopped iterating: stop the turn
             self._queue = None if finished else self._queue
 
-    def run(self, prompt: str) -> Result:
-        events = list(self.query(prompt))
+    def run(self, prompt: str, *, typed_text: str | None = None, origin: str = "unknown") -> Result:
+        events = list(self.query(prompt, typed_text=typed_text, origin=origin))
         return Result.from_event(events[-1], events)
 
     def close(self, reason: str = "exit") -> None:
@@ -544,18 +548,19 @@ class AxonSession:
         self.close()
 
 
-def query(prompt: str, options: AxonOptions | None = None) -> Iterator[dict[str, Any]]:
-    """One-shot: build an agent, run ``prompt``, yield JSON-serializable events."""
+def query(prompt: str, options: AxonOptions | None = None, *, typed_text: str | None = None,
+          origin: str = "unknown") -> Iterator[dict[str, Any]]:
+    """One-shot: build an agent, run ``prompt``, yield JSON-serializable events. See :meth:`AxonSession.query`."""
     session = AxonSession(options)
     try:
-        yield from session.query(prompt)
+        yield from session.query(prompt, typed_text=typed_text, origin=origin)
     finally:
         session.close()
 
 
-def run(prompt: str, options: AxonOptions | None = None) -> Result:
+def run(prompt: str, options: AxonOptions | None = None, *, typed_text: str | None = None, origin: str = "unknown") -> Result:
     """One-shot blocking call returning the final :class:`Result` (with all events)."""
-    events = list(query(prompt, options))
+    events = list(query(prompt, options, typed_text=typed_text, origin=origin))
     return Result.from_event(events[-1], events)
 
 

@@ -1416,7 +1416,7 @@ class DashServer(ThreadingHTTPServer):
             if q is None:
                 raise DashError("the live session has no message queue", 409)
             busy = bool(getattr(agent, "busy", False))
-            q.push(text, steer=busy)
+            q.push(text, steer=busy).typed_text = text
             return {"queued": True, "live": True, "busy": busy,
                     "message": ("Delivered to the running turn." if busy else
                                 "Queued on the live terminal session. It runs when that session next reads its queue.")}
@@ -1455,7 +1455,7 @@ class DashServer(ThreadingHTTPServer):
             opts = AxonOptions(workspace=ws, resume=run.session_id, mode=mode, can_use_tool=can_use_tool)
             session = AxonSession(opts)
             run.session = session
-            for ev in session.query(text):
+            for ev in session.query(text, typed_text=text, origin="user"):
                 s = _slim(ev)
                 if s is not None:
                     run.q.put(s)
