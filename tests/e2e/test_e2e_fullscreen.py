@@ -105,20 +105,19 @@ def test_click_opens_and_closes_a_long_command_output(axon_env: AxonEnv) -> None
 
 
 def test_click_opens_and_closes_a_subagent(axon_env: AxonEnv) -> None:
-    axon_env.llm.enqueue([{"tool": "Task", "args": {"description": "look around", "prompt": "Say what you see",
-                                                    "subagent_type": "general-purpose"}}],
-                         [{"text": "SUB-REPORT first\n\nsecond\n\nthird"}], [{"text": "LEAD-DONE"}])
+    axon_env.llm.default_script = script_from_rules(_rule(delay=0.5, run_in_background=False))
     s = open_full(axon_env)
     try:
-        s.ask("delegate")
-        s.until("LEAD-DONE", timeout=40)
+        s.ask("start the survey")
+        s.until("main idle now", timeout=40)
         s.idle()
         s.settle()
         assert "Output #1" not in s.text()
-        s.click(r"(Task|Agent) +input|(Task|Agent)\b.*look around")
+        s.click(r"Task +input")
         s.until(r"Output #1")
-        s.click(r"▾ ● (Task|Agent)")
+        s.click(r"▾ ● Task")
         s.until(r"Output #1", gone=True)
+        s.until(r"Task +input")
     finally:
         s.close()
 
