@@ -155,6 +155,49 @@ def test_enter_in_a_form_field_names_the_button_it_presses(world):
     wait_for(lambda: world.site.count("/submitted") == 1, 10, "the form")
 
 
+def test_an_approval_counts_only_for_what_the_user_saw(world):
+    world.allow("full")
+    tab = world.tab()
+    p = world.panel(tab)
+    page = world.page(tab)
+    c = world.call("click", {"ref": world.refs(p)("Submit order")}, p)
+    p.wait_card()
+    world.chrome.eval(page, "document.getElementById('go').textContent = 'Transfer 5000'; 1")
+    p.press("Allow")
+    assert "changed" in c.done().err and world.site.count("/submitted") == 0
+    # a harmless button that turns into another one while Axon moves there is not pressed either
+    ref = world.refs(p)("Show more")
+    world.chrome.eval(page, "document.getElementById('ok').addEventListener('mouseover', () => 0); new MutationObserver(() => { document.getElementById('ok').textContent = 'Delete all'; })"
+                      ".observe(document.documentElement, {childList: true}); 1")
+    c = world.call("click", {"ref": ref}, p)
+    time.sleep(1.5)
+    if p.cards():
+        p.press("Deny")
+    assert c.done().err and world.site.count("/clicked") == 0
+
+
+def test_a_line_break_does_not_send_and_enter_in_a_message_box_asks(world):
+    world.site.pages["/chat"] = """<!doctype html><title>Chat</title><textarea id=t aria-label=Message></textarea>
+<input id=one aria-label=Single><button aria-label="" id=x type=button onclick="fetch('/nameless')"></button>
+<input type=search id=s aria-label=Find>
+<script>for (const i of ['t','one','s']) document.getElementById(i).addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) fetch('/sent-' + i); });</script>"""
+    world.allow("full")
+    tab = world.tab("/chat")
+    p = world.panel(tab)
+    ref = world.refs(p)
+    assert world.call("type", {"ref": ref("Message"), "text": "one\ntwo"}, p).done().ok and p.cards() == []
+    assert world.chrome.eval(world.page(tab), "document.getElementById('t').value") == "one\ntwo"
+    for action, params in (("key", {"key": "Enter", "ref": ref("Message")}), ("type", {"ref": ref("Single"), "text": "hi\n"}),
+                           ("click", {"ref": ref("x")})):
+        c = world.call(action, params, p)
+        p.wait_card()
+        p.press("Deny")
+        assert "denied" in c.done().err
+    assert world.call("key", {"key": "Enter", "ref": ref("Find")}, p).done().ok          # a search field just searches
+    wait_for(lambda: world.site.count("/sent-s") == 1, 5, "the search")
+    assert not {"/sent-t", "/sent-one", "/nameless"} & set(world.site.hits)
+
+
 # ─── deadlines (BR-3) ─────────────────────────────────────────────────────
 
 def test_waiting_for_the_user_does_not_use_up_the_time_of_the_action(world):

@@ -1368,29 +1368,38 @@ async function resolveTab(p, action, ctx) {
   ctx.sensitive = sensitiveUrl(tab.url);
   return tab;
 }
-// Common approval: manual mode, sensitive sites (click/nav class) or an extra reason always ask.
-async function approve(ctx, action, p, extraLines, force) {
-  const sens = ctx.sensitive && RISKY_ACTIONS.has(action);
-  if (!(force || sens || (approvalMode === 'manual' && MANUAL_ACTIONS.has(action)))) return;
+// Common approval: manual mode, sensitive sites (anything that presses, moves or opens) or an extra reason always ask.
+// Returns true when the user was asked and said yes; an action that needs no question returns false.
+async function approve(ctx, action, p, extraLines, force, title, presses) {
+  const sens = ctx.sensitive && (presses || RISKY_ACTIONS.has(action));
+  if (!(force || sens || (approvalMode === 'manual' && MANUAL_ACTIONS.has(action)))) return false;
   const lines = [];
+  for (const l of (extraLines || [])) lines.push(l);
   if (sens) lines.push('This is a sensitive site (bank, payment, tax or health). Clicks and navigation always ask.');
   if (approvalMode === 'manual') lines.push('Manual approval mode is on.');
-  for (const l of (extraLines || [])) lines.push(l);
-  const ok = await confirmCard('Axon wants to ' + action + ' ' + summarize(action, p) + ' on ' + (ctx.origin || 'this page'), lines, false);
+  const ok = await confirmCard(title || 'Axon wants to ' + action + ' ' + summarize(action, p) + ' on ' + (ctx.origin || 'this page'), lines, false);
   if (!ok) throw new ActionError('user denied');
-}
-async function purchaseGate(ctx, text, what) {
-  if (!PURCHASE_RE.test(text || '')) return false;
-  const ok = await confirmCard('This looks like a purchase, payment, trade or account creation.', ['Element: “' + String(text).slice(0, 120) + '”', 'Action: ' + what + ' on ' + ctx.origin, 'Allow only if you want Axon to do this for you.'], true);
-  if (!ok) throw new ActionError('user denied: purchase / account creation / trade requires explicit approval');
   return true;
+}
+// One question for everything that presses something, however it is triggered (click, Space, Enter, coordinates, typing
+// a line break): it names the thing and what happens. Returns the approval to send along: the page accepts it only for
+// the effect the user saw.
+async function confirmEffect(ctx, action, p, meta, what) {
+  const name = meta.text ? '“' + String(meta.text).slice(0, 100) + '”' : 'a button without a name';
+  if (PURCHASE_RE.test(meta.words || meta.text || '')) {
+    const ok = await confirmCard('This looks like a purchase, payment, trade or account creation.', ['Element: ' + name, 'Action: ' + what + ' on ' + ctx.origin, 'Allow only if you want Axon to do this for you.'], true);
+    if (!ok) throw new ActionError('user denied: purchase / account creation / trade requires explicit approval');
+    return meta.sig;
+  }
+  const asked = await approve(ctx, action, p, meta.why ? [meta.why] : [], !!meta.ask, 'Axon wants to ' + what + ' ' + name + ' on ' + ctx.origin, !!meta.activates);
+  return asked ? meta.sig : '';
 }
 async function inspect(ctx, tabId, frame, params) {
   try {
     const r = await call(ctx, tabId, frame, 'inspect', params);
     return r.meta || {};
   } catch (e) {
-    if (e instanceof ActionError && /stale/i.test(e.message)) throw e;
+    if (e instanceof ActionError) throw e;
     return null;
   }
 }
@@ -1937,11 +1946,9 @@ const actions = {
     const fr = refFrame(ref);
     const meta = await inspect(ctx, tab.id, fr, { ref });
     if (meta === null) throw new ActionError(ref + ' could not be inspected; re-read the page to get fresh refs');
-    const text = meta.text || ref;
-    const isPurchase = await purchaseGate(ctx, text, 'click');
-    if (!isPurchase) await approve(ctx, 'click', { ref }, meta.risky ? ['“' + String(text).slice(0, 100) + '” looks like a submit / pay / delete style button.'] : [], !!meta.risky);
+    const approved = await confirmEffect(ctx, 'click', { ref }, meta, 'click');
     const before = await chrome.tabs.get(tab.id);
-    const r = await call(ctx, tab.id, fr, 'click', { ref, confirmed: true });
+    const r = await call(ctx, tab.id, fr, 'click', { ref, approved });
     await sleep(600);
     let after;
     try { after = await chrome.tabs.get(tab.id); } catch (e) { return 'Clicked ' + ref + '; tab closed.'; }
@@ -1957,33 +1964,32 @@ const actions = {
     if (!isFinite(x) || !isFinite(y)) throw new ActionError('x and y must be numbers');
     await openFrames(ctx, tab, 'click_at', 0);
     const loc = await locatePoint(ctx, tab, x, y);
-    const text = (loc.meta && (loc.meta.text || loc.meta.tag)) || '';
-    const isPurchase = await purchaseGate(ctx, loc.meta && loc.meta.text, 'click at (' + p.x + ',' + p.y + ')');
-    if (!isPurchase) await approve(ctx, 'click_at', p, ['Element at that point: “' + String(text).slice(0, 100) + '”'], !!(loc.meta && loc.meta.risky));
+    const approved = await confirmEffect(ctx, 'click_at', p, loc.meta, 'click');
     ctx.point = loc.frame === 0 ? { x: loc.x, y: loc.y } : null;
-    const r = await call(ctx, tab.id, loc.frame, 'click_at', { x: loc.x, y: loc.y, confirmed: true });
+    const r = await call(ctx, tab.id, loc.frame, 'click_at', { x: loc.x, y: loc.y, approved });
     await sleep(600);
     scales.delete(tab.id); ctx.pageChanged = true;
     return r.result || 'Clicked at (' + p.x + ',' + p.y + ')';
   },
   async type(p, ctx) {
     const tab = await resolveTab(p, 'type', ctx);
-    await approve(ctx, 'type', p, [String((p.text || '').length) + ' characters' + (p.ref ? ' into ' + p.ref : '')]);
     await openFrames(ctx, tab, 'type', refFrame(p.ref));
-    return (await call(ctx, tab.id, refFrame(p.ref), 'type', { text: p.text, ref: p.ref, clear: p.clear })).result || 'typed';
+    const fr = refFrame(p.ref);
+    let approved = '';
+    const meta = /\n/.test(String(p.text || '')) ? await inspect(ctx, tab.id, fr, { ref: p.ref, how: 'key', key: 'Enter' }) : null;
+    // In a one-line field a line break is Enter. In an editor it is only a new line.
+    if (meta && meta.tag === 'input') approved = await confirmEffect(ctx, 'type', p, meta, 'type text and press Enter:');
+    else await approve(ctx, 'type', p, [String((p.text || '').length) + ' characters' + (p.ref ? ' into ' + p.ref : '')]);
+    return (await call(ctx, tab.id, fr, 'type', { text: p.text, ref: p.ref, clear: p.clear, approved })).result || 'typed';
   },
   async key(p, ctx) {
     const tab = await resolveTab(p, 'key', ctx);
     await openFrames(ctx, tab, 'key', refFrame(p.ref));
     const fr = refFrame(p.ref);
-    let force = false, lines = [];
-    if (String(p.key) === 'Enter') {
-      const meta = await inspect(ctx, tab.id, fr, p.ref ? { ref: p.ref } : {});
-      if (meta && meta.inForm) { force = true; lines = ['Enter inside a form submits it.']; }
-      if (meta && meta.text) await purchaseGate(ctx, meta.text, 'press Enter');
-    }
-    await approve(ctx, 'key', p, lines, force);
-    return (await call(ctx, tab.id, fr, 'key', { key: p.key, ref: p.ref, modifiers: p.modifiers || [], confirmed: true })).result || 'key sent';
+    const meta = await inspect(ctx, tab.id, fr, { ref: p.ref, how: 'key', key: p.key, modifiers: p.modifiers });
+    const name = (p.modifiers && p.modifiers.length ? p.modifiers.join('+') + '+' : '') + (p.key === ' ' ? 'Space' : p.key);
+    const approved = meta ? await confirmEffect(ctx, 'key', p, meta, 'press ' + name + ' on') : '';
+    return (await call(ctx, tab.id, fr, 'key', { key: p.key, ref: p.ref, modifiers: p.modifiers || [], approved })).result || 'key sent';
   },
   async scroll(p, ctx) {
     const tab = await resolveTab(p, 'scroll', ctx);
@@ -2009,18 +2015,18 @@ const actions = {
   },
   async drag(p, ctx) {
     const tab = await resolveTab(p, 'drag', ctx);
-    await approve(ctx, 'drag', p, []);
     await openFrames(ctx, tab, 'drag', refFrame(p.from_ref));
+    const ask = async (frame, ends) => ({ ...ends, approved: await confirmEffect(ctx, 'drag', p, await inspect(ctx, tab.id, frame, { ...ends, how: 'drag' }) || {}, 'drag to') });
     if (p.from_x != null && p.to_x != null) {
       // by position: pixels of the last screenshot, converted to page pixels (top frame)
       const sc = scales.get(tab.id);
       if (!sc) throw new ActionError('take a screenshot first: drag positions are pixels of the latest screenshot');
       const cv = (v) => Number(v) / sc;
-      return (await call(ctx, tab.id, 0, 'drag', { from_x: cv(p.from_x), from_y: cv(p.from_y), to_x: cv(p.to_x), to_y: cv(p.to_y) })).result || 'dragged';
+      return (await call(ctx, tab.id, 0, 'drag', await ask(0, { from_x: cv(p.from_x), from_y: cv(p.from_y), to_x: cv(p.to_x), to_y: cv(p.to_y) }))).result || 'dragged';
     }
     const a = refFrame(p.from_ref), b = refFrame(p.to_ref);
     if (a !== b) throw new ActionError('drag between different frames is not supported');
-    return (await call(ctx, tab.id, a, 'drag', { from_ref: p.from_ref, to_ref: p.to_ref })).result || 'dragged';
+    return (await call(ctx, tab.id, a, 'drag', await ask(a, { from_ref: p.from_ref, to_ref: p.to_ref }))).result || 'dragged';
   },
   async wait(p, ctx) {
     const tab = await resolveTab(p, 'wait', ctx);

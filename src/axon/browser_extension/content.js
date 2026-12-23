@@ -323,18 +323,22 @@
     else { setNative(el, v.slice(0, s) + ch + v.slice(e)); try { el.setSelectionRange(s + ch.length, s + ch.length); } catch (x) { /* ignore */ } }
     inputEv(el, ch, 'insertText');
   }
-  async function typeInto(el, text, delay) {
+  // A line break is Shift+Enter in an editor: plain Enter sends the message in many chat boxes. In a one-line field it
+  // is Enter only when the user approved that (enter), else a space.
+  async function typeInto(el, text, delay, enter) {
     try { el.focus(); } catch (e) { /* ignore */ }
     const chars = Array.from(String(text));
     for (let i = 0; i < chars.length; i++) {
       const ch = chars[i];
       if (ch === '\n') {
+        if (el.tagName === 'INPUT' && !enter) { insertChar(el, ' '); continue; }
         const ki = keyInfo('Enter');
-        if (!keyEv(el, 'keydown', ki, {})) continue;
-        keyEv(el, 'keypress', ki, {});
+        const mods = el.tagName === 'INPUT' ? {} : { shift: true };
+        if (!keyEv(el, 'keydown', ki, mods)) continue;
+        keyEv(el, 'keypress', ki, mods);
         if (el.tagName === 'TEXTAREA') insertChar(el, '\n');
-        else if (isEditable(el)) el.ownerDocument.execCommand('insertParagraph');
-        keyEv(el, 'keyup', ki, {});
+        else if (isEditable(el)) el.ownerDocument.execCommand('insertLineBreak');
+        keyEv(el, 'keyup', ki, mods);
         continue;
       }
       const ki = keyInfo(ch);
@@ -772,6 +776,7 @@
       opts = await waitOptions(el, 1500);
     }
     const best = pickBest(opts, value);
+    if (best && pressesSomething(best)) return PRESS;
     if (best) {
       const txt = one(textOf(best) || best.value, 60);
       clickSeq(best);
@@ -781,7 +786,13 @@
     fire(el, 'change');
     return { ok: true, msg: '✓ typed "' + one(value, 40) + '" but ' + (opts.length ? 'no dropdown option matched' : 'no dropdown appeared') + '; verify the field' };
   }
+  // Filling chooses values. A menu entry or button that sends, pays or deletes is a click, which asks the user.
+  const PRESS = { ok: false, msg: '✗ this is a button, not a value: use BrowserClick' };
+  function pressesSomething(el) {
+    return !!el.closest('button,a[href],[role=button],[role=menuitem],.dropdown-item') && effect(el, 'click').ask;
+  }
   async function pickFromPopup(trigger, value) {
+    if (pressesSomething(trigger)) return PRESS;
     trigger.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     clickSeq(trigger);
     const opts = await waitOptions(trigger, 1500);
@@ -790,6 +801,7 @@
       try { keyEv(trigger, 'keydown', keyInfo('Escape'), {}); } catch (e) { /* ignore */ }
       return { ok: false, msg: '✗ no option matching "' + value + '"' + (opts.length ? ' (options: ' + opts.slice(0, 12).map((o) => one(textOf(o), 30)).join(' / ') + ')' : '') };
     }
+    if (pressesSomething(best)) return PRESS;
     const txt = one(textOf(best), 60);
     clickSeq(best);
     await sleep(120);
@@ -1020,15 +1032,54 @@
 
   // ---------- inspect / risky ----------
   const RISKY = /submit|pay\b|payment|purchase|buy|place order|order now|confirm|send|apply|delete|remove|sign ?up|register|checkout|book|donate|publish|transfer|subscribe|authorize|unsubscribe|agree|accept|cancel (my |your )?(subscription|account|order)/i;
+  // The same in other languages: a button that sends, pays or deletes.
+  const RISKY2 = /\b(erase|wipe|deactivate|close account|withdraw|approve|post|place (a )?bid)\b|löschen|kaufen|bezahlen|absenden|senden|bestellen|bestätigen|überweisen|kündigen|supprimer|acheter|payer|envoyer|commander|confirmer|valider|eliminar|borrar|comprar|pagar|enviar|confirmar|transferir|elimina|acquista|\bpaga\b|invia|conferma|excluir|apagar|verwijderen|kopen|betalen|verzenden|bevestigen|удалить|купить|оплатить|отправить|подтвердить|हटाएं|खरीदें|भुगतान|भेजें|తొలగించు|కొనండి|చెల్లించు|పంపు|削除|購入|支払|送信|注文|確認|删除|刪除|购买|購買|支付|付款|提交|发送|發送|确认|삭제|구매|결제|보내기|확인|제출/i;
+  const ACTIVE = 'button,a[href],input,summary,label,[onclick],[role=button],[role=link],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=tab],[role=switch],[role=checkbox],[role=radio]';
   function info(el) {
-    const type = lc(el.type);
-    const tag = el.tagName;
-    const text = one(label(el) || textOf(el) || el.value || '', 80);
+    const e = effect(el, 'click');
     const form = el.closest ? el.closest('form') : null;
-    const btnType = tag === 'BUTTON' ? (lc(attr(el, 'type')) || 'submit') : '';
-    const isSubmit = (tag === 'BUTTON' && btnType === 'submit' && !!form) || (tag === 'INPUT' && (type === 'submit' || type === 'image'));
-    const risky = isSubmit || RISKY.test(text + ' ' + clean(el.value && typeof el.value === 'string' ? el.value : ''));
-    return { text, tag: tag.toLowerCase(), type: type || '', risky: !!risky, sensitive: isSensitive(el) || isRefused(el), inForm: !!form, ref: refFor(el), origin: location.origin };
+    return { text: e.text, tag: el.tagName.toLowerCase(), type: lc(el.type) || '', risky: e.ask, sensitive: isSensitive(el) || isRefused(el), inForm: !!form, ref: refFor(el), origin: location.origin };
+  }
+  const isTextField = (el) => isEditable(el) || el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(button|submit|reset|image|checkbox|radio|file|range|color)$/.test(lc(el.type)));
+  // What a click or a key on this element does. The answer depends on the element and its form, not on how it is
+  // triggered: {text, words, ask, why, activates, sig}. `ask`: only with the user's approval. `sig` names exactly this
+  // effect, so an approval cannot be used for something else that took its place on the page.
+  function effect(el, how, key, mods) {
+    mods = mods || {};
+    const done = (text, ask, why, activates, words) => ({
+      text: one(text, 80), words: words == null ? text : words, ask: !!ask, why: why || '', activates: !!activates,
+      sig: [how === 'key' && !activates ? key : 'press', refFor(el), el.tagName, lc(el.type), one(words == null ? text : words, 200), el.form ? el.form.action + ' ' + el.form.method : ''].join('|'),
+    });
+    if (how === 'key') {
+      const field = isTextField(el);
+      if (key === 'Enter' && field) {
+        if (mods.shift && !mods.ctrl && !mods.meta) return done('', false);
+        const form = el.form || el.closest('form');
+        const go = form ? Array.from(form.elements).find((b) => !b.disabled && ((b.tagName === 'BUTTON' && b.type === 'submit') || (b.tagName === 'INPUT' && /^(submit|image)$/.test(b.type)))) : null;
+        if (go) { const e = effect(go, 'click'); return done(e.text, true, 'Enter presses this button and sends the form.', true, e.words); }
+        if (form && el.tagName === 'INPUT') return done(humanLabel(el), true, 'Enter sends the form.', true);
+        const search = isComboInput(el) || lc(el.type) === 'search' || /search/i.test([attr(el, 'role'), el.name, attr(el, 'placeholder'), attr(el, 'aria-label')].join(' '));
+        return done(humanLabel(el), !search || mods.ctrl || mods.meta, 'Enter may send this text.');
+      }
+      if (/^(Delete|Backspace)$/.test(key) && !field) return done(humanLabel(el), true, 'This may delete what is selected.');
+      if (!((key === 'Enter' || key === ' ') && !field && el.closest(ACTIVE))) return done(humanLabel(el), false);
+    }
+    let act = (el.closest && el.closest(ACTIVE)) || el;
+    if (act.tagName === 'LABEL' && act.control) act = act.control;
+    const type = lc(act.type), buttonish = act.tagName === 'BUTTON' || attr(act, 'role') === 'button' || (act.tagName === 'INPUT' && /^(button|submit|image|reset)$/.test(type));
+    const text = label(act) || textOf(act) || (typeof act.value === 'string' && type !== 'password' ? act.value : '') || attr(act.querySelector && act.querySelector('img[alt],svg[aria-label],[title]'), 'alt') || '';
+    const words = clean([text, buttonish || act.tagName === 'A' || attr(act, 'role') ? textOf(act).slice(0, 200) : '', attr(act, 'aria-label'), attr(act, 'title'), buttonish && typeof act.value === 'string' ? act.value : ''].join(' '));
+    const submits = !!act.form && ((act.tagName === 'BUTTON' && type === 'submit') || (act.tagName === 'INPUT' && /^(submit|image)$/.test(type)));
+    const nameless = buttonish && !(clean(attr(act, 'aria-label')) || textOf(act) || clean(act.value) || clean(act.title) || clean(act.alt) || (act.querySelector && act.querySelector('[alt]:not([alt=""]),[title],[aria-label],title')));
+    const risky = RISKY.test(words) || RISKY2.test(words);
+    return done(text, submits || risky || nameless, submits ? 'This sends the form.' : risky ? 'This looks like a send, pay or delete button.' : nameless ? 'This button has no name, so Axon cannot tell what it does.' : '', true, words);
+  }
+  // The last check before anything happens, in the page itself: an effect that needs the user's approval happens only
+  // with an approval for exactly this effect.
+  function barred(e, p) {
+    if (p.approved && p.approved !== e.sig) return { ok: false, error: 'the page changed after you were asked, so nothing was done; read the page again' };
+    if (e.ask && !p.approved) return { ok: false, error: 'this needs the approval of the user (' + e.why + ') and nothing was done; read the page and try again' };
+    return null;
   }
   function resolveTarget(p, allowActive) {
     if (p.ref != null && p.ref !== '') {
@@ -1046,9 +1097,17 @@
     return { err: 'ref required' };
   }
   function doInspect(p) {
-    const t = resolveTarget(p, true);
+    if (p.how === 'drag') {
+      const { a, b, err } = dragEnds(p);
+      if (err) return { ok: false, error: err };
+      const es = [a, b].map((x) => dragEffect(x));
+      const worst = es.find((x) => x.ask) || es[0];
+      return { ok: true, result: '', meta: { ...worst, sig: es.map((x) => x.sig).join('>') } };
+    }
+    let t = resolveTarget(p, true);
+    if (t.err && p.how === 'key' && !p.ref) t = { el: document.body };      // nothing has the focus: the key goes to the page
     if (t.err) return { ok: false, error: t.err };
-    const m = info(t.el);
+    const m = Object.assign(info(t.el), effect(t.el, p.how === 'key' ? 'key' : 'click', p.key ? keyInfo(p.key).key : '', keyMods(p)));
     if (t.el.tagName === 'IFRAME' || t.el.tagName === 'FRAME') {
       const r = t.el.getBoundingClientRect();
       m.iframe = true; m.iframe_rect = { x: Math.round(r.left), y: Math.round(r.top) }; m.iframe_src = t.el.src || '';
@@ -1063,10 +1122,14 @@
     if (el.disabled || attr(el, 'aria-disabled') === 'true') return { ok: false, error: 'element is disabled' };
     await ensureVisible(el);
     const m = info(el);
+    const no = barred(effect(el, 'click'), p);
+    if (no) return no;
     try { const ri = addRect(m, el); if (ri) await showAction({ rect: ri.local, label: 'Clicking' + nm(m.label || m.text), kind: 'click' }); } catch (e) { /* ignore */ }
     const c = center(el);
     const top = deepFromPoint(c.x, c.y);
     if (top && top !== el && !el.contains(top) && !top.contains(el)) m.covered_by = top.tagName.toLowerCase() + (top.id ? '#' + top.id : '');
+    const late = barred(effect(el, 'click'), p);        // the page may have changed while the pointer moved
+    if (late) return late;
     clickSeq(el);
     return { ok: true, result: 'clicked ' + m.ref + ' "' + m.text + '"' + (m.covered_by ? ' (note: another element, ' + m.covered_by + ', was on top at that point)' : ''), meta: m };
   }
@@ -1082,8 +1145,11 @@
       return { ok: false, error: 'point is inside an iframe; retry in that frame with coordinates offset by iframe_rect', meta: m };
     }
     addRect(m, el);
-    if (p.dry) return { ok: true, result: 'would click ' + m.ref + ' "' + m.text + '"', meta: m };
+    if (p.dry) return { ok: true, result: 'would click ' + m.ref + ' "' + m.text + '"', meta: Object.assign(m, effect(el, 'click')) };
     await showAction({ x, y, rect: null, label: 'Clicking' + nm(m.label || m.text), kind: 'click' });
+    if (deepFromPoint(x, y) !== el) return { ok: false, error: 'the page changed at that point, so nothing was clicked; take a new screenshot' };
+    const no = barred(effect(el, 'click'), p);
+    if (no) return no;
     clickSeq(el);
     return { ok: true, result: 'clicked at (' + x + ',' + y + ') ' + m.tag + ' "' + m.text + '"', meta: m };
   }
@@ -1102,12 +1168,13 @@
     }
     if (el.disabled) return { ok: false, error: 'field is disabled' };
     await ensureVisible(el);
+    if (/\n/.test(text) && el.tagName === 'INPUT') { const no = barred(effect(el, 'key', 'Enter', {}), p); if (no) return no; }
     const tmeta = { length: Array.from(text).length };
     try { const ri = addRect(tmeta, el); if (ri) await showAction({ rect: ri.local, label: 'Typing', kind: 'type' }); } catch (e) { /* ignore */ }
     const prev = isTextControl(el) ? el.value : (isEditable(el) ? el.innerHTML : null);
     el.focus();
     if (p.clear) selectAllIn(el);
-    await typeInto(el, text, 6);
+    await typeInto(el, text, 6, !!p.approved);
     if (prev !== null) {
       S.undo.push([{ el, restore: () => { if (isTextControl(el)) { setNative(el, prev); inputEv(el, null, 'historyUndo'); } else el.innerHTML = prev; } }]);
       if (S.undo.length > 20) S.undo.shift();
@@ -1122,13 +1189,17 @@
     if (i < 0) return list[0] || null;
     return list[(i + (back ? -1 : 1) + list.length) % list.length] || null;
   }
+  function keyMods(p) {
+    const mods = {};
+    (Array.isArray(p.modifiers) ? p.modifiers : []).forEach((m) => { m = lc(m); if (m === 'cmd' || m === 'command') m = 'meta'; if (m === 'control') m = 'ctrl'; mods[m] = true; });
+    return mods;
+  }
   async function doKey(p) {
     if (!p.key) return { ok: false, error: 'key required' };
     const t = resolveTarget({ ref: p.ref }, true);
     let el;
     if (t.err) { if (p.ref) return { ok: false, error: t.err }; el = document.body; } else el = t.el;
-    const mods = {};
-    (Array.isArray(p.modifiers) ? p.modifiers : []).forEach((m) => { m = lc(m); if (m === 'cmd' || m === 'command') m = 'meta'; if (m === 'control') m = 'ctrl'; mods[m] = true; });
+    const mods = keyMods(p);
     const ki = keyInfo(p.key);
     const sensitiveTarget = isRefused(el);
     if (sensitiveTarget && ki.key.length === 1) return { ok: false, error: 'refused: sensitive field, ask the user to type it' };
@@ -1143,6 +1214,8 @@
       } catch (e) { /* ignore */ }
     }
     if (t.el) { try { el.focus(); } catch (e) { /* ignore */ } }
+    const no = barred(effect(el, 'key', ki.key, mods), p);
+    if (no) return no;
     const allowed = keyEv(el, 'keydown', ki, mods);
     if (allowed) {
       if (ki.key.length === 1 || ki.key === 'Enter') keyEv(el, 'keypress', ki, mods);
@@ -1217,11 +1290,24 @@
     mouse(el, 'pointermove', c); mouse(el, 'mousemove', c);
     return { ok: true, result: 'hovered ' + refFor(el) + ' "' + one(label(el) || textOf(el), 50) + '"', meta: hmeta };
   }
-  async function doDrag(p) {
-    const at = (x, y) => { const e = document.elementFromPoint(Number(x), Number(y)); return e || null; };
+  function dragEnds(p) {
+    const at = (x, y) => document.elementFromPoint(Number(x), Number(y)) || null;
     const a = p.from_ref ? getEl(p.from_ref) : (p.from_x != null ? at(p.from_x, p.from_y) : null);
     const b = p.to_ref ? getEl(p.to_ref) : (p.to_x != null ? at(p.to_x, p.to_y) : null);
-    if (!a || !b) return { ok: false, error: (p.from_ref || p.to_ref) ? 'stale ref' : 'nothing at those coordinates' };
+    return a && b ? { a, b } : { err: (p.from_ref || p.to_ref) ? 'stale ref' : 'nothing at those coordinates' };
+  }
+  // Dropping something on "Trash" or "Delete" has that effect. A large area with a lot of text says nothing.
+  function dragEffect(el) {
+    const words = clean([attr(el, 'aria-label'), attr(el, 'title'), textOf(el)].join(' '));
+    const ask = words.length <= 60 && (RISKY.test(words) || RISKY2.test(words) || /\b(trash|bin)\b/i.test(words));
+    return { text: one(words, 60), words: words.slice(0, 200), ask, why: ask ? 'Dropping it here may send or delete something.' : '', activates: false, sig: refFor(el) + '|' + words.slice(0, 200) };
+  }
+  async function doDrag(p) {
+    const { a, b, err } = dragEnds(p);
+    if (err) return { ok: false, error: err };
+    const es = [dragEffect(a), dragEffect(b)];
+    const no = barred({ ...(es.find((x) => x.ask) || es[0]), sig: es.map((x) => x.sig).join('>') }, p);
+    if (no) return no;
     await ensureVisible(a);
     const dmeta = {};
     try { const ri = addRect(dmeta, a); if (ri) await showAction({ rect: ri.local, label: 'Dragging' + nm(dmeta.label), kind: 'drag' }); } catch (e) { /* ignore */ }
