@@ -1,0 +1,2 @@
+# Tests are not part of the package: they need the whole repository, and they hold made-up keys.
+prune tests

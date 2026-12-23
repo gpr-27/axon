@@ -6,7 +6,7 @@
 A member must match the allow-list below (folder and extension) and, inside a git checkout, be a tracked file: an
 untracked note in src/axon/ has an allowed extension but must still never ship. Every member is scanned for key
 shapes, and by gitleaks as well when it is installed. A finding prints the archive, file, line and kind, never the
-value. Test fixtures that only look like keys are listed by SHA-256 in ``KNOWN_FAKES``. Standard library only.
+value. Values that only look like keys are listed by SHA-256 in ``KNOWN_FAKES``. Standard library only.
 """
 from __future__ import annotations
 
@@ -62,14 +62,14 @@ _PACKAGE = [
 _WHEEL = [rf"axon/(?:{p})" for p in _PACKAGE] + [
     r"axon_terminal-[^/]+\.dist-info/(?:METADATA|RECORD|WHEEL|entry_points\.txt|top_level\.txt)",
 ]
-# Relative to the sdist's single top folder. setuptools adds tests/test*.py by itself.
+# Relative to the sdist's single top folder. MANIFEST.in keeps the tests out.
 _SDIST = [rf"src/axon/(?:{p})" for p in _PACKAGE] + [
     r"PKG-INFO",
     r"README\.md",
     r"pyproject\.toml",
     r"setup\.cfg",
     r"src/axon_terminal\.egg-info/(?:PKG-INFO|(?:SOURCES|dependency_links|entry_points|requires|top_level)\.txt)",
-    r"tests/test_[^/]*\.py",
+    r"MANIFEST\.in",
 ]
 # Written by the build itself, so git does not track them.
 _GENERATED = re.compile(r"PKG-INFO|setup\.cfg|src/axon_terminal\.egg-info/.*|axon_terminal-[^/]+\.dist-info/.*")
@@ -103,36 +103,10 @@ _PATTERNS = [
 ]
 _SECRETS = [(kind, re.compile(rf"(?<![A-Za-z0-9])(?:{p})")) for kind, p in _PATTERNS]
 
-# SHA-256 of values in this repository that look like keys and are not: test fixtures, the extension's public key,
-# the placeholder that providers/verifier.py compares against. Add a value only after checking that it is made up.
+# SHA-256 of values in the package that look like keys and are not: the extension's public key.
+# Add a value only after checking that it is not a secret.
 KNOWN_FAKES: frozenset[str] = frozenset({
     "02200165a43d928297ca2b0245b2b0af6dd80054d600c93fced24feaf4cc1337",  # axon/browser_extension/manifest.json
-    "e5e7daa933e37d5c47478be667235fb602996ac125ae3cdb6abb1b3d58935445",  # tests/test_advanced_features.py
-    "cc33f03ca5675baa2d6ec69ef3fea76ab37eb4b7779be9c2e8d4a28319d740c0",  # tests/test_audit_providers_switching.py
-    "afaf100c7727bd97c0b2a43f75070094df8e8db1842e12423a624b14a796f429",  # tests/test_commands_review_fixes.py
-    "fefe007f4d612339aeeaf03fba084603d190be17953de2b077bc9abef5496d81",  # tests/test_context_inspect.py
-    "07969954f6df7a5e8964a0543cf7c80a344b35b16fff3bc0ce4770177d0cb4f3",  # tests/test_dashboard.py
-    "4234afc341bc7f94bb9860a43a27a3daf92a89367bc00949e54b2128e4a8168e",  # tests/test_dashboard_files.py
-    "c751b8499deda43a4b3a5c9d2044bfce9076fbf8971ea121f1f364eb345170b8",  # tests/test_dashboard_sample.py
-    "03aafb028d538b06c4341bf8cf2a692a3c6d1f36e34e0e0b376f407c6117a246",  # tests/test_feature_tasks.py
-    "dc983026fd00bc2e6d9cde76fb4c17bab3bfae669d2bad592af143e002280cc6",  # tests/test_feature_tasks.py
-    "82be8a4d9cdebab78235e6d0618fdea34065fcb6f498073283ff4ec7376e551a",  # tests/test_goal.py
-    "3b3914d512245a2a07078354f7fb2bb1434b51dc914b4817e11ef7f3b1dcb913",  # tests/test_memory_files.py
-    "2911b9e5d2ccc4dd0803c801a5c3f29c3ffe155d69a064d764d7eaa5adb54758",  # tests/test_memory_hub.py
-    "5e4c40e1c2ac7bb139aeddf718bede8535e07523ba3fbeff5b5ea714cde05ff7",  # tests/test_memory_secrets_in_words.py
-    "d8c02f0dc62925991cfd3094740d5e8428b583737d21d36716004e7b8b7d3b19",  # tests/test_pages_e2e.py
-    "8dd61d66eaa8120254cebf8ef1680da934f816d1dd7ac6ed3ee6ea94b71ef397",  # tests/test_private_storage.py
-    "29e865a93211d8de59e55230ad99f05bd93474afb717250f4e45b2b3d6dea699",  # tests/test_provider_and_model_picker.py
-    "e0af5a5e4f889b9add80637ed964016306db6a23e18782c759ee32bdb8230a62",  # tests/test_qa_storage_followups.py
-    "581d30b4caecfdbad68803e06cde0f826b06850314fbadc988d9ad6d0d4d3298",  # tests/test_review_mcp_hooks_perms_features.py
-    "8da12aee70e6a395e3fe48eddbe307e17aa42c04039e6ebfa00d6d5fb3c3e03c",  # tests/test_secret_in_attachment_warning.py
-    "22d8e7cb3b5458b1969591f0d0fdc06c97c472ab16d822183a1a5b3c9c2ed632",  # tests/test_security_round.py
-    "4c6f40792cc4ddf14da2cddffb7a3e1ed15638ddad1624d9825f0c3fba3bdce2",  # tests/test_security_round.py
-    "b30ed53a935c7bd4e03c477bf646b382dcd7b7a075d1e93b97019196af4d64df",  # tests/test_storage_activity.py
-    "d9605d446b9e767cf3cf3f147cb4dc4da88459af282dc76ed8abe55992a4d37f",  # tests/test_storage_activity.py
-    "47e2a3ce531ee38d676ec4dae53976342445b53158721be5fa317a156180dfc3",  # tests/test_vault.py
-    "8fa982cf58cc40d1db664ab2c1c3465266a90d7d90a6fe3566bca8137ee42c0c",  # tests/test_vault.py
-    "ec0352e701ea71e7f722ec2df83c9211e72ccb63778f9f5583c169b14a215147",  # tests/test_vault.py
 })
 
 
