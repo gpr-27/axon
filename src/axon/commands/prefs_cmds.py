@@ -253,20 +253,28 @@ def apply_vim_mode(on: bool) -> bool:
 @command("fullscreen", category=CAT_SYS, description="Full-screen mode with a clickable timeline, or the normal inline mode",
          usage="/fullscreen [on|off]")
 def handle_fullscreen(agent: Any, arg: str) -> CommandResult:
+    import threading
+
     from axon.ui import fullscreen
+    from axon.ui.repl_inbox import INBOX
     a = arg.strip().lower()
     if a not in ("", "on", "off", "toggle"):
         usage("/fullscreen [on|off]")
         return _done()
-    was_on = fullscreen.active() is not None
+    # Only the terminal prompt can switch now; from the web page or -p the choice is saved for the next session.
+    here = INBOX.active and threading.current_thread() is threading.main_thread()
+    was_on = fullscreen.active() is not None if here else agent.settings.terminal_mode == "fullscreen"
     new = not was_on if a in ("", "toggle") else a == "on"
-    why = fullscreen.unsupported() if new and not was_on else ""
+    why = fullscreen.unsupported() if here and new and not was_on else ""
     if why:
         err(f"Full screen is not possible here: {why}. The inline mode stays on.")
         return _done()
     mode = "fullscreen" if new else "inline"
     update_settings(agent, terminal_mode=mode)
     path = update_settings_file({"terminalMode": mode})
+    if not here:
+        ok(f"{'Full-screen' if new else 'Inline'} mode {_saved_note(path)} {SLATE}· the next terminal session starts in it{RST}")
+        return _done()
     if new and not was_on:
         screen = fullscreen.start(agent)
         if screen is not None:
