@@ -907,7 +907,11 @@ def distill_and_learn(
     ledger: Any = None,
     model: str | None = None,
 ) -> MemoryItem:
-    """Use an LLM call to turn conversational input into a clean structured memory."""
+    """Use an LLM call to turn conversational input into a clean structured memory.
+    Secrets are removed before the text goes to the model, not only before it is saved."""
+    from axon.features import memory_files as mf
+    labels = mf.scan_secrets(text)
+    text = mf.redact(text)
     prompt = f"""You are a memory distillation module for an AI coding assistant.
 Given the following user statement, extract the core rule, preference, or fact into a clean structured format.
 
@@ -961,9 +965,11 @@ Respond ONLY with valid JSON:
             pass
 
     store = MemoryStore(workspace)
-    return store.learn(
+    item = store.learn(
         text=content or text,
         category=category or "conventions",
         scope=scope,
         custom_title=title or None,
     )
+    item.redaction = sorted({*labels, *getattr(item, "redaction", [])})    # type: ignore[attr-defined]
+    return item

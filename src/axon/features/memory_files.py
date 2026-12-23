@@ -105,6 +105,156 @@ _SECRET_LABELS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+# Key formats that are recognisable without a label. Published test and publishable keys (pk_...) are not secrets.
+_LIVE_KEYS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|\bwhsec_[A-Za-z0-9+/=]{16,}"), "Stripe key"),
+    (re.compile(r"\bASIA[0-9A-Z]{16}\b"), "AWS access key"),
+    (re.compile(r"\bnpm_[A-Za-z0-9]{30,}|\bpypi-[A-Za-z0-9_\-]{32,}"), "package registry token"),
+    (re.compile(r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|\bSK[0-9a-f]{32}\b|\bkey-[0-9a-f]{32}\b"), "mail or SMS service key"),
+    (re.compile(r"\bGOCSPX-[A-Za-z0-9_\-]{20,}|\bya29\.[A-Za-z0-9_\-]{20,}"), "Google credential"),
+    (re.compile(r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|\bsq0(?:atp|csp)-[A-Za-z0-9_\-]{22,}"), "shop or payment token"),
+    (re.compile(r"\bdo[op]_v1_[a-f0-9]{40,}|\bsbp_[a-f0-9]{40}|\bsb_secret_[A-Za-z0-9_\-]{20,}|\bATATT3[A-Za-z0-9_\-=]{20,}"
+                r"|\blin_api_[A-Za-z0-9]{30,}|\bntn_[A-Za-z0-9]{40,}|\bxapp-\d-[A-Za-z0-9\-]{20,}"), "service token"),
+    (re.compile(r"\bgsk_[A-Za-z0-9]{40,}|\bxai-[A-Za-z0-9]{40,}|\bpplx-[A-Za-z0-9]{40,}|\br8_[A-Za-z0-9]{30,}|\bnvapi-[A-Za-z0-9_\-]{40,}"), "AI provider key"),
+    (re.compile(r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{16,}"
+                r"|https://discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_\-]{30,}"), "webhook URL"),
+]
+
+# Secrets said in words: "the staging db password is ...", "my PIN is ...", "account number 1234 5678".
+_PASS = r"(?:pass(?:word|wd|code|phrase)|pass phrase|pwd)"
+_KEYWORD = (r"(?:(?:api|access|secret|private|signing|encryption|licen[cs]e|account)[ _-]?(?:access[ _-]?)?keys?|(?:client|webhook|shared|app)[ _-]?secrets?"
+            r"|secrets?|(?:[a-z]+[ _-])?tokens?|credentials?|creds)")
+_FOR = r"(?:\s{1,4}(?:for|of|on|to|in|at)\s{1,4}(?:[\w.@/-]{1,40}\s{1,4}){0,4}?[\w.@/-]{1,40})?"         # "password for the staging db is"
+_IS = (r"\s{0,4}(?:(?:\bis\b|\bare\b|\bwas\b|['\u2019]s\b)(?:\s{1,4}(?:now|still|currently|just|always|set\s{1,4}to|changed\s{1,4}to|called))?\s{0,4}[:=]?"
+       r"|=>|->|=|:)[ \t]{0,4}")
+_VALUE = r"(?P<v>\"[^\"\n]{3,80}\"|'[^'\n]{3,80}'|`[^`\n]{3,80}`|\S{1,2000})"
+# (words one of which must be in the text at all, pattern, kind of value, label)
+_SAID: list[tuple[tuple[str, ...], re.Pattern[str], str, str]] = [
+    (("pass", "pwd"), re.compile(rf"(?i)\b(?P<k>{_PASS}){_FOR}{_IS}{_VALUE}"), "password", "password"),
+    (("key", "secret", "token", "cred"), re.compile(rf"(?i)\b(?P<k>{_KEYWORD}){_FOR}{_IS}{_VALUE}"), "key", "key or token"),
+    (("pass", "pwd"), re.compile(rf"(?i)\b(?P<k>{_PASS})\s{{1,4}}(?:(?:was\s{{1,4}}|is\s{{1,4}})?(?:changed|set|reset|updated)\s{{1,4}})?(?:to\s{{1,4}})?{_VALUE}"), "strong", "password"),
+    (("pass", "pwd"), re.compile(rf"(?i)(?:^|(?<=[\s,;(]))(?P<v>[^\s\"'`]{{4,64}})\s{{1,4}}(?:is|as|for)\s{{1,4}}(?:the|my|our|a)\s{{1,4}}(?:[\w-]{{1,40}}\s{{1,4}}){{0,3}}?(?P<k>{_PASS})(?=\s{{0,4}}(?:[.,;!)]|$))", re.M),
+     "strong", "password"),
+    (("cred", "login", "log-in"), re.compile(r"(?i)\b(?P<k>credentials?|creds|login|log-in)" + _FOR + _IS + r"[\w.@+-]+\s{0,4}[/:]\s{0,4}(?P<v>\S+)"), "strong", "password"),
+    (("pin", "code", "otp", "cvv", "cvc"), re.compile(r"(?i)\b(?P<k>pin(?:[ -]?(?:code|number|no\.?))?|(?:security|access|door|gate|entry|alarm|unlock|verification|one[ -]time|2fa|mfa|backup|sort)[ -]code"
+                r"|otp|cvv2?|cvc2?)" + _FOR + _IS + r"[\"'`]?(?P<v>\d[\d -]{1,10}\d)(?!\w|\.\d)"), "pin", "PIN or code"),
+    (("acc", "a/c", "routing", "sort", "iban", "passport", "security", "ssn"), re.compile(r"(?i)\b(?P<k>(?:(?:bank|savings|checking|current)\s{1,4})?(?:account|acct|a/c|routing|sort|iban|passport|social\s{1,4}security)\s{0,4}(?:number|num\b|no\b\.?|#)|ssn|iban)"
+                + _FOR + r"(?:" + _IS + r"|\s{1,4})[\"'`]?(?P<v>(?:[A-Z]{1,2}\s?)?\d[\d -]{4,32}\d)(?!\w|\.\d)"), "account", "account number"),
+]
+_NOT_SHOWN = re.compile(r"^[\"'`]?(?:\[|<|\$|%|\{|\*{3}|\.{2}|x{3,}|\(|#)", re.I)       # [REDACTED], <password>, $VAR, ****, ...
+_NOT_VALUE = frozenset("""a an the not no none null nil undefined empty blank unset missing absent required optional mandatory needed wrong right
+incorrect correct invalid valid weak strong short long expired stale old new same different unique shared public private secret safe secure insecure
+plain plaintext hashed salted encrypted encoded hidden masked visible stored saved kept managed held read written set used unused given passed sent
+value known unknown available unavailable supported ignored checked rejected accepted allowed forbidden disabled enabled static dynamic temporary permanent
+random generated per in on at from for by to with without via of as and or but if when where what which that this these those then it its always never
+only also just still now here there my your our their his her good bad ok okay fine true false yes str string int bytes bool text varchar char object
+hash bcrypt scrypt argon kerberos ldap oauth saml username email name password passphrase passcode token key secret admin-only case-sensitive below
+above first last next default defaults better best worse simple complex important sensitive confidential typed entered asked prompted sync async""".split())
+_TECH = re.compile(r"(?i)^(?:sha-?\d[\w/-]*|md5|pbkdf2[\w-]*|argon2\w*|bcrypt[\w-]*|scrypt[\w-]*|aes-?\d*[\w-]*|rsa-?\d*|ed25519|base-?\d+[\w-]*|utf-?\d+"
+                   r"|oauth-?\d?|auth0|saml-?\d?|oidc|rfc-?\d+|[hrep]s\d{3}|hmac[\w-]*|x-?509|jwt|2fa|mfa|1password|lastpass|bitwarden|keepass\w*|http[s2]?"
+                   r"|v?\d+(?:\.\d+)+|v\d+|\d+(?:st|nd|rd|th)|(?:min|max|at)-?\d+|\d+[-+]?(?:bits?|bytes?|chars?|characters?|digits?|days?|hours?|h|minutes?"
+                   r"|mins?|m|seconds?|secs?|s|x)|\d+-(?:bit|byte|char|character|digit|day|hour|minute|second|word)\w*)$")
+_NAME_LIKE = re.compile(r"^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[\w.\[\]]+\(.*|[\w.]+\[.*|[a-z_]\w*(?:\.[A-Za-z_]\w*)+(?:\[.*)?|[a-z]+(?:_[a-z]+)+)$")  # DB_PASSWORD, os.getenv(..), auth[1], cfg.db.pass, db_password
+_PATH_LIKE = re.compile(r"^(?:~|\.{1,2})?/|^[\w.-]+(?:/[\w.-]+)+\.\w{1,8}$|^[a-z-]+(?:/[a-z-]+)+$|^[a-z][a-z0-9+.-]*://", re.I)
+_SUPPOSED = re.compile(r"(?i)\b(?:if|when(?:ever)?|whether|unless|until|once|while|that|ensure|check|verify|assert|validate|sure|because|so)\b[^.!?;\n]*$")
+_WORDY_END = re.compile(r"(?:ed|ing|able|ible|ful|less|ive|ous|ally|ly)$")
+
+
+def _strong(v: str) -> bool:
+    """Does this look like a made-up value and not a word: letters with digits or symbols, or capitals inside."""
+    core = v.rstrip("!?")
+    letters, digits = any(c.isalpha() for c in core), any(c.isdigit() for c in core)
+    if digits and (letters or re.search(r"[^\w\s.,-]", v)):
+        return True
+    return letters and (bool(re.search(r"[!@#$%^&*+=~|?]", core)) or core.count("-") >= 3
+                        or (bool(re.search(r"[a-z][A-Z]", core)) and not re.search(r"(?i)pass|pwd|secret|token|hash|key", core)))
+
+
+def _is_secret_value(kind: str, raw: str, before: str, after: str, in_words: bool) -> bool:
+    quoted = len(raw) > 2 and raw[0] in "\"'`" and raw[-1] == raw[0]
+    v = (raw[1:-1] if quoted else raw).strip().rstrip(".,;:)]}>\"'`")
+    word = v.rstrip("!?")
+    if len(v) < 4 or "..." in raw or "\u2026" in raw or _NOT_SHOWN.match(raw) or _TECH.match(word) or _NAME_LIKE.match(v) or _PATH_LIKE.match(v):
+        return False
+    if re.match(r"(?i)\s*(?:-\s*)?(?:characters?|chars?|digits?|bits?|bytes?|minutes?|hours?|days?|seconds?|hashed|encoded|encrypted)\b", after):
+        return False
+    if word.lower() in _NOT_VALUE:
+        return False
+    if kind == "key":
+        named = re.fullmatch(r"[A-Za-z]+(?:[-:_][A-Za-z]+)*[-:_]\d{1,4}", v)                      # approval-123, step:2
+        return len(v) >= 8 and any(c.isdigit() for c in v) and any(c.isalpha() for c in v) and " " not in v and not named
+    if _strong(v):
+        return kind == "password" or len(v) >= 6
+    if kind != "password":
+        return False
+    if v.isdigit():
+        return True
+    if quoted:
+        return bool(re.fullmatch(r"[\w-]+(?: [\w-]+){0,7}", v)) and v.split()[0].lower() not in _NOT_VALUE - {"correct"}
+    # One plain word that ends the sentence ("the password is banana"), said as a fact and not as a condition.
+    ends = not after.strip() or after.lstrip(" \t")[:1] in "\n" or raw[-1] in ".,;!)" or bool(re.match(r"\s*[).,;!]", after))
+    return (in_words and ends and len(word) >= 5 and bool(re.fullmatch(r"[A-Za-z]+(?:-[A-Za-z]+)*", word)) and not _WORDY_END.search(word.lower())
+            and not _SUPPOSED.search(before))
+
+
+# "the passphrase is correct horse battery staple": several plain words, none of them grammar
+_PHRASE = re.compile(rf"(?i)\b(?:passphrase|pass phrase|recovery phrase|seed phrase|mnemonic){_FOR}{_IS}(?P<v>[a-z]+(?:[ -][a-z]+){{2,23}})(?=\s*(?:[.,;!)]|$))", re.M)
+_CARD = re.compile(r"(?<![\w.-])(?:\d{13,19}|\d{4}([ -])\d{4}\1\d{4}\1\d{4}|\d{4}([ -])\d{6}\2\d{4,5})(?![\w]|[.-]\d)")
+_CARD_PREFIX = re.compile(r"^(?:4\d{15}|5[1-5]\d{14}|2(?:2[2-9]|[3-6]\d|7[01])\d{13}|2720\d{12}|3[47]\d{13}|6(?:011|5\d\d|4[4-9]\d)\d{12}|3(?:0[0-5]|[68]\d)\d{11}"
+                          r"|35(?:2[89]|[3-8]\d)\d{12}|62\d{14,17})$")
+_IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b")
+
+
+def _luhn(digits: str) -> bool:
+    total = 0
+    for i, c in enumerate(reversed(digits)):
+        n = int(c) * (2 if i % 2 else 1)
+        total += n - 9 if n > 9 else n
+    return total % 10 == 0
+
+
+def _iban_ok(s: str) -> bool:
+    s = s.replace(" ", "")
+    return 15 <= len(s) <= 34 and int("".join(str(int(c, 36)) for c in s[4:] + s[:4])) % 97 == 1
+
+
+def _said_secrets(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, label) of values that are secret by what is said about them, by their format, or by their check digit."""
+    out: list[tuple[int, int, str]] = [(m.start(), m.end(), label) for rx, label in _LIVE_KEYS for m in rx.finditer(text)]
+    for m in _CARD.finditer(text):
+        digits = re.sub(r"\D", "", m.group(0))
+        if _CARD_PREFIX.match(digits) and _luhn(digits):
+            out.append((m.start(), m.end(), "card number"))
+    out += [(m.start(), m.end(), "account number") for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
+    low = text.lower()
+    for hints, rx, kind, label in _SAID:
+        if not any(h in low for h in hints):
+            continue
+        pos = 0
+        while (m := rx.search(text, pos)) is not None:
+            a, b = m.span("v")
+            raw = m.group("v")
+            pos = max(m.start() + 1, m.end("k"))
+            if kind in ("pin", "account"):
+                n = sum(c.isdigit() for c in raw)
+                before = text[max(0, m.start() - 24):m.start()].lower()
+                if kind == "pin" and (not 3 <= n <= 10 or re.search(r"(?:gpio|version|led|header|package|dependency|io)\s+$", before)):
+                    continue
+                if kind == "account" and n < 6:
+                    continue
+                out.append((a, b, label))
+            elif _is_secret_value(kind, raw, text[max(0, m.start() - 160):m.start()], text[b:b + 24],
+                                  in_words=bool(re.search(r"[a-z]", low[m.end("k"):a]))):
+                q = raw[0] in "\"'`" and raw[-1] == raw[0] and len(raw) > 2
+                tail = 0 if q else len(raw) - len(raw.rstrip(".,;:)]}>\"'`"))
+                head = 1 if raw[0] in "\"'`" else 0
+                out.append((a + head, b - (1 if q else tail), label))
+    for m in _PHRASE.finditer(text):
+        if not set(m.group("v").lower().split()) & _NOT_VALUE - {"correct"}:
+            out.append((m.start("v"), m.end("v"), "passphrase"))
+    return out
+
+
 def scan_secrets(text: str) -> list[str]:
     """Labels of the secret-looking values in ``text`` (empty when clean)."""
     if not text:
@@ -117,15 +267,22 @@ def scan_secrets(text: str) -> list[str]:
                 found.append("secret value")
         except Exception:
             pass
-    return found
+    return list(dict.fromkeys(found + [label for _a, _b, label in _said_secrets(text)]))
 
 
 def redact(text: str) -> str:
     try:
-        from axon.session.activity import redact_text
-        return redact_text(text)
+        from axon.session.activity import REDACTED, redact_text
+        text = redact_text(text)
     except Exception:
         return text
+    end = len(text) + 1
+    for a, b, _label in sorted(_said_secrets(text), key=lambda x: (-x[1], x[0])):
+        b = min(b, end)                      # overlapping finds: cut the union once, from the end of the text
+        if a < b:
+            text = text[:a] + (REDACTED if b != end else "") + text[b:]
+            end = a
+    return text
 
 
 # ─── Reading ────────────────────────────────────────────────────────────────
