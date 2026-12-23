@@ -1,10 +1,15 @@
 """
 `axon serve`: a local HTTP API over the SDK (stdlib ``http.server``).
 
-    axon serve [--port 8765] [--host 127.0.0.1] [--token T] [--workspace DIR] [--mode M]
+    axon serve [--port 8765] [--host 127.0.0.1] [--token-file FILE] [--workspace DIR] [--mode M]
 
-Binds to loopback by default (``--allow-remote`` is required for any other address) and prints a
-random bearer token that every request must send as ``Authorization: Bearer <token>``.
+Binds to loopback by default. Any other address needs ``--allow-remote``, and because this server speaks plain HTTP,
+``--behind-tls-proxy`` with it. Every request sends ``Authorization: Bearer <token>``: the token comes from
+AXON_SERVE_TOKEN, ``--token-file`` ("-" reads stdin), or is made at random and printed.
+
+The start options are a ceiling: the "options" of a request can ask for the same or less, never for more
+(:class:`axon.features.sdk.OptionLimits`). The provider key goes only to the address the owner configured, and it is
+cut out of every reply.
 
 Endpoints
   GET  /health                 liveness + version
@@ -25,13 +30,14 @@ import contextlib
 import hmac
 import ipaddress
 import json
+import re
 import secrets
 import selectors
 import socket
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -69,10 +75,13 @@ class AxonServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, address: tuple[str, int], token: str, defaults: Any = None, *,
-                 allow_remote: bool = False, max_concurrent: int = 4, verbose: bool = False) -> None:
-        from axon.features.sdk import AxonOptions
+                 allow_remote: bool = False, max_concurrent: int = 4, verbose: bool = False,
+                 allow_models: list[str] | None = None, allow_workspaces: list[str | Path] | None = None,
+                 allow_system_prompt: bool = False) -> None:
+        from axon.features.sdk import AxonOptions, OptionLimits
         self.token = token
         self.defaults = defaults if defaults is not None else AxonOptions()
+        self.limits = OptionLimits(self.defaults, models=allow_models, workspaces=allow_workspaces, system_prompt=allow_system_prompt)
         self.allow_remote = allow_remote
         self.verbose = verbose
         self.slots = threading.BoundedSemaphore(max(1, int(max_concurrent)))
@@ -102,8 +111,61 @@ class AxonServer(ThreadingHTTPServer):
             self._running.discard(session_id)
 
     def workspace(self) -> Path:
-        ws = getattr(self.defaults, "workspace", None)
-        return Path(ws).expanduser().resolve() if ws else Path.cwd()
+        return self.limits.workspace
+
+
+REDACTED = "[REDACTED]"
+_NO_KEY = {"sdk-provider-instance"}        # stand-ins that Axon puts where a key would be; the other ones are short
+
+
+class _KeyFilter:
+    """Cuts the owner's keys out of what one request sends. The text of an answer comes in small pieces, so the start of a
+    possible key at the end of a piece waits for the next one."""
+
+    def __init__(self, settings: Any = None) -> None:
+        import os
+        from axon.childenv import is_axon_secret
+        found = {v for k, v in os.environ.items() if is_axon_secret(k, v)}
+        key = getattr(settings, "api_key", None)
+        if key is not None:
+            found.add(key.get_secret_value())
+        self.keys = sorted((k for k in found if len(k) >= 12 and k not in _NO_KEY), key=len, reverse=True)
+        self._held: dict[str, Any] | None = None
+
+    def clean(self, obj: Any) -> Any:
+        if isinstance(obj, str):
+            for key in self.keys:
+                obj = obj.replace(key, REDACTED)
+            return obj
+        if isinstance(obj, dict):
+            return {self.clean(k): self.clean(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [self.clean(v) for v in obj]
+        return obj
+
+    def events(self, events: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        for ev in events:
+            held, self._held = self._held, None
+            if ev.get("type") in ("text_delta", "thinking_delta"):
+                if held is not None and held["type"] == ev["type"]:
+                    ev, held = {**ev, "text": held["text"] + ev["text"]}, None
+                ev = self.clean(ev)
+                text = ev["text"]
+                wait = max((n for key in self.keys for n in range(min(len(key) - 1, len(text)), 0, -1) if text.endswith(key[:n])),
+                           default=0)
+                if wait:
+                    self._held = {**ev, "text": text[-wait:]}
+                    ev = {**ev, "text": text[:-wait]}
+                    if held is not None:
+                        yield held
+                    if ev["text"]:
+                        yield ev
+                    continue
+            if held is not None:
+                yield held
+            yield self.clean(ev)
+        if self._held is not None:
+            yield self._held
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -116,9 +178,24 @@ class _Handler(BaseHTTPRequestHandler):
             sys.stderr.write("axon serve: %s - %s\n" % (self.address_string(), fmt % args))
 
     # ── helpers ─────────────────────────────────────────────────────
+    _body_unread = False
+    _replied = False
+    _filter: _KeyFilter | None = None
+
+    def parse_request(self) -> bool:
+        ok = super().parse_request()
+        self._replied, self._filter = False, None
+        self._body_unread = ok and (self.headers.get("Transfer-Encoding") is not None
+                                    or self.headers.get_all("Content-Length", ["0"]) != ["0"])
+        return ok
+
     def _send_json(self, status: int, payload: Any, headers: dict[str, str] | None = None) -> None:
+        payload = (self._filter or _KeyFilter(self.server.limits.settings)).clean(payload)
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+        self._replied = True
         self.send_response(status)
+        if self._body_unread:
+            self.send_header("Connection", "close")     # what is left of this body must not be read as the next request
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -127,6 +204,39 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+        if self._body_unread:
+            self._drop_body()
+
+    def _drop_body(self) -> None:
+        """Take in a little of the unread body: closing at once would reset the connection and could lose the reply."""
+        self.close_connection = True
+        end, left = time.monotonic() + 2.0, 1024 * 1024
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            while left > 0 and (wait := end - time.monotonic()) > 0:
+                self.connection.settimeout(wait)
+                got = self.connection.recv(65536)
+                if not got:
+                    break
+                left -= len(got)
+        except OSError:
+            pass            # the client is gone: nothing to wait for
+
+    def _failed(self, error: BaseException) -> str:
+        """Write the details to this server's own terminal. Returns what the client may know."""
+        ref = secrets.token_hex(4)
+        detail = _KeyFilter(self.server.limits.settings).clean(f"{type(error).__name__}: {error}")
+        with contextlib.suppress(OSError, ValueError):      # no terminal to write to
+            sys.stderr.write(f"axon serve: error {ref}: {' '.join(detail.split())}\n")
+        return f"Something went wrong on the server. Error id: {ref}. The server's own output has the details."
+
+    def _server_error(self, error: BaseException) -> None:
+        message = self._failed(error)
+        if self._replied:
+            self.close_connection = True        # a reply is already on its way: end it
+        else:
+            self._error(500, message)
 
     def _error(self, status: int, message: str, headers: dict[str, str] | None = None) -> None:
         self._send_json(status, {"error": {"status": status, "message": message}}, headers)
@@ -175,9 +285,17 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:
-            self._error(500, f"{type(e).__name__}: {e}")
+            self._server_error(e)
 
     def do_POST(self) -> None:  # noqa: N802
+        try:
+            self._post()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            self._server_error(e)
+
+    def _post(self) -> None:
         if not self._authorized():
             return
         route = urlsplit(self.path).path.rstrip("/")
@@ -191,10 +309,10 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(prompt, str) or not prompt.strip():
             self._error(400, "'prompt' must be a non-empty string")
             return
-        from axon.features.sdk import AxonOptions, AxonSession, SDKError, SessionInUseError, fork_session, refresh_session
+        from axon.features.sdk import AxonSession, RequestError, SessionInUseError, fork_session, refresh_session
         try:
-            options = AxonOptions.from_dict(body.get("options"), base=self.server.defaults)
-        except SDKError as e:
+            options = self.server.limits.apply(body.get("options"))
+        except RequestError as e:
             self._error(400, str(e))
             return
         if not self.server.slots.acquire(blocking=False):
@@ -206,9 +324,11 @@ class _Handler(BaseHTTPRequestHandler):
             except SessionInUseError as e:
                 self._busy(str(e), e.session_id, {k: e.holder.get(k) for k in ("pid", "host", "owner")})
                 return
-            except SDKError as e:
+            except RequestError as e:
                 self._error(400, str(e))
                 return
+            self.server.limits.hold(session.agent)
+            self._filter = _KeyFilter(session.agent.settings)
             claimed = ""
             try:
                 sid = session.session_id
@@ -217,23 +337,15 @@ class _Handler(BaseHTTPRequestHandler):
                         self._busy(f"session {sid} is answering another request. Wait for it, or set fork_if_busy "
                                    "to continue in a copy.", sid, None)
                         return
-                    try:
-                        sid = fork_session(session.agent)
-                    except SDKError as e:
-                        self._error(500, str(e))
-                        return
+                    sid = fork_session(session.agent)
                     self.server.claim(sid)
                 claimed = sid
-                try:
-                    refresh_session(session.agent)      # the query before this one may have ended after it was loaded
-                except SDKError as e:
-                    self._error(500, str(e))
-                    return
+                refresh_session(session.agent)      # the query before this one may have ended after it was loaded
                 if body.get("stream", True):
                     self._stream(session, prompt)
                 else:
                     with self._watch_client(session.cancel):
-                        events = list(session.query(prompt))
+                        events = list(self._events(session, prompt))
                     payload: dict[str, Any] = {"result": events[-1]}
                     if body.get("include_events"):
                         payload["events"] = events
@@ -242,10 +354,20 @@ class _Handler(BaseHTTPRequestHandler):
                 session.close()
                 if claimed:
                     self.server.unclaim(claimed)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
         finally:
             self.server.slots.release()
+
+    def _events(self, session: Any, prompt: str) -> Iterator[dict[str, Any]]:
+        """The events of one turn as the client may see them: no keys, and no text of an internal error."""
+        gen = session.query(prompt)
+        try:
+            for ev in (self._filter or _KeyFilter(session.agent.settings)).events(gen):
+                if ev.get("type") == "result" and session.crash is not None:
+                    message = self._failed(session.crash)
+                    ev = {**ev, "result": message, "error": message}
+                yield ev
+        finally:
+            gen.close()
 
     def _busy(self, message: str, session_id: str, holder: dict[str, Any] | None) -> None:
         self._send_json(409, {"error": {"status": 409, "message": message, "session_id": session_id, "holder": holder}})
@@ -285,18 +407,20 @@ class _Handler(BaseHTTPRequestHandler):
             watcher.join(timeout=5)
 
     def _read_json(self) -> dict[str, Any] | None:
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = -1
+        given = self.headers.get_all("Content-Length") or ["0"]
+        length = int(given[0]) if len(given) == 1 and re.fullmatch(r"[0-9]{1,12}", given[0].strip()) else -1
+        if self.headers.get("Transfer-Encoding") is not None:
+            length = 0                      # chunked bodies are not read here
         if length <= 0 or length > MAX_BODY_BYTES:
             self._error(411 if length == 0 else 413, "request body must be JSON with a valid Content-Length "
                         f"(max {MAX_BODY_BYTES} bytes)")
             return None
+        raw = self.rfile.read(length)
+        self._body_unread = False
         try:
-            data = json.loads(self.rfile.read(length).decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as e:
-            self._error(400, f"invalid JSON body: {e}")
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            self._error(400, "the request body is not valid JSON")
             return None
         if not isinstance(data, dict):
             self._error(400, "request body must be a JSON object")
@@ -304,6 +428,7 @@ class _Handler(BaseHTTPRequestHandler):
         return data
 
     def _stream(self, session: Any, prompt: str) -> None:
+        self._replied = True
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -318,7 +443,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
                 self.wfile.flush()
 
-        gen = session.query(prompt)
+        gen = self._events(session, prompt)
         try:
             with self._watch_client(session.cancel, write):
                 for i, ev in enumerate(gen):
@@ -407,13 +532,30 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="axon serve", description="Serve the Axon agent over a local HTTP API (SSE).")
     p.add_argument("--host", default=DEFAULT_HOST, help=f"Bind address (default {DEFAULT_HOST})")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Port (default {DEFAULT_PORT}; 0 = random)")
-    p.add_argument("--allow-remote", action="store_true", help="Allow binding to a non-loopback address")
-    p.add_argument("--token", help="Bearer token (default: AXON_SERVE_TOKEN or a random one)")
+    p.add_argument("--allow-remote", action="store_true",
+                   help="Accept requests for other addresses than this computer; needs --behind-tls-proxy")
+    p.add_argument("--behind-tls-proxy", action="store_true",
+                   help="You run a proxy in front that adds HTTPS: this server itself speaks plain HTTP")
+    p.add_argument("--token-file", metavar="FILE", help="Read the bearer token from FILE ('-': standard input). "
+                   "Without it: the AXON_SERVE_TOKEN variable, else a random token")
+    p.add_argument("--token", help="Bearer token. Other users of this computer can see it in the process list: use --token-file instead")
     p.add_argument("--workspace", help="Workspace served (default: current directory)")
-    p.add_argument("--model", help="Default model for queries")
-    p.add_argument("--mode", choices=["default", "acceptEdits", "plan", "bypass"], default="acceptEdits",
-                   help="Permission mode for queries (default: acceptEdits; bypass must be explicit)")
-    p.add_argument("--mcp", action="store_true", help="Connect configured MCP servers for each query")
+    limits = p.add_argument_group("limits", "A request can ask for these or less, never for more.")
+    limits.add_argument("--mode", choices=["default", "acceptEdits", "plan", "dontAsk", "bypass"], default="acceptEdits",
+                        help="Permission mode (default: acceptEdits; bypass must be explicit)")
+    limits.add_argument("--allowed-tools", "--allowedTools", nargs="+", action="extend", default=[], metavar="RULE",
+                        help='Tools or rules to allow without asking, e.g. "Bash(git *)"')
+    limits.add_argument("--disallowed-tools", "--disallowedTools", nargs="+", action="extend", default=[], metavar="RULE",
+                        help='Tools to remove or rules to deny, e.g. "WebFetch" "Bash(rm *)"')
+    limits.add_argument("--max-turns", type=int, metavar="N", help="Most model calls in one query (default: your settings)")
+    limits.add_argument("--max-budget-usd", type=float, metavar="USD", help="Most a session may cost (default: your settings)")
+    limits.add_argument("--model", help="Model for queries")
+    limits.add_argument("--allow-model", action="append", default=[], metavar="MODEL",
+                        help="Another model a request may choose; * works as a wildcard. Repeat for more")
+    limits.add_argument("--allow-workspace", action="append", default=[], metavar="DIR",
+                        help="Another folder a request may choose. Repeat for more")
+    limits.add_argument("--allow-system-prompt", action="store_true", help="Let a request replace Axon's system prompt")
+    limits.add_argument("--mcp", action="store_true", help="Connect configured MCP servers for each query")
     p.add_argument("--max-concurrent", type=int, default=4, help="Concurrent queries (default 4)")
     p.add_argument("--verbose", action="store_true", help="Log every request to stderr")
     return p
@@ -421,29 +563,76 @@ def _parser() -> argparse.ArgumentParser:
 
 def make_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, token: str | None = None,
                 defaults: Any = None, *, allow_remote: bool = False, max_concurrent: int = 4,
-                verbose: bool = False) -> AxonServer:
+                verbose: bool = False, tls_proxy: bool = False, **limits: Any) -> AxonServer:
+    """A server ready to run. ``defaults`` is also the ceiling for every request; ``limits`` widens it
+    (``allow_models``, ``allow_workspaces``, ``allow_system_prompt``)."""
+    if allow_remote and not tls_proxy:
+        raise ValueError("this server speaks plain HTTP, so the token and the answers could be read on the way. "
+                         "Put a proxy with HTTPS in front and add --behind-tls-proxy, or leave out --allow-remote")
     if not allow_remote and not is_loopback(host):
         raise ValueError(f"refusing to bind to non-loopback host {host!r} without --allow-remote")
     return AxonServer((host, port), token or secrets.token_urlsafe(32), defaults,
-                      allow_remote=allow_remote, max_concurrent=max_concurrent, verbose=verbose)
+                      allow_remote=allow_remote, max_concurrent=max_concurrent, verbose=verbose, **limits)
+
+
+def _read_token(args: argparse.Namespace) -> tuple[str | None, str]:
+    """(token, where it came from); (None, "") for a random one. ValueError with a plain message when it cannot be used."""
+    import os
+    token, source = "", ""
+    if args.token_file is not None:
+        if args.token:
+            raise ValueError("use --token-file or --token, not both")
+        source = "standard input" if args.token_file == "-" else args.token_file
+        try:
+            if args.token_file == "-":
+                token = sys.stdin.readline(4096).strip()
+            else:
+                path = Path(args.token_file).expanduser()
+                with path.open(encoding="utf-8") as f:
+                    token = f.read(4096).strip()
+                if os.name != "nt" and path.stat().st_mode & 0o077:
+                    sys.stderr.write(f"axon serve: warning: other users can read {path}. Run: chmod 600 \"{path}\"\n")
+        except (OSError, UnicodeDecodeError, RuntimeError):
+            raise ValueError(f"cannot read the token from {source}") from None
+        if not token:
+            raise ValueError(f"no token found in {source}")
+    elif args.token:
+        token, source = args.token.strip(), "--token"
+        sys.stderr.write("axon serve: warning: other users of this computer can see --token in the process list. "
+                         "Use --token-file or the AXON_SERVE_TOKEN variable.\n")
+    else:
+        token, source = os.environ.get("AXON_SERVE_TOKEN", "").strip(), "AXON_SERVE_TOKEN"
+    if not token:
+        return None, ""
+    if not re.fullmatch(r"[!-~]+", token):
+        raise ValueError(f"the token from {source} must be plain letters, digits and signs, without spaces")
+    return token, source
 
 
 def serve_main(argv: list[str]) -> int:
-    import os
-    args = _parser().parse_args(argv)
-    from axon.features.sdk import AxonOptions, SDKError, build_settings
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.max_turns is not None and args.max_turns < 1:
+        parser.error("--max-turns must be 1 or more")
+    if args.max_budget_usd is not None and not 0 < args.max_budget_usd < float("inf"):
+        parser.error("--max-budget-usd must be above 0")
+    from axon.features.sdk import AxonOptions, SDKError
     ws = Path(args.workspace).expanduser().resolve() if args.workspace else Path.cwd()
-    defaults = AxonOptions(workspace=ws, model=args.model, mode=args.mode, connect_mcp=args.mcp)
+    missing = next((d for d in args.allow_workspace if not Path(d).expanduser().is_dir()), None)
+    if missing is not None:
+        parser.error(f"--allow-workspace: no such folder: {missing}")
+    defaults = AxonOptions(workspace=ws, model=args.model, mode=args.mode, connect_mcp=args.mcp, max_turns=args.max_turns,
+                           max_budget_usd=args.max_budget_usd, allowed_tools=args.allowed_tools, disallowed_tools=args.disallowed_tools)
     try:
+        # Reading the settings also loads ~/.axon/.env, which may hold AXON_SERVE_TOKEN: the token is read after it.
+        from axon.features.sdk import build_settings
         settings = build_settings(defaults)  # fail fast on bad config
-    except SDKError as e:
-        sys.stderr.write(f"axon serve: {e}\n")
-        return 2
-    token = args.token or os.environ.get("AXON_SERVE_TOKEN", "").strip() or None
-    try:
+        token, token_from = _read_token(args)
         server = make_server(args.host, args.port, token, defaults, allow_remote=args.allow_remote,
-                             max_concurrent=args.max_concurrent, verbose=args.verbose)
-    except ValueError as e:
+                             max_concurrent=args.max_concurrent, verbose=args.verbose, tls_proxy=args.behind_tls_proxy,
+                             allow_models=args.allow_model, allow_workspaces=args.allow_workspace,
+                             allow_system_prompt=args.allow_system_prompt)
+    except (SDKError, ValueError) as e:
         sys.stderr.write(f"axon serve: {e}\n")
         return 2
     except OSError as e:
@@ -453,8 +642,8 @@ def serve_main(argv: list[str]) -> int:
     lines = [
         f"Axon API listening on {server.url}",
         f"  workspace : {ws}",
-        f"  model     : {settings.model}   mode: {settings.mode}",
-        f"  token     : {server.token}",
+        f"  model     : {settings.model}   mode: {server.limits.mode} (a request can ask for less, not more)",
+        f"  token     : {f'from {token_from}' if token_from else server.token}",
         "",
         "  curl -N -H \"Authorization: Bearer $AXON_TOKEN\" -H \"Content-Type: application/json\" \\",
         f"       -d '{{\"prompt\": \"hello\"}}' {server.url}/v1/query",
@@ -462,7 +651,8 @@ def serve_main(argv: list[str]) -> int:
         "  Press Ctrl+C to stop.",
     ]
     if not is_loopback(args.host):
-        lines.insert(1, "  WARNING: bound to a non-loopback address; anyone with the token can run tools.")
+        lines.insert(1, "  WARNING: bound to a non-loopback address; anyone with the token can run tools. "
+                        "Only your HTTPS proxy should be able to reach this port.")
     try:
         out.write("\n".join(lines) + "\n")
         out.flush()
@@ -497,7 +687,8 @@ def _serve_command(agent: Any, arg: str) -> None:
     text = (
         "Run the Axon HTTP API in another terminal:\n"
         f"  axon serve --port {port} --workspace \"{ws}\"\n"
-        "It binds to 127.0.0.1 and prints a bearer token. Endpoints: GET /health, GET /v1/sessions,\n"
+        "It binds to 127.0.0.1 and prints a bearer token. A request can ask for less than the start options, never for more\n"
+        "(axon serve --help). Endpoints: GET /health, GET /v1/sessions,\n"
         "GET /v1/usage, POST /v1/query {\"prompt\": ..., \"options\": {...}, \"stream\": true} (SSE).\n"
         "Python: from axon.features.sdk import query, run, AxonOptions"
     )
