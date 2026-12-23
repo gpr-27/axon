@@ -109,7 +109,7 @@ def stem(w: str) -> str:
 
 
 def words(text: str) -> list[str]:
-    return [w.lower() for w in _WORD.findall(_plain(text).replace("'", ""))]
+    return [w.lower() for w in _WORD.findall(re.sub(r"(?i)'s\b", "", _plain(text)).replace("'", ""))]
 
 
 def is_hard(w: str) -> bool:

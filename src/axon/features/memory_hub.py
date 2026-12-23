@@ -217,6 +217,7 @@ def _private(p: Path) -> None:
         pass
 
 
+@mf._locked
 def write_scope(ws: Path, key: str, text: str, *, expected_sha: str | None = None, _action: str = "",
                 _note: str = "") -> dict[str, Any]:
     """Replace a file scope with ``text``. Secrets are redacted, the old version is kept in the memory trash.
@@ -256,6 +257,7 @@ def _clean_line(text: str) -> str:
     return " ".join(text.strip().lstrip("-*• ").split())
 
 
+@mf._locked
 def append_line(ws: Path, key: str, text: str, *, name: str = "", type_: str = "") -> dict[str, Any]:
     """Add one remembered line to a scope: a bullet at the end of a file scope, a small note in a notes scope."""
     key = norm(key)
@@ -323,8 +325,12 @@ def forget_matches(ws: Path, text: str) -> list[dict[str, Any]]:
     return hits
 
 
+@mf._locked
 def forget(ws: Path, hits: list[dict[str, Any]]) -> int:
-    """Remove the given lines (from :func:`forget_matches`). A note left with no lines is deleted. Returns lines removed."""
+    """Remove the given lines (from :func:`forget_matches`). A note left with no lines is deleted. Returns lines removed.
+    What is forgotten is not saved again by itself (:mod:`axon.memory`)."""
+    from axon.memory import store as _st
+    st = _st.get()
     removed = 0
     by_path: dict[str, list[dict[str, Any]]] = {}
     for h in hits:
@@ -337,6 +343,8 @@ def forget(ws: Path, hits: list[dict[str, Any]]) -> int:
             keep = [ln for ln in cur if ln.strip() not in drop]
             removed += len(cur) - len(keep)
             write_scope(ws, key, "\n".join(keep))
+            for ln in drop if st is not None else ():
+                st.bury_line(ws, "global" if key == "global" else "project", _clean_line(ln))
             continue
         m = next((x for x in mf.list_memories(ws, (_NOTES_SCOPE[key],)) if str(x.path) == path), None)
         if m is None:

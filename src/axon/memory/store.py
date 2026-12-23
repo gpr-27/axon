@@ -185,6 +185,14 @@ class Store:
         row = self.db.one("SELECT problem FROM scopes WHERE key=?", (self._folder_key(self.folder(ws, kind)),))
         return bool(row and row["problem"])
 
+    def repo_on(self, ws: Path) -> bool:
+        """The notes a repository brings along may be given to the model (``/memory repo off`` says no)."""
+        return self.db.meta("repo_off:" + self._folder_key(Path(ws))) == ""
+
+    def set_repo(self, ws: Path, on: bool) -> None:
+        self.db.set_meta("repo_off:" + self._folder_key(Path(ws)), "" if on else "1")
+        self.db.bump()
+
     # ── keyed hashes ────────────────────────────────────────────────────────
     def _mac(self, value: str) -> str:
         return hmac.new(self._key, value.encode("utf-8", "replace"), hashlib.sha256).hexdigest()[:24]
@@ -499,7 +507,6 @@ class Store:
                     c.execute(f"DELETE FROM {table} WHERE rowid=?", (fact_id,))
                     if text:
                         c.execute(f"INSERT INTO {table}(rowid, text, context) VALUES(?,?,?)", (fact_id, text, context))
-            c.execute("DELETE FROM fact_vectors WHERE fact_id=?", (fact_id,))
 
     def _add(self, sid: int, doc_id: int | None, pos: int, topic: str, text: str, who: Who, title: str = "", valid_until: float | None = None) -> int:
         cl, now = tx.claim(text), time.time()

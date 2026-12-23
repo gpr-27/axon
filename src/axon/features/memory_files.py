@@ -523,9 +523,9 @@ def _put(ws: Path, scope: str, path: Path, before: str | None, text: str | None,
     from axon.memory import store as _st
     st = _st.get()
     if st is None:
-        return _finish_write(ws, scope, path, before, text, action, note)
+        return _finish_write(ws, scope, path, before, text, action, note, who)
     who = who or _st.who_is(_mh._ACTOR.get(), _mh._SESSION.get())
-    return st.put(ws, scope, path.name, text, who, action, lambda: _finish_write(ws, scope, path, before, text, action, note), note)
+    return st.put(ws, scope, path.name, text, who, action, lambda: _finish_write(ws, scope, path, before, text, action, note, who), note)
 
 
 def _locked(fn: Any) -> Any:
@@ -816,6 +816,12 @@ def remove_index_entry(ws: Path, scope: str, file: str) -> None:
 def _line_points_to(line: str, file: str) -> bool:
     m = _POINTER.match(line)
     return bool(m and m.group(2) == file)
+
+
+def index_pointer(line: str) -> bool:
+    """This line of an index points to a note (and is not something a person wrote there)."""
+    m = _POINTER.match(line)
+    return bool(m and "/" not in m.group(2) and "://" not in m.group(2))
 
 
 def index_pointers(path: Path) -> list[tuple[str, str]]:

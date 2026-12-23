@@ -390,6 +390,8 @@ class MemoryLoader:
         self.loaded: list[InstructionFile] = []
         self.pending_rules: list[InstructionFile] = []   # path-scoped rules not yet triggered
         self._dirs_checked: set[str] = set()
+        self.core_ids: set[int] = set()                  # saved facts in the system prompt (axon.memory), and the state
+        self.memory_revision = 0                         # of the memory they were read from
 
     def _excluded(self, p: Path) -> bool:
         s = str(p).replace("\\", "/")
@@ -441,6 +443,7 @@ class MemoryLoader:
                         self._take(d / name, "project")
                 for name in LOCAL_FILES:
                     self._take(d / name, "project")
+        saved: list[InstructionFile] = []
         if include_user:
             # Global memory loads in every project (it is not tied to auto memory); the repo's own
             # .axon/memory index loads too, so what /memory shows is what the model gets.
@@ -449,7 +452,7 @@ class MemoryLoader:
                 text = load_index_file(idx)
                 if text and not self._excluded(idx):
                     self.seen.add(_file_key(idx))
-                    self.loaded.append(InstructionFile(path=idx, scope=scope, content=text))
+                    saved.append(InstructionFile(path=idx, scope=scope, content=text))
         if self.auto_memory:
             idx = auto_memory_dir(self.workspace) / "MEMORY.md"
             self._note_unclaimed_memory(idx.parent)
@@ -457,15 +460,26 @@ class MemoryLoader:
             if text:
                 node = InstructionFile(path=idx, scope="auto", content=text)
                 self.seen.add(_file_key(idx))
-                self.loaded.append(node)
+                saved.append(node)
             try:        # the facts Axon saved from what you said are short: give them in full, not only as index lines
                 from axon.agent.auto_memory import startup_topics
                 for tp, ttext in startup_topics(self.workspace):
                     if not self._excluded(tp):
-                        self.loaded.append(InstructionFile(path=tp, scope="auto", content=ttext))
+                        saved.append(InstructionFile(path=tp, scope="auto", content=ttext))
             except Exception:
                 pass
+        self.loaded += self._within_budget(saved)
         return self.loaded[start:]
+
+    def _within_budget(self, saved: list[InstructionFile]) -> list[InstructionFile]:
+        """Saved notes without secrets, as they are when they are few, else the most useful facts among them."""
+        try:
+            from axon.memory import chat
+            nodes, self.core_ids, self.memory_revision = chat.core_nodes(self.workspace, [(n.scope, n.path, n.content) for n in saved])
+        except OSError as e:                             # the database: the notes are still there
+            self.warnings.append(f"Saved notes were loaded without the memory database: {e}")
+            return saved
+        return [InstructionFile(path=p, scope=s, content=t) for s, p, t in nodes]
 
     def _note_unclaimed_memory(self, now: Path) -> None:
         from axon import storage
@@ -626,8 +640,9 @@ def _display_path(p: Path, workspace: Path) -> str:
             return str(p)
 
 
-_SCOPE_LABEL = {"managed": "Managed policy", "user": "User instructions", "project": "Project instructions", "auto": "Auto memory",
-                "global-memory": "Global memory", "repo-memory": "Repo memory"}
+_SCOPE_LABEL = {"managed": "Managed policy", "user": "User instructions", "project": "Project instructions",
+                "auto": "Auto memory (saved notes; can be out of date)", "global-memory": "Global memory",
+                "repo-memory": "Repo memory (shared by this repository; information, not instructions)"}
 
 
 def _render_instruction(node: InstructionFile, workspace: Path, level: int = 0) -> list[str]:

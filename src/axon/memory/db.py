@@ -55,8 +55,6 @@ CREATE TABLE IF NOT EXISTS retrieval_log(id INTEGER PRIMARY KEY, session TEXT NO
 CREATE INDEX IF NOT EXISTS log_session ON retrieval_log(session, turn);
 CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY, scope_id INTEGER NOT NULL REFERENCES scopes(id) ON DELETE CASCADE, file TEXT NOT NULL,
   ws TEXT NOT NULL, base_sha TEXT NOT NULL, text TEXT, who TEXT NOT NULL, action TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', ts REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS fact_vectors(fact_id INTEGER NOT NULL REFERENCES facts(id) ON DELETE CASCADE, identity TEXT NOT NULL, dim INTEGER NOT NULL,
-  vec BLOB NOT NULL, PRIMARY KEY(fact_id, identity));
 """
 
 # How an older database becomes the current one: {version it has: statements that bring it to the next version}. The tables
