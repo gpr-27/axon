@@ -20,6 +20,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Iterator
 
+from axon import childenv
+
 # Directories that are never worth descending into for code search.
 HEAVY_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".nox",
@@ -234,7 +236,7 @@ def _git_ls_files(root: Path, limit: int) -> list[str] | None:
     try:
         res = subprocess.run(
             [git, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            cwd=str(root), capture_output=True, timeout=15, stdin=subprocess.DEVNULL,
+            cwd=str(root), capture_output=True, timeout=15, stdin=subprocess.DEVNULL, env=childenv.scrubbed(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

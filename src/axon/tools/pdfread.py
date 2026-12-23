@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from axon import childenv
 from axon.errors import ToolError
 
 MAX_PAGES_PER_CALL = 20
@@ -32,7 +33,7 @@ def page_count(path: Path) -> int | None:
     exe = shutil.which("pdfinfo")
     if exe:
         try:
-            out = subprocess.run([exe, str(path)], capture_output=True, text=True, encoding="utf-8", timeout=15, errors="replace").stdout
+            out = subprocess.run([exe, str(path)], capture_output=True, text=True, encoding="utf-8", timeout=15, env=childenv.scrubbed(), errors="replace").stdout
             m = re.search(r"^Pages:\s+(\d+)", out, re.M)
             if m:
                 return int(m.group(1))
@@ -46,7 +47,7 @@ def page_count(path: Path) -> int | None:
     exe = shutil.which("pdftotext")      # a poppler install without pdfinfo (some Windows builds): every page ends in a form feed
     if exe:
         try:
-            res = subprocess.run([exe, str(path), "-"], capture_output=True, timeout=30)
+            res = subprocess.run([exe, str(path), "-"], capture_output=True, timeout=30, env=childenv.scrubbed())
             if res.returncode == 0 and res.stdout.count(b"\x0c"):
                 return res.stdout.count(b"\x0c")
         except (OSError, subprocess.SubprocessError):
@@ -62,7 +63,7 @@ def extract_pages(path: Path, first: int, last: int | None) -> tuple[str, str] |
         if last is not None:
             cmd += ["-l", str(last)]
         try:
-            res = subprocess.run(cmd + [str(path), "-"], capture_output=True, timeout=60)
+            res = subprocess.run(cmd + [str(path), "-"], capture_output=True, timeout=60, env=childenv.scrubbed())
         except subprocess.TimeoutExpired:
             raise ToolError("pdftotext timed out on this PDF.") from None
         except OSError:

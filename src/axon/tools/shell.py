@@ -19,41 +19,13 @@ import time
 from pathlib import Path
 from typing import Any, Callable, ClassVar
 
-from axon import envvars, interruptible
+from axon import childenv, envvars, interruptible
 from axon import platform as plat
+from axon.childenv import is_secret_name as _is_secret_env  # noqa: F401  (imported from here elsewhere)
 from axon.errors import ToolError
 from axon.permissions import sandbox
+from axon.session import children
 from axon.tools.base import Tool, ToolContext, int_arg
-
-_SCRUB_ENV_SUBSTRINGS = ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH")
-# Variables that match a scrub substring but hold no secret, and that tools need: the ssh-agent
-# socket (git over ssh), the X11 cookie path, and git's commit identity (GIT_AUTHOR_*).
-# Proxy settings and GIT_CONFIG_* stay whatever they hold.
-_ENV_KEEP = frozenset({"SSH_AUTH_SOCK", "XAUTHORITY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"})
-_ENV_KEEP_PREFIX = ("GIT_CONFIG_",)
-# Package-index URLs keep working with the username and password cut out of them.
-_ENV_URL_ONLY = frozenset({"PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "NPM_CONFIG_REGISTRY", "UV_INDEX_URL"})
-_URL_CREDS = re.compile(r"^([a-z][a-z0-9+.-]*://)[^/@\s]*:[^/@\s]*@", re.I)
-_SECRET_VALUE = re.compile(r"^(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)")
-
-
-def _is_secret_env(name: str) -> bool:
-    up = name.upper()
-    if up in _ENV_KEEP or up.startswith(_ENV_KEEP_PREFIX):
-        return False
-    up = up.replace("AUTHOR", "")  # GIT_AUTHOR_NAME / GIT_AUTHOR_EMAIL are identity, not credentials
-    return any(sub in up for sub in _SCRUB_ENV_SUBSTRINGS)
-
-
-def _scrub_value(name: str, value: str) -> str | None:
-    """What a variable that is not secret by name may carry into a subprocess: None removes it, because
-    its value looks like a credential; a package-index URL keeps working without its username and password."""
-    if name.upper() in _ENV_KEEP or name.upper().startswith(_ENV_KEEP_PREFIX):
-        return value
-    if _URL_CREDS.match(value):
-        return _URL_CREDS.sub(r"\1", value) if name.upper() in _ENV_URL_ONLY else None
-    return None if _SECRET_VALUE.match(value) else value
-
 
 MAX_TIMEOUT_S = 1800           # the ceiling on what the model may ask for; BASH_MAX_TIMEOUT_MS changes it
 INLINE_OUTPUT_CHARS = 30_000   # output past this is saved to a file; the result shows its head and tail
@@ -172,7 +144,7 @@ def shell_snapshot(info: plat.ShellInfo) -> str:
     argv = [info.path, "-c", script] if info.kind == "sh" else [info.path, "-ic", script]
     try:
         res = subprocess.run(argv, capture_output=True, timeout=5, stdin=subprocess.DEVNULL, start_new_session=True,
-                             cwd=str(Path.home()))
+                             cwd=str(Path.home()), env=childenv.scrubbed())
     except (OSError, subprocess.SubprocessError):
         return ""
     text = res.stdout.decode("utf-8", errors="replace").split(_SNAP_MARK + "\n", 1)
@@ -297,13 +269,7 @@ def _python_hint(env: dict[str, str]) -> str:
 
 
 def _child_env(workspace: Path | None = None, session_id: str = "") -> dict[str, str]:
-    env = {}
-    for k, v in os.environ.items():
-        if _is_secret_env(k):
-            continue
-        kept = _scrub_value(k, v)
-        if kept is not None:
-            env[k] = kept
+    env = childenv.scrubbed()
     env.update({"AXONCODE": "1", "AXON_CHILD_SESSION": "1", "AXON_PID": str(os.getpid())})
     if session_id:
         env["AXON_SESSION_ID"] = session_id
@@ -311,7 +277,7 @@ def _child_env(workspace: Path | None = None, session_id: str = "") -> dict[str,
         _apply_python_env(env, Path(workspace))
     try:   # variables SessionStart/CwdChanged/... hooks persisted through CLAUDE_ENV_FILE
         from axon.hooks.envfile import read_env
-        env.update(read_env(env))
+        env.update(childenv.without_axon_secrets(read_env(env)))
     except Exception:
         pass
     env.update({"TERM": "dumb", "PAGER": "cat", "GIT_PAGER": "cat", "PYTHONIOENCODING": "utf-8",
@@ -431,6 +397,12 @@ def _session_of(ctx: Any) -> tuple[Path, str]:
     agent = getattr(ctx, "agent", None)
     sid = str(getattr(getattr(agent, "session", None), "active_session_id", "") or "")
     return Path(ctx.workspace), sid
+
+
+def _session_folder(ctx: Any) -> Path:
+    from axon import storage
+    ws, sid = _session_of(ctx)
+    return storage.session_dir(ws, sid, create=False)
 
 
 def _persist_spill(spill: str, ctx: Any, cmd: str, post: Callable[[str], str] | None = None) -> str:
@@ -597,7 +569,7 @@ class BashTool(Tool):
             log_path = None
         try:
             shell = BACKGROUND.start(self._prelude(info) + cmd if not info.is_powershell and info.kind != "cmd" else cmd,
-                                     cwd, env, info, log_path=log_path,
+                                     cwd, env, info, log_path=log_path, session_folder=_session_folder(ctx),
                                      wrap=lambda argv: _apply_shell_prefix(sandbox.wrap_argv(argv, ctx.settings)),
                                      display=cmd)
         except FileNotFoundError as e:
@@ -637,6 +609,7 @@ class BashTool(Tool):
         except OSError as e:
             raise ToolError(f"Failed to start {info.name}: {e}") from e
         proc_box.append(proc)
+        child = children.record(_session_folder(ctx), proc, cmd)
 
         def pump() -> None:
             dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -661,6 +634,8 @@ class BashTool(Tool):
             plat.kill_process_tree(proc)
             _discard_spill(capture)
             raise
+        finally:
+            child.finish(proc.returncode)
         reader.join(timeout=2.0 if timed_out else 1.0)
         detached = reader.is_alive()  # a background child still holds the pipe; the daemon reader drains it
         output = self._extract_cwd(_clean_output(capture.text())).strip("\n")
@@ -733,6 +708,10 @@ class BashTool(Tool):
 # Background shells
 # ─────────────────────────────────────────────────────────────────────────────
 
+KEEP_FINISHED = 20              # finished background shells kept in memory; an older one is read back from its log when asked for
+KEEP_FINISHED_UNLOGGED = 100    # the same for shells whose output could not be logged: once dropped, it is gone
+
+
 class _Stream:
     """Append-only text buffer with a size cap and a read cursor for incremental reads."""
 
@@ -759,26 +738,44 @@ class _Stream:
             self.read_at = self.base + len(self.buf)
             return text, skipped
 
+    @classmethod
+    def from_log(cls, path: Path, total: int, read_at: int) -> _Stream:
+        """The stream of a finished shell again: the last ``total`` characters of its log (a header line precedes them)."""
+        out = cls()
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 4 * out.cap))     # a character takes at most 4 bytes in UTF-8
+            text = f.read().decode("utf-8", errors="replace")
+        out.buf = text[-min(out.cap, total):] if total else ""
+        out.base, out.read_at = total - len(out.buf), read_at
+        return out
+
 
 class BackgroundShell:
-    def __init__(self, shell_id: str, command: str, proc: subprocess.Popen[bytes], log_path: Path | None = None) -> None:
+    def __init__(self, shell_id: str, command: str, proc: subprocess.Popen[bytes], log_path: Path | None = None,
+                 child: children.Child | None = None, on_end: Callable[[], None] | None = None) -> None:
         self.id = shell_id
         self.command = command
         self.proc = proc
         self.started = time.time()
         self.stream = _Stream()
         self.log_path = log_path
+        self.logged = False         # every character of the output is in the log
+        self.child = child
         self._log: Any = None
+        self._end_lock = threading.Lock()
+        self._ended = False
         if log_path is not None:
             try:
                 log_path.parent.mkdir(parents=True, exist_ok=True)
                 self._log = open(log_path, "a", encoding="utf-8", errors="replace", newline="")
                 self._log.write(f"$ {command}\n")
                 self._log.flush()
+                self.logged = True
             except OSError:
                 self._log = None
         self.reader = threading.Thread(target=self._pump, daemon=True, name=f"bg-shell-{shell_id}")
         self.reader.start()
+        threading.Thread(target=self._wait, args=(on_end,), daemon=True, name=f"bg-wait-{shell_id}").start()
 
     def _pump(self) -> None:
         dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -797,7 +794,7 @@ class BackgroundShell:
                 try:
                     self._log.close()
                 except OSError:
-                    pass
+                    self.logged = False
                 self._log = None
 
     def _write_log(self, text: str) -> None:
@@ -806,7 +803,36 @@ class BackgroundShell:
                 self._log.write(text)
                 self._log.flush()
             except (OSError, ValueError):
-                self._log = None
+                self._log, self.logged = None, False
+
+    def _wait(self, on_end: Callable[[], None] | None) -> None:
+        self.proc.wait()
+        self.note_end()
+        self.reader.join()
+        if on_end is not None:
+            on_end()
+
+    def note_end(self) -> None:
+        """Once the command has ended: put its exit code, and what it left running, on record."""
+        with self._end_lock:
+            if self._ended or self.child is None or self.proc.returncode is None:
+                return
+            self._ended = True
+            self.child.finish(self.proc.returncode)
+
+    @property
+    def finished(self) -> bool:
+        """Ended, on record, and all of its output read."""
+        return self._ended and not self.reader.is_alive()
+
+    def save_position(self) -> bool:
+        """Record how to read the output back from the log. False when that is not possible."""
+        if self.child is None or not self.logged:
+            return False
+        with self.stream.lock:
+            self.child.output_total = self.stream.base + len(self.stream.buf)
+            self.child.output_read = self.stream.read_at
+        return self.child.save()
 
     @property
     def status(self) -> str:
@@ -814,28 +840,91 @@ class BackgroundShell:
         return "running" if code is None else f"exited with code {code}"
 
 
+class _EndedProcess:
+    """Stands in for the Popen object and the reader thread of a shell that was read back from disk."""
+
+    def __init__(self, pid: int, code: int | None) -> None:
+        self.pid, self.returncode = pid, code
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int | None:
+        return self.returncode
+
+    def join(self, timeout: float | None = None) -> None:
+        return None
+
+    def is_alive(self) -> bool:
+        return False
+
+
+class FinishedShell(BackgroundShell):
+    """A finished shell that was dropped from memory, read back from its record and its log."""
+
+    def __init__(self, child: children.Child) -> None:
+        self.id, self.command, self.started = child.id, child.command, child.started_at
+        self.child = child
+        self.log_path = Path(child.log)
+        self.logged = self._ended = True
+        self.stream = _Stream.from_log(self.log_path, child.output_total, child.output_read)
+        ended = _EndedProcess(child.pid, child.exit_code)
+        self.proc, self.reader = ended, ended  # type: ignore[assignment]
+
+    def note_end(self) -> None:
+        return None
+
+
 class BackgroundShells:
     def __init__(self) -> None:
         self._shells: dict[str, BackgroundShell] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._seq = 0
+        self._folders: set[Path] = set()        # sessions that have had a background shell in this process
 
     def start(self, command: str, cwd: str, env: dict[str, str], info: plat.ShellInfo,
               log_path: Path | None = None, wrap: Callable[[Any], Any] | None = None,
-              display: str | None = None) -> BackgroundShell:
+              display: str | None = None, session_folder: Path | None = None) -> BackgroundShell:
         argv = plat.shell_command_argv(command, info)
+        shown = display if display is not None else command
         proc = subprocess.Popen(wrap(argv) if wrap else argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **plat.new_process_group_kwargs())
         with self._lock:
             self._seq += 1
-            shell = BackgroundShell(f"bash_{self._seq}", display if display is not None else command, proc,
-                                    log_path=log_path)
+            shell_id, child = f"bash_{self._seq}", None
+            if session_folder is not None:
+                child = children.record(session_folder, proc, shown, "background", shell_id, str(log_path or ""))
+                self._folders.add(session_folder)
+            shell = BackgroundShell(shell_id, shown, proc, log_path=log_path, child=child, on_end=self._drop_finished)
             self._shells[shell.id] = shell
         return shell
+
+    def _drop_finished(self) -> None:
+        """Keep the newest KEEP_FINISHED finished shells in memory. The output of the others is in their logs."""
+        with self._lock:
+            done = [s for s in self._shells.values() if s.finished or (s.child is None and s.proc.poll() is not None)]
+            for i, shell in enumerate(reversed(done)):
+                if i >= KEEP_FINISHED and (shell.save_position() or i >= KEEP_FINISHED_UNLOGGED):
+                    del self._shells[shell.id]
+
+    def _read_back(self, shell_id: str) -> BackgroundShell | None:
+        for folder in self._folders:
+            for child in children.load(folder):
+                if child.id == shell_id and child.mine and child.ended_at and child.log:
+                    try:
+                        return FinishedShell(child)
+                    except OSError:
+                        return None     # the log was deleted: the shell is unknown, as the caller reports
+        return None
 
     def get(self, shell_id: str) -> BackgroundShell:
         with self._lock:
             shell = self._shells.get(shell_id)
+            if shell is None:
+                shell = self._read_back(shell_id)
+                if shell is not None:
+                    self._shells[shell_id] = shell     # the newest again, so that the next read continues here
+                    self._drop_finished()
         if shell is None:
             known = ", ".join(self._shells) or "none"
             raise ToolError(f"No background shell {shell_id!r} (known: {known}).")
@@ -849,12 +938,14 @@ class BackgroundShells:
         shell = self.get(shell_id)
         if shell.proc.poll() is None:
             plat.kill_process_tree(shell.proc)
+            shell.note_end()
         return shell
 
     def kill_all(self) -> None:
         for shell in self.all():
             if shell.proc.poll() is None:
                 plat.kill_process_tree(shell.proc, grace=0.2)
+                shell.note_end()
 
 
 BACKGROUND = BackgroundShells()

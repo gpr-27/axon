@@ -18,6 +18,7 @@ from typing import Any, ClassVar
 from urllib.parse import quote, urlparse
 from urllib.request import url2pathname
 
+from axon import childenv
 from axon.errors import ToolError
 from axon.tools.base import Tool, ToolContext, display_path, int_arg, output_cap, cap_text, resolve_path
 
@@ -102,7 +103,7 @@ class LspClient:
     def __init__(self, spec: ServerSpec, exe: str, root: Path) -> None:
         self.spec, self.root = spec, root
         self.proc = subprocess.Popen([exe, *spec.argv], cwd=str(root), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE)
+                                     stderr=subprocess.PIPE, env=childenv.scrubbed())
         self._wlock = threading.Lock()
         self.lock = threading.RLock()
         self._next_id = 0

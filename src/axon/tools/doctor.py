@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any, ClassVar
 
+from axon import childenv
 from axon.tools.base import Tool, ToolContext
 
 OK, WARN, MISS = "[ok]", "[!!]", "[--]"
@@ -24,7 +25,7 @@ OK, WARN, MISS = "[ok]", "[!!]", "[--]"
 def _version(exe: str, args: list[str] | None = None) -> str:
     try:
         res = subprocess.run([exe, *(args or ["--version"])], capture_output=True, timeout=6,
-                             stdin=subprocess.DEVNULL)
+                             stdin=subprocess.DEVNULL, env=childenv.scrubbed())
         out = (res.stdout or res.stderr).decode("utf-8", errors="replace").strip().splitlines()
         return out[0][:80] if out else "unknown version"
     except (OSError, subprocess.SubprocessError):

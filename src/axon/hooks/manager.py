@@ -58,7 +58,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from axon import interruptible
+from axon import childenv, interruptible
 from axon.waitmarks import waiting
 
 INTERNAL_EVENTS = frozenset({"UserPromptSubmit"})
@@ -881,6 +881,8 @@ class HookManager:
             once=bool(h.get("once", False)),
             explicit_timeout=explicit,
         )
+        allowed = h.get("allowedEnvVars") or h.get("allowed_env_vars") or []
+        allowed = [str(x) for x in allowed] if isinstance(allowed, list) else []
         if common["on_failure"] not in ("block", "continue"):
             common["on_failure"] = ""
         if htype == "http":
@@ -888,10 +890,9 @@ class HookManager:
             if not url.lower().startswith(("http://", "https://")):
                 return None
             headers = h.get("headers") if isinstance(h.get("headers"), dict) else {}
-            allowed = h.get("allowedEnvVars") or h.get("allowed_env_vars") or []
             return HookCommand(event, matcher, url, timeout, source, type="http", url=url,
                                headers={str(k): str(v) for k, v in headers.items()},
-                               allowed_env_vars=[str(x) for x in allowed] if isinstance(allowed, list) else [], **common)
+                               allowed_env_vars=allowed, **common)
         if htype in ("prompt", "agent"):
             text = str(h.get("prompt") or "").strip()
             if not text:
@@ -916,7 +917,7 @@ class HookManager:
             run_async=bool(h.get("async", False)) or bool(h.get("asyncRewake", False)),
             args=[str(a) for a in args] if isinstance(args, list) else None,
             shell=shell if shell in ("bash", "powershell") else "",
-            async_rewake=bool(h.get("asyncRewake", False)), **common)
+            async_rewake=bool(h.get("asyncRewake", False)), allowed_env_vars=allowed, **common)
 
     # ── inspection ───────────────────────────────────────────────────
     def describe(self) -> list[dict[str, Any]]:
@@ -1227,13 +1228,9 @@ class HookManager:
             return _Outcome(failure=f"{type(e).__name__}: {e}")
 
     def _hook_env(self, hook: HookCommand, event: str, payload: dict[str, Any] | None = None) -> dict[str, str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("OTEL_")}
+        env = {k: v for k, v in childenv.without_axon_secrets(allow=hook.allowed_env_vars).items() if not k.startswith("OTEL_")}
         if (os.environ.get("AXON_SUBPROCESS_ENV_SCRUB") or os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB")) == "1":
-            try:
-                from axon.tools.shell import _is_secret_env
-                env = {k: v for k, v in env.items() if not _is_secret_env(k)}
-            except Exception:  # noqa: BLE001
-                pass
+            env = {k: v for k, v in env.items() if k in hook.allowed_env_vars or not childenv.is_secret_name(k)}
         effort = (payload or {}).get("effort")
         if isinstance(effort, dict) and effort.get("level"):
             env["CLAUDE_EFFORT"] = env["AXON_EFFORT"] = str(effort["level"])

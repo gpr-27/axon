@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from axon import childenv
 from axon.errors import ToolError
 from axon.providers.base import ImageRef
 from axon.tools import pdfread
@@ -64,7 +65,7 @@ def _slice(path: Path, first: int, last: int) -> Path | None:
     qpdf = shutil.which("qpdf")
     try:
         if qpdf:
-            subprocess.run([qpdf, str(path), "--pages", ".", f"{first}-{last}", "--", str(out)], capture_output=True, timeout=60, check=True)
+            subprocess.run([qpdf, str(path), "--pages", ".", f"{first}-{last}", "--", str(out)], capture_output=True, timeout=60, env=childenv.scrubbed(), check=True)
             return out
         sep, uni = shutil.which("pdfseparate"), shutil.which("pdfunite")
         if sep and uni:
@@ -72,14 +73,14 @@ def _slice(path: Path, first: int, last: int) -> Path | None:
             tmp.mkdir(exist_ok=True)
             try:
                 subprocess.run([sep, "-f", str(first), "-l", str(last), str(path), str(tmp / "p-%d.pdf")],
-                               capture_output=True, timeout=60, check=True)
+                               capture_output=True, timeout=60, env=childenv.scrubbed(), check=True)
                 parts = [str(tmp / f"p-{i}.pdf") for i in range(first, last + 1) if (tmp / f"p-{i}.pdf").exists()]
                 if not parts:
                     return None
                 if len(parts) == 1:
                     shutil.copyfile(parts[0], out)
                 else:
-                    subprocess.run([uni, *parts, str(out)], capture_output=True, timeout=60, check=True)
+                    subprocess.run([uni, *parts, str(out)], capture_output=True, timeout=60, env=childenv.scrubbed(), check=True)
                 return out
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)

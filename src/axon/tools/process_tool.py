@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from typing import Any, ClassVar
 
+from axon import childenv
 from axon import platform as plat
 from axon.errors import ToolError
 from axon.tools.base import Tool, ToolContext
@@ -16,7 +17,7 @@ from axon.tools.base import Tool, ToolContext
 
 def _run(argv: list[str], timeout: float = 10.0) -> str:
     try:
-        return plat.run_text(argv, timeout=timeout).stdout.strip()
+        return plat.run_text(argv, timeout=timeout, env=childenv.scrubbed()).stdout.strip()
     except (OSError, subprocess.SubprocessError) as e:
         raise ToolError(f"{argv[0]} failed: {e}") from e
 

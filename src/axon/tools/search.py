@@ -13,7 +13,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, ClassVar, Iterable
 
-from axon import envvars
+from axon import childenv, envvars
 from axon.errors import ToolError
 from axon.tools._files import HEAVY_DIRS, JUNK_FILES, glob_to_regex, iter_files
 from axon.tools.base import (
@@ -176,7 +176,7 @@ class GlobTool(Tool):
             try:
                 res = subprocess.run(
                     cmd + ["."], cwd=str(root), capture_output=True, timeout=search_timeout(),
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL, env=childenv.scrubbed(),
                 )
                 if res.returncode in (0, 1):
                     text = res.stdout.decode("utf-8", errors="replace")
@@ -360,7 +360,7 @@ class GrepTool(Tool):
             prefix = _rel_prefix(target, ctx.workspace)
         try:
             proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    stdin=subprocess.DEVNULL)
+                                    stdin=subprocess.DEVNULL, env=childenv.scrubbed())
         except OSError:
             return None
         import threading

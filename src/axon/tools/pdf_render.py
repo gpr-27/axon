@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from axon import childenv
 from axon.errors import ToolError
 from axon.providers.base import MAX_TOOL_IMAGE_BYTES, ImageRef
 from axon.tools import pdfread
@@ -134,7 +135,7 @@ def _find_renderer() -> str | None:
 
 def _run(cmd: list[str]) -> bool:
     try:
-        return subprocess.run(cmd, capture_output=True, timeout=120).returncode == 0
+        return subprocess.run(cmd, capture_output=True, timeout=120, env=childenv.scrubbed()).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
