@@ -11,6 +11,7 @@ const ownedTabs = new Set();
 function ownsTab(id) { return !boundTabId || id === boundTabId || ownedTabs.has(id); }
 const NOT_YOURS = 'That tab belongs to another Axon. Open Axon in that tab to work there, or read it only.';
 const panelId = boundTabId ? 'tab' + boundTabId : 'p' + Math.random().toString(36).slice(2, 8);
+const pageId = Math.random().toString(36).slice(2) + Date.now().toString(36);   // this page of the panel: a reload is a new one
 let cfg = { url: DEFAULT_URL, token: '' };
 let pollAbort = null;
 let chatAbort = null;
@@ -121,6 +122,7 @@ $('modelBtn').addEventListener('click', (e) => { e.stopPropagation(); togglePop(
 document.addEventListener('click', (e) => { if (!e.target.closest || !e.target.closest('.pop')) closePops(); });
 $('mSettings').addEventListener('click', () => { closePops(); toggleSettings(true); $('url').focus(); });
 $('mSites').addEventListener('click', () => { closePops(); if (!$('level').disabled) $('level').focus(); else addStep('Open a web page first to set Axon permission for it.'); });
+$('mStopAll').addEventListener('click', () => { closePops(); stopEverywhere(); });
 $('mActivity').addEventListener('click', () => { closePops(); $('activity').open = true; $('activity').scrollIntoView({ block: 'nearest' }); });
 $('mExport').addEventListener('click', () => { closePops(); exportLog().catch(() => {}); });
 
@@ -356,7 +358,7 @@ async function replayEvents(events, id) {
 }
 async function openChat(id) {
   let c = chats.find((x) => x.id === id);
-  if (chatAbort) chatAbort.abort();
+  if (chatAbort) stopAll(false);          // also ends the turn in Axon, not only this view of it
   $('historyView').hidden = true;
   let events = null, from = '';
   try { const rec = await idb.get(id); if (rec && Array.isArray(rec.events) && rec.events.length) { events = rec.events; from = 'local'; } } catch (e) { /* no local copy */ }
@@ -814,7 +816,7 @@ async function sendPrompt() {
 }
 $('send').addEventListener('click', () => { if (chatAbort) stopAll(false); else sendPrompt().catch(() => {}); });
 $('newChat').addEventListener('click', async () => {
-  if (chatAbort) chatAbort.abort();
+  if (chatAbort) stopAll(false);          // also ends the turn in Axon, not only this view of it
   await saveChats().catch(() => {});
   curChat = null;
   forgetTabChat();
@@ -893,7 +895,7 @@ $('prompt').addEventListener('keydown', (e) => {
 // ---------- permission levels ----------
 const RANK = { off: 0, read: 1, fill: 2, full: 3 };
 const NEEDED = {
-  tabs: null, history: null, ask: null,
+  tabs: null, history: null, ask: null, approve: null, active_tab: null,
   read: 'read', extract: 'read', debug: 'read', screenshot: 'read', wait: 'read', scroll: 'read', hover: 'read',
   fill: 'fill', upload: 'fill', type: 'fill', key: 'fill', undo: 'fill', highlight_clear: 'fill',
   click: 'full', click_at: 'full', drag: 'full', navigate: 'full',
@@ -1077,13 +1079,13 @@ $('exportLog').addEventListener('click', () => { exportLog().catch(() => {}); })
 // ---------- cards ----------
 const openCards = new Set();
 // build(card, finish) populates the card. finish(value) resolves it. Resolves `cancelValue` on stop/timeout.
-function askCard({ label, cls, cancelValue = null, timeoutMs = 60000, build }) {
+function askCard({ label, cls, cancelValue = null, timeoutMs = 300000, build, ctx }) {
   return new Promise((resolve) => {
     const card = el('div', 'confirm' + (cls ? ' ' + cls : ''));
     card.setAttribute('role', 'alertdialog');
     card.setAttribute('aria-label', label);
     let timer = null;
-    const handle = { finish: null };
+    const handle = { finish: null, item: (ctx && ctx.item) || null };
     const finish = (v) => { clearTimeout(timer); openCards.delete(handle); card.remove(); resolve(v); };
     handle.finish = () => finish(cancelValue);
     openCards.add(handle);
@@ -1100,24 +1102,24 @@ function allowDenyRow(card, finish, note) {
   const deny = el('button', 'ghost', 'Deny');
   allow.addEventListener('click', () => finish(true));
   deny.addEventListener('click', () => finish(false));
-  row.append(allow, deny, el('span', 'muted small', note || 'auto-deny in 60s'));
+  row.append(allow, deny, el('span', 'muted small', note || 'no answer in 5 minutes counts as Deny'));
   card.appendChild(row);
   deny.focus();
 }
-function confirmCard(title, lines, purchase) {
-  return askCard({
-    label: 'Confirm action', cls: purchase ? 'purchase' : '', cancelValue: false,
+function confirmCard(title, lines, purchase, ctx) {
+  return withPerson(ctx, () => askCard({
+    ctx, label: 'Confirm action', cls: purchase ? 'purchase' : '', cancelValue: false,
     build: (card, finish) => {
       card.appendChild(el('div', null, title));
       if (lines && lines.length) { const ul = el('ul'); for (const l of lines) ul.appendChild(el('li', null, l)); card.appendChild(ul); }
       allowDenyRow(card, finish);
     },
-  });
+  }));
 }
-function reviewCard(ref, value, origin) {
+function reviewCard(ref, value, origin, ctx) {
   const orig = String(value == null ? '' : value);
-  return askCard({
-    label: 'Review drafted text', cancelValue: { skipped: true }, timeoutMs: 300000,
+  return withPerson(ctx, () => askCard({
+    ctx, label: 'Review drafted text', cancelValue: { skipped: true }, timeoutMs: 300000,
     build: (card, finish) => {
       card.appendChild(el('div', null, 'Axon drafted text for ' + ref + ' on ' + origin + '. Edit it if you like, then approve.'));
       const ta = document.createElement('textarea');
@@ -1135,7 +1137,7 @@ function reviewCard(ref, value, origin) {
       card.appendChild(row);
       ta.focus();
     },
-  });
+  }));
 }
 
 // ---------- stop / pause ----------
@@ -1147,20 +1149,28 @@ function setPaused(v) {
   $('pausedBar').hidden = !v;
   $('stopAll').hidden = v;
 }
+// Stop ends this tab's Axon: its turn, its cards and the action that is running in the page, before its next step.
+// Other tabs go on; "Stop Axon in all tabs" is a menu entry of its own.
 function stopAll(pause) {
   if (pause !== false) setPaused(true);   // the composer's Stop only ends this turn; the header Stop also pauses
   endTurnOverlay();
   try { if (chatAbort) chatAbort.abort(); } catch (e) { /* ignore */ }
   // Ending the connection is only noticed on the server's next write; tell it now so a thinking model stops paying.
-  try { if (curChat && curChat.id) api('/browser/cancel', { method: 'POST', body: JSON.stringify({ chat_id: curChat.id }), keepalive: true }).catch(() => {}); } catch (e) { /* ignore */ }
+  // `reporting`: this action gets a second to say what it had already done.
+  api('/browser/cancel', { method: 'POST', keepalive: true, body: JSON.stringify({ chat_id: curChat ? curChat.id : '', panel: panelId, reporting: current ? current.cmd.id : '' }) }).catch(() => {});
+  if (current) current.stop('stopped by user');
   for (const h of Array.from(openCards)) { try { h.finish(); } catch (e) { /* ignore */ } }
   const pending = queue.splice(0, queue.length);
   for (const it of pending) {
     pushLog({ t: Date.now(), action: it.cmd.action, summary: summarize(it.cmd.action, it.cmd.params), origin: '', ok: false, err: 'stopped by user', ms: 0 });
-    postResult({ id: it.cmd.id, ok: false, result: '', error: 'stopped by user' });
+    postResult({ id: it.cmd.id, ok: false, result: '', error: 'stopped by user. Nothing was done on the page.' });
   }
-  if (current && current.cancel) current.cancel();
   if (current && current.ctx && current.ctx.tabId != null) overlay(current.ctx.tabId, false).catch(() => {});
+}
+function stopEverywhere() {
+  stopAll();
+  try { chrome.runtime.sendMessage({ type: 'axon-stop-all' }).catch(() => {}); } catch (e) { /* no other panel is open */ }
+  api('/browser/cancel', { method: 'POST', body: JSON.stringify({ all: true }) }).catch(() => {});
 }
 $('stopAll').addEventListener('click', stopAll);
 $('resume').addEventListener('click', () => { setPaused(false); addStep('resumed'); });
@@ -1172,12 +1182,53 @@ document.addEventListener('keydown', (e) => {
 });
 try {
   chrome.runtime.onMessage.addListener((m, sender) => {
-    if (m && m.type === 'axon-stop' && (!sender || sender.id === chrome.runtime.id)) stopAll();
+    if (!m || !sender || sender.id !== chrome.runtime.id) return;
+    if (m.type === 'axon-stop-all' && !sender.tab) { stopAll(); return; }
+    // The Stop button in a page: it is for the panel that put it there, else for the panel of that tab.
+    const tab = sender.tab && sender.tab.id;
+    if (m.type === 'axon-stop' && (m.panel ? m.panel === panelId : tab != null && (tab === boundTabId || ownedTabs.has(tab) || tab === turnTab))) stopAll();
   });
 } catch (e) { /* ignore */ }
 
 // ---------- frame-aware page access ----------
 class ActionError extends Error {}
+class StopError extends ActionError { constructor(done) { super('stopped by user'); this.done = String(done || ''); } }
+// ---------- the command and its deadline ----------
+// Axon counts the time of a command. It is told when the user is being asked (that time does not count) and must agree
+// right before the page is changed: when the command has ended there, nothing is done here, however late the answer is.
+const OVER = 'the request had already ended, so nothing was done on the page';
+async function tell(ctx, state) {
+  try {
+    const r = await api('/browser/progress', { method: 'POST', body: JSON.stringify({ id: ctx.job, state }) });
+    return r.ok && (await r.json()).ok === true;
+  } catch (e) { return false; }         // Axon cannot be reached: do not act
+}
+function stopCheck(ctx) { if (ctx.item && ctx.item.stopped) throw new StopError(''); }
+async function withPerson(ctx, ask) {
+  if (!ctx || !ctx.job) return ask();
+  if (!(await tell(ctx, 'waiting'))) throw new ActionError(OVER);
+  const v = await ask();
+  stopCheck(ctx);
+  if (!(await tell(ctx, 'running'))) throw new ActionError(OVER);
+  return v;
+}
+async function begin(ctx) {
+  stopCheck(ctx);
+  if (ctx.job && !(await tell(ctx, 'acting'))) throw new ActionError(OVER);
+  stopCheck(ctx);
+  ctx.acting = true;
+}
+// Everything that changes a page goes through here. The answer to a card may have taken minutes, so the permission is
+// looked up again; the frame is addressed by its document, and the page itself checks the target (barred in content.js).
+async function act(ctx, tabId, frameId, action, params) {
+  const f = (ctx.open || []).find((x) => x.frameId === frameId);
+  for (const origin of new Set([ctx.origin, f ? f.origin : ctx.origin])) {
+    const level = await levelFor(origin);
+    if (!(RANK[level] >= RANK[NEEDED[action]])) throw new ActionError(level === 'ask' ? 'Axon has no permission for ' + origin : lvlMsg(origin, level, action, NEEDED[action]));
+  }
+  await begin(ctx);
+  return call(ctx, tabId, frameId, action, params);
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const scales = new Map(); // tabId -> scale of last screenshot (screenshot px per CSS px)
 const lastFill = new Map(); // tabId -> frameIds touched by the last fill batch
@@ -1218,7 +1269,7 @@ async function openFrames(ctx, tab, action, want) {
   if (want) {
     const f = frames.find((x) => x.frameId === want);
     if (!f) throw new ActionError('frame f' + want + ' is gone; read the page again');
-    if (f.origin !== ctx.origin) await ensureLevel(f.origin, action, needed, ctx.passive);
+    if (f.origin !== ctx.origin) await ensureLevel(f.origin, action, needed, ctx.passive, ctx);
     if (sensitiveUrl(f.url)) ctx.sensitive = true;
   }
   ctx.open = []; ctx.closed = [];
@@ -1232,27 +1283,34 @@ function closedNote(f) {
   return '--- iframe f' + f.frameId + ' (' + (f.origin || 'unknown site') + '): not read, ' + (f.level === 'off' ? 'the user does not allow this site'
     : 'Axon has no permission for this site yet. To ask the user, use BrowserRead with frame "f' + f.frameId + '"') + ' ---';
 }
-async function runIn(tabId, frame, action, params) {
+async function runIn(tabId, frame, action, params, job) {
   const f = typeof frame === 'object' ? frame : { frameId: frame };
   let res;
   try {
     res = await chrome.scripting.executeScript({
       target: target(tabId, f),
-      func: (a, p, id) => {
+      func: (a, p, id, j) => {
         if (!window.__axon || !window.__axon.run) return { ok: false, error: 'content script not available in this frame' };
-        return window.__axon.run(a, p, id);
+        return window.__axon.run(a, p, id, j);
       },
-      args: [action, params || {}, f.frameId],
+      args: [action, params || {}, f.frameId, job || ''],
     });
-  } catch (e) { return { ok: false, error: 'the page changed; read it again' }; }
+  } catch (e) {
+    // "No document/frame with id": it was replaced before this, so nothing ran. Anything else: it went away meanwhile.
+    if (/^No (document|frame|tab)|Cannot access|error page/i.test(String(e && e.message))) return { ok: false, error: 'the page changed, so nothing was done; read it again' };
+    return { ok: false, gone: true, error: 'the page went away' };
+  }
   const r = res && res[0] && res[0].result;
-  if (!r) return { ok: false, error: 'no result from frame ' + f.frameId };
+  if (!r) return { ok: false, gone: true, error: 'no result from frame ' + f.frameId };
   return r;
 }
 async function call(ctx, tabId, frameId, action, params) {
   const f = (ctx.open || []).find((x) => x.frameId === frameId);
   if (!f) throw new ActionError('Axon may not use frame f' + frameId + ' of this page');
-  const r = await runIn(tabId, f, action, params);
+  stopCheck(ctx);
+  const r = await runIn(tabId, f, action, params, ctx.job);
+  if (r.stopped) throw new StopError(r.result);
+  if (r.gone && ctx.acting) return { ok: true, result: action + ': done, and the page was left or reloaded. Check it with BrowserRead.' };
   if (r && r.meta && Array.isArray(r.meta.injection)) ctx.warn.push(...r.meta.injection);
   if (r && r.meta && ctx.metas) {
     ctx.metas.push({ action, frame: frameId, meta: r.meta });
@@ -1266,7 +1324,7 @@ function refFrame(ref) {
   return m ? Number(m[1]) : 0;
 }
 async function overlay(tabId, on, label) {
-  try { await runIn(tabId, 0, 'overlay', { on, label: label || '' }); } catch (e) { /* ignore */ }
+  try { await runIn(tabId, 0, 'overlay', { on, label: label || '', panel: panelId }); } catch (e) { /* ignore */ }
 }
 // The glow stays on for the whole chat turn, not per command.
 let turnTab = null, turnTimer = null;
@@ -1320,13 +1378,14 @@ function lvlMsg(origin, level, action, needed) {
 const accessAsks = new Map();     // origin -> the open question about it
 // A site without a saved level is asked about once, right here in the chat, and the answer is kept. A saved level is
 // final: only the user changes it, in the menu above. The automatic look at the page (passive) never asks.
-async function ensureLevel(origin, action, needed, passive) {
+async function ensureLevel(origin, action, needed, passive, ctx) {
   let level = await levelFor(origin);
   if (level === 'ask') {
     if (passive) throw new ActionError('Axon has no permission for ' + origin + ' yet');
     if (!accessAsks.has(origin)) {
       const ask = {};
       ask.answer = askCard({
+        ctx,
         label: 'Allow Axon on this site', cancelValue: null, timeoutMs: 300000,
         build: (card, finish) => {
           ask.finish = finish;
@@ -1343,7 +1402,8 @@ async function ensureLevel(origin, action, needed, passive) {
       }).finally(() => accessAsks.delete(origin));
       accessAsks.set(origin, ask);
     }
-    const choice = await accessAsks.get(origin).answer;
+    const answer = accessAsks.get(origin).answer;
+    const choice = await withPerson(ctx, () => answer);
     if (!choice) throw new ActionError('the user did not allow access to ' + origin);
     if ((await levelFor(origin)) !== choice) await saveLevel(origin, choice);
     refreshSite().catch(() => {});
@@ -1363,7 +1423,7 @@ async function resolveTab(p, action, ctx) {
   const needed = NEEDED[action];
   ctx.passive = !!p.passive;
   // ctx.user: the user pressed the button in this panel, which is the permission for this one look at the page.
-  if (needed && !ctx.user) await ensureLevel(o, action, needed, ctx.passive);
+  if (needed && !ctx.user) await ensureLevel(o, action, needed, ctx.passive, ctx);
   ctx.origin = o; ctx.tabId = tab.id;
   ctx.sensitive = sensitiveUrl(tab.url);
   return tab;
@@ -1377,7 +1437,7 @@ async function approve(ctx, action, p, extraLines, force, title, presses) {
   for (const l of (extraLines || [])) lines.push(l);
   if (sens) lines.push('This is a sensitive site (bank, payment, tax or health). Clicks and navigation always ask.');
   if (approvalMode === 'manual') lines.push('Manual approval mode is on.');
-  const ok = await confirmCard(title || 'Axon wants to ' + action + ' ' + summarize(action, p) + ' on ' + (ctx.origin || 'this page'), lines, false);
+  const ok = await confirmCard(title || 'Axon wants to ' + action + ' ' + summarize(action, p) + ' on ' + (ctx.origin || 'this page'), lines, false, ctx);
   if (!ok) throw new ActionError('user denied');
   return true;
 }
@@ -1387,7 +1447,7 @@ async function approve(ctx, action, p, extraLines, force, title, presses) {
 async function confirmEffect(ctx, action, p, meta, what) {
   const name = meta.text ? '“' + String(meta.text).slice(0, 100) + '”' : 'a button without a name';
   if (PURCHASE_RE.test(meta.words || meta.text || '')) {
-    const ok = await confirmCard('This looks like a purchase, payment, trade or account creation.', ['Element: ' + name, 'Action: ' + what + ' on ' + ctx.origin, 'Allow only if you want Axon to do this for you.'], true);
+    const ok = await confirmCard('This looks like a purchase, payment, trade or account creation.', ['Element: ' + name, 'Action: ' + what + ' on ' + ctx.origin, 'Allow only if you want Axon to do this for you.'], true, ctx);
     if (!ok) throw new ActionError('user denied: purchase / account creation / trade requires explicit approval');
     return meta.sig;
   }
@@ -1404,13 +1464,14 @@ async function inspect(ctx, tabId, frame, params) {
   }
 }
 
-async function waitComplete(tabId, timeout = 30000) {
+async function waitComplete(tabId, ctx, timeout = 30000) {
   const start = Date.now();
   await sleep(300);
   for (;;) {
     const t = await chrome.tabs.get(tabId);
     if (t.status === 'complete') return t;
-    if (Date.now() - start > timeout) throw new ActionError('navigation timed out after 30s');
+    if (ctx.item && ctx.item.stopped) throw new StopError('the page was opened');
+    if (Date.now() - start > timeout) throw new ActionError('the page was opened but is still loading after 30s');
     await sleep(250);
   }
 }
@@ -1691,6 +1752,7 @@ function narrate(a, p, ctx, done) {
     case 'wait': return D('Waiting for the page', 'Waited');
     case 'extract': return D('Extracting data', 'Extracted data');
     case 'tabs': return D('Listing tabs', 'Listed tabs');
+    case 'approve': return D('Asking you: ', 'Asked you: ') + String(p.what || 'use a tool');
     case 'history': return D('Checking recent activity', 'Checked recent activity');
     case 'undo': return D('Undoing the last fill', 'Undid the last fill');
     case 'highlight_clear': return D('Clearing highlights', 'Cleared highlights');
@@ -1725,9 +1787,9 @@ function syncShotsBox() { if (shotsBox) shotsBox.checked = showShots; syncObserv
 
 // ---------- questions from the model ----------
 // A card in the chat with the options (single or multiple choice) and a box for the user's own words; Skip dismisses.
-function questionCard(q, index, total) {
-  return askCard({
-    label: 'Axon asks', cls: 'question', cancelValue: null, timeoutMs: 600000,
+function questionCard(q, index, total, ctx) {
+  return withPerson(ctx, () => askCard({
+    ctx, label: 'Axon asks', cls: 'question', cancelValue: null, timeoutMs: 600000,
     build: (card, finish) => {
       card.appendChild(el('div', 'q-head', (q.header ? q.header + ' · ' : '') + (total > 1 ? index + '/' + total + ' · ' : '') + 'Axon asks'));
       card.appendChild(el('div', 'q-text', q.question));
@@ -1761,7 +1823,7 @@ function questionCard(q, index, total) {
       card.appendChild(row);
       setTimeout(() => { try { (q.options || []).length ? card.querySelector('.q-opt').focus() : own.focus(); } catch (e) { /* ignore */ } }, 30);
     },
-  });
+  }));
 }
 
 // ---------- actions ----------
@@ -1834,16 +1896,23 @@ const actions = {
       if (!actable(tab.url)) throw new ActionError('cannot act on this page (' + tab.url + ')');
       const o = new URL(tab.url).origin;
       // Leaving a page shows nothing of it, so a site that was never asked about does not need an answer first.
-      if (o !== u.origin && (await levelFor(o)) !== 'ask') await ensureLevel(o, 'navigate', 'full', !!p.passive);
+      if (o !== u.origin && (await levelFor(o)) !== 'ask') await ensureLevel(o, 'navigate', 'full', !!p.passive, ctx);
       if (sensitiveUrl(tab.url)) ctx.sensitive = true;
     }
-    await ensureLevel(u.origin, 'open pages', 'read', !!p.passive);
+    await ensureLevel(u.origin, 'open pages', 'read', !!p.passive, ctx);
     await approve(ctx, 'navigate', p, ['Destination: ' + u.href]);
+    if (tab) {
+      const now = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!now) throw new ActionError('the tab was closed');
+      if (!isBlank(tab.url) && (parseUrl(now.url) || {}).origin !== new URL(tab.url).origin) throw new ActionError('the tab moved to another site meanwhile, so nothing was opened');
+    }
+    if (!(await mayRead(u.href))) throw new ActionError('Axon has no permission for ' + u.origin);
+    await begin(ctx);
     tab = tab ? await chrome.tabs.update(tab.id, { url: u.href }) : await chrome.tabs.create({ url: u.href, active: true });
     if (p.new_tab) ownedTabs.add(tab.id);
     if (p.new_tab && window.AxonPanel && typeof window.AxonPanel.groupTab === 'function') { try { await window.AxonPanel.groupTab(tab.id); } catch (e) { /* ignore */ } }
     scales.delete(tab.id); lastFill.delete(tab.id);
-    const done = await waitComplete(tab.id);
+    const done = await waitComplete(tab.id, ctx);
     return 'Navigated to ' + (await aboutTab(done)) + '\ntab_id: ' + done.id;
   },
   async read(p, ctx) {
@@ -1892,7 +1961,7 @@ const actions = {
       const ref = String(f.ref);
       let value = f.value, edited = false;
       if (f.review) {
-        const d = await reviewCard(ref, value, ctx.origin);
+        const d = await reviewCard(ref, value, ctx.origin, ctx);
         if (!d || d.skipped) { lines[i] = ref + ' ✗ skipped by user'; continue; }
         value = d.value; edited = !!d.edited;
       }
@@ -1902,22 +1971,28 @@ const actions = {
     }
     const touched = [];
     const extra = [];
+    let stopped = false;
+    const place = (text, items) => {
+      for (const line of String(text || '').split('\n').filter(Boolean)) {
+        const it = items.find((x) => lines[x.i] == null && line.startsWith(x.ref + ' '));
+        if (it) lines[it.i] = it.edited && line.includes('✓') ? line.replace('✓ filled', '✓ filled (user-edited)') : line;
+        else extra.push(line);
+      }
+    };
     for (const [fr, items] of groups) {
       try {
         if (!ctx.open.some((f) => f.frameId === fr)) await openFrames(ctx, tab, 'fill', fr);
-        const r = await call(ctx, tab.id, fr, 'fill', { fields: items.map((x) => ({ ref: x.ref, value: x.value })) });
+        const r = await act(ctx, tab.id, fr, 'fill', { fields: items.map((x) => ({ ref: x.ref, value: x.value })) });
         touched.push(fr);
-        for (const line of String(r.result || '').split('\n').filter(Boolean)) {
-          const it = items.find((x) => lines[x.i] == null && line.startsWith(x.ref + ' '));
-          if (it) lines[it.i] = it.edited && line.includes('✓') ? line.replace('✓ filled', '✓ filled (user-edited)') : line;
-          else extra.push(line);
-        }
+        place(r.result, items);
         for (const it of items) if (lines[it.i] == null) lines[it.i] = it.ref + ' ✗ no result';
       } catch (e) {
+        if (e instanceof StopError) { stopped = true; if (e.done.includes('✓')) touched.push(fr); place(e.done, items); break; }
         for (const it of items) lines[it.i] = it.ref + ' ✗ ' + (e && e.message ? e.message : e);
       }
     }
     if (touched.length) { lastFill.set(tab.id, touched); ctx.undoable = true; ctx.frames = touched; }
+    if (stopped) throw new StopError(lines.map((l, i) => l || (fields[i] && fields[i].ref) + ' ✗ not filled').join('\n'));
     ctx.fillOks = lines.slice(0, fields.length).map((l) => !!(l && l.includes('✓')));
     ctx.fillN = fields.length;
     return lines.filter((l) => l != null).concat(extra).join('\n');
@@ -1933,11 +2008,11 @@ const actions = {
     await openFrames(ctx, tab, 'upload', refFrame(ref));
     const fr = refFrame(ref);
     const meta = await inspect(ctx, tab.id, fr, { ref });
-    const lines = files.map((f) => String((f && f.name) || 'file') + ' (' + String((f && f.mime) || '?') + ', ' + Math.round(sz(f) / 1024) + ' KB)');
+    const lines = files.map((f) => String((f && (f.path || f.name)) || 'file') + ' (' + String((f && f.mime) || '?') + ', ' + Math.round(sz(f) / 1024) + ' KB)');
     if (meta && meta.text) lines.push('Target: ' + String(meta.text).slice(0, 100));
-    const ok = await confirmCard('Axon wants to upload ' + files.length + ' file(s) to ' + ctx.origin, lines, false);
+    const ok = await confirmCard('Axon wants to upload ' + files.length + ' file(s) to ' + ctx.origin, lines, false, ctx);
     if (!ok) throw new ActionError('user denied');
-    return (await call(ctx, tab.id, fr, 'upload', { ref, files })).result || 'uploaded';
+    return (await act(ctx, tab.id, fr, 'upload', { ref, files })).result || 'uploaded';
   },
   async click(p, ctx) {
     const tab = await resolveTab(p, 'click', ctx);
@@ -1948,7 +2023,7 @@ const actions = {
     if (meta === null) throw new ActionError(ref + ' could not be inspected; re-read the page to get fresh refs');
     const approved = await confirmEffect(ctx, 'click', { ref }, meta, 'click');
     const before = await chrome.tabs.get(tab.id);
-    const r = await call(ctx, tab.id, fr, 'click', { ref, approved });
+    const r = await act(ctx, tab.id, fr, 'click', { ref, approved });
     await sleep(600);
     let after;
     try { after = await chrome.tabs.get(tab.id); } catch (e) { return 'Clicked ' + ref + '; tab closed.'; }
@@ -1966,7 +2041,7 @@ const actions = {
     const loc = await locatePoint(ctx, tab, x, y);
     const approved = await confirmEffect(ctx, 'click_at', p, loc.meta, 'click');
     ctx.point = loc.frame === 0 ? { x: loc.x, y: loc.y } : null;
-    const r = await call(ctx, tab.id, loc.frame, 'click_at', { x: loc.x, y: loc.y, approved });
+    const r = await act(ctx, tab.id, loc.frame, 'click_at', { x: loc.x, y: loc.y, approved });
     await sleep(600);
     scales.delete(tab.id); ctx.pageChanged = true;
     return r.result || 'Clicked at (' + p.x + ',' + p.y + ')';
@@ -1980,7 +2055,7 @@ const actions = {
     // In a one-line field a line break is Enter. In an editor it is only a new line.
     if (meta && meta.tag === 'input') approved = await confirmEffect(ctx, 'type', p, meta, 'type text and press Enter:');
     else await approve(ctx, 'type', p, [String((p.text || '').length) + ' characters' + (p.ref ? ' into ' + p.ref : '')]);
-    return (await call(ctx, tab.id, fr, 'type', { text: p.text, ref: p.ref, clear: p.clear, approved })).result || 'typed';
+    return (await act(ctx, tab.id, fr, 'type', { text: p.text, ref: p.ref, clear: p.clear, approved })).result || 'typed';
   },
   async key(p, ctx) {
     const tab = await resolveTab(p, 'key', ctx);
@@ -1989,7 +2064,7 @@ const actions = {
     const meta = await inspect(ctx, tab.id, fr, { ref: p.ref, how: 'key', key: p.key, modifiers: p.modifiers });
     const name = (p.modifiers && p.modifiers.length ? p.modifiers.join('+') + '+' : '') + (p.key === ' ' ? 'Space' : p.key);
     const approved = meta ? await confirmEffect(ctx, 'key', p, meta, 'press ' + name + ' on') : '';
-    return (await call(ctx, tab.id, fr, 'key', { key: p.key, ref: p.ref, modifiers: p.modifiers || [], approved })).result || 'key sent';
+    return (await act(ctx, tab.id, fr, 'key', { key: p.key, ref: p.ref, modifiers: p.modifiers || [], approved })).result || 'key sent';
   },
   async scroll(p, ctx) {
     const tab = await resolveTab(p, 'scroll', ctx);
@@ -2001,13 +2076,36 @@ const actions = {
     await openFrames(ctx, tab, 'hover', refFrame(p.ref));
     return (await call(ctx, tab.id, refFrame(p.ref), 'hover', { ref: p.ref })).result || 'hovered';
   },
+  async active_tab() {
+    const t = (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+    return t ? String(t.id) : '';
+  },
+  // A tool of this chat that needs the user's approval (opening a web page, a connector).
+  async approve(p, ctx) {
+    setWorking('Waiting for your answer');
+    return withPerson(ctx, () => askCard({
+      ctx, label: 'Approve', cancelValue: 'Deny',
+      build: (card, finish) => {
+        card.appendChild(el('div', null, 'Axon wants to ' + String(p.what || 'use a tool')));
+        const lines = Array.isArray(p.lines) ? p.lines : [];
+        if (lines.length) { const ul = el('ul'); for (const l of lines) ul.appendChild(el('li', null, String(l))); card.appendChild(ul); }
+        const row = el('div', 'row');
+        for (const c of ['Allow', 'Allow for this chat', 'Deny'].filter((x) => (p.choices || []).includes(x))) {
+          const b = el('button', c === 'Allow' ? null : 'ghost', c);
+          b.addEventListener('click', () => finish(c));
+          row.appendChild(b);
+        }
+        card.appendChild(row);
+      },
+    }));
+  },
   async ask(p, ctx) {
     const qs = Array.isArray(p.questions) ? p.questions.slice(0, 4) : [];
     if (!qs.length) throw new ActionError('no question given');
     setWorking('Waiting for your answer');
     const lines = [];
     for (let i = 0; i < qs.length; i++) {
-      const picked = await questionCard(qs[i], i + 1, qs.length);
+      const picked = await questionCard(qs[i], i + 1, qs.length, ctx);
       if (picked == null) throw new ActionError('The user dismissed the question without answering. Ask in plain text or proceed with a stated assumption.');
       lines.push('- "' + qs[i].question + '" -> ' + picked.join(', '));
     }
@@ -2022,11 +2120,11 @@ const actions = {
       const sc = scales.get(tab.id);
       if (!sc) throw new ActionError('take a screenshot first: drag positions are pixels of the latest screenshot');
       const cv = (v) => Number(v) / sc;
-      return (await call(ctx, tab.id, 0, 'drag', await ask(0, { from_x: cv(p.from_x), from_y: cv(p.from_y), to_x: cv(p.to_x), to_y: cv(p.to_y) }))).result || 'dragged';
+      return (await act(ctx, tab.id, 0, 'drag', await ask(0, { from_x: cv(p.from_x), from_y: cv(p.from_y), to_x: cv(p.to_x), to_y: cv(p.to_y) }))).result || 'dragged';
     }
     const a = refFrame(p.from_ref), b = refFrame(p.to_ref);
     if (a !== b) throw new ActionError('drag between different frames is not supported');
-    return (await call(ctx, tab.id, a, 'drag', await ask(a, { from_ref: p.from_ref, to_ref: p.to_ref }))).result || 'dragged';
+    return (await act(ctx, tab.id, a, 'drag', await ask(a, { from_ref: p.from_ref, to_ref: p.to_ref }))).result || 'dragged';
   },
   async wait(p, ctx) {
     const tab = await resolveTab(p, 'wait', ctx);
@@ -2040,7 +2138,7 @@ const actions = {
     return await new Promise((resolve, reject) => {
       let left = frames.length, firstErr = null, settled = false;
       for (const f of frames) {
-        runIn(tab.id, f, 'wait', params).then((r) => {
+        runIn(tab.id, f, 'wait', params, ctx.job).then((r) => {
           if (settled) return;
           if (r && r.ok) { settled = true; resolve(r.result || 'done'); return; }
           if (!firstErr || f.frameId === 0) firstErr = (r && r.error) || 'wait failed';
@@ -2087,6 +2185,7 @@ const actions = {
   async undo(p, ctx) {
     const tab = await resolveTab(p, 'undo', ctx);
     await openFrames(ctx, tab, 'undo', 0);
+    await begin(ctx);
     return (await undoFrames(tab.id, lastFill.get(tab.id), ctx)) || 'nothing to undo';
   },
   async highlight_clear(p, ctx) {
@@ -2099,8 +2198,9 @@ const actions = {
 const NO_OVERLAY = new Set(['tabs', 'history', 'screenshot', 'undo', 'highlight_clear']);
 
 // ---------- command execution ----------
-function postResult(body, signal) {
-  return api('/browser/result', { method: 'POST', body: JSON.stringify(body), signal }).catch(() => {});
+const holding = new Set();     // commands this page has received and not answered yet; Axon sends a lost one again
+function postResult(body) {
+  return api('/browser/result', { method: 'POST', body: JSON.stringify(body) }).catch(() => {}).finally(() => holding.delete(body.id));
 }
 async function runItem(item) {
   const cmd = item.cmd;
@@ -2109,24 +2209,43 @@ async function runItem(item) {
   item.ctx = ctx;
   const t0 = Date.now();
   current = item;
-  const cancelP = new Promise((_, rej) => { item.cancel = () => rej(new ActionError('stopped by user')); });
-  cancelP.catch(() => {});
+  ctx.item = item; ctx.job = cmd.id;
+  let giveUp;
+  const givenUp = new Promise((_, rej) => { giveUp = rej; });
+  givenUp.catch(() => {});
+  item.stop = (reason) => {
+    if (item.stopped) return;
+    item.stopped = reason;
+    for (const h of Array.from(openCards)) if (h.item === item) h.finish();
+    for (const f of ctx.open || []) {
+      chrome.scripting.executeScript({ target: target(ctx.tabId, f), args: [cmd.id], func: (id) => { if (window.__axon && window.__axon.cancel) window.__axon.cancel(id); } }).catch(() => {});
+    }
+    // The page answers with what it had done. One that does not answer leaves that open.
+    setTimeout(() => giveUp(new ActionError('gave up')), 900);
+  };
+  if (item.stopped) { const r = item.stopped; item.stopped = ''; item.stop(r); }
   let body;
   let ovTimer = null;
   try {
     const fn = actions[cmd.action];
     if (!fn) throw new ActionError('unknown action: ' + cmd.action);
-    ctx.stepEl = addStep(narrate(cmd.action, p, ctx, false), 'browser: ' + cmd.action + ' ' + summarize(cmd.action, p) + '\n' + str(p).slice(0, 500));
+    if (cmd.action !== 'active_tab') ctx.stepEl = addStep(narrate(cmd.action, p, ctx, false), 'browser: ' + cmd.action + ' ' + summarize(cmd.action, p) + '\n' + str(p).slice(0, 500));
     ctx.refresh = () => { if (!ctx.finished && ctx.stepEl) ctx.stepEl.textContent = narrate(cmd.action, p, ctx, false); };
     if (!NO_OVERLAY.has(cmd.action) && cmd.action !== 'navigate') {
       ovTimer = setTimeout(() => { if (ctx.tabId != null && current === item && turnTab !== ctx.tabId) overlay(ctx.tabId, true, 'Axon is acting: ' + cmd.action).catch(() => {}); }, 300);
     }
-    const result = await Promise.race([fn(p, ctx), cancelP]);
+    const result = await Promise.race([fn(p, ctx), givenUp]);
     body = { id: cmd.id, ok: true, result: String(result), error: '' };
     const w = String(result).match(/POSSIBLE PROMPT INJECTION on this page: "([^"]*)"/g);
     if (w) for (const m of w) ctx.warn.push(m.replace(/^.*?: "/, '').replace(/"$/, ''));
   } catch (e) {
-    body = { id: cmd.id, ok: false, result: '', error: e && e.message ? e.message : String(e) };
+    let err = e && e.message ? e.message : String(e);
+    if (item.stopped) {
+      err = item.stopped + (e instanceof StopError && e.done ? '. Before that:\n' + e.done
+        : ctx.acting && !(e instanceof StopError) ? ". Unknown result: '" + cmd.action + "' was started and may have happened. Check the page with BrowserRead before you try again."
+          : '. Nothing was done on the page.');
+    }
+    body = { id: cmd.id, ok: false, result: '', error: err };
   }
   clearTimeout(ovTimer);
   {
@@ -2148,14 +2267,14 @@ async function runItem(item) {
     if (st) {
       st.textContent = (head + extra).slice(0, 600);
       st.title = ((st.title || '') + '\n--\n' + txt.slice(0, 1500)).slice(0, 2000);
-    } else addStep(head + extra, txt.slice(0, 2000));
+    } else if (cmd.action !== 'active_tab') addStep(head + extra, txt.slice(0, 2000));
   }
   if (ctx.tabId != null && !NO_OVERLAY.has(cmd.action) && turnTab == null) overlay(ctx.tabId, false).catch(() => {});
   current = null;
   if (ctx.warn.length) addWarnChip(ctx.warn);
   pushLog({
     t: t0, action: cmd.action, summary: summarize(cmd.action, p), origin: ctx.origin || '', ok: body.ok, err: body.error, ms: Date.now() - t0,
-    warn: ctx.warn.slice(0, 5), undoable: !!ctx.undoable && body.ok, tabId: ctx.tabId, frames: ctx.frames,
+    warn: ctx.warn.slice(0, 5), undoable: !!ctx.undoable, tabId: ctx.tabId, frames: ctx.frames,
   });
   await postResult(body);
   // after the result is on its way: the annotated picture is fire-and-forget
@@ -2173,15 +2292,29 @@ async function drain() {
   } finally { draining = false; }
 }
 function enqueue(cmd) {
+  if (holding.has(cmd.id)) return;
+  holding.add(cmd.id);
   if (paused) {
     const err = 'paused by user: press Resume in the Axon panel';
     pushLog({ t: Date.now(), action: cmd.action, summary: summarize(cmd.action, cmd.params), origin: '', ok: false, err, ms: 0 });
     postResult({ id: cmd.id, ok: false, result: '', error: err });
     return;
   }
-  queue.push({ cmd, cancel: null, ctx: null });
+  queue.push({ cmd, stop(reason) { this.stopped = reason; }, stopped: '', ctx: null });
   drain().catch(() => {});
 }
+
+// Axon has ended these commands (time is up, or they were cancelled there): close their cards and stop the page work.
+function dropCommands(ids) {
+  for (const id of ids) {
+    const i = queue.findIndex((it) => it.cmd.id === id);
+    if (i >= 0) { queue.splice(i, 1); holding.delete(id); }
+    if (current && current.cmd.id === id) current.stop('the request had ended');
+  }
+}
+window.addEventListener('pagehide', () => {
+  if (cfg.token) api('/browser/panel_closed', { method: 'POST', keepalive: true, body: JSON.stringify({ panel: panelId, page: pageId }) }).catch(() => {});
+});
 
 // ---------- automatic connection (no token to paste) ----------
 const NATIVE_HOST = 'ai.axon.browser';
@@ -2245,7 +2378,7 @@ function startPolling() {
     try { const h = await api('/browser/health'); if (h.ok) setConn(true); } catch (e) { /* the loop below retries */ }
     while (!ctl.signal.aborted) {
       try {
-        const r = await api('/browser/poll', { method: 'POST', body: JSON.stringify({ panel: panelId }), signal: ctl.signal });
+        const r = await api('/browser/poll', { method: 'POST', body: JSON.stringify({ panel: panelId, page: pageId, proto: 2, have: Array.from(holding) }), signal: ctl.signal });
         if (r.status === 204) { setConn(true); continue; }
         if (r.status === 401 || r.status === 403) {
           // Token no longer valid (Axon restarted): pair again by itself.
@@ -2256,7 +2389,8 @@ function startPolling() {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         setConn(true);
         const cmd = await r.json();
-        if (cmd && cmd.id && cmd.action) enqueue(cmd);
+        if (cmd && cmd.type === 'cancel') dropCommands(cmd.ids || []);
+        else if (cmd && cmd.id && cmd.action) enqueue(cmd);
       } catch (e) {
         if (ctl.signal.aborted) return;
         setConn(false);

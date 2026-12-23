@@ -377,6 +377,7 @@ class _Slot:
         self.exact = False            # the panel reports each state, so "given" proves that nothing was done yet
         self.left = timeout           # the action's own time
         self.human_left = HUMAN_SECONDS
+        self.reason = ""              # why it is being stopped, while it may still report
         self.ok = False
         self.result: Any = ""
         self.error = ""
@@ -508,7 +509,7 @@ class Bridge:
                 else:
                     slot.left -= spent
                     if slot.left <= 0:
-                        self._end(slot, f"Chrome did not answer within {int(timeout)}s (is the Axon panel still open?).")
+                        self._end(slot, slot.reason or f"Chrome did not answer within {int(timeout)}s (is the Axon panel still open?).")
                 if (slot.exact or slot.state == "queued") and slot.owner and not self.panel_connected(slot.owner):
                     self._end(slot, CLOSED)
 
@@ -529,12 +530,16 @@ class Bridge:
         slot.finish(False, "", slot.unfinished(reason))
         self._cv.notify_all()
 
-    def cancel(self, owner: str | None = None, reason: str = "stopped by user") -> int:
-        """End the commands of one panel, or of all of them, now: every waiting call returns at once."""
+    def cancel(self, owner: str | None = None, reason: str = "stopped by user", reporting: str = "") -> int:
+        """End the commands of one panel, or of all of them, now: every waiting call returns at once. The command
+        ``reporting`` is being stopped by the panel itself: it gets a second to say what had already been done."""
         with self._cv:
             hits = [s for s in self._slots.values() if owner is None or s.owner == owner]
             for s in hits:
-                self._end(s, reason)
+                if s.cmd["id"] == reporting and s.state == "acting":
+                    s.left, s.reason = min(s.left, 1.0), reason
+                else:
+                    self._end(s, reason)
         return len(hits)
 
     # ── the panel's side
@@ -1336,7 +1341,8 @@ class BridgeServer(ThreadingHTTPServer):
                 del self.turns[turn.key]
             self.turn_end.notify_all()
 
-    def cancel_chat(self, chat_id: str | None = None, panel: str | None = None, everything: bool = False) -> int:
+    def cancel_chat(self, chat_id: str | None = None, panel: str | None = None, everything: bool = False,
+                    reporting: str = "") -> int:
         """Stop the running turn(s) of one chat, of every chat that belongs to a panel (its tab was closed), or all.
         A tool call that waits for the browser returns at once, so the turn ends now and not after a timeout."""
         def mine(key: str, owner: str | None) -> bool:
@@ -1355,7 +1361,7 @@ class BridgeServer(ThreadingHTTPServer):
                 pass
         for p in {None} if everything else {t.panel for t in turns} | {panel or ""}:
             if p != "":
-                get_bridge().cancel(p)
+                get_bridge().cancel(p, reporting=reporting)
         return len({*map(id, idle), *(id(t.session or t) for t in turns)})
 
     # ── pairing by code (when Chrome cannot start Axon itself)
@@ -1683,7 +1689,8 @@ class _Handler(BaseHTTPRequestHandler):
                 panel = str(body.get("panel") or "")
                 panel = panel if _PANEL_ID.match(panel) else ""
                 self._json(200, {"ok": True, "stopped": self.server.cancel_chat(cid or None, panel or None,
-                                                                                body.get("all") is True)})
+                                                                                body.get("all") is True,
+                                                                                str(body.get("reporting") or ""))})
             elif route == "/browser/pair_code":
                 self._json(200, {"code": self.server.new_code()})
             elif route == "/browser/shutdown":

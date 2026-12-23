@@ -4,7 +4,7 @@
 // Entry point: window.__axon.run(action, params, frameId) -> Promise<{ok,result?,error?,meta?}>
 (() => {
   'use strict';
-  if (window.__axon) return;
+  if (window.__axon && window.__axon.version === 3) return;
 
   const S = {
     frame: 0,
@@ -17,7 +17,16 @@
     markRoot: null,
     banner: null,
     bannerTimer: null,
+    cancelled: new Set(),     // jobs the user stopped, also ones that have not started here yet
   };
+  // Stop takes effect before the next step of a running action: each step calls stopIf first. `done` says what had been
+  // done by then, for the report to the model.
+  class Stopped extends Error { constructor(done) { super('stopped by user'); this.stopped = true; this.done = done || ''; } }
+  function stopIf(p, done) { if (p && p.__job && S.cancelled.has(p.__job)) throw new Stopped(done); }
+  function cancel(job) {
+    S.cancelled.add(job);
+    if (S.cancelled.size > 200) S.cancelled.delete(S.cancelled.values().next().value);
+  }
 
   const SEL = [
     'input', 'textarea', 'select', 'button', 'summary', 'a[href]',
@@ -325,11 +334,12 @@
   }
   // A line break is Shift+Enter in an editor: plain Enter sends the message in many chat boxes. In a one-line field it
   // is Enter only when the user approved that (enter), else a space.
-  async function typeInto(el, text, delay, enter) {
+  async function typeInto(el, text, delay, enter, p) {
     try { el.focus(); } catch (e) { /* ignore */ }
     const chars = Array.from(String(text));
     for (let i = 0; i < chars.length; i++) {
       const ch = chars[i];
+      stopIf(p, i ? 'typed ' + i + ' of ' + chars.length + ' characters' : '');
       if (ch === '\n') {
         if (el.tagName === 'INPUT' && !enter) { insertChar(el, ' '); continue; }
         const ki = keyInfo('Enter');
@@ -691,10 +701,11 @@
     }
     return out;
   }
-  async function waitOptions(el, ms) {
+  async function waitOptions(el, ms, p) {
     const t0 = Date.now();
     let list = [];
     while (Date.now() - t0 < ms) {
+      stopIf(p);
       list = findOptions(el);
       if (list.length) { await sleep(150); list = findOptions(el); break; }
       await sleep(100);
@@ -763,17 +774,17 @@
     const pop = lc(attr(el, 'aria-haspopup'));
     return role === 'combobox' || pr === 'combobox' || !!attr(el, 'aria-autocomplete') || /^(listbox|true|menu|grid|tree)$/.test(pop);
   }
-  async function fillCombo(el, value) {
+  async function fillCombo(el, value, p) {
     el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     clickSeq(el);
     try { el.focus(); } catch (e) { /* ignore */ }
     setNative(el, value);
     inputEv(el, value, 'insertText');
-    let opts = await waitOptions(el, 1500);
+    let opts = await waitOptions(el, 1500, p);
     if (!opts.length) {
       setNative(el, ''); inputEv(el, null, 'deleteContentBackward');
-      await typeInto(el, value, 5);
-      opts = await waitOptions(el, 1500);
+      await typeInto(el, value, 5, false, p);
+      opts = await waitOptions(el, 1500, p);
     }
     const best = pickBest(opts, value);
     if (best && pressesSomething(best)) return PRESS;
@@ -791,11 +802,11 @@
   function pressesSomething(el) {
     return !!el.closest('button,a[href],[role=button],[role=menuitem],.dropdown-item') && effect(el, 'click').ask;
   }
-  async function pickFromPopup(trigger, value) {
+  async function pickFromPopup(trigger, value, p) {
     if (pressesSomething(trigger)) return PRESS;
     trigger.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     clickSeq(trigger);
-    const opts = await waitOptions(trigger, 1500);
+    const opts = await waitOptions(trigger, 1500, p);
     const best = pickBest(opts, value);
     if (!best) {
       try { keyEv(trigger, 'keydown', keyInfo('Escape'), {}); } catch (e) { /* ignore */ }
@@ -812,7 +823,7 @@
   }
 
   // fillOne returns {ok, msg, undo?}
-  async function fillOne(el, value) {
+  async function fillOne(el, value, p) {
     value = value == null ? '' : String(value);
     if (isRefused(el)) return { ok: false, msg: '✗ refused: sensitive field, ask the user to fill it' };
     if (el.disabled || attr(el, 'aria-disabled') === 'true') return { ok: false, msg: '✗ field is disabled' };
@@ -876,7 +887,7 @@
     if (tag === 'INPUT' || tag === 'TEXTAREA') {
       const prev = el.value;
       if (isComboInput(el)) {
-        const r = await fillCombo(el, value);
+        const r = await fillCombo(el, value, p);
         r.undo = restoreText(el, prev);
         return r;
       }
@@ -903,7 +914,7 @@
       if (textual && v !== '' && el.value !== v && stripAlnum(el.value) !== stripAlnum(v)) {
         // framework reverted or masked it: retry with real key events
         setNative(el, ''); inputEv(el, null, 'deleteContentBackward');
-        await typeInto(el, v, 4);
+        await typeInto(el, v, 4, false, p);
         note = ' (typed key by key)';
       }
       if (el.maxLength > 0 && v.length > el.maxLength) note += ' (truncated to maxlength ' + el.maxLength + ')';
@@ -912,8 +923,8 @@
     }
     if (/^(combobox|listbox)$/.test(role) || attr(el, 'aria-haspopup') || attr(el, 'aria-expanded') !== '') {
       const inner = el.querySelector && el.querySelector('input:not([type=hidden]),textarea');
-      if (inner) { const r = await fillCombo(inner, value); const p0 = inner.value; r.undo = restoreText(inner, p0); return r; }
-      const r = await pickFromPopup(el, value);
+      if (inner) { const r = await fillCombo(inner, value, p); const p0 = inner.value; r.undo = restoreText(inner, p0); return r; }
+      const r = await pickFromPopup(el, value, p);
       return r;
     }
     return { ok: false, msg: '✗ element type not fillable (' + kindOf(el) + ')' };
@@ -923,9 +934,10 @@
     let fields = Array.isArray(p.fields) ? p.fields : (p.ref != null ? [{ ref: p.ref, value: p.value }] : []);
     if (!fields.length) return { ok: false, error: 'fill needs fields:[{ref,value}]' };
     const lines = [], results = [], batch = [], targets = [];
-    let animLeft = 3000;
+    let animLeft = 3000, stopped = false;
     for (const f of fields) {
       const ref = String(f.ref == null ? '' : f.ref);
+      if (stopped || S.cancelled.has(p.__job)) { stopped = true; lines.push(ref + ' ✗ not filled'); continue; }
       const el = getEl(ref);
       let r;
       if (!el) r = { ok: false, msg: '✗ stale ref (element is gone); re-read the page to get fresh refs' };
@@ -940,7 +952,11 @@
             animLeft -= Math.max(Date.now() - t0, 0);
           }
         } catch (e) { /* animation must never break filling */ }
-        try { r = await fillOne(el, f.value); } catch (e) { r = { ok: false, msg: '✗ ' + errMsg(e) }; }
+        if (S.cancelled.has(p.__job)) { stopped = true; lines.push(ref + ' ✗ not filled'); continue; }
+        try { r = await fillOne(el, f.value, p); } catch (e) {
+          stopped = !!(e && e.stopped);
+          r = { ok: false, msg: stopped ? '✗ stopped in the middle of this field; check it' : '✗ ' + errMsg(e) };
+        }
         if (r.ok) {
           batch.push({ el, restore: r.undo || (() => {}) });
           try { highlight(el); } catch (e) { /* ignore */ }
@@ -954,6 +970,7 @@
     }
     if (batch.length) { S.undo.push(batch); if (S.undo.length > 20) S.undo.shift(); }
     const nOk = results.filter((x) => x.ok).length;
+    if (stopped) return { ok: false, stopped: true, error: 'stopped by user', result: lines.join('\n') };
     return { ok: true, result: lines.join('\n'), meta: { filled: nOk, failed: results.length - nOk, results, undo_batches: S.undo.length, targets } };
   }
 
@@ -1128,6 +1145,7 @@
     const c = center(el);
     const top = deepFromPoint(c.x, c.y);
     if (top && top !== el && !el.contains(top) && !top.contains(el)) m.covered_by = top.tagName.toLowerCase() + (top.id ? '#' + top.id : '');
+    stopIf(p);
     const late = barred(effect(el, 'click'), p);        // the page may have changed while the pointer moved
     if (late) return late;
     clickSeq(el);
@@ -1147,6 +1165,7 @@
     addRect(m, el);
     if (p.dry) return { ok: true, result: 'would click ' + m.ref + ' "' + m.text + '"', meta: Object.assign(m, effect(el, 'click')) };
     await showAction({ x, y, rect: null, label: 'Clicking' + nm(m.label || m.text), kind: 'click' });
+    stopIf(p);
     if (deepFromPoint(x, y) !== el) return { ok: false, error: 'the page changed at that point, so nothing was clicked; take a new screenshot' };
     const no = barred(effect(el, 'click'), p);
     if (no) return no;
@@ -1172,13 +1191,14 @@
     const tmeta = { length: Array.from(text).length };
     try { const ri = addRect(tmeta, el); if (ri) await showAction({ rect: ri.local, label: 'Typing', kind: 'type' }); } catch (e) { /* ignore */ }
     const prev = isTextControl(el) ? el.value : (isEditable(el) ? el.innerHTML : null);
-    el.focus();
-    if (p.clear) selectAllIn(el);
-    await typeInto(el, text, 6, !!p.approved);
+    stopIf(p);
     if (prev !== null) {
       S.undo.push([{ el, restore: () => { if (isTextControl(el)) { setNative(el, prev); inputEv(el, null, 'historyUndo'); } else el.innerHTML = prev; } }]);
       if (S.undo.length > 20) S.undo.shift();
     }
+    el.focus();
+    if (p.clear) selectAllIn(el);
+    await typeInto(el, text, 6, !!p.approved, p);
     return { ok: true, result: 'typed ' + Array.from(text).length + ' chars into ' + refFor(el), meta: tmeta };
   }
 
@@ -1214,6 +1234,7 @@
       } catch (e) { /* ignore */ }
     }
     if (t.el) { try { el.focus(); } catch (e) { /* ignore */ } }
+    stopIf(p);
     const no = barred(effect(el, 'key', ki.key, mods), p);
     if (no) return no;
     const allowed = keyEv(el, 'keydown', ki, mods);
@@ -1311,6 +1332,7 @@
     await ensureVisible(a);
     const dmeta = {};
     try { const ri = addRect(dmeta, a); if (ri) await showAction({ rect: ri.local, label: 'Dragging' + nm(dmeta.label), kind: 'drag' }); } catch (e) { /* ignore */ }
+    stopIf(p);
     const ca = center(a);
     let dt = null;
     try { dt = new DataTransfer(); } catch (e) { /* ignore */ }
@@ -1326,6 +1348,7 @@
     await ensureVisible(b);
     try { const ri = addRect(dmeta, b, 'rect2'); if (ri) await showAction({ rect: ri.local, label: 'Dragging' + nm(dmeta.label), kind: 'drag' }); } catch (e) { /* ignore */ }
     const cb = center(b);
+    if (S.cancelled.has(p.__job)) { drag(a, 'dragend', ca); mouse(a, 'pointerup', ca); mouse(a, 'mouseup', ca); throw new Stopped(); }
     drag(b, 'dragenter', cb); drag(b, 'dragover', cb);
     mouse(b, 'pointermove', cb, { buttons: 1 }); mouse(b, 'mousemove', cb, { buttons: 1 });
     drag(b, 'drop', cb);
@@ -1349,11 +1372,12 @@
     const hasCond = p.ref || p.text || p.selector;
     if (!hasCond) {
       const ms = Math.min(Math.max(Number(p.ms) || 1000, 0), 10000);
-      await sleep(ms);
+      for (const end = Date.now() + ms; Date.now() < end;) { stopIf(p); await sleep(Math.min(100, Math.max(1, end - Date.now()))); }
       return { ok: true, result: 'waited ' + ms + 'ms', meta: { waited_ms: ms } };
     }
     const t0 = Date.now();
     for (;;) {
+      stopIf(p);
       let ok = false, found = '';
       if (p.ref) { const el = getEl(p.ref); ok = !!el && visible(el); found = 'element ' + p.ref; }
       else if (p.selector) {
@@ -1556,6 +1580,7 @@
     await ensureVisible(input);
     const umeta = { count: files.length, bytes, origin: location.origin };
     try { const ri = addRect(umeta, input); if (ri) await showAction({ rect: ri.local, label: 'Uploading', kind: 'upload' }); } catch (e) { /* ignore */ }
+    stopIf(p);
     input.files = dt.files;
     input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
@@ -1593,6 +1618,7 @@
     if (S.banner && S.banner.isConnected) {
       const t = S.banner.__label;
       if (t) t.textContent = text;
+      S.banner.__panel = p.panel || '';
     } else {
       const host = document.createElement('div');
       host.setAttribute('data-axon-ui', '');
@@ -1615,13 +1641,14 @@
       btn.textContent = 'Stop';
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        try { const pr = chrome.runtime.sendMessage({ type: 'axon-stop' }); if (pr && pr.catch) pr.catch(() => {}); } catch (e) { /* extension context gone */ }
+        try { const pr = chrome.runtime.sendMessage({ type: 'axon-stop', panel: host.__panel }); if (pr && pr.catch) pr.catch(() => {}); } catch (e) { /* extension context gone */ }
         removeBanner();
       });
       bar.append(dot, lab, btn);
       root.append(style, bar);
       (document.documentElement || document.body).appendChild(host);
       host.__label = lab;
+      host.__panel = p.panel || '';
       S.banner = host;
     }
     if (S.bannerTimer) clearTimeout(S.bannerTimer);
@@ -1844,10 +1871,12 @@
   }
 
   // ---------- dispatcher ----------
-  async function run(action, params, frameId) {
+  async function run(action, params, frameId, job) {
     try {
       S.frame = Number(frameId) > 0 ? Number(frameId) : 0;
       const p = params && typeof params === 'object' ? params : {};
+      p.__job = job || '';
+      stopIf(p);
       let r;
       const ARM = ['read', 'fill', 'click', 'click_at', 'type', 'key', 'scroll', 'hover', 'drag', 'wait', 'extract', 'upload', 'annotate'];
       if (ARM.indexOf(action) >= 0) glowArm();
@@ -1885,9 +1914,9 @@
       if (r.ok && r.result != null && typeof r.result !== 'string') r.result = String(r.result);
       return r;
     } catch (e) {
-      return { ok: false, error: errMsg(e) };
+      return e && e.stopped ? { ok: false, stopped: true, error: errMsg(e), result: e.done } : { ok: false, error: errMsg(e) };
     }
   }
 
-  window.__axon = { run, version: 2 };
+  window.__axon = { run, cancel, version: 3 };
 })();
