@@ -97,8 +97,19 @@ def installed_plugins(workspace: Path) -> dict[str, plugin_core.Plugin]:
     return {plugin.name: plugin for plugin in plugin_core.load_plugins(workspace)}
 
 
+def find_installed(ref: str, workspace: Path) -> plugin_core.Plugin | None:
+    """An installed plugin by name, by ``name@marketplace``, or by its catalog id (``slack-plugin`` for the plugin
+    ``slack``, whose id would clash with the connector)."""
+    plugins = installed_plugins(workspace)
+    if ref in plugins:
+        return plugins[ref]
+    ids = {p.id: p for p in plugins.values()}
+    ids.update({f"{p.name}-plugin": p for p in plugins.values() if p.marketplace == MARKETPLACE_NAME})
+    return ids.get(ref)
+
+
 def remove_plugin(name: str, workspace: Path) -> bool:
-    plugin = installed_plugins(workspace).get(name)
+    plugin = find_installed(name, workspace)
     if plugin is None:
         return False
     plugin_market.uninstall(plugin, workspace)
@@ -106,7 +117,7 @@ def remove_plugin(name: str, workspace: Path) -> bool:
 
 
 def set_plugin_enabled(name: str, workspace: Path, enabled: bool) -> bool:
-    plugin = installed_plugins(workspace).get(name)
+    plugin = find_installed(name, workspace)
     if plugin is None:
         return False
     plugin_core.switch_plugin(plugin, enabled, workspace)

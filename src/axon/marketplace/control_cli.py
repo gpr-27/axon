@@ -283,6 +283,7 @@ def cmd_suggest(shop: "Marketplace", args: "Args", rest: list[str]) -> "Outcome"
 
 def cmd_updates(shop: "Marketplace", args: "Args", rest: list[str]) -> "Outcome":
     shop.say("  Checking for updates...")
+    shop.say([f"  {line}" for line in updates.refresh_added(shop.workspace)])
     found = updates.check_updates(shop.workspace)
     updates.mark_checked(found)
     if not found:
@@ -315,8 +316,21 @@ def cmd_update(shop: "Marketplace", args: "Args", rest: list[str]) -> "Outcome":
             return shop.confirm("Apply this update?")
         return apply_update(shop, lambda: updates.apply_plugin_update(shop.workspace, name, review))
     if tab == "connectors":
-        return shop.fail("Connectors are never updated automatically. See /marketplace updates, "
-                         "then remove and install the connector again.")
+        def review_address(lines: list[str]) -> bool:
+            shop.say(lines)
+            if "yes" in args.flags:
+                return True
+            if not shop.can_ask():
+                shop.say("  Not applied: run again with --yes to apply it without a prompt.")
+                return False
+            return shop.confirm("Switch to the new address?")
+        before = shop.connector_specs()[name]
+        done = apply_update(shop, lambda: updates.update_connector(shop.workspace, name, review_address,
+                                                                   shop.health_check, shop_timeout(args), shop.data_dir))
+        after = shop.connector_specs().get(name)
+        if after is not None and after.endpoint_key() != before.endpoint_key():
+            shop.outcome.reconnect.append(name)
+        return done
     return shop.fail(f"'{name}' is not installed.")
 
 
@@ -326,7 +340,7 @@ def review_skill_update(shop: "Marketplace", name: str, args: "Args") -> "Outcom
         pending = updates.preview_skill_update(shop.workspace, name)
     except Exception as e:  # noqa: BLE001 - network, parse or safety errors become one clear line
         return shop.fail(str(e))
-    if pending is None:
+    if pending is None or pending.same:
         return None
     shop.say(pending.lines)
     if pending.scripts_changed:

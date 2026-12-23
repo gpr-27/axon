@@ -336,7 +336,7 @@ def move_plugin_scope(workspace: Path, name: str, target: str) -> Done:
     from axon.marketplace import plugin_tools
     if folder_scopes(target) is None:
         return failed("Plugins live in user or project scope (local is only for connectors).")
-    plugin = plugin_tools.installed_plugins(workspace).get(name)
+    plugin = plugin_tools.find_installed(name, workspace)
     if plugin is None:
         return failed(f"Plugin '{name}' is not installed.")
     if plugin.scope == target:
@@ -359,6 +359,8 @@ def move_plugin_scope(workspace: Path, name: str, target: str) -> Done:
         except ValueError:
             pass
         return failed(str(e))
+    if plugin.record:                    # /plugin enable and disable write to the scope named here
+        plugin_market._write_record(destination, {**plugin.record, "scope": target})
     return Done(True, f"Moved plugin '{name}' from {plugin.scope} to {target} scope. Run /reload-plugins.")
 
 
@@ -379,7 +381,7 @@ def check_skill(workspace: Path, name: str) -> Done:
 def check_plugin(workspace: Path, name: str) -> Done:
     from axon.commands import plugins as plugin_core
     from axon.marketplace import plugin_tools
-    plugin = plugin_tools.installed_plugins(workspace).get(name)
+    plugin = plugin_tools.find_installed(name, workspace)
     if plugin is None:
         return failed(f"Plugin '{name}' is not installed.")
     errors, warnings = plugin_core.validate_plugin_dir(plugin.path)
