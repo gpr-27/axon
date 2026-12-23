@@ -120,6 +120,10 @@ def test_every_planted_fact_survives_five_compactions(workspace: Path, shape: st
     s.agent.todos.replace([{"content": "migrate the reader", "status": "in_progress"}, {"content": "write the docs", "status": "pending"}])
     s.agent.permissions.add_session_rule("allow", "Bash(git status)")
     s.agent.goal = "all parts green"
+    s.user("Open the staging page first.")
+    s.tool("BrowserNavigate", {"url": "https://staging.example.test/orders", "tab_id": 7}, "Opened the page.")
+    pinned = s.tool("Bash", {"command": "cat limits.txt"}, "PINNED LIMIT 4711 rows")
+    s.agent.context.pins[pinned] = {"label": "the limits", "tokens": 6}
     planted: dict[str, list[Any]] = {k: [] for k in ("rules", "errors", "denied", "read", "edited")}
     for n in range(ROUNDS):
         _round(s, shape, n, planted)
@@ -161,9 +165,13 @@ def test_every_planted_fact_survives_five_compactions(workspace: Path, shape: st
     assert exits["pytest tests/part_0.py"] == 1 and "deploy --stage 0" not in exits        # a declined command never ran
     assert [t["content"] for t in ckpt["todos"]] == ["migrate the reader", "write the docs"]
     assert "[>] migrate the reader" in text and "[ ] write the docs" in text
+    assert ckpt["browser"]["url"] == "https://staging.example.test/orders" and ckpt["browser"]["tab"] == 7
+    assert "https://staging.example.test/orders" in text
+    assert text.count("PINNED LIMIT 4711 rows") >= 1        # a pinned result stays whole, also after a resume
     if not resumed:                                         # goal and session rules belong to the live agent
         assert ckpt["goal"] == "all parts green" and ckpt["permissions"]["rules"] == ["allow Bash(git status)"]
         assert "allow Bash(git status)" in text
+        assert ckpt["pins"] == [{"id": pinned, "label": "the limits"}]
     assert text.count(ACK_TEXT) == 0 and text.count("[Summary of the earlier conversation") == 1
 
     # every ref leads to the record that holds the fact
