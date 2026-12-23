@@ -43,6 +43,7 @@
     <span id="sens" class="chip" hidden title="Banks, payments, tax and health portals: clicks and navigation always ask first.">sensitive site</span>
     <span class="spacer"></span>
     <select id="level" disabled aria-label="Axon permission on this site" title="Axon permission on this site">
+      <option value="ask">Ask first</option>
       <option value="off">Not allowed</option>
       <option value="read">Read only</option>
       <option value="fill">Read + fill</option>
@@ -60,6 +61,12 @@
       <select id="approval" aria-label="Approval mode">
         <option value="auto">Auto: ask only for risky actions</option>
         <option value="manual">Manual: ask before every action</option>
+      </select>
+    </label>
+    <label>New sites
+      <select id="newSites" aria-label="Sites Axon has not seen before">
+        <option value="ask">Ask once for each site</option>
+        <option value="full">Full control (banks and payment sites still ask)</option>
       </select>
     </label>
     <div class="row">

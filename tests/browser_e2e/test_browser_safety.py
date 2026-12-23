@@ -72,6 +72,42 @@ def test_a_frame_from_another_site_needs_its_own_level(world):
     assert "InnerField" in world.read(p)
 
 
+def test_a_frame_of_a_new_site_can_be_asked_for_and_is_covered_in_pictures(world):
+    world.allow("full", "127.0.0.1")
+    tab = world.tab("/framed")
+    p = world.panel(tab)
+    frame = world.read(p).split("--- iframe ")[1].split(" ")[0]
+    at = json.loads(world.chrome.eval(world.page(tab), "(() => { const r = document.querySelector('iframe').getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2]); })()"))
+
+    def pixel():
+        out = json.loads(world.call("screenshot", {"format": "png", "quiet": True, "max_width": 800}, p).done().ok)
+        return p.eval("(async () => { const b = await createImageBitmap(await (await fetch('data:image/png;base64," + out["data_b64"] + "')).blob());"
+                      " const c = new OffscreenCanvas(b.width, b.height).getContext('2d'); c.drawImage(b, 0, 0);"
+                      f" return [...c.getImageData({at[0]} * {out['scale']}, ({at[1]} + 25) * {out['scale']}, 1, 1).data].slice(0, 3); }})()")
+    assert pixel() == [128, 128, 128]                            # what is in there is not sent
+    c = world.call("read", {"mode": "fields", "frame": frame}, p)
+    assert world.site.origin("localhost") in p.wait_card()
+    p.press("Read only")
+    assert "InnerField" in c.done().ok
+    assert pixel() == [255, 255, 255]
+
+
+def test_levels_saved_by_earlier_versions_still_count(world):
+    world.allow("fill")
+    p = world.panel(world.tab())
+    ref = world.refs(p)
+    assert world.call("fill", {"fields": [{"ref": ref("A"), "value": "x"}]}, p).done().ok
+    assert "read + fill" in world.call("click", {"ref": ref("Show more")}, p).done().err and p.cards() == []
+
+
+def test_opening_a_page_needs_the_level_of_that_page(world):
+    world.allow("full", "127.0.0.1")
+    world.allow("off", "localhost")
+    p = world.panel(world.tab())
+    c = world.call("navigate", {"url": world.site.origin("localhost") + "/"}, p).done()
+    assert "not allowed" in c.err and p.cards() == []
+
+
 def test_full_control_on_ordinary_sites_is_a_setting(world):
     world.ext("chrome.storage.local.set({newSites: 'full'}).then(() => 1)")
     p = world.panel(world.tab())

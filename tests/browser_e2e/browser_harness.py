@@ -287,7 +287,11 @@ class World:
         keep = self.chrome.cdp("Target.createTarget", {"url": "about:blank"})["targetId"]
         for t in self.chrome.targets():
             if t["type"] == "page" and t["targetId"] != keep:
-                self.chrome.cdp("Target.closeTarget", {"targetId": t["targetId"]})
+                try:
+                    self.chrome.cdp("Target.closeTarget", {"targetId": t["targetId"]})
+                except CDPError as e:
+                    if "No target" not in str(e):        # a side panel closes together with its tab
+                        raise
         self.ext("Promise.all([chrome.storage.local.clear(), chrome.storage.session.clear()]).then(() => chrome.storage.local.set("
                  + json.dumps({"serverUrl": self.server.url, "token": self.server.token, "showShots": False}) + ")).then(() => 1)")
 

@@ -1478,6 +1478,23 @@
     return { ok: true, result: refFor(input) + ' ✓ uploaded ' + names.join(', '), meta: umeta };
   }
 
+  // ---------- frames of other sites (to cover them in a screenshot) ----------
+  function doIframes() {
+    const iframes = [];
+    (function walk(doc, dx, dy, depth) {
+      for (const f of deepQuery(doc, 'iframe,frame,object,embed,fencedframe')) {
+        const r = f.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+        const at = { x: dx + r.left + f.clientLeft, y: dy + r.top + f.clientTop, w: r.width, h: r.height, src: f.src || f.data || '' };
+        let inner = null;
+        try { inner = f.contentDocument; } catch (e) { /* another site */ }
+        if (inner && depth < 10) walk(inner, at.x, at.y, depth + 1);
+        else if (/^I?FRAME$/.test(f.tagName) || !/^image\//.test(f.type || '')) iframes.push(at);
+      }
+    })(document, 0, 0, 0);
+    return { ok: true, result: iframes.length + ' frame(s) of other sites', meta: { iframes } };
+  }
+
   // ---------- overlay ----------
   function removeBanner() {
     if (S.bannerTimer) { clearTimeout(S.bannerTimer); S.bannerTimer = null; }
@@ -1765,6 +1782,7 @@
         case 'undo': r = await doUndo(); break;
         case 'highlight_clear': { const n = clearMarks(); r = { ok: true, result: 'cleared ' + n + ' highlight(s)', meta: { cleared: n } }; break; }
         case 'overlay': r = doOverlay(p); break;
+        case 'iframes': r = doIframes(); break;
         case 'record': r = doRecord(p); break;
         case 'debug': r = doDebug(p); break;
         case 'annotate': {

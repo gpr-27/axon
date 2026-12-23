@@ -53,7 +53,8 @@ function setApproval(mode, persist) {
   if (persist) store.set({ approvalMode }).catch(() => {});
 }
 async function loadCfg() {
-  const v = await store.get(['serverUrl', 'token', 'approvalMode', 'chatModel', 'chatEffort', 'chatProvider', 'chatModels', 'showShots', 'observeMode']);
+  const v = await store.get(['serverUrl', 'token', 'approvalMode', 'chatModel', 'chatEffort', 'chatProvider', 'chatModels', 'showShots', 'observeMode', 'newSites']);
+  $('newSites').value = v.newSites === 'full' ? 'full' : 'ask';
   showShots = v.showShots !== false;
   observeMode = ['off', 'light', 'full'].includes(v.observeMode) ? v.observeMode : 'light';
   if (typeof syncShotsBox === 'function') syncShotsBox();
@@ -588,7 +589,7 @@ $('fileInput').addEventListener('change', async () => {
 });
 $('addShot').addEventListener('click', async () => {
   closePops();
-  const ctx = { warn: [], origin: '', tabId: null };
+  const ctx = { warn: [], origin: '', tabId: null, user: true };
   try {
     const out = JSON.parse(await actions.screenshot({ format: 'jpeg', max_width: 1280, quality: 0.8, quiet: true }, ctx));
     attachments.push({ name: 'Screenshot of ' + (ctx.origin || 'page'), image: 'data:' + (out.mime || 'image/jpeg') + ';base64,' + out.data_b64 });
@@ -710,7 +711,7 @@ async function sendPrompt() {
     const t = await activeTab();
     if (t && t.url && actable(t.url) && !paused) {
       const o = new URL(t.url).origin;
-      if ((await levelFor(o)) === 'off') await ensureLevel(o, 'read this page', 'read', false).catch(() => {});
+      if (observeMode === 'full' && (await levelFor(o)) === 'ask') await ensureLevel(o, 'read', 'read', false).catch(() => {});
     }
   } catch (e) { /* ignore: the model can still ask later */ }
   try { const t = await activeTab(); if (t && t.id != null) startTurnOverlay(t.id); } catch (e) { /* ignore */ }
@@ -911,15 +912,28 @@ function sensitiveUrl(url) {
     || /\/(checkout|payment|billing|wire|trade)/i.test(u.pathname + u.search);
 }
 
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 async function siteLevels() { const v = await store.get('siteLevels'); return v.siteLevels && typeof v.siteLevels === 'object' ? v.siteLevels : {}; }
-// New sites default to full control (Claude-in-Chrome style); banks, payments and similar sensitive sites start off
-// and ask. Risky clicks, uploads and purchases still always ask.
-async function levelFor(origin) { const l = (await siteLevels())[origin]; return RANK[l] ? l : (sensitiveUrl(origin) ? 'off' : 'full'); }
+// The level of a site: what the user chose for it, else 'ask' (one question, the answer is saved). The setting "New
+// sites" can give ordinary sites full control instead; banks, payments and similar sites ask in any case. Risky clicks,
+// uploads and purchases still always ask.
+async function levelFor(origin) {
+  const v = await store.get(['siteLevels', 'newSites']);
+  const saved = v.siteLevels && typeof v.siteLevels === 'object' ? v.siteLevels : {};
+  if (own(saved, origin) && (own(RANK, saved[origin]) || saved[origin] === 'ask')) return saved[origin];
+  return v.newSites === 'full' && !sensitiveUrl(origin) ? 'full' : 'ask';
+}
+async function mayRead(url) { const u = parseUrl(url); return !!u && RANK[await levelFor(u.origin)] >= RANK.read; }
+async function saveLevel(origin, level) {
+  const sl = await siteLevels();
+  sl[origin] = level;
+  await store.set({ siteLevels: sl });
+}
 async function migrate() {
   const v = await store.get(['allowedOrigins', 'siteLevels']);
   if (Array.isArray(v.allowedOrigins)) {
     const sl = v.siteLevels && typeof v.siteLevels === 'object' ? v.siteLevels : {};
-    for (const o of v.allowedOrigins) if (!sl[o]) sl[o] = 'full';
+    for (const o of v.allowedOrigins) if (!own(sl, o)) sl[o] = 'full';
     await store.set({ siteLevels: sl });
     await store.remove('allowedOrigins');
   }
@@ -970,12 +984,18 @@ $('level').addEventListener('change', async () => {
   try {
     const t = await activeTab();
     if (!t || !actable(t.url)) return;
-    const o = new URL(t.url).origin;
-    const sl = await siteLevels();
-    const v = $('level').value;
-    if (RANK[v]) sl[o] = v; else delete sl[o];
-    await store.set({ siteLevels: sl });
-  } catch (e) { /* ignore */ }
+    await saveLevel(new URL(t.url).origin, $('level').value);
+  } catch (e) { addStep('The permission could not be saved: ' + (e && e.message ? e.message : e)); }
+});
+$('newSites').addEventListener('change', () => { store.set({ newSites: $('newSites').value }).then(refreshSite).catch(() => {}); });
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area !== 'local') return;
+  if (ch.newSites) $('newSites').value = ch.newSites.newValue === 'full' ? 'full' : 'ask';
+  if (ch.siteLevels || ch.newSites) refreshSite().catch(() => {});
+  if (ch.siteLevels) for (const [origin, ask] of accessAsks) {        // answered in another panel or in the menu above
+    const l = (ch.siteLevels.newValue || {})[origin];
+    if (own(RANK, l) && ask.finish) ask.finish(l);
+  }
 });
 chrome.tabs.onActivated.addListener(() => refreshSite().catch(() => {}));
 chrome.tabs.onUpdated.addListener((id, info) => { if (info.url || info.status === 'complete') refreshSite().catch(() => {}); });
@@ -1162,40 +1182,77 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const scales = new Map(); // tabId -> scale of last screenshot (screenshot px per CSS px)
 const lastFill = new Map(); // tabId -> frameIds touched by the last fill batch
 
-async function injectAll(tabId) {
-  try {
-    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] });
-  } catch (e) {
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
-  }
-  // Console/network capture for BrowserDebug: installed only on tabs Axon is allowed to work on (never on every
-  // page you visit). It only buffers short, masked summaries in memory; no bodies, headers or cookies.
-  try { await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', files: ['debug-hook.js'] }); } catch (e) { /* ignore */ }
+// Axon's script goes only into the frames given here: those of sites it may work on. Each one is addressed by its
+// document id, so nothing ever lands in a page that took the place of the one that was checked.
+async function inject(tabId, frames) {
+  const put = (more) => async (f) => {
+    try { await chrome.scripting.executeScript({ target: target(tabId, f), ...more }); } catch (e) { /* the frame is gone */ }
+  };
+  await Promise.all(frames.map(put({ files: ['content.js'] })));
+  // Console/network capture for BrowserDebug: only in the same frames. It buffers short, masked summaries in memory;
+  // no bodies, headers or cookies.
+  await Promise.all(frames.map(put({ world: 'MAIN', files: ['debug-hook.js'] })));
 }
+function target(tabId, f) { return f.documentId ? { tabId, documentIds: [f.documentId] } : { tabId, frameIds: [f.frameId] }; }
+// The frames of a tab, each with the site it belongs to (an empty or srcdoc frame belongs to the page around it).
 async function listFrames(tabId) {
-  try {
-    const fr = await chrome.webNavigation.getAllFrames({ tabId });
-    const out = (fr || []).filter((f) => !f.errorOccurred && /^(https?:|about:blank|about:srcdoc)/.test(f.url || 'about:blank')).map((f) => ({ frameId: f.frameId, url: f.url || '', parentFrameId: f.parentFrameId }));
-    out.sort((a, b) => a.frameId - b.frameId);
-    if (!out.length || out[0].frameId !== 0) out.unshift({ frameId: 0, url: '' });
-    return out.slice(0, 30);
-  } catch (e) { return [{ frameId: 0, url: '' }]; }
+  let fr = [];
+  try { fr = (await chrome.webNavigation.getAllFrames({ tabId })) || []; } catch (e) { /* the tab is gone */ }
+  const all = new Map(fr.map((f) => [f.frameId, f]));
+  const originOf = (f, depth) => {
+    const u = parseUrl(f.url);
+    if (u && u.origin !== 'null') return u.origin;
+    const up = all.get(f.parentFrameId);
+    return up && depth < 20 && /^about:(blank|srcdoc)/.test(f.url || 'about:blank') ? originOf(up, depth + 1) : '';
+  };
+  return fr.filter((f) => !f.errorOccurred && /^(https?:|about:blank|about:srcdoc)/.test(f.url || 'about:blank'))
+    .map((f) => ({ frameId: f.frameId, url: f.url || '', parentFrameId: f.parentFrameId, documentId: f.documentId, origin: originOf(f, 0) }))
+    .sort((x, y) => x.frameId - y.frameId).slice(0, 30);
 }
-async function runIn(tabId, frameId, action, params) {
-  const res = await chrome.scripting.executeScript({
-    target: { tabId, frameIds: [frameId] },
-    func: (a, p, f) => {
-      if (!window.__axon || !window.__axon.run) return { ok: false, error: 'content script not available in this frame' };
-      return window.__axon.run(a, p, f);
-    },
-    args: [action, params || {}, frameId],
-  });
+// Decide which frames of the page this action may use, and put Axon's script into those only. A frame from another
+// site needs that site's own permission. `want` is a frame the action needs: if its site is new, the user is asked.
+async function openFrames(ctx, tab, action, want) {
+  const needed = NEEDED[action] || 'read';
+  const frames = await listFrames(tab.id);
+  if (!frames.length || frames[0].frameId !== 0 || frames[0].origin !== ctx.origin) throw new ActionError('the page changed; read it again');
+  if (want) {
+    const f = frames.find((x) => x.frameId === want);
+    if (!f) throw new ActionError('frame f' + want + ' is gone; read the page again');
+    if (f.origin !== ctx.origin) await ensureLevel(f.origin, action, needed, ctx.passive);
+    if (sensitiveUrl(f.url)) ctx.sensitive = true;
+  }
+  ctx.open = []; ctx.closed = [];
+  for (const f of frames) {
+    const level = f.origin === ctx.origin ? needed : await levelFor(f.origin);
+    (RANK[level] >= RANK[needed] ? ctx.open : ctx.closed).push({ ...f, level });
+  }
+  await inject(tab.id, ctx.open);
+}
+function closedNote(f) {
+  return '--- iframe f' + f.frameId + ' (' + (f.origin || 'unknown site') + '): not read, ' + (f.level === 'off' ? 'the user does not allow this site'
+    : 'Axon has no permission for this site yet. To ask the user, use BrowserRead with frame "f' + f.frameId + '"') + ' ---';
+}
+async function runIn(tabId, frame, action, params) {
+  const f = typeof frame === 'object' ? frame : { frameId: frame };
+  let res;
+  try {
+    res = await chrome.scripting.executeScript({
+      target: target(tabId, f),
+      func: (a, p, id) => {
+        if (!window.__axon || !window.__axon.run) return { ok: false, error: 'content script not available in this frame' };
+        return window.__axon.run(a, p, id);
+      },
+      args: [action, params || {}, f.frameId],
+    });
+  } catch (e) { return { ok: false, error: 'the page changed; read it again' }; }
   const r = res && res[0] && res[0].result;
-  if (!r) return { ok: false, error: 'no result from frame ' + frameId };
+  if (!r) return { ok: false, error: 'no result from frame ' + f.frameId };
   return r;
 }
 async function call(ctx, tabId, frameId, action, params) {
-  const r = await runIn(tabId, frameId, action, params);
+  const f = (ctx.open || []).find((x) => x.frameId === frameId);
+  if (!f) throw new ActionError('Axon may not use frame f' + frameId + ' of this page');
+  const r = await runIn(tabId, f, action, params);
   if (r && r.meta && Array.isArray(r.meta.injection)) ctx.warn.push(...r.meta.injection);
   if (r && r.meta && ctx.metas) {
     ctx.metas.push({ action, frame: frameId, meta: r.meta });
@@ -1216,8 +1273,8 @@ let turnTab = null, turnTimer = null;
 async function turnOverlayOn(tabId) {
   try {
     const t = await chrome.tabs.get(tabId);
-    if (!t || !actable(t.url) || (await levelFor(new URL(t.url).origin)) === 'off') return;
-    await injectAll(tabId);
+    if (!t || !actable(t.url) || !(await mayRead(t.url))) return;       // nothing is put into a page without permission
+    await inject(tabId, (await listFrames(tabId)).slice(0, 1));
     if (turnTab === tabId) await overlay(tabId, true, 'Axon is working');
   } catch (e) { /* ignore */ }
 }
@@ -1241,13 +1298,15 @@ function moveTurnOverlay(newTab) {
 }
 chrome.tabs.onActivated.addListener((i) => { if (boundTabId) return; try { moveTurnOverlay(i.tabId); } catch (e) { /* ignore */ } });
 chrome.tabs.onUpdated.addListener((id, info) => { if (turnTab === id && info.status === 'complete') turnOverlayOn(id).catch(() => {}); });
-async function undoFrames(tabId, frameIds) {
-  const ctx = { warn: [] };
-  const ids = frameIds && frameIds.length ? frameIds : (await listFrames(tabId)).map((f) => f.frameId);
+async function undoFrames(tabId, frameIds, ctx) {
+  // Without ctx the user pressed Undo: the frames Axon filled then, whatever the level of the site is now.
+  const all = ctx ? ctx.open : await listFrames(tabId);
+  const frames = frameIds && frameIds.length ? all.filter((f) => frameIds.includes(f.frameId)) : all;
+  ctx = ctx || { warn: [], open: frames };
   const out = [];
-  try { await injectAll(tabId); } catch (e) { /* ignore */ }
-  for (const f of ids) {
-    try { const r = await call(ctx, tabId, f, 'undo', {}); if (r.result) out.push(r.result); } catch (e) { /* frame gone */ }
+  await inject(tabId, frames);
+  for (const f of frames) {
+    try { const r = await call(ctx, tabId, f.frameId, 'undo', {}); if (r.result) out.push(r.result); } catch (e) { /* frame gone */ }
   }
   lastFill.delete(tabId);
   return out.join('\n');
@@ -1255,38 +1314,42 @@ async function undoFrames(tabId, frameIds) {
 
 // ---------- gating ----------
 function lvlMsg(origin, level, action, needed) {
-  return 'site ' + origin + ' is ' + (level === 'off' ? 'not allowed' : level) + "; '" + action + "' needs " + needed + ". Ask the user to raise it in the Axon panel.";
+  const names = { off: 'not allowed', read: 'read only', fill: 'read + fill', full: 'full control' };
+  return 'site ' + origin + ' is ' + names[level] + "; '" + action + "' needs " + names[needed] + ". Ask the user to raise it in the Axon panel.";
 }
-const accessAsks = new Map();
-// Like Claude in Chrome: instead of failing with "site not allowed", ask the user right here. The automatic
-// look at the page (passive) never prompts: it just reports that the site is off.
+const accessAsks = new Map();     // origin -> the open question about it
+// A site without a saved level is asked about once, right here in the chat, and the answer is kept. A saved level is
+// final: only the user changes it, in the menu above. The automatic look at the page (passive) never asks.
 async function ensureLevel(origin, action, needed, passive) {
-  const level = await levelFor(origin);
-  if (RANK[level] >= RANK[needed]) return;
-  if (passive) throw new ActionError(lvlMsg(origin, level, action, needed));
-  const key = origin + '|' + needed;
-  if (!accessAsks.has(key)) {
-    const names = { read: 'read this site', fill: 'read and fill forms on this site', full: 'fully control this site (click, navigate, fill)' };
-    const choices = ['fill', 'read', 'full'].filter((l) => RANK[l] >= RANK[needed]);
-    accessAsks.set(key, askCard({
-      label: 'Allow Axon on this site', cancelValue: null, timeoutMs: 120000,
-      build: (card, finish) => {
-        card.appendChild(el('div', null, 'Axon wants to ' + action + ' on ' + origin + '. Allow Axon to:'));
-        const row = el('div', 'row');
-        choices.forEach((l, i) => { const b = el('button', i ? 'ghost' : null, l === 'full' ? 'Full control' : l === 'fill' ? 'Read & fill' : 'Read only'); b.title = names[l]; b.addEventListener('click', () => finish(l)); row.appendChild(b); });
-        const deny = el('button', 'ghost', 'Deny');
-        deny.addEventListener('click', () => finish(null));
-        row.append(deny, el('span', 'muted small', 'you can change this any time under Site permissions'));
-        card.appendChild(row);
-      },
-    }).finally(() => accessAsks.delete(key)));
+  let level = await levelFor(origin);
+  if (level === 'ask') {
+    if (passive) throw new ActionError('Axon has no permission for ' + origin + ' yet');
+    if (!accessAsks.has(origin)) {
+      const ask = {};
+      ask.answer = askCard({
+        label: 'Allow Axon on this site', cancelValue: null, timeoutMs: 300000,
+        build: (card, finish) => {
+          ask.finish = finish;
+          card.appendChild(el('div', null, 'Axon wants to ' + action.replace('_', ' ') + ' on ' + origin + '. What may it do on this site?'));
+          const row = el('div', 'row');
+          for (const [l, text, title] of [['full', 'Full control', 'Read, fill, click and open pages. Payments, deleting and sending still ask.'], ['read', 'Read only', 'Read the page and take screenshots.'], ['off', 'Not allowed', 'Axon does not read or change this site.']]) {
+            const b = el('button', l === 'full' ? null : 'ghost', text);
+            b.title = title;
+            b.addEventListener('click', () => finish(l));
+            row.appendChild(b);
+          }
+          card.append(row, el('div', 'muted small', 'Asked once. You can change it at the top of this panel.'));
+        },
+      }).finally(() => accessAsks.delete(origin));
+      accessAsks.set(origin, ask);
+    }
+    const choice = await accessAsks.get(origin).answer;
+    if (!choice) throw new ActionError('the user did not allow access to ' + origin);
+    if ((await levelFor(origin)) !== choice) await saveLevel(origin, choice);
+    refreshSite().catch(() => {});
+    level = choice;
   }
-  const choice = await accessAsks.get(key);
-  if (!choice) throw new ActionError('user denied access to ' + origin);
-  const sl = await siteLevels();
-  if (RANK[sl[origin]] < RANK[choice] || !sl[origin]) sl[origin] = choice;
-  await store.set({ siteLevels: sl });
-  refreshSite().catch(() => {});
+  if (!(RANK[level] >= RANK[needed])) throw new ActionError(lvlMsg(origin, level, action, needed));
 }
 async function resolveTab(p, action, ctx) {
   let tab;
@@ -1298,7 +1361,9 @@ async function resolveTab(p, action, ctx) {
   if (!actable(tab.url)) throw new ActionError('cannot act on this page (' + (tab.url || 'unknown') + '); only http(s) pages are supported');
   const o = new URL(tab.url).origin;
   const needed = NEEDED[action];
-  if (needed) await ensureLevel(o, action, needed, !!p.passive);
+  ctx.passive = !!p.passive;
+  // ctx.user: the user pressed the button in this panel, which is the permission for this one look at the page.
+  if (needed && !ctx.user) await ensureLevel(o, action, needed, ctx.passive);
   ctx.origin = o; ctx.tabId = tab.id;
   ctx.sensitive = sensitiveUrl(tab.url);
   return tab;
@@ -1345,21 +1410,27 @@ async function waitComplete(tabId, timeout = 30000) {
 function blobToDataUrl(blob) {
   return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result)); fr.onerror = () => rej(new Error('read failed')); fr.readAsDataURL(blob); });
 }
-async function downscale(dataUrl, maxW, fmt, quality) {
+async function downscale(dataUrl, maxW, fmt, quality, masks, cssW) {
   const mime = fmt === 'jpeg' ? 'image/jpeg' : 'image/png';
   const blob = await (await fetch(dataUrl)).blob();
   const bmp = await createImageBitmap(blob);
   const w = bmp.width, h = bmp.height;
   const ow = Math.min(w, maxW), oh = Math.round(h * (ow / w));
-  if (ow === w && mime === 'image/png') { try { bmp.close(); } catch (e) { /* ignore */ } return { dataUrl, width: w, height: h, mime }; }
+  const paint = (c) => {
+    c.drawImage(bmp, 0, 0, ow, oh);
+    const k = ow / (cssW || ow);
+    c.fillStyle = '#808080';
+    for (const m of masks || []) c.fillRect(Math.floor(m.x * k) - 1, Math.floor(m.y * k) - 1, Math.ceil(m.w * k) + 2, Math.ceil(m.h * k) + 2);
+  };
+  if (ow === w && mime === 'image/png' && !(masks && masks.length)) { try { bmp.close(); } catch (e) { /* ignore */ } return { dataUrl, width: w, height: h, mime }; }
   let outBlob;
   if (typeof OffscreenCanvas !== 'undefined') {
     const c = new OffscreenCanvas(ow, oh);
-    c.getContext('2d').drawImage(bmp, 0, 0, ow, oh);
+    paint(c.getContext('2d'));
     outBlob = await c.convertToBlob({ type: mime, quality });
   } else {
     const c = document.createElement('canvas'); c.width = ow; c.height = oh;
-    c.getContext('2d').drawImage(bmp, 0, 0, ow, oh);
+    paint(c.getContext('2d'));
     outBlob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('encode failed'))), mime, quality));
   }
   try { bmp.close(); } catch (e) { /* ignore */ }
@@ -1685,24 +1756,50 @@ function questionCard(q, index, total) {
 }
 
 // ---------- actions ----------
-async function locatePoint(ctx, tabId, x, y) {
+async function locatePoint(ctx, tab, x, y) {
   // Walk down through nested iframes until the point lands on a real element.
   let frame = 0;
-  const frames = await listFrames(tabId);
+  const tabId = tab.id;
   for (let depth = 0; depth < 5; depth++) {
-    const r = await runIn(tabId, frame, 'click_at', { x, y, dry: true });
+    const r = await runIn(tabId, ctx.open.find((f) => f.frameId === frame), 'click_at', { x, y, dry: true });
     if (r && r.ok) return { frame, x, y, meta: r.meta || {} };
     const m = r && r.meta;
     if (m && m.iframe_rect) {
-      const kids = frames.filter((f) => f.parentFrameId === frame);
-      const kid = kids.find((f) => m.iframe_src && f.url === m.iframe_src) || kids[0];
-      if (!kid) throw new ActionError('point is inside an iframe that Axon cannot reach');
+      const kids = [...ctx.open, ...ctx.closed].filter((f) => f.parentFrameId === frame);
+      const same = kids.filter((f) => m.iframe_src && f.url === m.iframe_src);
+      const kid = same.length === 1 ? same[0] : kids.length === 1 ? kids[0] : null;
+      if (!kid) throw new ActionError('Axon cannot tell which frame is at that point; read the page and use a ref');
+      if (!ctx.open.some((f) => f.frameId === kid.frameId)) await openFrames(ctx, tab, 'click_at', kid.frameId);
       x -= m.iframe_rect.x; y -= m.iframe_rect.y; frame = kid.frameId;
       continue;
     }
     throw new ActionError((r && r.error) || 'click_at failed');
   }
   throw new ActionError('iframes nested too deeply');
+}
+// Address and title of a tab, or only its site when Axon may not read it.
+async function aboutTab(t) {
+  const u = parseUrl(t.url);
+  if (!u) return t.url || '(no page)';
+  if (await mayRead(t.url)) return t.url + '\nTitle: ' + t.title;
+  return u.origin + ' (Axon has no permission to read this site)';
+}
+// Where in the picture the frames of sites are that Axon may not read: those parts are covered before anything is sent.
+async function maskRects(ctx, tabId) {
+  const out = [];
+  if (!ctx.closed.length) return out;
+  const todo = [{ f: ctx.open[0], x: 0, y: 0 }];
+  for (let i = 0; i < todo.length && i < 30; i++) {
+    const { f, x, y } = todo[i];
+    const r = await runIn(tabId, f, 'iframes', {});
+    if (!r.ok) throw new ActionError(r.error);
+    for (const c of r.meta.iframes) {
+      const at = { x: x + c.x, y: y + c.y, w: c.w, h: c.h };
+      const kid = ctx.open.find((o) => o.frameId && o.url === c.src);
+      if (kid && !ctx.closed.some((o) => o.url === c.src)) { if (!todo.some((t) => t.f === kid)) todo.push({ f: kid, x: at.x, y: at.y }); } else out.push(at);
+    }
+  }
+  return out;
 }
 const actions = {
   async tabs() {
@@ -1723,33 +1820,29 @@ const actions = {
       if (!ownsTab(tab.id)) throw new ActionError(NOT_YOURS);
     } else tab = await activeTab();
     ctx.sensitive = sensitiveUrl(u.href);
+    ctx.origin = u.origin;
     if (tab && !isBlank(tab.url)) {
       if (!actable(tab.url)) throw new ActionError('cannot act on this page (' + tab.url + ')');
       const o = new URL(tab.url).origin;
-      await ensureLevel(o, 'navigate', 'full', !!p.passive);
-      ctx.origin = o;
+      // Leaving a page shows nothing of it, so a site that was never asked about does not need an answer first.
+      if (o !== u.origin && (await levelFor(o)) !== 'ask') await ensureLevel(o, 'navigate', 'full', !!p.passive);
       if (sensitiveUrl(tab.url)) ctx.sensitive = true;
-    } else ctx.origin = u.origin;
+    }
+    await ensureLevel(u.origin, 'open pages', 'read', !!p.passive);
     await approve(ctx, 'navigate', p, ['Destination: ' + u.href]);
     tab = tab ? await chrome.tabs.update(tab.id, { url: u.href }) : await chrome.tabs.create({ url: u.href, active: true });
     if (p.new_tab) ownedTabs.add(tab.id);
     if (p.new_tab && window.AxonPanel && typeof window.AxonPanel.groupTab === 'function') { try { await window.AxonPanel.groupTab(tab.id); } catch (e) { /* ignore */ } }
     scales.delete(tab.id); lastFill.delete(tab.id);
     const done = await waitComplete(tab.id);
-    let out = 'Navigated to ' + done.url + '\nTitle: ' + done.title + '\ntab_id: ' + done.id;
-    if (done.url && actable(done.url)) {
-      const o = new URL(done.url).origin;
-      if ((await levelFor(o)) === 'off') out += '\nNOTE: site ' + o + ' is not allowed. Ask the user to raise it in the Axon panel.';
-    }
-    return out;
+    return 'Navigated to ' + (await aboutTab(done)) + '\ntab_id: ' + done.id;
   },
   async read(p, ctx) {
     const tab = await resolveTab(p, 'read', ctx);
     const mode = p.mode === 'text' ? 'text' : 'fields';
-    await injectAll(tab.id);
-    const frames = await listFrames(tab.id);
+    await openFrames(ctx, tab, 'read', Number(String(p.frame || '').replace(/^f/, '')) || 0);
     const parts = [];
-    for (const f of frames) {
+    for (const f of ctx.open) {
       try {
         const r = await call(ctx, tab.id, f.frameId, 'read', { mode });
         const body = String(r.result == null ? '' : r.result);
@@ -1759,14 +1852,15 @@ const actions = {
         parts.push('\n--- iframe f' + f.frameId + ' (' + (f.url || 'about:blank') + ') unreadable: ' + (e && e.message ? e.message : e) + ' ---');
       }
     }
+    if (ctx.closed.length) parts.push('\n' + ctx.closed.map(closedNote).join('\n'));
     return parts.join('\n');
   },
   async debug(p, ctx) {
     const tab = await resolveTab(p, 'debug', ctx);
-    await injectAll(tab.id);
+    await openFrames(ctx, tab, 'debug', 0);
     const kind = p.kind === 'network' ? 'network' : 'console';
     const parts = [];
-    for (const f of await listFrames(tab.id)) {
+    for (const f of ctx.open) {
       try {
         const r = await call(ctx, tab.id, f.frameId, 'debug', { kind, clear: !!p.clear });
         const body = String(r.result == null ? '' : r.result);
@@ -1780,7 +1874,7 @@ const actions = {
     const fields = Array.isArray(p.fields) ? p.fields : [];
     if (!fields.length) throw new ActionError('no fields given');
     await approve(ctx, 'fill', p, fields.map((f) => (f && f.ref ? f.ref + ' (' + String(f.value == null ? '' : f.value).length + ' chars)' : '?')));
-    await injectAll(tab.id);
+    await openFrames(ctx, tab, 'fill', 0);
     const lines = new Array(fields.length).fill(null);
     const groups = new Map();
     for (let i = 0; i < fields.length; i++) {
@@ -1801,6 +1895,7 @@ const actions = {
     const extra = [];
     for (const [fr, items] of groups) {
       try {
+        if (!ctx.open.some((f) => f.frameId === fr)) await openFrames(ctx, tab, 'fill', fr);
         const r = await call(ctx, tab.id, fr, 'fill', { fields: items.map((x) => ({ ref: x.ref, value: x.value })) });
         touched.push(fr);
         for (const line of String(r.result || '').split('\n').filter(Boolean)) {
@@ -1826,7 +1921,7 @@ const actions = {
     if (!files.length) throw new ActionError('no files given');
     const sz = (f) => Math.floor(String((f && f.data_b64) || '').length * 3 / 4);
     if (files.reduce((n, f) => n + sz(f), 0) > 10 * 1024 * 1024) throw new ActionError('files exceed the 10MB limit');
-    await injectAll(tab.id);
+    await openFrames(ctx, tab, 'upload', refFrame(ref));
     const fr = refFrame(ref);
     const meta = await inspect(ctx, tab.id, fr, { ref });
     const lines = files.map((f) => String((f && f.name) || 'file') + ' (' + String((f && f.mime) || '?') + ', ' + Math.round(sz(f) / 1024) + ' KB)');
@@ -1838,7 +1933,7 @@ const actions = {
   async click(p, ctx) {
     const tab = await resolveTab(p, 'click', ctx);
     const ref = String(p.ref || '');
-    await injectAll(tab.id);
+    await openFrames(ctx, tab, 'click', refFrame(ref));
     const fr = refFrame(ref);
     const meta = await inspect(ctx, tab.id, fr, { ref });
     if (meta === null) throw new ActionError(ref + ' could not be inspected; re-read the page to get fresh refs');
@@ -1852,7 +1947,7 @@ const actions = {
     try { after = await chrome.tabs.get(tab.id); } catch (e) { return 'Clicked ' + ref + '; tab closed.'; }
     const changed = after.url !== before.url || after.title !== before.title;
     if (changed) { scales.delete(tab.id); ctx.pageChanged = true; }
-    return (r.result || 'Clicked ' + ref + '.') + '\nNow: ' + after.url + '\nTitle: ' + after.title + '\nPage changed: ' + (changed ? 'yes' : 'no/unknown');
+    return (r.result || 'Clicked ' + ref + '.') + '\nNow: ' + (await aboutTab(after)) + '\nPage changed: ' + (changed ? 'yes' : 'no/unknown');
   },
   async click_at(p, ctx) {
     const tab = await resolveTab(p, 'click_at', ctx);
@@ -1860,8 +1955,8 @@ const actions = {
     if (!s) throw new ActionError('take a screenshot first; click_at uses coordinates of the last screenshot');
     const x = Math.round(Number(p.x) / s), y = Math.round(Number(p.y) / s);
     if (!isFinite(x) || !isFinite(y)) throw new ActionError('x and y must be numbers');
-    await injectAll(tab.id);
-    const loc = await locatePoint(ctx, tab.id, x, y);
+    await openFrames(ctx, tab, 'click_at', 0);
+    const loc = await locatePoint(ctx, tab, x, y);
     const text = (loc.meta && (loc.meta.text || loc.meta.tag)) || '';
     const isPurchase = await purchaseGate(ctx, loc.meta && loc.meta.text, 'click at (' + p.x + ',' + p.y + ')');
     if (!isPurchase) await approve(ctx, 'click_at', p, ['Element at that point: “' + String(text).slice(0, 100) + '”'], !!(loc.meta && loc.meta.risky));
@@ -1874,12 +1969,12 @@ const actions = {
   async type(p, ctx) {
     const tab = await resolveTab(p, 'type', ctx);
     await approve(ctx, 'type', p, [String((p.text || '').length) + ' characters' + (p.ref ? ' into ' + p.ref : '')]);
-    await injectAll(tab.id);
+    await openFrames(ctx, tab, 'type', refFrame(p.ref));
     return (await call(ctx, tab.id, refFrame(p.ref), 'type', { text: p.text, ref: p.ref, clear: p.clear })).result || 'typed';
   },
   async key(p, ctx) {
     const tab = await resolveTab(p, 'key', ctx);
-    await injectAll(tab.id);
+    await openFrames(ctx, tab, 'key', refFrame(p.ref));
     const fr = refFrame(p.ref);
     let force = false, lines = [];
     if (String(p.key) === 'Enter') {
@@ -1892,12 +1987,12 @@ const actions = {
   },
   async scroll(p, ctx) {
     const tab = await resolveTab(p, 'scroll', ctx);
-    await injectAll(tab.id);
+    await openFrames(ctx, tab, 'scroll', refFrame(p.ref));
     return (await call(ctx, tab.id, refFrame(p.ref), 'scroll', { ref: p.ref, direction: p.direction, amount: p.amount })).result;
   },
   async hover(p, ctx) {
     const tab = await resolveTab(p, 'hover', ctx);
-    await injectAll(tab.id);
+    await openFrames(ctx, tab, 'hover', refFrame(p.ref));
     return (await call(ctx, tab.id, refFrame(p.ref), 'hover', { ref: p.ref })).result || 'hovered';
   },
   async ask(p, ctx) {
@@ -1915,7 +2010,7 @@ const actions = {
   async drag(p, ctx) {
     const tab = await resolveTab(p, 'drag', ctx);
     await approve(ctx, 'drag', p, []);
-    await injectAll(tab.id);
+    await openFrames(ctx, tab, 'drag', refFrame(p.from_ref));
     if (p.from_x != null && p.to_x != null) {
       // by position: pixels of the last screenshot, converted to page pixels (top frame)
       const sc = scales.get(tab.id);
@@ -1929,17 +2024,17 @@ const actions = {
   },
   async wait(p, ctx) {
     const tab = await resolveTab(p, 'wait', ctx);
-    await injectAll(tab.id);
+    await openFrames(ctx, tab, 'wait', refFrame(p.ref));
     const params = { ref: p.ref, text: p.text, selector: p.selector, ms: p.ms, timeout_ms: p.timeout_ms };
     if (p.ref || (p.ms != null && !p.text && !p.selector)) {
       return (await call(ctx, tab.id, refFrame(p.ref), 'wait', params)).result || 'done';
     }
     // text / selector may appear in any frame: race all frames, first success wins.
-    const frames = await listFrames(tab.id);
+    const frames = ctx.open;
     return await new Promise((resolve, reject) => {
       let left = frames.length, firstErr = null, settled = false;
       for (const f of frames) {
-        runIn(tab.id, f.frameId, 'wait', params).then((r) => {
+        runIn(tab.id, f, 'wait', params).then((r) => {
           if (settled) return;
           if (r && r.ok) { settled = true; resolve(r.result || 'done'); return; }
           if (!firstErr || f.frameId === 0) firstErr = (r && r.error) || 'wait failed';
@@ -1954,7 +2049,7 @@ const actions = {
   },
   async extract(p, ctx) {
     const tab = await resolveTab(p, 'extract', ctx);
-    await injectAll(tab.id);
+    await openFrames(ctx, tab, 'extract', refFrame(p.ref));
     return (await call(ctx, tab.id, refFrame(p.ref), 'extract', { kind: p.kind, ref: p.ref, selector: p.selector, format: p.format || 'json', max_rows: p.max_rows })).result;
   },
   async screenshot(p, ctx) {
@@ -1962,18 +2057,21 @@ const actions = {
     await chrome.tabs.update(tab.id, { active: true });
     try { await chrome.windows.update(tab.windowId, { focused: true }); } catch (e) { /* ignore */ }
     await sleep(150);
+    if (!ctx.user) await openFrames(ctx, tab, 'screenshot', 0);
+    const masks = ctx.user ? [] : await maskRects(ctx, tab.id);
     let raw;
     try { raw = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }); }
     catch (e) { throw new ActionError('screenshot failed: ' + (e && e.message ? e.message : e)); }
     const fmt = p.format === 'jpeg' ? 'jpeg' : 'png';
     const mw = Math.max(200, Math.min(4096, Math.round(Number(p.max_width)) || 1280));
     const q = p.quality != null && isFinite(Number(p.quality)) ? Math.max(0.1, Math.min(1, Number(p.quality))) : 0.8;
-    const small = await downscale(raw, mw, fmt, q);
     let cssW = 0;
     try {
       const res = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => window.innerWidth });
       cssW = Number(res && res[0] && res[0].result) || 0;
     } catch (e) { /* ignore */ }
+    if (masks.length && !cssW) throw new ActionError('screenshot failed: the page changed');
+    const small = await downscale(raw, mw, fmt, q, masks, cssW);
     const scale = cssW > 0 ? small.width / cssW : 1;
     scales.set(tab.id, scale);
     const cur = await chrome.tabs.get(tab.id).catch(() => tab);
@@ -1982,12 +2080,13 @@ const actions = {
   },
   async undo(p, ctx) {
     const tab = await resolveTab(p, 'undo', ctx);
-    return (await undoFrames(tab.id, lastFill.get(tab.id))) || 'nothing to undo';
+    await openFrames(ctx, tab, 'undo', 0);
+    return (await undoFrames(tab.id, lastFill.get(tab.id), ctx)) || 'nothing to undo';
   },
   async highlight_clear(p, ctx) {
     const tab = await resolveTab(p, 'highlight_clear', ctx);
-    await injectAll(tab.id);
-    for (const f of await listFrames(tab.id)) { try { await call(ctx, tab.id, f.frameId, 'highlight_clear', {}); } catch (e) { /* ignore */ } }
+    await openFrames(ctx, tab, 'highlight_clear', 0);
+    for (const f of ctx.open) { try { await call(ctx, tab.id, f.frameId, 'highlight_clear', {}); } catch (e) { /* ignore */ } }
     return 'highlights cleared';
   },
 };

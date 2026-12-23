@@ -17,15 +17,23 @@ A Manifest V3 side panel that chats with your local Axon agent. The agent can li
 
 ## Permission levels (per site)
 
-Set per origin from the selector under the header. Default is **Not allowed**.
+Each site (origin) has its own level, shown under the header. The first time Axon needs a site you have not decided
+about, it asks once: **Full control**, **Read only** or **Not allowed**. The answer is saved. After that only you change
+it, in the selector; Axon never asks again for a site you have limited.
 
 | Level | Allows |
 |---|---|
+| Ask first | nothing yet: Axon asks when it needs the site |
+| Not allowed | nothing: no reading, no actions, no script in the page |
 | Read only | tabs, read, extract, screenshot, wait, scroll, hover, history |
 | Read + fill | the above plus fill, upload, type, key, undo, highlight_clear |
 | Full control | the above plus click, click_at, drag, navigate |
 
-A denied call returns `site <origin> is <level>; '<action>' needs <needed>. Ask the user to raise it in the Axon panel.` Sites enabled with the old on/off toggle are migrated to Full control.
+- **Frames from another site** (an embedded form, a payment box) need the level of that site. Until then Axon does not read them, puts nothing into them and covers them in screenshots.
+- **Opening a page** needs at least Read only for the site it opens.
+- **New sites** in Settings can be set to Full control. Banks, payment and similar sites still ask.
+- A denied call returns `site <origin> is <level>; '<action>' needs <needed>. Ask the user to raise it in the Axon panel.`
+- Levels saved by earlier versions stay valid. Before, a site you had not set counted as full control; now Axon asks.
 
 ## Safety model
 
