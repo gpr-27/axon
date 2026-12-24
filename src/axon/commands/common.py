@@ -23,7 +23,7 @@ from axon.ui.theme import BOLD, DARK_SLATE, DIM, GOLD, MINT, ROSE, RST, SLATE, T
 # ─── Output ─────────────────────────────────────────────────────────────────
 
 def width() -> int:
-    return max(48, min(100, term_width() - 4))
+    return max(30, min(100, term_width() - 4))
 
 
 class _Folded:

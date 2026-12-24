@@ -422,3 +422,15 @@ def test_no_dollar_figures_unless_you_ask_for_them(monkeypatch):
     assert "$" not in render._usage_line(Usage(input=10, output=1), cost=0.02)
     monkeypatch.setattr(render, "USAGE_SUMMARY", True)
     assert "$0.0200" in render._usage_line(Usage(input=10, output=1), cost=0.02)
+
+
+def test_the_settings_menu_lines_its_values_up(monkeypatch):
+    from types import SimpleNamespace
+
+    from axon.commands import system_cmds
+    from axon.ui import picker
+    shown = []
+    monkeypatch.setattr(picker.Selector, "run", lambda self: shown.extend(self.items))
+    system_cmds._config_panel(SimpleNamespace(settings=SimpleNamespace(theme="axon", auto_effort=True, tips=False)))
+    rows = {it.value: it.label for it in shown}
+    assert rows["theme"].index("axon") == rows["auto_effort"].index("on") == rows["tips"].index("off")

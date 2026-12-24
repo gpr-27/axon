@@ -16,6 +16,7 @@ from axon.commands.common import (
     typed_only,
 )
 from axon.commands.registry import CommandResult, command, render_help
+from axon.tools.base import plural
 from axon.ui.theme import BOLD, CYAN, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE, term_height, term_width
 
 CAT = "System"
@@ -105,7 +106,7 @@ def handle_status(agent: Any, arg: str) -> CommandResult:
     msgs = len(agent.conversation.messages)
     kv("Context", f"{msgs} messages · ~{fmt_tokens(sum(estimate_tokens(m.get('content', '')) for m in agent.conversation.messages))} tokens")
     try:
-        kv("Cost", f"{GOLD}{fmt_usd(agent.ledger.total(), 5)}{RST} {SLATE}({len(agent.ledger.entries)} calls){RST}")
+        kv("Cost", f"{GOLD}{fmt_usd(agent.ledger.total(), 5)}{RST} {SLATE}({plural(len(agent.ledger.entries), 'call')}){RST}")
     except Exception:
         pass
     q = getattr(agent, "message_queue", None)
@@ -341,6 +342,7 @@ def set_config_value(agent: Any, key: str, raw: Any, persist: bool = True) -> st
 def _config_panel(agent: Any) -> CommandResult:
     from axon.ui.picker import SelectItem, Selector
     keys = _panel_keys(agent)
+    room = max(len(label.split(" (")[0]) for _, label, _, _ in keys)       # the note in brackets does not fit a row
 
     def items() -> list[SelectItem]:
         out = []
@@ -348,7 +350,7 @@ def _config_panel(agent: Any) -> CommandResult:
             val = getattr(agent.settings, k, "")
             shown = ("on" if val else "off") if choices == "bool" else str(val)
             kind = "toggle" if choices == "bool" else ("type a value" if choices is None else "cycle")
-            out.append(SelectItem(label=f"{label:<20} {shown}", value=k, hint=kind))
+            out.append(SelectItem(label=f"{label.split(' (')[0]:<{room}}  {shown}", value=k, hint=kind))
         return out
 
     def on_key(sel: Any, key: str) -> bool:
