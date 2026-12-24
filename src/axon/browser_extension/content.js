@@ -1253,6 +1253,19 @@
   }
 
   // ---------- read ----------
+  // Frames of the known human checks (the invisible badge asks nothing of anybody).
+  const CHALLENGE = /\/recaptcha\/|\/\/([\w-]+\.)*hcaptcha\.com\/|\/\/challenges\.cloudflare\.com\/|\/cdn-cgi\/challenge-platform\//i;
+  const isChallenge = (url) => CHALLENGE.test(url) && !/size=invisible/i.test(url);
+  const CHECK = 'this is a human check (CAPTCHA). Axon does not solve or get around it: ask the user with BrowserAsk to do it in the page';
+  // What only the person can do on this page. Said to the model with the page.
+  function humanStep() {
+    const seen = (sel) => Array.from(document.querySelectorAll(sel)).filter(visible);
+    const what = [];
+    if (isChallenge(location.href) || seen('iframe[src]').some((f) => isChallenge(f.src))) what.push('a human check (CAPTCHA)');
+    if (seen('input[type=password]').length) what.push('a password');
+    if (seen('input[autocomplete~=one-time-code]').length) what.push('a one-time code');
+    return what.length ? 'HUMAN STEP on this page: ' + what.join(', ') : '';
+  }
   function doRead(p) {
     const mode = p.mode === 'text' ? 'text' : 'fields';
     const top = S.frame === 0;
@@ -1279,7 +1292,7 @@
     if (head) parts.push(head);
     if (body) parts.push(body);
     let result = withoutSecrets(parts.join('\n\n'));
-    if (warn) result += (result ? '\n' : '') + warn;
+    for (const note of [humanStep(), warn]) if (note) result += (result ? '\n' : '') + note;
     meta.empty = !result;
     return { ok: true, result, meta };
   }
@@ -1436,6 +1449,7 @@
     const m = Object.assign(info(t.el), effect(t.el, p.how === 'key' ? 'key' : 'click', p.key ? keyInfo(p.key).key : '', keyMods(p)));
     if (t.el.tagName === 'IFRAME' || t.el.tagName === 'FRAME') {
       const r = t.el.getBoundingClientRect();
+      if (isChallenge(t.el.src || '')) return { ok: false, error: 'nothing was done: ' + CHECK };
       m.iframe = true; m.iframe_rect = { x: Math.round(r.left), y: Math.round(r.top) }; m.iframe_src = t.el.src || '';
     }
     return { ok: true, result: m.ref + ' ' + m.tag + (m.type ? '[' + m.type + ']' : '') + ' "' + m.text + '"' + (m.risky ? ' risky' : '') + (m.sensitive ? ' sensitive' : '') + (m.inForm ? ' in-form' : ''), meta: m };
@@ -1472,6 +1486,7 @@
     const m = info(el);
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
       const r = el.getBoundingClientRect();
+      if (isChallenge(el.src || '')) return { ok: false, error: 'nothing was done: ' + CHECK };
       m.iframe = true; m.iframe_rect = { x: Math.round(r.left), y: Math.round(r.top) }; m.iframe_src = el.src || '';
       return { ok: false, error: 'point is inside an iframe; retry in that frame with coordinates offset by iframe_rect', meta: m };
     }
@@ -2237,6 +2252,7 @@
       const p = params && typeof params === 'object' ? params : {};
       p.__job = job || '';
       stopIf(p);
+      if (isChallenge(location.href) && ['fill', 'click', 'click_at', 'type', 'key', 'drag'].indexOf(action) >= 0) return { ok: false, error: 'nothing was done: ' + CHECK };
       let r;
       const ARM = ['read', 'fill', 'click', 'click_at', 'type', 'key', 'scroll', 'hover', 'drag', 'wait', 'extract', 'upload', 'annotate'];
       if (ARM.indexOf(action) >= 0) glowArm();

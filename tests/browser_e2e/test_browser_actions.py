@@ -517,3 +517,20 @@ def test_a_left_page_that_never_answers_is_not_waited_for(world):
     p.eval("STALL_MS = 4000; const real = runIn; runIn = (t, f, a, ...rest) => a === 'changes' ? new Promise(() => {}) : real(t, f, a, ...rest); 1")
     out = _tool(bb.BrowserClickTool, {"ref": ref}, p)
     assert "Title of B" in out
+
+
+# ─── sign-ins and human checks ────────────────────────────────────────────
+
+def test_a_captcha_gets_no_click_and_the_model_is_told_to_ask(world):
+    world.site.pages["/gate"] = '<!doctype html><title>Gate</title><iframe src="/recaptcha/api2/anchor" width=320 height=120></iframe>'
+    world.site.pages["/recaptcha/api2/anchor"] = "<!doctype html><button type=button onclick=\"fetch('/solved')\">I am not a robot</button>"
+    world.site.pages["/plain"] = "<!doctype html><title>Plain</title><p>Nothing to do</p>"
+    world.allow("full")
+    p = world.panel(world.tab("/gate"))
+    out = _tool(bb.BrowserReadTool, {}, p)
+    assert "HUMAN STEP" in out and "BrowserAsk" in _outside(out), out
+    ref = re.search(r"(f\d+\.e\w+) \| button", out).group(1)
+    err = world.call("click", {"ref": ref}, p).done().err
+    assert "CAPTCHA" in err and "BrowserAsk" in err and world.site.count("/solved") == 0, err
+    plain = _tool(bb.BrowserReadTool, {}, world.panel(world.tab("/plain")))
+    assert "HUMAN STEP" not in plain and "BrowserAsk" not in plain

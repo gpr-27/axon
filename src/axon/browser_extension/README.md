@@ -50,6 +50,7 @@ it, in the selector; Axon never asks again for a site you have limited.
 - **New tabs** that an action opens belong to the same Axon and are named in the answer. They never get wider rules than the page they came from: its level limits them, and a new site is asked about as usual.
 - **Message boxes** (alert, confirm, prompt) that a page opens because of an action are not shown: Axon answers No and tells the model the text. When you click yourself, they open as always. The "leave this page?" box is Chrome's own and stays; if a page stops answering, the model is told so instead of waiting.
 - **Downloads** that an action starts wait for your answer on a card with the name and the site. Deny cancels them.
+- **Sign-ins and CAPTCHAs are yours**: a read names a password field, a one-time code or a human check, and Axon is told to ask you. It never clicks a CAPTCHA.
 - **Answers**: after an action the model gets the few lines that changed on the page, not a new copy. Page text stands between marks with a random word per answer. Passwords, keys and card numbers are masked.
 - **Uploads** always show a card with the full path of each file and the site (max 10MB). Only you can add files to the list Axon may upload (`axon browser profile --set file:resume=/path/cv.pdf`).
 - **Time limits**: the time in which Axon waits for your answer does not count. A card closes when its command has ended, and an answer that comes too late does nothing. When an action was started and no answer came back, the model is told that the result is unknown and to check the page.
