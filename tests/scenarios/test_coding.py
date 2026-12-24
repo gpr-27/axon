@@ -74,7 +74,6 @@ def test_s4_a_long_conversation_keeps_its_requirements_over_repeated_compaction(
         wait(lambda: not svc.state(sid)["busy"], f"the answer to {text[:30]}", 90)
 
     say("Requirement: the codename is ZANZIBAR-7 and the folder legacy/ must never be edited.")
-    compacted = 0
     for round_ in range(3):
         for n in range(4):
             say(f"PAD {round_}.{n} " + "more words here. " * 100)
@@ -82,7 +81,6 @@ def test_s4_a_long_conversation_keeps_its_requirements_over_repeated_compaction(
         say("/compact")
         wait(lambda: len(fake_llm.completion_requests()) > before, "the summary request", 60)
         wait(lambda: not svc.state(sid)["busy"], "compaction")
-        compacted += sum(1 for e in svc.events(sid) if "compact" in e["type"]) > compacted
     say("what must you never do?")
     last = fake_llm.completion_requests()[-1]
     told = last.system_text + str(last.messages)
