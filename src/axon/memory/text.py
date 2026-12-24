@@ -226,7 +226,8 @@ def _slot(text: str) -> tuple[str, str, frozenset[str]]:
     if m := _IS.match(t):
         what = " ".join(sorted(key(m.group("what")) | key(m.group("for") or "")))
         value, when = _conditions(m.group("v"))
-        return ("is:" + what if what else ""), value, when
+        rel = "called:" if re.search(r"(?i)\b(called|named)\s+$", t[:m.start("v")]) else "is:"     # a name, and not the same as "is protected"
+        return (rel + what if what else ""), value, when
     if m := _AT.match(t):
         rel = next(name for start, name in _REL if re.search(start, m.group("rel"), re.I))
         what = " ".join(sorted(key(m.group("what"))))

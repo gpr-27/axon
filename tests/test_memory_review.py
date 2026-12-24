@@ -166,7 +166,7 @@ BOTH = [("The frontend test command is `npm test`", "The backend test command is
         ("The build command is `make ios` on macOS", "The build command is `make linux` on Linux"),
         ("The default branch is main", "The default branch is develop in the docs repo"),
         ("Always run migrations before deploy", "Never run migrations before deploy on Fridays"),
-        ("Never deploy on Fridays", "Never deploy"), ("The API is hosted on Fly.io in the EU", "The API is hosted on Render in the US")]
+        ("Never deploy on Fridays", "Never deploy"), ("The API is hosted on Fly.io in the EU", "The API is hosted on Render in the US"), ("The main branch is protected", "The main branch is called trunk")]
 
 
 @pytest.mark.parametrize(("old", "new"), [*BOTH, *((b, a) for a, b in BOTH)])
