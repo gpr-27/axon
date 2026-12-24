@@ -61,7 +61,7 @@ function ensureFrame() {
   const logo = h('span', { html: state.logo || '' });
   const nav = axSide(logo);
   const chip = h('a', { class: 'ws-chip', href: '#/chat', id: 'ws-chip', title: ws.workspace || '', 'aria-haspopup': 'menu', onclick: (e) => { e.preventDefault(); if (typeof projectMenu === 'function') projectMenu(e.currentTarget); else folderChooser(); } });
-  const top = h('header', { class: 'top' }, h('a', { class: 'tbi ax-back', href: '#/chats', 'aria-label': 'All chats' }, '\u2039'), chip,
+  const top = h('header', { class: 'top' }, h('a', { class: 'tbi ax-back', href: '#/chats', 'aria-label': 'All chats' }, '\u2039'),
     h('button', { class: 'ctitle', id: 'chat-title', type: 'button', 'aria-haspopup': 'menu', onclick: (e) => wbTitleMenu(e.currentTarget) }),
     wbToolbar());
   const rp = h('aside', { class: 'rpanel', id: 'rpanel' }, h('div', { class: 'pbody', id: 'rpbody' }));
@@ -77,10 +77,11 @@ function ensureFrame() {
     h('button', { class: 'mini', id: 'tab-split', type: 'button', title: 'Show the previous tab beside this one', onclick: () => { if (UI.split) { UI.split = null; } else { const other = UI.tabs.filter(x => x !== UI.active).pop(); UI.split = other || null; } if (UI.active) setActive(UI.active); } }));
   const panes = h('div', { class: 'panes', id: 'panes' });
   const center = h('div', { class: 'center', id: 'center' }, tabstrip, panes);
-  const body = h('div', { class: 'ide-body', id: 'ide-body' }, nav, center, rzr, rwrap);
+  const body = h('div', { class: 'ide-body', id: 'ide-body' }, center, rzr, rwrap);
+  nav.querySelector('.search').before(chip);                     // the project sits with the chat list
   const status = h('footer', { class: 'statusbar', id: 'statusbar' });
   const scrim = h('div', { class: 'drawer-scrim', onclick: () => { document.body.classList.remove('drawer-right'); UI.rightOpen = false; wbCloseAll(); applySizes(); syncToggles(); } });
-  app.replaceChildren(h('div', { class: 'ide' }, top, body, status), scrim);
+  app.replaceChildren(h('div', { class: 'ide' }, nav, top, body, status), scrim);
   dragResizer(rzr, 'x', Object.assign(() => (UI.rightOpen ? UI.right : WB.narrow.length ? WB.wN : WB.wW), { side: 'right', def: 340 }), (b, d) => { const v = Math.max(220, Math.min(1000, b - d)); if (UI.rightOpen) UI.right = v; else if (WB.narrow.length) WB.wN = Math.min(720, v); else WB.wW = v; });
   applySizes(); syncToggles(); drawStatus(); renderRight(); drawChip(); wbRender(); wbTitleSync();
   let keepT = 0; const keepRoom = () => { clearTimeout(keepT); keepT = setTimeout(() => wbKeepChatRoom(null), 250); }; keepRoom();   // a saved layout or a smaller window must not squeeze the chat out

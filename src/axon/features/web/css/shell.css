@@ -1,7 +1,12 @@
 
 /* Frame: chat list | conversation | one panel. Under 760px one of them fills the screen. */
-.ide{--rail:264px}
-.ide-body>.side-nav.ax-side{display:flex;flex-direction:column;align-items:stretch;gap:8px;min-height:0;min-width:0;padding:0 8px 8px;overflow:hidden;background:var(--canvas);border-right:1px solid var(--line)}
+.ide{--rail:264px;grid-template-columns:var(--rail) minmax(0,1fr)}
+/* the chat list has the full height; the header sits over the conversation only */
+.ide>.ax-side{grid-column:1;grid-row:1/-1}
+.ide>:is(.top,.ide-body,.statusbar){grid-column:2}
+.ide>:is(.ide-body,.statusbar){--rail:0px}
+.side-nav.ax-side>.ws-chip{flex:none;max-width:100%}
+.ide>.side-nav.ax-side{order:0;border-top:0;display:flex;flex-direction:column;align-items:stretch;gap:8px;min-height:0;min-width:0;padding:0 8px 8px;overflow:hidden;background:var(--canvas);border-right:1px solid var(--line)}
 .ax-side a,.ax-side a .lbl{text-decoration:none}
 .ide .side-nav.ax-side a{display:flex;flex:none;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px;min-height:var(--ax-hit,32px);padding:4px 8px;border-radius:8px;color:var(--ink);font-size:14px}
 .ide .side-nav.ax-side a::after{content:none}
@@ -16,6 +21,12 @@
 .ax-chat small{font-size:13px;color:var(--ink2)}
 .ax-chat small.wait{color:var(--warn);font-weight:600}
 .ax-chat small.run{color:var(--primary);font-weight:600}
+.ax-item{display:flex;align-items:center;flex:none;min-width:0}
+.ide .side-nav.ax-side .ax-item>a.ax-chat{flex:1;min-width:0}
+.ax-more{flex:none;width:var(--ax-hit,32px);height:var(--ax-hit,32px);display:grid;place-items:center;background:none;border:0;border-radius:8px;color:var(--ink2);cursor:pointer}
+.ax-more:hover{background:var(--raised2);color:var(--ink)}
+.ax-more svg{width:16px;height:16px}
+@media (pointer:coarse){.ax-side{--ax-hit:44px}}
 .ax-foot{display:flex;flex-wrap:wrap;gap:0 2px;border-top:1px solid var(--line);padding-top:6px}
 .ide .side-nav.ax-side .ax-foot a{font-size:13px;color:var(--ink2)}
 .ax-tabs{display:flex;gap:2px}
@@ -31,19 +42,19 @@
 .ax-queue .held .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 @media (max-width:1100px) and (min-width:760px){.ide{--rail:220px}}
-@media (min-width:760px) and (max-width:900px){.ide .ide-body>.side-nav.ax-side{order:0}.ide .ide-body{grid-template-columns:var(--rail) minmax(0,1fr)}}
 @media (max-width:759px){
  .ide .ide-body{display:flex;flex-direction:column;grid-template-columns:none}
  .ide .ide-body>.center{flex:1;min-height:0}
- .ide .ide-body>.side-nav.ax-side{display:none}
- body.ax-chats .ide .ide-body>.side-nav.ax-side{display:flex;flex:1;border:0;background:var(--page)}
- body.ax-chats .ide .ide-body>.center,body.ax-chats .ide>.top{display:none}
- body.ax-chats .ide{grid-template-rows:minmax(0,1fr) auto}
+ .ide{grid-template-columns:minmax(0,1fr)}
+ .ide>:is(.top,.ide-body,.statusbar){grid-column:1}
+ .ide>.side-nav.ax-side{display:none;grid-row:auto}
+ body.ax-chats .ide>.side-nav.ax-side{display:flex;border:0;background:var(--page)}
+ body.ax-chats .ide>:is(.top,.ide-body,.statusbar){display:none}
+ body.ax-chats .ide{grid-template-rows:minmax(0,1fr)}
  .ax-side{--ax-hit:44px}
  .ax-chat b{font-size:16px}
  .ide>.top{display:grid;grid-template-columns:auto minmax(0,1fr) auto;height:auto;gap:0 4px;padding:env(safe-area-inset-top) 4px 0}
  .top .tbi.ax-back{display:grid;place-items:center;grid-column:1;font-size:24px;text-decoration:none;color:var(--ink)}
- .top .ws-chip{display:none}
  .top .ctitle{grid-column:2;grid-row:1;justify-self:start;max-width:100%}
  .ide .top .ctitle .ct-t{display:inline-block;max-width:60vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .top .tbicons{display:contents}
@@ -71,3 +82,39 @@
 .ide .mxa>*{flex:none;width:auto;white-space:nowrap}
 .tool[data-state=wait]>.tdet{display:none}   /* the request above the message box holds the details */
 #tabstrip{display:none}                /* the chat list and the view tabs replace the old page tabs */
+
+/* Agents and Context panels */
+.wp-body.ax-pn{overflow:auto;padding:12px 16px 32px;display:flex;flex-direction:column;gap:8px}
+.ax-pn>*{flex:none}
+.ax-pn :is(h2,h3){font-size:15px;font-weight:600;margin:0;overflow-wrap:anywhere}
+.ax-pn p{margin:0;overflow-wrap:anywhere}
+.ax-note{color:var(--ink2)}
+.ax-link{background:none;border:0;padding:0;min-height:var(--ax-hit,32px);display:inline-flex;align-items:center;align-self:flex-start;color:var(--primary);cursor:pointer;font:inherit}
+.ax-pn-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ax-pn-bar h2{flex:1}
+.ax-meter{height:10px;border-radius:5px;background:var(--raised2);overflow:clip}
+.ax-meter i{display:block;height:100%;background:var(--ink2)}
+.ax-table{width:100%;border-collapse:collapse}
+.ax-table :is(th,td){padding:6px 0;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}
+.ax-table :is(th,td):first-child{text-align:left}
+.ax-ag{display:flex;flex-direction:column;gap:4px;padding:8px 0;border-bottom:1px solid var(--line)}
+.ax-ag-top{display:flex;align-items:baseline;gap:12px}
+.ax-ag-top h3{flex:1;min-width:0}
+.ax-ag-top a{color:inherit}
+.ax-ag-top :is(.st,.t){color:var(--ink2);white-space:nowrap}
+.ax-ag-top .st.run{color:var(--primary);font-weight:600}
+.ax-ag-top .st.bad{color:var(--bad);font-weight:600}
+.ax-ag-foot{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center}
+.ax-trail{list-style:none;margin:0;padding:0}
+.ax-trail li{display:flex;gap:8px;padding:6px 0 6px 8px;border-left:2px solid var(--line2)}
+.ax-trail li.bad{border-left-color:var(--bad)}
+.ax-trail span{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--ink2)}
+@media (pointer:coarse),(max-width:759px){.ax-pn{--ax-hit:44px}.ax-pn .btn,.ax-pn summary{min-height:44px}}
+
+/* Settings: its sections take the place of the chat list */
+.ax-sects,.ide .side-nav.ax-side a.ax-tochats{display:none}
+body.ax-settings .ax-side>:is(.search,.ws-chip,.ax-list,.ax-foot),body.ax-settings .ax-brand>.btn,body.ax-settings .top .ax-tabs{display:none}
+body.ax-settings .ide .side-nav.ax-side a.ax-tochats{display:flex;color:var(--ink2)}
+body.ax-settings .ax-sects{display:flex;flex-direction:column;gap:1px;min-height:0;overflow:auto}
+.ide>.top .ctitle::before{content:none}      /* the project moved to the chat list */
+.ide .side-nav.ax-side a{text-align:left}

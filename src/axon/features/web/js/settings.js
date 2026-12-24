@@ -1,17 +1,47 @@
 
 // ---------- settings ----------
+// The sections, listed where the chat list is (web-design/DESIGN.md). The last three have a page of their own.
+const SETTINGS = [['appearance', 'Appearance'], ['providers', 'Model and keys'], ['permissions', 'Permissions'], ['devices', 'Devices'], ['notifications', 'Notifications'],
+  ['preferences', 'Preferences'], ['vault', 'Vault'], ['details', 'All settings'], ['memory', 'Memory', '#/memory'], ['extensions', 'Extensions', '#/extensions'], ['usage', 'Usage', '#/usage']];
+// A phone without full control changes only how the page looks; keys and paired phones are never managed from a phone.
+const settingsFor = () => SETTINGS.filter(([k]) => k === 'appearance' || (phoneMay('control') && !(onPhone() && (k === 'vault' || k === 'devices'))));
 async function viewSettings(rest) {
-  const tab = phoneMay('control') ? (rest || 'appearance').split('?')[0] : 'appearance';
+  const asked = (rest || '').split('?')[0];
+  const tab = settingsFor().some(([k]) => k === asked) ? asked : 'appearance';
+  axSettingsList(tab);
   return shell('settings', async (pane) => {
-    const tabs = h('div', { class: 'tabs', role: 'tablist' }, ...[['appearance', 'Appearance'], ['providers', 'Providers'], ['preferences', 'Preferences'], ['vault', 'Vault'], ['details', 'Permissions and details']].filter(([k]) => k === 'appearance' || (phoneMay('control') && !(k === 'vault' && onPhone()))).map(([k, l]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), onclick: () => { location.hash = '#/settings/' + k; } }, l)));
     const body = h('div');
-    pane.append(h('div', { class: 'head' }, h('div', null, h('h1', null, 'Settings'), h('div', { class: 'sub' }, 'How Axon looks, how it connects to a model, and how it behaves. Keys are saved on this computer and never shown again.'))), tabs, body);
+    pane.append(h('div', { class: 'head' }, h('div', null, h('h1', null, SETTINGS.find(([k]) => k === tab)[1]))), body);
     if (tab === 'appearance') return appearanceTab(body);
     if (tab === 'providers') return providersTab(body, providersOrigin(rest));
+    if (tab === 'permissions') return permissionsTab(body);
+    if (tab === 'devices') return devicesTab(body);
+    if (tab === 'notifications') { body.append(axnSettingsCard()); return; }
     if (tab === 'preferences') return preferencesTab(body);
     if (tab === 'vault') return vaultTab(body);
     return detailsTab(body);
-  }, { key: 'settings:' + (rest || 'appearance').split('?')[0], hash: '#/settings/' + (rest || 'appearance').split('?')[0], title: 'Settings' });
+  }, { key: 'settings:' + tab, hash: '#/settings/' + tab, title: 'Settings' });
+}
+async function devicesTab(body) {
+  const list = h('div');
+  body.append(h('p', { class: 'muted' }, 'Each phone or tablet has its own key. Signing one out ends its open pages at once and leaves the others alone.'),
+    h('div', { class: 'formrow' }, h('button', { class: 'btn primary', type: 'button', onclick: () => phoneModal() }, 'Pair a phone'), h('span', { class: 'muted' }, 'It needs to be on the same network as this computer.')), list);
+  let seen = '';
+  const draw = (r) => {
+    const now = JSON.stringify([r.devices, r.online]); if (now === seen) return; seen = now;
+    const open = [...list.querySelectorAll('.phone-dev')].filter(x => x.querySelector('details').open).map(x => x.dataset.id);
+    list.replaceChildren(h('h2', null, 'Signed in'), ...(r.devices.length ? r.devices.map(d => { const el = phoneDevice(d, r, act); el.querySelector('details').open = open.includes(d.id); return el; }) : [h('p', { class: 'muted' }, 'No phone is paired.')]));
+  };
+  const act = async (action, more) => { try { seen = ''; draw(await api('/api/phone', Object.assign({ action }, more))); } catch (e) { toast(e.message); refresh(); } };
+  const refresh = async () => { try { draw(await api('/api/phone')); } catch (e) { if (!seen) list.replaceChildren(errorBox(e.message)); } };
+  await refresh();
+  const t = setInterval(() => { if (!body.isConnected) { clearInterval(t); return; } if (!document.hidden) refresh(); }, 3000);
+}
+async function permissionsTab(body) {
+  const mode = h('div'), rules = h('div');
+  body.append(mode, rules);
+  await preferencesTab(mode, 'mode');
+  await detailsTab(rules, true);
 }
 
 // "#/settings/providers?from=%2Fmodel": the command that sent the person here, shown as a banner and cleared by Back.
@@ -64,10 +94,10 @@ function providerRow(p, note, after) {
   return det;
 }
 
-async function preferencesTab(body) {
+async function preferencesTab(body, only) {
   let d; try { d = await api('/api/settings/panel?session=' + encodeURIComponent(UI.chat ? UI.chat.sid : '')); } catch (e) { body.append(errorBox(e.message)); return; }
   body.append(h('p', { class: 'muted' }, d.live ? 'Changes apply to the running chat and are saved to settings.json.' : 'No chat is open, so changes are saved and apply to the next chat.'));
-  const rows = d.settings.filter(s => s.key !== 'model');
+  const rows = d.settings.filter(s => (only ? s.key === only : s.key !== 'model' && s.key !== 'mode'));
   const res = h('div');
   body.append(h('div', { class: 'card' }, ...rows.map(s => {
     const save = async (v) => { try { if (s.key === 'mode' && !(await confirmBypass(UI.chat, v))) { ctl.value = String(s.value); return; } const r = await api('/api/settings/set', { session: UI.chat ? UI.chat.sid : '', key: s.key, value: v }); toast((s.label) + ' saved'); res.replaceChildren(notice(r.message || 'Saved', 'ok')); if (s.key === 'mode' || s.key === 'trace_level' || s.key === 'effort') refreshStatusSoon();
@@ -80,7 +110,6 @@ async function preferencesTab(body) {
     if (s.key === 'theme') ctl.setAttribute('aria-label', label);
     return h('div', { class: 'formrow', style: 'justify-content:space-between;border-bottom:1px solid var(--line);padding:8px 0;margin:0' }, s.key === 'theme' ? h('label', null, label, h('span', { class: 'muted', style: 'display:block;font-size:13px' }, 'For the terminal app. The web app\'s own colours are in Appearance.')) : h('label', null, label), ctl);
   })), res);
-  body.append(axnSettingsCard());
 }
 // The words the composer and status bar use for a stored setting value.
 function prefWord(key, v) {
@@ -90,8 +119,8 @@ function prefWord(key, v) {
 }
 function refreshStatusSoon() { setTimeout(() => { if (UI.chat) refreshState(UI.chat, true); }, 300); }
 
-async function detailsTab(body) {
-  let d; try { d = await api('/api/extensions'); } catch (e) { body.append(errorBox(e.message)); return; }
+async function detailsTab(body, rulesOnly) {
+  let d; try { d = rulesOnly ? {} : await api('/api/extensions'); } catch (e) { body.append(errorBox(e.message)); return; }
   const sid = () => (UI.chat ? UI.chat.sid : '');
   const permsCard = h('div', { class: 'card' });
   const draw = async () => {
@@ -111,7 +140,7 @@ async function detailsTab(body) {
       h('div', { class: 'formrow', style: 'margin-top:10px' }, kind, rule, h('button', { class: 'btn primary', type: 'button', onclick: add }, 'Add rule')), out,
       h('p', { class: 'muted' }, 'Rules are saved in this folder\'s .axon/settings.local.json. Deny beats Always ask, and Always ask beats Allow.'));
   };
-  body.append(permsCard, h('div', { class: 'card' }, h('h3', null, 'All settings'), h('dl', { class: 'kv' }, ...Object.entries(d.settings || {}).flatMap(([k, v]) => [h('dt', null, k), h('dd', null, typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v))]))));
+  if (rulesOnly) body.append(permsCard); else body.append(h('div', { class: 'card' }, h('dl', { class: 'kv' }, ...Object.entries(d.settings || {}).flatMap(([k, v]) => [h('dt', null, k), h('dd', null, typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v))]))));
   await draw();
 }
 

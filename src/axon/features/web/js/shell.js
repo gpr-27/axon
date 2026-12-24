@@ -1,35 +1,55 @@
 
 // ---------- the frame's chat list, view tabs and chat addresses (web-design/DESIGN.md) ----------
 //   #/chats   #/chat/<id>[/changes|agents|files|context]
-const AX = { rows: [], find: '', list: null, t: 0, panel: '' };
+const AX = { rows: [], find: '', list: null, t: 0, full: 0, panel: '', sub: '' };
 function axSide(logo) {
   AX.list = h('div', { class: 'ax-list' });
   const search = h('input', { type: 'search', class: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats', oninput: () => { AX.find = search.value.trim().toLowerCase(); axDrawChats(); } });
   const links = NAV.filter(navOpen).filter(([id]) => id !== 'chat').map(([id, label]) => h('a', { href: '#/' + id, 'data-nav': id }, label));
-  setTimeout(axChats, 0); setInterval(() => { if (!document.hidden) axChats(); }, 15000);
+  setTimeout(axChats, 0); setInterval(() => { if (!document.hidden) axChats(); }, 5000);
   return h('nav', { 'aria-label': 'Chats', class: 'side-nav ax-side' },
     h('div', { class: 'ax-brand' }, logo, h('b', null, 'Axon'), h('button', { class: 'btn', type: 'button', onclick: async () => { try { const st = await api('/api/chat/new', {}); location.hash = '#/chat/' + encodeURIComponent(st.session); } catch (e) { toast(e.message); } } }, 'New chat')),
-    search, AX.list, h('div', { class: 'ax-foot' }, ...links));
+    search, AX.list, h('div', { class: 'ax-foot' }, ...links),
+    h('a', { class: 'ax-tochats', href: '#/chats' }, '\u2039 Chats'), h('div', { class: 'ax-sects', id: 'ax-sects' }));
+}
+// While Settings is open the list holds its sections.
+function axSettingsList(tab) {
+  document.getElementById('ax-sects')?.replaceChildren(...settingsFor().map(([k, label, href]) => h('a', { href: href || '#/settings/' + k, 'aria-current': k === tab ? 'page' : null }, label)));
 }
 async function axChats() {
   if (!AX.list || Date.now() - AX.t < 2000) return;
   AX.t = Date.now();
-  try { AX.rows = (await api('/api/sessions?fresh=1')).sessions; } catch (e) { return; }   // offline: the list stays as it was
+  const here = axChatId(), full = AX.t - AX.full > 14000 || (!!here && !AX.rows.some(r => r.id === here)); if (full) AX.full = AX.t;       // states every time; the folder is read again less often
+  try { AX.rows = (await api('/api/sessions' + (full ? '?fresh=1' : ''))).sessions; } catch (e) { return; }   // offline: the list stays as it was
   axDrawChats();
 }
-function axState(id) {
-  const t = UI.tabs.find(x => x.C && x.C.sid === id), st = t && t.C.st;
-  if (st && st.asks && st.asks.length) return ['wait', 'Needs your answer'];
-  if (st && st.busy) return ['run', 'Working'];
-  return ['', ''];
+const AX_STATE = { wait: 'Needs your answer', run: 'Working' };
+// The server knows every chat it runs; a chat this page follows live is newer than the last poll.
+function axState(r) {
+  const t = UI.tabs.find(x => x.C && x.C.sid === r.id && x.C.es), st = t && t.C.st;
+  const s = st ? (st.asks && st.asks.length ? 'wait' : st.busy ? 'run' : '') : r.state || '';
+  return [s, AX_STATE[s] || ''];
+}
+// After a rename or a delete the list is read again at once.
+function axReload() { AX.t = 0; AX.full = 0; return axChats(); }
+function axChatMenu(anchor, r) {
+  wbMenu(anchor, [
+    { label: 'Rename\u2026', need: 'chat', run: async () => { const title = await mgRename(r.id, r.title); if (!title) return; const t = UI.tabs.find(x => x.C && x.C.sid === r.id); if (t) { t.C.meta = Object.assign(t.C.meta || {}, { title }); setTabTitle(t, title.slice(0, 26)); wbTitleSync(); } axReload(); } },
+    { label: 'Export or share\u2026', run: () => shareModal({ kind: 'session', id: r.id }) },
+    { label: 'Delete\u2026', need: 'control', cls: 'danger', run: async () => {
+      if (!(await mgConfirm('Delete this chat?', '\u201c' + (r.title || 'New chat') + '\u201d moves to the project trash. /restore brings it back.', 'Delete', true))) return;
+      try { const d = await api('/api/manage/sessions/delete', { ids: [r.id] }); if (d.refused.length) { toast(d.refused[0].error || d.refused[0].reason || 'That chat was not deleted.'); return; }
+        const was = axChatId() === r.id; mgCloseChatTabs([r.id]); if (was) location.hash = '#/chats'; toast('Moved to the trash. /restore undoes it.'); axReload(); } catch (e) { toast(e.message); } } }]);
 }
 function axDrawChats() {
-  const hit = AX.rows.filter(r => r.title.toLowerCase().includes(AX.find));
-  const had = document.activeElement && document.activeElement.getAttribute('data-chat');
-  AX.list.replaceChildren(...(hit.length ? hit.slice(0, 200).map(r => { const [cls, word] = axState(r.id); return h('a', { class: 'ax-chat', href: '#/chat/' + encodeURIComponent(r.id), 'data-chat': r.id }, h('b', null, r.title || 'New chat'), h('small', { class: cls }, word || String(r.updated || '').slice(0, 10))); })
+  const hit = AX.rows.filter(r => r.title.toLowerCase().includes(AX.find)).sort((a, b) => (axState(b)[0] === 'wait') - (axState(a)[0] === 'wait'));
+  const held = document.activeElement, had = held && ['data-chat', 'data-more'].find(k => held.hasAttribute(k)), hadId = had && held.getAttribute(had);
+  AX.list.replaceChildren(...(hit.length ? hit.slice(0, 200).map(r => { const [cls, word] = axState(r); return h('div', { class: 'ax-item' },
+    h('a', { class: 'ax-chat', href: '#/chat/' + encodeURIComponent(r.id), 'data-chat': r.id }, h('b', null, r.title || 'New chat'), h('small', { class: cls }, word || (r.updated ? age(r.updated) : ''))),
+    h('button', { class: 'ax-more', type: 'button', 'data-more': r.id, 'aria-haspopup': 'menu', 'aria-label': 'Actions for ' + (r.title || 'New chat'), onclick: (e) => axChatMenu(e.currentTarget, r) }, wbIco('more'))); })
     : [h('p', { class: 'muted' }, AX.rows.length ? 'No chat has these words.' : 'No chats yet.')]));
   axSideMark();
-  if (had) AX.list.querySelector('[data-chat="' + CSS.escape(had) + '"]')?.focus();
+  if (had) AX.list.querySelector('[' + had + '="' + CSS.escape(hadId) + '"]')?.focus();
 }
 function axChatId() { const C = UI.active && UI.active.C; return (C && C.sid) || (UI.chat && UI.chat.sid) || ''; }
 function axSideMark() {
@@ -46,12 +66,10 @@ function axViews() {
   return h('nav', { class: 'ax-tabs', 'aria-label': 'Views of this chat' }, tab('', 'Chat', 'ax-narrow'), tab('changes', 'Changes'), tab('agents', 'Agents'), tab('files', 'Files'), tab('context', 'Context'));
 }
 function axOpenChat(parts) {
-  const [sid = '', view = ''] = parts;
-  const was = AX.panel; AX.panel = view;
-  if (view === 'agents') return viewAgents(sid);
-  if (view === 'context') return viewContext('?s=' + encodeURIComponent(sid));
+  const [sid = '', view = '', sub = ''] = parts;
+  const was = AX.panel; AX.panel = view; AX.sub = sub;
   const done = viewChat(sid);
-  if (view === 'changes' || view === 'files') { for (const id of wbOpenIds()) if (id !== view) wbClose(id); wbOpen(view); }
+  if (view === 'changes' || view === 'files' || view === 'agents' || view === 'context') { for (const id of wbOpenIds()) if (id !== view) wbClose(id); wbOpen(view); }
   else if (innerWidth <= 900) wbCloseAll();
   else if (was && wbIsOpen(was)) wbClose(was);                       // Back from a view closes it
   axSideMark();

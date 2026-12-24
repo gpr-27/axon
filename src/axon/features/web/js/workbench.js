@@ -51,7 +51,8 @@ function wbKeepChatRoom(keep) {
   }
 }
 function wbClose(id) {
-  if (location.hash.startsWith('#/chat/') && location.hash.endsWith('/' + id)) history.replaceState(null, '', location.hash.slice(0, -id.length - 1));   // the address names what is on screen
+  const at = location.hash.startsWith('#/chat/') && new RegExp('/' + id + '(/\\d+)?$').exec(location.hash);
+  if (at) history.replaceState(null, '', location.hash.slice(0, at.index));   // the address names what is on screen
   WB.narrow = WB.narrow.filter(x => x !== id); WB.wide = WB.wide.filter(x => x !== id); if (WB.max === id) WB.max = null;
   const n = WB.nodes[id]; if (n && n.P && n.P.onClose) { try { n.P.onClose(); } catch (e) { /* gone */ } }
   wbRender(); wbSave(); if (!wbOpenIds().length) document.body.classList.remove('drawer-wb');
@@ -204,7 +205,7 @@ function wbTitleMenu(anchor) {
     { label: 'Bookmarks…', disabled: !sid, run: () => cxBookmarksMenu(C, anchor) },
     { label: 'Compare models…', need: 'control', disabled: !sid, title: 'Ask two to four models the same question side by side. Read-only: nothing in your project changes.', run: () => cfCompareOpen(C) },
     '-', { head: 'Trace detail' }, ...trace.map(([v, l]) => ({ label: l, on: state.trace === v, keep: true, run: () => { state.trace = v; lsSet('axon-trace2', v); document.querySelectorAll('.feed').forEach(f => { f.className = 'feed t-' + v; }); drawStatus(); document.querySelectorAll('.wbmenu .on').forEach(x => x.classList.remove('on')); } })),
-    '-', { label: 'Notification settings…', need: 'control', title: 'Choose when Axon tells you a turn finished or needs you', run: () => { location.hash = '#/settings/preferences'; } },
+    '-', { label: 'Notification settings…', need: 'control', title: 'Choose when Axon tells you a turn finished or needs you', run: () => { location.hash = '#/settings/notifications'; } },
     '-', { label: 'Delete this chat…', need: 'control', cls: 'danger', disabled: !sid, run: () => wbDelete(C) }]);
 }
 async function wbRename(C) {
