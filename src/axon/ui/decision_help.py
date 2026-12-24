@@ -102,18 +102,6 @@ def explain_question(q: dict[str, Any], index: int = 1, total: int = 1, why: str
 
 # ─── approvals ──────────────────────────────────────────────────────────────
 
-def _target(tool_name: str, args: dict[str, Any]) -> str:
-    """The argument the call acts on, in a few words (a Bash call: its description, else its first line)."""
-    if tool_name == "Bash":
-        lines = str(args.get("command", "")).splitlines()
-        return _clean(args.get("description") or (lines[0] if lines else ""), 80)
-    try:
-        from axon.ui.render import tool_target
-        return _clean(tool_target(tool_name, args), 80)
-    except Exception:
-        return ""
-
-
 def _effects(tool_name: str) -> tuple[str, str]:
     if tool_name in _EFFECTS:
         return _EFFECTS[tool_name]
@@ -124,24 +112,14 @@ def _effects(tool_name: str) -> tuple[str, str]:
     return (f"runs the {_clean(tool_name, 30)} tool", "see the arguments above for what it acts on")
 
 
-def explain_approval(tool_name: str, args: dict[str, Any], reason: str = "", rule: str = "", why: str = "",
-                     width: int | None = None) -> list[str]:
-    """Lines for a permission prompt: the exact call in words, what it can do, why it was asked, each answer."""
-    w = _width(width)
+def explain_approval(tool_name: str, why: str = "", width: int | None = None) -> list[str]:
+    """What an approval adds to the prompt around it. The prompt already shows the call and its change, why Axon
+    asks and the choices with their keys, so none of that is said again here."""
     does, can = _effects(tool_name)
-    target = _target(tool_name, args if isinstance(args, dict) else {})
-    what = f"{tool_name} {does}" + (f": {target}" if target else "")
-    asked = _clean(reason, 140).rstrip(".") or "this tool is not allowed automatically in the current permission mode"
+    rows = [("What", f"{tool_name} {does}; it can {can}" if tool_name in _EFFECTS else f"{tool_name} {does}; {can}")]
     if why:
-        asked += f"; the model said \"{_clean(why, 120)}\""
-    answers = f"1 yes, this call only · 2 yes, every {tool_name} call until you exit · 3 no"
-    if rule:
-        answers += f" · 4 always allow {_clean(rule, 60)} in this project"
-    last = "4" if rule else "3"
-    rows = [("What", what), ("Can", can), ("Why asked", asked), ("Answers", answers),
-            ("Keys", f"1-{last}, y / a / n, or arrows + Enter (starts on 1). Esc = No: the model is told you "
-                     "declined and may try another way; Axon waits for you, there is no timeout")]
-    return _block(rows, w)
+        rows.append(("Model said", f"\"{_clean(why, 120)}\""))
+    return _block(rows, _width(width))
 
 
 # ─── printing ───────────────────────────────────────────────────────────────
@@ -196,13 +174,13 @@ def _erase(count: int) -> None:
 
 # ─── entry points for the prompts ───────────────────────────────────────────
 
-def approval_lines(tool_name: str, args: dict[str, Any], reason: str = "", rule: str = "") -> list[str]:
+def approval_lines(tool_name: str, *_the_prompt_shows: Any) -> list[str]:
     """The approval explainer for a prompt, or [] when live status is off or anything goes wrong."""
     try:
         from axon.ui import live_status
         if not live_status.explainers_enabled():
             return []
-        return explain_approval(tool_name, args, reason, rule, why=live_status.current_why(tool_name))
+        return explain_approval(tool_name, why=live_status.current_why(tool_name))
     except Exception:
         return []
 

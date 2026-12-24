@@ -585,40 +585,29 @@ def test_question_explainer_wraps_to_the_width(width: int) -> None:
 
 
 def test_bash_approval_explainer() -> None:
-    lines = decision_help.explain_approval(
-        "Bash", {"command": "npm install lodash", "description": "Install lodash"},
-        reason="Bash commands need approval in default mode.", rule="Bash(npm install:*)", width=80)
-    text = flat(lines)
-    assert "What: Bash runs this command in your shell: Install lodash" in text
-    assert "Can: run programs, change files and use the network" in text
-    assert "Why asked: Bash commands need approval in default mode Answers" in text
-    assert "1 yes, this call only" in text and "2 yes, every Bash call until you exit" in text
-    assert "3 no" in text and "4 always allow Bash(npm install:*) in this project" in text
-    assert "Keys: 1-4, y / a / n, or arrows + Enter (starts on 1)." in text
-    assert "Esc = No: the model is told you declined and may try another way; Axon waits for you, there is no timeout" in text
+    """The prompt around this block shows the command, why Axon asks and the choices with their keys, so the block
+    adds only what the call does and what it can touch (audit UX-11: each fact once)."""
+    text = flat(decision_help.explain_approval("Bash", width=80))
+    assert "What: Bash runs this command in your shell; it can run programs, change files and use the network" in text
+    assert "Why asked" not in text and "Answers" not in text and "Keys" not in text and "Model said" not in text
 
 
-def test_edit_approval_explainer_names_the_file_and_has_no_rule_row() -> None:
-    lines = decision_help.explain_approval("Edit", {"path": "src/app.py", "old_string": "a", "new_string": "b"},
-                                           reason="Edits need approval in default mode.", why="Fix the typo in the title", width=80)
-    text = flat(lines)
-    assert "What: Edit edits this file: src/app.py" in text
-    assert "Can: change the file in place" in text
-    assert 'the model said "Fix the typo in the title"' in text
-    assert "4 always allow" not in text and "Keys: 1-3," in text
+def test_edit_approval_explainer_passes_on_what_the_model_said() -> None:
+    text = flat(decision_help.explain_approval("Edit", why="Fix the typo in the title", width=80))
+    assert "What: Edit edits this file; it can change the file in place" in text
+    assert 'Model said: "Fix the typo in the title"' in text
 
 
 @pytest.mark.parametrize("width", [50, 80])
 def test_approval_explainer_fits_the_width(width: int) -> None:
-    lines = decision_help.explain_approval("Bash", {"command": "x" * 200, "description": "d " * 80},
-                                           reason="r " * 90, rule="Bash(" + "y" * 90 + ")", width=width)
-    assert 5 <= len(lines) <= 22 and all(display_width(line) <= width - 2 for line in lines)
+    lines = decision_help.explain_approval("Bash", why="w " * 90, width=width)
+    assert 2 <= len(lines) <= 8 and all(display_width(line) <= width - 2 for line in lines)
 
 
 def test_mcp_and_unknown_tools_get_honest_wording() -> None:
-    text = "\n".join(decision_help.explain_approval("mcp__github__create_issue", {"title": "Bug"}, width=80))
+    text = "\n".join(decision_help.explain_approval("mcp__github__create_issue", width=80))
     assert "calls a tool on the MCP server github" in text and "decided by that server" in text
-    text = "\n".join(decision_help.explain_approval("Frobnicate", {}, width=80))
+    text = "\n".join(decision_help.explain_approval("Frobnicate", width=80))
     assert "runs the Frobnicate tool" in text
 
 

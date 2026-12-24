@@ -253,5 +253,6 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "") -> Appr
              "always": f"{GOLD}✓ Allowed for this session (all {tool_name_s} calls)",
              "rule": f"{GOLD}✓ Allowed {_clean(rule)} for this project",
              "deny": f"{ROSE}✗ Denied"}[result]
-    print(f"  {label}{RST}" + (f"{SLATE} · comment sent to the model: {_clean(comment)}{RST}" if comment else "") + "\n")
+    if result != "deny" or comment:       # a plain No is said by the call's own card
+        print(f"  {label}{RST}" + (f"{SLATE} · comment sent to the model: {_clean(comment)}{RST}" if comment else "") + "\n")
     return Answer(result, comment) if comment else result
