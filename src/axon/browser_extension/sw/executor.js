@@ -122,6 +122,21 @@ function answered(work, words) {
   let timer;
   return Promise.race([work, new Promise((_, rej) => { timer = setTimeout(() => rej(new ActionError(words)), STALL_MS); })]).finally(() => clearTimeout(timer));
 }
+// Chrome asks one worker about every download, whichever tab started it: one listener offers the file to the action that
+// is running now, before one that has already given its answer and only lingers.
+const downloadWatches = new Set();
+function onDownload(item, suggest) {
+  for (const w of [...downloadWatches].reverse().sort((a, b) => a.over - b.over)) if (w.claim(item, suggest)) return true;
+  return undefined;
+}
+function watchDownloads(w) {
+  downloadWatches.add(w);
+  try { if (downloadWatches.size === 1) chrome.downloads.onDeterminingFilename.addListener(onDownload); } catch (e) { /* no downloads here */ }
+}
+function unwatchDownloads(w) {
+  downloadWatches.delete(w);
+  try { if (!downloadWatches.size) chrome.downloads.onDeterminingFilename.removeListener(onDownload); } catch (e) { /* no downloads here */ }
+}
 // `ui`: send(message) to the open panel pages (false when there is none), waiting(), api(path, opts), journal(id, record).
 function makeExecutor(panelId, boundTabId, ui) {
 // Tabs this Axon may change: its own tab and any tab it opened. Other tabs can be read (compare, summarise) but another
@@ -302,7 +317,8 @@ async function inPage(ctx, func, args) {
 async function startWatch(ctx) {
   if (watching) stopWatch(watching);
   const w = watching = ctx.watch = { ctx, tabId: ctx.tabId, sensitive: ctx.sensitive, origins: new Set([ctx.origin]), tabs: [], files: [], over: false };
-  try { chrome.downloads.onDeterminingFilename.addListener(onFile); } catch (e) { /* no downloads here */ }
+  w.claim = onFile;
+  watchDownloads(w);
   w.timer = setTimeout(() => stopWatch(w), 120000);          // an action that never gets to its answer
   await inPage(ctx, (ms) => { const d = window[Symbol.for('axon.dialogs')]; if (d) { d.seen = []; d.until = Date.now() + ms; } }, [60000]);
 }
@@ -310,7 +326,7 @@ function stopWatch(w) {
   clearTimeout(w.timer);
   if (watching !== w) return;
   watching = null;
-  try { chrome.downloads.onDeterminingFilename.removeListener(onFile); } catch (e) { /* no downloads here */ }
+  unwatchDownloads(w);
 }
 function endBoxes(ctx) { return inPage(ctx, () => { const d = window[Symbol.for('axon.dialogs')]; if (!d) return []; d.until = 0; const s = d.seen; d.seen = []; return s; }); }
 async function endWatch(ctx) {
