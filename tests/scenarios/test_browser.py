@@ -220,8 +220,6 @@ def test_s28_c_write_run_look_fix_and_look_again(world, axon_env, fake_llm):
         term.proc.kill()
 
 
-@pytest.mark.xfail(strict=True, reason="BrowserDebug misses errors thrown while a page loads: the recorder is put in by the first action "
-                                       "on the loaded page, also after the reload it asks for")
 def test_s28_c_an_error_thrown_while_the_page_loads_is_found(world):
     world.site.pages["/bad"] = "<!doctype html><title>Bad</title><h1>x</h1><script>nope_missing + 1;</script>"
     world.allow("full")

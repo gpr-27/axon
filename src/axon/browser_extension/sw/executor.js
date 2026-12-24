@@ -800,6 +800,9 @@ const actions = {
   async debug(p, ctx) {
     const tab = await resolveTab(p, 'debug', ctx);
     await openFrames(ctx, tab, 'debug', 0);
+    // From now on, until Chrome is closed, the recorder is there before the scripts of this site: errors of a loading page are seen too.
+    const js = [{ id: 'debug ' + ctx.origin, matches: [ctx.origin + '/*'], js: ['debug-hook.js'], runAt: 'document_start', world: 'MAIN', persistAcrossSessions: false }];
+    await chrome.scripting.registerContentScripts(js).catch(() => { /* it is there already */ });
     const kind = p.kind === 'network' ? 'network' : 'console';
     const parts = [];
     for (const f of ctx.open) {
