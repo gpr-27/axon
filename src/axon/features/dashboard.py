@@ -1327,10 +1327,10 @@ class DashServer(ThreadingHTTPServer):
 
     # ── connections ──
     def is_phone(self, sock: Any) -> bool:
-        """Whether a connection came in on the phone listener. Its port decides, not whether phone access is on now: a
-        connection that outlives the listener must never count as this computer's."""
+        """Whether a connection came in on the phone listener. The address it came in on decides, not whether phone access is
+        on now: a connection that outlives the listener must never count as this computer's."""
         try:
-            return int(sock.getsockname()[1]) != self.port
+            return tuple(sock.getsockname()[:2]) != (LOOPBACK_HOST, self.port)
         except OSError:                      # already gone: nothing it asked for can be answered
             return True
 
