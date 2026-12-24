@@ -15,7 +15,7 @@ from axon.runtime import states as S
 from axon.runtime.store import Store
 
 RESTART = "restart"                      # who "answered" a request that a crash ended
-NOT_STARTED = ("Axon stopped before this call was started, so it did not run. Check the current state before you make it again.")
+NOT_STARTED = ("Axon stopped while this call was waiting to start, so it may not have run. Check the current state before you make it again.")
 MESSAGE = "Axon stopped while this turn was running, so it was cut off. Nothing was run again."
 
 Record = Callable[[Path], Any]           # session folder -> the record a page reads (dash_runtime.EventLog): seq, append, flush
