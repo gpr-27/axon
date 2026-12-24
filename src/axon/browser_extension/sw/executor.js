@@ -553,7 +553,7 @@ async function confirmEffect(ctx, action, p, meta, what) {
   const name = meta.text ? '“' + String(meta.text).slice(0, 100) + '”' : 'a button without a name';
   const purchase = PURCHASE_RE.test(meta.words || meta.text || '');
   // The person already allowed exactly this button in Axon (its own policy asked first): do not ask twice.
-  if (!purchase && ctx.approved && meta.text === ctx.approved) return meta.sig;
+  if (!purchase && !(meta.facts || []).length && ctx.approved && meta.text === ctx.approved) return meta.sig;
   if (purchase) {
     const ok = await confirmCard('This looks like a purchase, payment, trade or account creation.', ['Element: ' + name, 'Action: ' + what + ' on ' + ctx.origin, ...lines, 'Allow only if you want Axon to do this for you.'], true, ctx);
     if (!ok) throw new ActionError('user denied: purchase / account creation / trade requires explicit approval');
