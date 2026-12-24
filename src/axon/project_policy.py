@@ -20,7 +20,7 @@ NOW, TRUST, TIGHTEN, USER = "now", "trust", "tighten", "user"
 
 # ─── Settings fields ─────────────────────────────────────────────────────────
 _NOW_FIELDS = """
-bash_timeout_s editor_show_last_response emoji_completion_enabled live_status max_width mouse_click_expand
+bash_timeout_background bash_timeout_s editor_show_last_response emoji_completion_enabled live_status max_width mouse_click_expand
 notifications notify_after_seconds prompt_color suggestions terminal_notify theme tips tool_output_cap trace_level
 usage_summary verbose verify_timeout vim_mode workbench_hint
 """
