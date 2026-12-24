@@ -51,7 +51,8 @@ function wbKeepChatRoom(keep) {
   }
 }
 function wbClose(id) {
-  if (location.hash.startsWith('#/chat/') && location.hash.endsWith('/' + id)) history.replaceState(null, '', location.hash.slice(0, -id.length - 1));   // the address names what is on screen
+  const at = location.hash.startsWith('#/chat/') && new RegExp('/' + id + '(/\\d+)?$').exec(location.hash);
+  if (at) history.replaceState(null, '', location.hash.slice(0, at.index));   // the address names what is on screen
   WB.narrow = WB.narrow.filter(x => x !== id); WB.wide = WB.wide.filter(x => x !== id); if (WB.max === id) WB.max = null;
   const n = WB.nodes[id]; if (n && n.P && n.P.onClose) { try { n.P.onClose(); } catch (e) { /* gone */ } }
   wbRender(); wbSave(); if (!wbOpenIds().length) document.body.classList.remove('drawer-wb');

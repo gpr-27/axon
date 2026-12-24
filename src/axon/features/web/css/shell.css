@@ -82,3 +82,31 @@
 .ide .mxa>*{flex:none;width:auto;white-space:nowrap}
 .tool[data-state=wait]>.tdet{display:none}   /* the request above the message box holds the details */
 #tabstrip{display:none}                /* the chat list and the view tabs replace the old page tabs */
+
+/* Agents and Context panels */
+.wp-body.ax-pn{overflow:auto;padding:12px 16px 32px;display:flex;flex-direction:column;gap:8px}
+.ax-pn>*{flex:none}
+.ax-pn :is(h2,h3){font-size:15px;font-weight:600;margin:0;overflow-wrap:anywhere}
+.ax-pn p{margin:0;overflow-wrap:anywhere}
+.ax-note{color:var(--ink2)}
+.ax-link{background:none;border:0;padding:0;min-height:var(--ax-hit,32px);display:inline-flex;align-items:center;align-self:flex-start;color:var(--primary);cursor:pointer;font:inherit}
+.ax-pn-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ax-pn-bar h2{flex:1}
+.ax-meter{height:10px;border-radius:5px;background:var(--raised2);overflow:clip}
+.ax-meter i{display:block;height:100%;background:var(--ink2)}
+.ax-table{width:100%;border-collapse:collapse}
+.ax-table :is(th,td){padding:6px 0;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}
+.ax-table :is(th,td):first-child{text-align:left}
+.ax-ag{display:flex;flex-direction:column;gap:4px;padding:8px 0;border-bottom:1px solid var(--line)}
+.ax-ag-top{display:flex;align-items:baseline;gap:12px}
+.ax-ag-top h3{flex:1;min-width:0}
+.ax-ag-top a{color:inherit}
+.ax-ag-top :is(.st,.t){color:var(--ink2);white-space:nowrap}
+.ax-ag-top .st.run{color:var(--primary);font-weight:600}
+.ax-ag-top .st.bad{color:var(--bad);font-weight:600}
+.ax-ag-foot{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center}
+.ax-trail{list-style:none;margin:0;padding:0}
+.ax-trail li{display:flex;gap:8px;padding:6px 0 6px 8px;border-left:2px solid var(--line2)}
+.ax-trail li.bad{border-left-color:var(--bad)}
+.ax-trail span{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--ink2)}
+@media (pointer:coarse),(max-width:759px){.ax-pn{--ax-hit:44px}.ax-pn .btn,.ax-pn summary{min-height:44px}}

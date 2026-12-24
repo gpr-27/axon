@@ -62,7 +62,7 @@ from axon.features.dash_js_phone import JS_KEY, JS_PHONE, PHONE_CSS  # noqa: E40
 from axon.features.dash_js_library import JS_LIBRARY, LIBRARY_CSS  # noqa: E402
 from axon.features.dash_mobile_css import MOBILE_CSS, MOBILE_JS  # noqa: E402
 
-APP_JS = '(() => {\n"use strict";\n' + JS_KEY + i18n_asset("i18n.js")[0] + JS_CORE + JS_MD + JS_FRAME + web_file("js/shell.js") + JS_CHAT + JS_CARDS + JS_FILES + JS_TERM + JS_WORKBENCH + JS_WORKBENCH_PANELS + JS_WORKBENCH_RAIL + JS_CONTEXT + JS_INSIGHTS + JS_SETTINGS + JS_PHONE + JS_TOOLS + JS_SUBAGENTS + JS_MANAGE + JS_MEMORY_EXTRA + JS_CMDCARDS + JS_WELCOME + JS_I18N + JS_TASKS + JS_COMPARE + JS_CHATX + JS_LIBRARY + JS_A11Y + JS_AGENTVER + JS_VAULT + MOBILE_JS + "\n})();\n"
+APP_JS = '(() => {\n"use strict";\n' + JS_KEY + i18n_asset("i18n.js")[0] + JS_CORE + JS_MD + JS_FRAME + web_file("js/shell.js") + JS_CHAT + JS_CARDS + JS_FILES + JS_TERM + JS_WORKBENCH + JS_WORKBENCH_PANELS + JS_WORKBENCH_RAIL + JS_CONTEXT + web_file("js/panels.js") + JS_INSIGHTS + JS_SETTINGS + JS_PHONE + JS_TOOLS + JS_SUBAGENTS + JS_MANAGE + JS_MEMORY_EXTRA + JS_CMDCARDS + JS_WELCOME + JS_I18N + JS_TASKS + JS_COMPARE + JS_CHATX + JS_LIBRARY + JS_A11Y + JS_AGENTVER + JS_VAULT + MOBILE_JS + "\n})();\n"
 
 
 def asset(name: str) -> tuple[str, str] | None:

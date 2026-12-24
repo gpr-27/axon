@@ -1,7 +1,7 @@
 
 // ---------- the frame's chat list, view tabs and chat addresses (web-design/DESIGN.md) ----------
 //   #/chats   #/chat/<id>[/changes|agents|files|context]
-const AX = { rows: [], find: '', list: null, t: 0, full: 0, panel: '' };
+const AX = { rows: [], find: '', list: null, t: 0, full: 0, panel: '', sub: '' };
 function axSide(logo) {
   AX.list = h('div', { class: 'ax-list' });
   const search = h('input', { type: 'search', class: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats', oninput: () => { AX.find = search.value.trim().toLowerCase(); axDrawChats(); } });
@@ -61,12 +61,10 @@ function axViews() {
   return h('nav', { class: 'ax-tabs', 'aria-label': 'Views of this chat' }, tab('', 'Chat', 'ax-narrow'), tab('changes', 'Changes'), tab('agents', 'Agents'), tab('files', 'Files'), tab('context', 'Context'));
 }
 function axOpenChat(parts) {
-  const [sid = '', view = ''] = parts;
-  const was = AX.panel; AX.panel = view;
-  if (view === 'agents') return viewAgents(sid);
-  if (view === 'context') return viewContext('?s=' + encodeURIComponent(sid));
+  const [sid = '', view = '', sub = ''] = parts;
+  const was = AX.panel; AX.panel = view; AX.sub = sub;
   const done = viewChat(sid);
-  if (view === 'changes' || view === 'files') { for (const id of wbOpenIds()) if (id !== view) wbClose(id); wbOpen(view); }
+  if (view === 'changes' || view === 'files' || view === 'agents' || view === 'context') { for (const id of wbOpenIds()) if (id !== view) wbClose(id); wbOpen(view); }
   else if (innerWidth <= 900) wbCloseAll();
   else if (was && wbIsOpen(was)) wbClose(was);                       // Back from a view closes it
   axSideMark();
