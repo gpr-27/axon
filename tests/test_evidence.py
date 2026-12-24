@@ -217,3 +217,13 @@ def test_a_failed_check_is_failed_however_the_tool_reports_it(is_error):
     E.record(agent, "Edit", {"path": "a.py"}, "ok", False)
     E.record(agent, "Bash", {"command": "pytest -q"}, "Command exited with non-zero code 1.\n1 failed", is_error)
     assert E.summary(E.ledger(agent))["state"] == "failed"
+
+
+@pytest.mark.parametrize("is_error", [False, True])
+def test_a_failed_background_check_is_failed_however_the_tool_reports_it(is_error):
+    agent = SimpleNamespace(is_subagent=False)
+    E.start_turn(agent)
+    E.record(agent, "Edit", {"path": "a.py"}, "ok", False)
+    E.record(agent, "Bash", {"command": "pytest -q", "run_in_background": True}, "Started background shell bash_1", False)
+    E.record(agent, "BashOutput", {"shell_id": "bash_1"}, "[bash_1] exited with code 1 · 3s · pytest -q\n1 failed", is_error)
+    assert E.summary(E.ledger(agent))["state"] == "failed"

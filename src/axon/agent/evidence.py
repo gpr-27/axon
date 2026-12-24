@@ -382,7 +382,7 @@ def _facts(led: Ledger, tool: str, args: dict[str, Any], content: str, is_error:
         return [Check(next(_order), f"language server diagnostics of {_name(path)}", "diagnostics", status, target=path)]
     if tool == "Bash":
         return _shell(led, args, content, is_error, [c.path for c in changes or ()])
-    if tool == "BashOutput" and not is_error:
+    if tool == "BashOutput":                # a failed command may be reported as an error: its first line decides
         m = _SHELL_HEAD.match(content)
         if not m or m.group(2) == "running" or m.group(1) not in led.background:
             return []
