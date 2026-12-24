@@ -507,6 +507,9 @@ def restore_cron_jobs(agent: Any, session_id: str | None = None, clock: Callable
     """Bring back a resumed session's scheduled jobs, except recurring jobs past their expiry and one-shots whose time
     has passed. Missed runs are not caught up: the next run is the first one due from now, with its jitter."""
     from axon.tools.cron import CronError, CronSpec
+    restore = getattr(getattr(agent, "message_queue", None), "restore", None)        # every resume comes through here
+    if callable(restore) and (held := restore()):
+        info(f"{held} message(s) from before are still waiting. /q send sends them, /q shows them.")
     path = _cron_file(agent, session_id)
     if path is None or cron_disabled() or not getattr(agent, "fires_scheduled_tasks", False):
         return 0

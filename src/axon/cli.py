@@ -1824,6 +1824,7 @@ def drain_queue(agent: Any, renderer: Any) -> bool:
             print("\n  Stopped queued prompt.\n")
             return True
         finally:
+            agent.message_queue.commit()          # a queued command writes nothing that would commit it
             after_queued_run(agent, nxt.id)
     return True
 

@@ -2,6 +2,8 @@
 State management: Conversation, FileState, TodoState.
 """
 from __future__ import annotations
+
+import json
 import hashlib
 import os
 import threading
@@ -577,6 +579,8 @@ class QueuedMessage:
     origin: str = "user"  # who it came from: user | agent (a subagent, or the lead writing to one) | schedule
     sender: str = ""      # for an agent item: the id of the agent that wrote it ("sub-3", "lead")
     quiet: bool = False   # read with the next turn, but no reason to start one (the person stopped that agent)
+    held: bool = False    # left over from before a restart: shown, and sent only when the person says so
+    stored: bool = False  # kept by the runtime's own input store, so the queue file does not keep it too
 
 
 # Put above everything an agent sent. It is the only wording that introduces agent text to a model, so a report can
@@ -640,24 +644,147 @@ class MessageQueue:
         self.items = []
         self._counter = 0
         self._lock = StopSafeLock()
+        self._path: Callable[[], Any] | None = None
+        self._saved: Any = None                          # the file last written
+        self._taken: list[tuple[QueuedMessage, bool]] = []   # handed out, not yet in the transcript: (item, mid-turn)
+
+    # ── the queue file: what the person typed survives a crash or restart ──
+    def bind(self, path: Callable[[], Any]) -> None:
+        self._path = path
+
+    def _save(self) -> None:
+        """Write what the person typed and the model has not been given yet. An empty queue has no file."""
+        try:
+            path = self._path() if self._path else None
+            if path is None:
+                return
+            with self._lock:
+                keep = [{"text": it.text, "typed": getattr(it, "typed_text", None)}
+                        for it in [*(t for t, _ in self._taken), *self.items] if it.origin == "user" and not it.stored]
+                if keep:
+                    from axon.session.store import atomic_write_text
+                    atomic_write_text(path, json.dumps(keep, ensure_ascii=False))
+                    self._saved = path
+                elif self._saved == path or path.exists():
+                    path.unlink(missing_ok=True)
+        except OSError as e:
+            _journal_queue("save_failed", error=str(e))       # the queue in memory still holds everything
+
+    def restore(self) -> int:
+        """Bring back, held, what a resumed session's queue file still has. Returns how many came back."""
+        try:
+            path = self._path() if self._path else None
+            rows = json.loads(path.read_text(encoding="utf-8")) if path is not None else []
+        except (OSError, ValueError):
+            return 0
+        with self._lock:
+            have = [it.text for it in self.items]
+            back = 0
+            for row in rows if isinstance(rows, list) else []:
+                text = row.get("text") if isinstance(row, dict) else None
+                if not isinstance(text, str) or not text:
+                    continue
+                if text in have:
+                    have.remove(text)
+                    continue
+                self._counter += 1
+                item = QueuedMessage(id=self._counter, text=text, held=True)
+                if isinstance(row.get("typed"), str):
+                    item.typed_text = row["typed"]
+                self.items.append(item)
+                back += 1
+            self._saved = path
+        return back
+
+    def commit(self) -> None:
+        """What was handed out is in the transcript now (or was a command that ran)."""
+        if self._taken:
+            with self._lock:
+                self._taken = []
+            self._save()
+
+    def requeue_uncommitted(self) -> None:
+        """A stop between handing a mid-turn message out and writing it down: it waits again."""
+        with self._lock:
+            back = [it for it, mid in self._taken if mid]
+            self._taken = [(it, mid) for it, mid in self._taken if not mid]
+            if back:
+                self.items = [*back, *self.items]
+
+    # ── what the person does with their waiting messages ──
+    def yours(self) -> list[QueuedMessage]:
+        """Waiting messages that are not a subagent's or Axon's own."""
+        with self._lock:
+            return [it for it in self.items if getattr(it, "origin", "user") not in AUTOMATIC]
+
+    def _mine(self, item_id: int) -> QueuedMessage | None:
+        return next((it for it in self.items if it.id == item_id and getattr(it, "origin", "user") not in AUTOMATIC), None)
+
+    def edit(self, item_id: int, text: str) -> bool:
+        with self._lock:
+            item = self._mine(item_id)
+            if item is None or not text.strip():
+                return False
+            item.text = text.strip()
+            if getattr(item, "typed_text", None) is not None:
+                item.typed_text = item.text
+        self._save()
+        _journal_queue("edit", id=item_id, text=text.strip())
+        return True
+
+    def move(self, item_id: int, delta: int) -> bool:
+        """One place earlier (delta -1) or later (+1) among the person's messages."""
+        with self._lock:
+            mine = self.yours()
+            item = self._mine(item_id)
+            if item is None:
+                return False
+            at = mine.index(item)
+            if not 0 <= at + delta < len(mine):
+                return False
+            a, b = self.items.index(item), self.items.index(mine[at + delta])
+            self.items[a], self.items[b] = self.items[b], self.items[a]
+        self._save()
+        return True
+
+    def first(self, item_id: int) -> bool:
+        """Next to be sent, as a turn of its own (the caller interrupts the running one)."""
+        with self._lock:
+            item = self._mine(item_id)
+            if item is None:
+                return False
+            item.held = item.steer = False
+            self.items.remove(item)
+            self.items.insert(0, item)
+        self._save()
+        return True
+
+    def release(self, item_id: int | None = None) -> int:
+        """Send what was held since before a restart."""
+        with self._lock:
+            held = [it for it in self.items if it.held and item_id in (None, it.id)]
+            for it in held:
+                it.held = False
+        return len(held)
 
     def push(self, text: str, steer: bool = False, plain: bool = False, origin: str = "", sender: str = "",
-             quiet: bool = False) -> QueuedMessage:
+             quiet: bool = False, stored: bool = False) -> QueuedMessage:
         """Add one message. *origin* defaults to the person, or to a schedule for a ``plain`` prompt; an agent's
         message is always plain, so nothing in it is expanded or run as a command."""
         origin = origin or ("schedule" if plain else "user")
         with self._lock:
             self._counter += 1
             item = QueuedMessage(id=self._counter, text=text.strip(), steer=bool(steer), plain=bool(plain) or origin != "user",
-                                 origin=origin, sender=sender, quiet=quiet)
+                                 origin=origin, sender=sender, quiet=quiet, stored=stored)
             self.items.append(item)
+        self._save()
         _journal_queue("push", id=item.id, text=item.text, steer=item.steer, origin=origin, pending=len(self.items))
         return item
 
     def has_steer(self, origin: str = "") -> bool:
         """Is a steer message waiting (only from *origin* when given)?"""
         with self._lock:
-            return any(getattr(it, "steer", False) and (not origin or getattr(it, "origin", "user") == origin) for it in self.items)
+            return any(getattr(it, "steer", False) and not it.held and (not origin or getattr(it, "origin", "user") == origin) for it in self.items)
 
     def has_agent_items(self) -> bool:
         """Does an agent's message wait that deserves a turn?"""
@@ -673,36 +800,48 @@ class MessageQueue:
     def put_back(self, items: list[QueuedMessage]) -> None:
         """Return drained items to the front, unchanged (their origin must survive the round trip)."""
         with self._lock:
+            self._taken = [(t, mid) for t, mid in self._taken if t not in items]
             self.items = [*items, *self.items]
+        self._save()
 
     def pop_turn(self) -> list[QueuedMessage]:
         """The items the next turn is made of: the first one, or, when an agent sent it, every agent item waiting
         (several subagents that finished close together are answered in one turn). What the person typed goes first.
         Empty when nothing here is worth a turn."""
         with self._lock:
-            first = next((it for it in self.items if getattr(it, "origin", "user") not in AUTOMATIC), None)
+            first = next((it for it in self.items if getattr(it, "origin", "user") not in AUTOMATIC and not it.held), None)
             if first is None:
                 return self.take_agent_items() if self.has_agent_items() else []
             self.items = [it for it in self.items if it is not first]
+            self._taken.append((first, False))
             return [first]
 
     def drain_steer(self) -> list[QueuedMessage]:
         """Remove and return every steer-flagged item (in order); plain queued prompts stay."""
         with self._lock:
-            steer = [it for it in self.items if getattr(it, "steer", False)]
+            steer = [it for it in self.items if getattr(it, "steer", False) and not it.held]
             if steer:
-                self.items = [it for it in self.items if not getattr(it, "steer", False)]
+                self.items = [it for it in self.items if it not in steer]
+                self._taken += [(it, True) for it in steer]
             return steer
 
     def pop(self) -> QueuedMessage | None:
+        """The next of the person's (or a schedule's) messages; an agent's is never run as a typed line."""
         with self._lock:
-            return self.items.pop(0) if self.items else None
+            mine = self.yours()
+            if not mine:
+                return None
+            self.items.remove(mine[0])
+        self._save()
+        return mine[0]
 
     def pop_last_typed(self) -> QueuedMessage | None:
         """Take back the newest message the person typed; an agent's or a schedule's message stays."""
         with self._lock:
             found = next((i for i in range(len(self.items) - 1, -1, -1) if getattr(self.items[i], "origin", "user") == "user"), None)
-            return self.items.pop(found) if found is not None else None
+            item = self.items.pop(found) if found is not None else None
+        self._save()
+        return item
 
     def peek(self) -> QueuedMessage | None:
         with self._lock:
@@ -710,10 +849,11 @@ class MessageQueue:
 
     def remove(self, item_id: int) -> bool:
         with self._lock:
-            found = next((i for i, it in enumerate(self.items) if it.id == item_id), None)
+            found = next((i for i, it in enumerate(self.items) if it.id == item_id and it.origin not in AUTOMATIC), None)
             item = self.items.pop(found) if found is not None else None
         if item is None:
             return False
+        self._save()
         _journal_queue("remove", id=item.id, text=item.text)
         return True
 
@@ -722,14 +862,18 @@ class MessageQueue:
         with self._lock:
             item = self.items.pop(idx - 1) if 1 <= idx <= len(self.items) else None
         if item is not None:
+            self._save()
             _journal_queue("remove", id=item.id, text=item.text)
         return item
 
-    def clear(self) -> None:
+    def clear(self, mine: bool = False) -> None:
+        """Drop everything, or with *mine* only what :meth:`yours` lists (a subagent's report stays)."""
         with self._lock:
-            dropped = list(self.items)
-            self.items.clear()
+            dropped = self.yours() if mine else list(self.items)
+            self.items = [it for it in self.items if it not in dropped]
+            self._taken = []
         if dropped:
+            self._save()
             _journal_queue("clear", texts=[it.text for it in dropped], count=len(dropped))
 
     def __len__(self) -> int:
@@ -737,10 +881,11 @@ class MessageQueue:
 
     def list_summary(self) -> str:
         """Return a compact one-line summary suitable for a status bar badge."""
-        if not self.items:
+        mine = self.yours()
+        if not mine:
             return ""
-        n = len(self.items)
-        nxt = self.items[0].text
+        n = len(mine)
+        nxt = mine[0].text
         if len(nxt) > 40:
             nxt = nxt[:37] + "..."
         if n == 1:
@@ -748,10 +893,11 @@ class MessageQueue:
         return f"📥 Queue: {n} pending · Next: {nxt}"
 
     def render(self) -> str:
-        if not self.items:
+        mine = self.yours()
+        if not mine:
             return "No messages in queue."
-        lines = [f"Message Queue ({len(self.items)} pending):"]
-        for idx, it in enumerate(self.items, 1):
+        lines = [f"Message Queue ({len(mine)} pending):"]
+        for idx, it in enumerate(mine, 1):
             tag = " [Next]" if idx == 1 else ""
             lines.append(f"  #{it.id}{tag}: {it.text}")
         return "\n".join(lines)
