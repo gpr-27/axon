@@ -66,7 +66,9 @@ GUIDANCE = (
     "4. Every action answers with what changed: the new page, or the new parts of it. That is the check. When it shows what the user "
     "asked for, STOP and say so in one sentence. Do not read, scroll or click on after that. If they also asked about the page, read it "
     "with BrowserRead mode=text and answer only from that text.\n"
-    "5. Never repeat a call that failed or told you nothing new: change something. Never say that something was done unless an action's answer shows it; "
+    "5. When you know the next steps, send them as several calls in one turn, for example BrowserFill and then BrowserClick. They run in order "
+    "and stop at the first that fails. Refs are gone once a page changes, so name things by their words there.\n"
+    "6. Never repeat a call that failed or told you nothing new: change something. Never say that something was done unless an action's answer shows it; "
     "if you could not do it, say what stopped you.\n"
     "FORMS: BrowserRead (mode=fields) lists the fields with refs such as e5_k3xq; BrowserProfile has the user's saved details; BrowserFill "
     "fills several fields in one call. A field that suggests choices while you fill it needs one of them clicked: BrowserClick text='the choice'. "
@@ -935,6 +937,7 @@ def check_not_masked(value: Any, where: str = "") -> None:
 class _BrowserTool(Tool):
     default_permission: ClassVar[str] = "allow"
     action: ClassVar[str] = ""
+    steps: ClassVar[bool] = True         # several in one turn are one plan: it stops at the first that fails
 
     def params(self, args: dict[str, Any]) -> dict[str, Any]:
         check_not_masked(args)
@@ -1111,14 +1114,15 @@ def resolve_value(v: Any) -> Any:
 class BrowserFillTool(_ObservingTool):
     name = "BrowserFill"
     action = "fill"
-    description = ("Fill several form fields at once: fields=[{ref, value}]. Text/textarea: the text; select: option "
+    description = ("Fill several form fields at once: fields=[{ref, value}]. A field the user named needs no reading first: give its words as ref. Text/textarea: the text; select: option "
                    "text or value; checkbox/radio: true/false or the option label. DATES: never type a date yourself; "
                    "use {{today}}, {{tomorrow}}, {{yesterday}}, {{today+7d}}, {{today-1w}}, {{today+1m}} (expanded to a "
                    "real date), or yyyy-mm-dd only if the user gave you that exact date. Password and card fields are "
                    "refused. Returns one result line per field.")
     schema = {"type": "object", "properties": {
         "fields": {"type": "array", "items": {"type": "object", "properties": {
-            "ref": {"type": "string"}, "value": {"type": ["string", "boolean", "number"]},
+            "ref": {"type": "string", "description": "a ref, or the words on the field, for example 'Search'"},
+            "value": {"type": ["string", "boolean", "number"]},
             "review": {"type": "boolean", "description": "true for drafted long text: the user edits/approves it first"}},
             "required": ["ref", "value"]}},
         "tab_id": {"type": "integer"}}, "required": ["fields"], "additionalProperties": False}
@@ -1146,7 +1150,16 @@ class BrowserClickTool(_ObservingTool):
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not str(args.get("ref") or args.get("text") or "").strip():
             raise ToolError("Say what to click: text='the words on it', or a ref from BrowserRead.")
-        return super().run(args, ctx)
+        try:
+            return super().run(args, ctx)
+        except ToolError as e:
+            if args.get("ref") or "is called that" not in str(e):
+                raise
+            try:                                      # the page may use other words for it ("Sign in", "Log in"): show them at once
+                look = BrowserReadTool().run({"max_chars": 6000, **{k: args[k] for k in ("tab_id",) if args.get(k) is not None}}, ctx)
+            except ToolError:
+                raise e from None
+            raise ToolError(f"{e}\nThis is what the page has. If one of these is what the user means, click it by its words here:\n{look}") from None
 
 
 class BrowserProfileTool(Tool):

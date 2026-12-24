@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 
+import browser_harness as bh
 import pytest
 from browser_harness import wait_for
 from fakes import scripted
@@ -221,3 +222,80 @@ def test_a_slow_page_is_waited_for(world):
     panel = world.panel(world.tab("/html"))
     assert "Title: HTML Elements" in _tool(world, panel, "BrowserClick", {"text": "HTML Elements"})
     assert "Here." in _tool(world, panel, "BrowserRead", {"mode": "text"})
+
+
+# The structure of the city box on a real ticket site: the layer closes on a click beside the box, what is typed is shown
+# once more by a text without any use, and the entries are bare boxes.
+PICKER = """<!doctype html><title>Tickets</title><button type=button id=region>Select your region</button><input aria-label="Search for movies">
+<div id=bottomSheet-model-close style="position:fixed;inset:0;z-index:100;background:#0008" onclick="if (event.target === this) pick('closed')"><div style="position:relative">
+<div style="position:relative;margin:40px auto;width:500px;background:#fff"><div style="position:relative"><input id=city placeholder="Search for your city" oninput="sug(this.value)">
+<div style="position:absolute;z-index:1;left:0;top:0;opacity:.2;pointer-events:none"><span id=ghost></span></div></div><div id=list></div>
+<ul><li style="cursor:pointer" onclick="pick('Mumbai')"><div><span>Mumbai</span></div></li><li style="cursor:pointer" onclick="pick('Kochi')"><div><span>Kochi</span></div></li></ul>
+<div><p style="cursor:pointer" onclick="pick('all')">View All Cities</p></div></div></div></div>
+<script>function pick(c) { document.getElementById('bottomSheet-model-close').remove(); region.textContent = c; fetch('/picked?' + c); }
+function sug(v) { ghost.textContent = v; setTimeout(() => { list.innerHTML = '<div style="cursor:pointer" onclick="pick(\\'Ongole\\')"><div><span>Ongole</span></div><div>Andhra Pradesh</div></div>'; }, 300); }</script>"""
+
+
+def test_the_city_box_of_a_ticket_site_takes_two_calls(world):
+    world.site.pages["/city"] = PICKER
+    world.allow("full")
+    panel = world.panel(world.tab("/city"))
+    assert "Ongole Andhra Pradesh" in _tool(world, panel, "BrowserFill", {"fields": [{"ref": "Search for your city", "value": "Ongole"}]})
+    assert "Select your region → Ongole" in _tool(world, panel, "BrowserClick", {"text": "Ongole"})
+    assert [h for h in world.site.hits if "picked" in h] == ["/picked?Ongole"]
+
+
+def test_a_field_named_by_words_that_fit_two_is_not_guessed(world):
+    from axon.tools.base import ToolError
+    world.site.pages["/f"] = "<!doctype html><title>F</title><input id=a aria-label='Email home'><input id=b aria-label='Email work'><button>Email us</button>"
+    world.allow("full")
+    panel = world.panel(world.tab("/f"))
+    with pytest.raises(ToolError, match="2 things") as e:
+        _tool(world, panel, "BrowserFill", {"fields": [{"ref": "Email", "value": "x@example.org"}]})
+    assert "Email us" not in str(e.value)
+    assert "filled" in _tool(world, panel, "BrowserFill", {"fields": [{"ref": "Email work", "value": "x@example.org"}]})
+
+
+def test_a_name_the_page_does_not_have_is_answered_with_what_it_has(world, lessons):
+    from axon.tools.base import ToolError
+    _, panel = lessons
+    with pytest.raises(ToolError) as e:
+        _tool(world, panel, "BrowserClick", {"text": "Zebra crossing"})
+    assert "nothing was done" in str(e.value) and "HTML Images" in str(e.value)
+
+
+def test_steps_sent_together_stop_at_the_first_that_fails(world, lessons):
+    from axon.providers.base import AssistantTurn, TextBlock, ToolUseBlock
+    _, panel = lessons
+    step = lambda n, text: ToolUseBlock(id=n, name="BrowserClick", input={"text": text})            # noqa: E731
+    world.model._turns = [AssistantTurn(blocks=[step("a", "HTML Images"), step("b", "Zebra crossing"), step("c", "HTML Forms")], stop_reason="tool_use"),
+                          AssistantTurn(blocks=[TextBlock(text="stopped there")], stop_reason="end_turn")]
+    panel.send("go")
+    bh.wait_for(lambda: "stopped there" in panel.steps(), 40, "the answer")
+    assert world.site.count("/html_images") == 1 and world.site.count("/html_forms") == 0
+
+
+FORM = """<!doctype html><title>Form</title><form action=/sent><label>Full name <input name=n required></label><label>Email <input name=e type=email required></label>
+<fieldset><legend>Work preference</legend><label><input type=radio name=m value=r> Remote</label><label><input type=radio name=m value=h> Hybrid</label></fieldset>
+<label><input type=checkbox name=py> Python</label><label>Year <select name=y><option>First</option><option>Third</option></select></label><button>Continue</button></form>"""
+
+
+def test_a_form_is_filled_by_the_words_on_it_and_a_held_back_form_is_reported(world):
+    world.site.pages["/form"] = FORM
+    world.allow("full")
+    panel = world.panel(world.tab("/form"))
+
+    def go_on():
+        call = world.call("click", {"text": "Continue"}, panel)
+        assert "sends the form" in panel.wait_card()
+        panel.press("Allow")
+        return call.done()
+    out = _tool(world, panel, "BrowserFill", {"fields": [{"ref": "Full name", "value": "Test Person"}, {"ref": "Hybrid", "value": True},
+                                                         {"ref": "Python", "value": True}, {"ref": "Year", "value": "Third"}]})
+    assert out.count("filled") == 4, out
+    text = go_on().ok
+    assert "THE FORM WAS NOT SENT" in text and "Email" in text and "Full name" not in text.split("Still needed")[1].splitlines()[0]
+    assert not world.site.count("/sent")
+    _tool(world, panel, "BrowserFill", {"fields": [{"ref": "Email", "value": "a@example.org"}, {"ref": "Work preference", "value": "Remote"}]})
+    go_on()
+    assert next(h for h in world.site.hits if h.startswith("/sent")) == "/sent?n=Test+Person&e=a%40example.org&m=r&py=on&y=Third"
