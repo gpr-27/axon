@@ -291,6 +291,7 @@ here (or under `AXON_HOME`). Nothing is deleted automatically.
 | `logs/` | `axon.log`, `mcp-<server>.log` |
 | `cache/` | regenerable scratch data (reports, key checks); safe to delete |
 | `state/<name>.json` | small remembered choices |
+| `phone-devices.json`, `phone-devices.json.lock`, `phone-tls.pem` | phone access: paired phones and the server's key and certificate (owner-only); the empty lock file lets one Axon at a time change the list |
 | `bug-reports/` | saved bug reports |
 | `backup/<timestamp>/` | originals kept by migrations (never deleted); `migrations/` holds the done-markers |
 | `projects/index.json` | all projects: name, path, last opened, sessions, size (`axon projects`) |
