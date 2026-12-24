@@ -194,6 +194,8 @@ async function claimRun(id, url, start) {
 }
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (m && m.type === 'axon-schedule-sync') syncAlarms();
+  // Chrome slows the timers of a page in the background down, not the ones here.
+  if (m && m.type === 'axon-wait' && sender.id === chrome.runtime.id) { setTimeout(() => reply(true), Math.min(Number(m.ms) || 0, 5000)); return true; }
   if (m && m.type === 'axon-claim-run' && sender.id === chrome.runtime.id && String(sender.url).startsWith(chrome.runtime.getURL(''))) {
     claims = claims.then(() => claimRun(String(m.id), sender.url, m.start)).then(reply, () => reply(false));
     return true;

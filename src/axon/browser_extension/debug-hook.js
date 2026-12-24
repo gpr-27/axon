@@ -87,3 +87,34 @@
     }
   } catch (e) { /* ignore */ }
 })();
+// Message boxes of the page. While an action of Axon runs (until `until`, set by the panel for that action only), they
+// do not open: a box would stop the page and Axon with it. The page gets the answer of somebody who closed it: nothing,
+// No, or no text. Never Yes. At any other time the real ones open, for the person.
+(() => {
+  const K = Symbol.for('axon.dialogs');
+  if (window[K]) return;
+  const D = { until: 0, seen: [] };
+  try { Object.defineProperty(window, K, { value: D }); } catch (e) { return; }
+  for (const [name, answer] of [['alert', undefined], ['confirm', false], ['prompt', null], ['print', undefined]]) {
+    const real = window[name];
+    if (typeof real !== 'function') continue;
+    window[name] = function (text) {
+      if (Date.now() >= D.until) return real.apply(window, arguments);
+      let words = '';
+      try { words = text === undefined ? '' : String(text).slice(0, 300); } catch (e) { /* not a text */ }
+      if (D.seen.length < 10) D.seen.push({ name, words });
+      return answer;
+    };
+  }
+  // Chrome blocks a window that opens without a click of the person. The page then seems to do nothing: say what it wanted.
+  const open = window.open;
+  if (typeof open === 'function') window.open = function (url) {
+    const w = open.apply(window, arguments);
+    if (!w && Date.now() < D.until && D.seen.length < 10) {
+      let words = '';
+      try { words = new URL(String(url || 'about:blank'), document.baseURI).href.slice(0, 300); } catch (e) { /* not an address */ }
+      D.seen.push({ name: 'open', words });
+    }
+    return w;
+  };
+})();

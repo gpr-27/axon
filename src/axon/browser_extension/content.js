@@ -44,7 +44,12 @@
   ].join(',');
   const OPT_SEL = '[role=option],[role=menuitem],[role=menuitemradio],option,.select2-results__option,.ui-menu-item,.pac-item,.dropdown-item,.autocomplete-suggestion,.tt-suggestion,.Select-option';
   const MAX_UPLOAD = 10 * 1024 * 1024;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // In a tab in the background Chrome lets timers run once a second, and later only once a minute. The extension's own
+  // timers are not held back, so the wait happens there.
+  async function sleep(ms) {
+    if (document.hidden && await chrome.runtime.sendMessage({ type: 'axon-wait', ms }).catch(() => false)) return;
+    await new Promise((r) => setTimeout(r, ms));
+  }
   // Text of the page inside an answer stands between these two characters. Axon turns them into marks that the page
   // cannot know (browser_bridge.py), so they must never come from the page itself.
   const FROM = '\uE000', TO = '\uE001';
@@ -619,7 +624,7 @@
       a.cur.style.opacity = '1';
       a.cur.style.transform = at({ x: tx, y: ty });
       a.pos = { x: tx, y: ty };
-      wait = red ? 0 : Math.max(0, Math.min(o.wait == null ? 450 : Number(o.wait) || 0, 450));
+      wait = red || document.hidden ? 0 : Math.max(0, Math.min(o.wait == null ? 450 : Number(o.wait) || 0, 450));
     } catch (e) { return; }
     try {
       if (wait) await sleep(wait);
@@ -1192,17 +1197,13 @@
   // `filled`: its value is now what was asked for, so only a later change of it is news.
   function acted(el, filled) { if (S.acted) S.acted.set(el, filled ? valueOf(el) : null); }
   // Until the page has been still for a moment, but not for long.
-  function quiet(min, max) {
-    return new Promise((done) => {
-      const t0 = Date.now();
-      let last = t0;
-      const mo = new MutationObserver(() => { last = Date.now(); });
-      mo.observe(document, { childList: true, subtree: true, characterData: true, attributes: true });
-      const tick = setInterval(() => {
-        const now = Date.now();
-        if ((now - t0 >= min && now - last >= 200) || now - t0 >= max) { clearInterval(tick); mo.disconnect(); done(); }
-      }, 50);
-    });
+  async function quiet(min, max) {
+    const t0 = Date.now(), later = document.hidden ? 1200 : 0;        // there the timers of the page run once a second too
+    let last = t0;
+    const mo = new MutationObserver(() => { last = Date.now(); });
+    mo.observe(document, { childList: true, subtree: true, characterData: true, attributes: true });
+    for (let now = t0; !((now - t0 >= min + later && now - last >= 200) || now - t0 >= max + later); now = Date.now()) await sleep(later ? 250 : 50);
+    mo.disconnect();
   }
   const CELLS = ['', '', 'label', '', 'required', 'value', '', ''];
   // The lines that are different now, short: a few of them say what happened, a new copy of the page would bury it.
@@ -1924,17 +1925,23 @@
       }
     } catch (e) { return { ok: false, error: 'bad file data: ' + errMsg(e) }; }
     if (bytes > MAX_UPLOAD) return { ok: false, error: 'files too large (> 10 MB)' };
-    const prev = input.files;
+    const prev = input.files, sent = Array.from(dt.files).map((f) => f.name);        // the field and dt share one list from here on
     await ensureVisible(input);
     const umeta = { count: files.length, bytes, origin: location.origin };
     try { const ri = addRect(umeta, input); if (ri) await showAction({ rect: ri.local, label: 'Uploading', kind: 'upload' }); } catch (e) { /* ignore */ }
     stopIf(p);
+    acted(input);
     input.files = dt.files;
     input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
     S.undo.push([{ el: input, restore: () => { const e = new DataTransfer(); if (prev) for (const f of prev) e.items.add(f); input.files = e.files; fire(input, 'input'); fire(input, 'change'); } }]);
     if (S.undo.length > 20) S.undo.shift();
-    return { ok: true, result: refFor(input) + ' ✓ uploaded ' + names.join(', '), meta: umeta };
+    await quiet(400, 2000);              // read back what the page made of it
+    const held = input.isConnected ? Array.from(input.files || []).map((f) => f.name) : [];
+    const same = held.length === sent.length && held.every((n, i) => n === sent[i]);
+    return { ok: true, result: refFor(input) + ' ✓ given to the page: ' + names.join(', ') + '. ' + (same ? 'The field holds the file' + (held.length > 1 ? 's' : '') + ' now.'
+      : held.length ? 'But the field holds something else now: ' + page(held.join(', '), 200)
+        : 'But the field is empty now: the page has taken the file over or refused it. Check on the page which.'), meta: umeta };
   }
 
   // ---------- frames of other sites (to cover them in a screenshot) ----------

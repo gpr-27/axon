@@ -3,7 +3,9 @@ downloads and sign-in steps (docs/engineering/research/browser.md, sections 2.3 
 from __future__ import annotations
 
 import re
+import time
 
+import pytest
 from axon.features import browser_bridge as bb
 from browser_harness import wait_for
 
@@ -199,6 +201,18 @@ host.shadowRoot.getElementById('s').onclick = () => fetch('/shadow');</script>""
         world.ext(f"chrome.tabs.remove({tab}).then(() => 1)")
 
 
+def test_a_tab_that_was_in_the_background_for_a_while_is_not_slow(world):
+    world.site.pages["/bg"] = "<!doctype html><title>Bg</title><input aria-label=Note><button type=button onclick=\"fetch('/bg-hit')\">Go</button>"
+    world.allow("full")
+    p = world.panel(world.tab("/bg", active=False))
+    ref = world.refs(p)
+    time.sleep(12)                                               # from here on Chrome runs the timers of that page once a minute
+    c = world.call("fill", {"fields": [{"ref": ref("Note"), "value": "a longer text " * 20}]}, p).done()
+    assert c.ok and "✓" in c.ok and c.seconds < 12, (c.seconds, c.err)
+    c = world.call("click", {"ref": ref("Go")}, p).done()
+    assert c.ok and c.seconds < 12 and world.site.count("/bg-hit") == 1, (c.seconds, c.err)
+
+
 # ─── what a click does is judged by the form, not only by the word on it ──
 
 FACTS = """<!doctype html><title>Facts</title><style>div,form{margin:8px} span[data-p]{cursor:pointer}</style>
@@ -340,3 +354,166 @@ def test_values_that_look_like_secrets_are_masked(world):
         for value in (key, "4111 1111 1111 1111", "plainvalue77", "123456", "hunter2hunter2", "abcdef0123456789"):
             assert value not in out, (value, out)
     assert "1111 1112" in outs[0] and "Link" in outs[2] and "again" in outs[3]        # no card number, and nothing else is lost
+
+
+# ─── tabs that an action opens ────────────────────────────────────────────
+
+OPENER = """<!doctype html><title>Opener</title><a target=_blank href="/new">Same site</a> <a target=_blank href="http://localhost:{port}/new">Other site</a>
+<button type=button onclick="window.open('/new', 'w', 'width=300,height=300')">Popup</button>"""
+NEW = """<!doctype html><title>New page</title><input id=f aria-label=Coupon><button type=button onclick="fetch('/in-new')">Inside</button>"""
+
+
+def _new_tab(out):
+    return int(re.search(r"tab_id (\d+)", _outside(out)).group(1))
+
+
+@pytest.mark.parametrize("how,active", [("Same site", True), ("Same site", False)])
+def test_a_tab_that_a_click_opens_can_be_used(world, how, active):
+    world.site.pages.update({"/o": OPENER, "/new": NEW})
+    world.allow("full")
+    p = world.panel(world.tab("/o", active=active))
+    out = _tool(bb.BrowserClickTool, {"ref": world.refs(p)(how)}, p)
+    tab = _new_tab(out)
+    assert "new tab" in _outside(out) and "New page" in out
+    rows = [[x.strip() for x in r.split("|")] for r in world.call("read", {"tab_id": tab}, p).done().ok.splitlines() if " | " in r]
+    ref = {r[2]: r[0] for r in rows}
+    assert "✓" in world.call("fill", {"tab_id": tab, "fields": [{"ref": ref["Coupon"], "value": "TEN"}]}, p).done().ok
+    assert world.call("click", {"tab_id": tab, "ref": ref["Inside"]}, p).done().ok
+    wait_for(lambda: world.site.count("/in-new") == 1, 5, "the click in the new tab")
+
+
+def test_a_window_that_chrome_blocks_is_named(world):
+    world.site.pages.update({"/o": OPENER, "/new": NEW})
+    world.allow("full")
+    p = world.panel(world.tab("/o"))
+    out = _tool(bb.BrowserClickTool, {"ref": world.refs(p)("Popup")}, p)
+    assert "blocked it" in _outside(out) and "/new" in out and "/new" not in _outside(out)
+
+
+def test_a_new_tab_never_has_wider_rules_than_the_page_that_opened_it(world):
+    world.site.pages.update({"/o": OPENER, "/new": NEW})
+    world.allow("full", "127.0.0.1")
+    p = world.panel(world.tab("/o"))
+    out = _tool(bb.BrowserClickTool, {"ref": world.refs(p)("Other site")}, p)
+    tab = _new_tab(out)
+    assert "New page" not in out                                 # a new site: nothing of it is told before the user agrees
+    c = world.call("read", {"tab_id": tab}, p)
+    assert world.site.origin("localhost") in p.wait_card()
+    p.press("Full control")
+    ref = next(r.split(" |")[0] for r in c.done().ok.splitlines() if "| Inside |" in r)
+    world.allow("read", "127.0.0.1")                             # the page it came from is limited now, so this one is too
+    err = world.call("click", {"tab_id": tab, "ref": ref}, p).done().err
+    assert "read only" in err and world.site.origin() in err and world.site.count("/in-new") == 0
+    assert world.call("read", {"tab_id": tab}, p).done().ok
+    world.allow("off", "127.0.0.1")
+    assert "not allowed" in world.call("read", {"tab_id": tab}, p).done().err
+
+
+def test_tabs_the_user_opens_are_not_taken(world):
+    world.site.pages.update({"/o": OPENER, "/new": NEW})
+    world.allow("full")
+    p = world.panel(world.tab("/o"))
+    world.refs(p)
+    mine = world.tab("/new")
+    ref = next(r.split(" |")[0] for r in world.call("read", {"tab_id": mine}, p).done().ok.splitlines() if "| Inside |" in r)
+    assert "another Axon" in world.call("click", {"tab_id": mine, "ref": ref}, p).done().err
+
+
+# ─── message boxes of the page ────────────────────────────────────────────
+
+def test_a_message_box_is_reported_and_never_agreed_to(world):
+    world.site.pages["/ask"] = """<!doctype html><title>Ask</title><button type=button onclick="alert('Saved it')">Tell</button>
+<button type=button onclick="setTimeout(() => fetch(confirm('Wipe all?') ? '/yes' : '/no'), 100)">Tidy</button>
+<button type=button onclick="fetch(prompt('Your name?') === null ? '/none' : '/name')">Name</button>
+<button type=button onclick="window.own = confirm.toString().length">Own</button>"""
+    world.allow("full")
+    p = world.panel(world.tab("/ask"))
+    ref = world.refs(p)
+    for label, words, path in (("Tell", "Saved it", ""), ("Tidy", "Wipe all?", "/no"), ("Name", "Your name?", "/none")):
+        t0 = time.time()
+        out = _tool(bb.BrowserClickTool, {"ref": ref(label)}, p)
+        assert words in out and "message box" in _outside(out) and words not in _outside(out), out
+        assert time.time() - t0 < 15
+        if path:
+            wait_for(lambda path=path: world.site.count(path) == 1, 5, path)
+    assert not {"/yes", "/name"} & set(world.site.hits)
+    state = world.chrome.eval(world.page(p.tab), "window[Symbol.for('axon.dialogs')].until")
+    assert state == 0                                            # the user's own clicks get the real boxes
+
+
+def test_a_page_that_stops_answering_does_not_hold_axon_up(world):
+    world.site.pages["/hang"] = """<!doctype html><title>Hang</title><button type=button onclick="const t = Date.now(); while (Date.now() - t < 9000);">Block</button>"""
+    world.allow("full")
+    p = world.panel(world.tab("/hang"))
+    ref = world.refs(p)("Block")
+    p.eval("STALL_MS = 2500; 1")
+    c = world.call("click", {"ref": ref}, p).done()
+    assert "does not answer" in c.err and "message box" in c.err and "may have happened" in c.err and c.seconds < 8
+
+
+# ─── files ────────────────────────────────────────────────────────────────
+
+def test_a_download_waits_for_the_user_and_is_named(world):
+    world.site.pages["/files"] = """<!doctype html><title>Files</title><a href="/report.csv" download="report.csv">Report</a>
+<button type=button onclick="const a = document.createElement('a'); a.href = window.URL.createObjectURL(new Blob(['x,y'])); a.download = 'made.csv'; a.click()">Make</button>"""
+    world.site.pages["/report.csv"] = "a,b\n1,2\n"
+    world.allow("full")
+    folder = world.chrome.tmp / "downloads"
+    done = lambda: sorted(f.name for f in folder.glob("*.csv")) if folder.is_dir() else []  # noqa: E731
+    for label, name in (("Report", "report.csv"), ("Make", "made.csv")):
+        before = done()
+        p = world.panel(world.tab("/files"))                     # Chrome itself blocks a second file from one page
+        c = world.call("click", {"ref": world.refs(p)(label)}, p)
+        card = p.wait_card()
+        assert name in card and world.site.origin() in card
+        assert done() == before
+        p.press("Deny")
+        assert "cancelled" in c.done().ok and name in c.ok
+        time.sleep(0.5)
+        assert done() == before
+        p = world.panel(world.tab("/files"))
+        c = world.call("click", {"ref": world.refs(p)(label)}, p, timeout=6)
+        p.wait_card()
+        if name == "made.csv":
+            time.sleep(7)                                        # the time of the user is not the time of the action
+        p.press("Allow")
+        assert name in c.done().ok and "allowed" in c.ok, c.ok
+        wait_for(lambda name=name: name in done(), 10, "the file")
+
+
+def test_an_upload_says_what_the_field_holds_in_the_end(world, tmp_path):
+    world.site.pages["/up"] = """<!doctype html><title>Up</title><input type=file id=keep aria-label=Keep>
+<input type=file id=drop aria-label=Drop onchange="setTimeout(() => { this.value = ''; }, 100)">"""
+    (tmp_path / "cv.txt").write_text("hello")
+    world.allow("full")
+    p = world.panel(world.tab("/up"))
+    ref = world.refs(p)
+    for label, said in (("Keep", "holds"), ("Drop", "empty")):
+        c = world.call("upload", {"ref": ref(label), "files": [{"name": "cv.txt", "mime": "text/plain", "data_b64": "aGVsbG8="}]}, p)
+        p.wait_card()
+        p.press("Allow")
+        assert said in c.done().ok and "cv.txt" in c.ok, c.ok
+
+
+@pytest.mark.parametrize("delay", [0, 60, 150, 300])
+def test_a_page_that_is_left_while_the_answer_is_made_does_not_hang(world, delay):
+    world.site.pages["/a"] = f"<!doctype html><title>A</title><button type=button onclick=\"setTimeout(() => {{ location.href = '/b'; }}, {delay})\">Later</button>"
+    world.site.pages["/b"] = "<!doctype html><title>Title of B</title><p>Body of B</p>"
+    world.allow("full")
+    p = world.panel(world.tab("/a"))
+    ref = world.refs(p)("Later")
+    p.eval("STALL_MS = 4000; 1")
+    c = world.call("click", {"ref": ref}, p).done()
+    assert c.ok and c.seconds < 8, (c.seconds, c.err)
+
+
+def test_a_left_page_that_never_answers_is_not_waited_for(world):
+    world.site.pages["/a"] = "<!doctype html><title>A</title><a href=/b>Forward</a>"
+    world.site.pages["/b"] = "<!doctype html><title>Title of B</title><p>Body of B</p>"
+    world.allow("full")
+    p = world.panel(world.tab("/a"))
+    ref = world.refs(p)("Forward")
+    # What Chrome does under load to a page it froze after it was left: the question to it is never answered.
+    p.eval("STALL_MS = 4000; const real = runIn; runIn = (t, f, a, ...rest) => a === 'changes' ? new Promise(() => {}) : real(t, f, a, ...rest); 1")
+    out = _tool(bb.BrowserClickTool, {"ref": ref}, p)
+    assert "Title of B" in out

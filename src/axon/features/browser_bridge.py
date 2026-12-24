@@ -375,6 +375,7 @@ class _Slot:
         self.cmd, self.owner = cmd, owner
         self.event = threading.Event()
         self.state = "queued"
+        self.acted = False            # the page has been changed, or may have been (it can wait for the person after that)
         self.exact = False            # the panel reports each state, so "given" proves that nothing was done yet
         self.left = timeout           # the action's own time
         self.human_left = HUMAN_SECONDS
@@ -392,7 +393,7 @@ class _Slot:
         action = self.cmd["action"]
         if action not in SIDE_EFFECTS:
             return reason
-        if self.state == "acting" or (self.state == "given" and not self.exact):
+        if self.acted or self.state == "acting" or (self.state == "given" and not self.exact):
             return (f"{reason} Unknown result: '{action}' was started and may have happened. "
                     "Check the page with BrowserRead before you try again.")
         return f"{reason} Nothing was done on the page."
@@ -631,8 +632,9 @@ class Bridge:
             slot = self._slots.get(cid)
             if slot is None or state not in ("running", "waiting", "acting"):
                 return False
-            if slot.state != "acting":
-                slot.state = "given" if state == "running" else state
+            if slot.state != "acting" or state == "waiting":          # an action can lead to a question: may this file be saved?
+                slot.state = ("acting" if slot.acted else "given") if state == "running" else state
+            slot.acted = slot.acted or state == "acting"
             return True
 
     def drop_panel(self, panel: str, page: str | None = None) -> bool:

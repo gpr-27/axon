@@ -1234,16 +1234,41 @@ async function begin(ctx) {
 // looked up again; the frame is addressed by its document, and the page itself checks the target (barred in content.js).
 async function act(ctx, tabId, frameId, action, params) {
   const f = (ctx.open || []).find((x) => x.frameId === frameId);
+  await underOpeners(tabId, action, NEEDED[action]);
   for (const origin of new Set([ctx.origin, f ? f.origin : ctx.origin])) {
     const level = await levelFor(origin);
     if (!(RANK[level] >= RANK[NEEDED[action]])) throw new ActionError(level === 'ask' ? 'Axon has no permission for ' + origin : lvlMsg(origin, level, action, NEEDED[action]));
   }
   if (RECEIPT.has(action) && !ctx.before) {
     ctx.before = await chrome.tabs.get(tabId);
+    await startWatch(ctx);
     await Promise.all(ctx.open.map((x) => runIn(tabId, x, 'before', {}, ctx.job)));
   }
+  if (f && ctx.watch) ctx.watch.origins.add(f.origin);
   await begin(ctx);
-  return call(ctx, tabId, frameId, action, params);
+  const run = call(ctx, tabId, frameId, action, params);
+  return PRESSES.has(action) ? answered(run, 'Unknown result: \'' + action + '\' was started and may have happened, but ' + SILENT) : run;
+}
+// A page that shows a message box of its own, or is busy, runs nothing of Axon's until that is over.
+let STALL_MS = 20000;
+const PRESSES = new Set(['click', 'click_at', 'key', 'drag']);
+const SILENT = 'the page does not answer. It may still be loading, or show a message box that waits for an answer. Ask the user to look at it, then read the page again.';
+function answered(work, words) {
+  let timer;
+  return Promise.race([work, new Promise((_, rej) => { timer = setTimeout(() => rej(new ActionError(words)), STALL_MS); })]).finally(() => clearTimeout(timer));
+}
+// A page that was left can be kept by Chrome, frozen, and then never answers: stop waiting for a document that is gone.
+function unlessLeft(tabId, f, run) {
+  let over = false;
+  const left = (async () => {
+    while (!over) {
+      await sleep(500);
+      const now = (await listFrames(tabId)).find((x) => x.frameId === f.frameId);
+      if (!now || now.documentId !== f.documentId) break;
+    }
+    return { ok: false, gone: true };
+  })();
+  return Promise.race([run, left]).finally(() => { over = true; });
 }
 const RECEIPT = new Set(['click', 'click_at', 'type', 'key', 'fill', 'drag', 'upload']);
 // What the action did, as far as it can be seen: the page it led to, or the few lines that are different now.
@@ -1251,11 +1276,12 @@ async function receipt(ctx) {
   const id = ctx.tabId, was = ctx.before, out = [];
   if (!was) return '';
   ctx.before = null;
-  const rs = await Promise.all(ctx.open.map((f) => runIn(id, f, 'changes', {}, ctx.job)));
+  const rs = await answered(Promise.all(ctx.open.map((f) => unlessLeft(id, f, runIn(id, f, 'changes', {}, ctx.job)))), 'The action was done, but ' + SILENT);
   stopCheck(ctx);
   let now = await chrome.tabs.get(id).catch(() => null);
   for (const end = Date.now() + 8000; now && now.status === 'loading' && Date.now() < end;) { stopCheck(ctx); await sleep(100); now = await chrome.tabs.get(id).catch(() => null); }
-  if (!now) return 'The tab was closed by this.';
+  out.push(...await endWatch(ctx));
+  if (!now) return ['The tab was closed by this.', ...out].join('\n');
   const main = (await listFrames(id))[0], first = ctx.open.find((f) => f.frameId === 0);
   const left = !main || !first || main.documentId !== first.documentId;
   ctx.pageChanged = left || now.url !== was.url;
@@ -1265,13 +1291,115 @@ async function receipt(ctx) {
     if (now.url !== was.url) out.push('The address changed: ' + (await aboutTab(now)));
     const lines = rs.flatMap((r) => (r.ok && r.meta && r.meta.lines) || []), more = rs.reduce((n, r) => n + ((r.ok && r.meta && r.meta.more) || 0), 0);
     if (lines.length) { ctx.pageChanged = true; out.push('What changed on the page:\n' + pageText(lines.slice(0, 20).join('\n')) + (more ? '\n(' + more + ' more changes; BrowserRead shows the page)' : '')); }
-    else if (now.url === was.url) out.push('Nothing changed on the page that can be seen.');
+    else if (now.url === was.url && !out.length) out.push('Nothing changed on the page that can be seen.');
   }
   return out.join('\n');
 }
+// ---------- what an action sets off outside of its page: message boxes, new tabs, downloads ----------
+let watching = null;
+const WATCH_ON = 3000;             // so long after the answer, a tab or a file still counts as the work of the action
+const late = [];                   // what came then: told with the next answer
+const openers = new Map();         // tab that an action opened -> the sites it came from: [{origin, sensitive}]
+async function inPage(ctx, func, args) {
+  const rs = await Promise.all((ctx.open || []).map((f) => chrome.scripting.executeScript({ target: target(ctx.tabId, f), world: 'MAIN', func, args: args || [] }).catch(() => null)));
+  return rs.map((r) => r && r[0] && r[0].result);
+}
+async function startWatch(ctx) {
+  if (watching) stopWatch(watching);
+  const w = watching = ctx.watch = { ctx, tabId: ctx.tabId, sensitive: ctx.sensitive, origins: new Set([ctx.origin]), tabs: [], files: [], over: false };
+  try { chrome.downloads.onDeterminingFilename.addListener(onFile); } catch (e) { /* no downloads here */ }
+  w.timer = setTimeout(() => stopWatch(w), 120000);          // an action that never gets to its answer
+  await inPage(ctx, (ms) => { const d = window[Symbol.for('axon.dialogs')]; if (d) { d.seen = []; d.until = Date.now() + ms; } }, [60000]);
+}
+function stopWatch(w) {
+  clearTimeout(w.timer);
+  if (watching !== w) return;
+  watching = null;
+  try { chrome.downloads.onDeterminingFilename.removeListener(onFile); } catch (e) { /* no downloads here */ }
+}
+function endBoxes(ctx) { return inPage(ctx, () => { const d = window[Symbol.for('axon.dialogs')]; if (!d) return []; d.until = 0; const s = d.seen; d.seen = []; return s; }); }
+async function endWatch(ctx) {
+  const w = ctx.watch, out = [];
+  if (!w) return out;
+  for (const b of (await endBoxes(ctx)).flat().filter(Boolean).slice(0, 5)) {
+    if (b.name === 'open') { out.push('The page wanted to open a new window, and Chrome blocked it: ' + pageText(String(b.words).slice(0, 300)) + '\nIf it is needed, open that address with BrowserNavigate.'); continue; }
+    out.push('The page opened a message box (' + String(b.name) + '), and Axon closed it without agreeing: ' + pageText(String(b.words).slice(0, 300)) + (b.name === 'confirm' || b.name === 'prompt' ? '\nIf this step needs a Yes or a text there, ask the user to do it in the page.' : ''));
+  }
+  for (const id of w.tabs) out.push(await newTabLine(id));
+  for (const f of w.files) out.push(await f);
+  w.over = true;
+  clearTimeout(w.timer);
+  w.timer = setTimeout(() => stopWatch(w), WATCH_ON);
+  return out.filter(Boolean);
+}
+// A tab that the action opened belongs to this Axon like the page it came from, and stays under the rules of that page.
+function adopt(id, w) {
+  if (id === w.tabId || w.tabs.includes(id)) return;
+  w.tabs.push(id);
+  openers.set(id, [...(openers.get(w.tabId) || []), ...[...w.origins].map((origin) => ({ origin, sensitive: w.sensitive }))]);
+  ownedTabs.add(id);
+  if (window.AxonPanel && typeof window.AxonPanel.groupTab === 'function') Promise.resolve(window.AxonPanel.groupTab(id)).catch(() => {});
+  if (w.over) newTabLine(id).then((l) => { if (l) late.push(l); });
+}
+try {
+  // The second event is right about the page a tab came from when that page is in the background.
+  chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => { if (watching && d.sourceTabId === watching.tabId) adopt(d.tabId, watching); });
+  chrome.tabs.onCreated.addListener((t) => {
+    const url = t.pendingUrl || t.url || '';
+    if (watching && t.openerTabId === watching.tabId && (/^https?:/.test(url) || url === 'about:blank')) adopt(t.id, watching);       // not an empty tab of the user
+  });
+  chrome.tabs.onRemoved.addListener((id) => { openers.delete(id); ownedTabs.delete(id); });
+} catch (e) { /* ignore */ }
+async function newTabLine(id) {
+  let t = null;
+  for (const end = Date.now() + 6000; Date.now() < end; await sleep(100)) {
+    t = await chrome.tabs.get(id).catch(() => null);
+    if (!t || (t.status === 'complete' && t.url)) break;
+  }
+  return t ? 'A new tab opened: tab_id ' + id + ', ' + (await aboutTab(t)) + '\nTo work in it, pass tab_id ' + id + '. The rules of the page that opened it count there too.' : '';
+}
+// The levels of the pages that led to a tab limit what may be done in it.
+async function underOpeners(tabId, action, needed) {
+  for (const o of openers.get(tabId) || []) {
+    const level = await levelFor(o.origin);
+    if (!(RANK[level] >= RANK[needed])) throw new ActionError('This tab was opened from ' + o.origin + ', so its rules count here: ' + (level === 'ask' ? 'Axon has no permission for ' + o.origin : lvlMsg(o.origin, level, action, needed)));
+  }
+}
+// A file that the page wants to save while an action runs waits here until the user has agreed. Chrome gives it its
+// place on the disk only after that.
+function onFile(item, suggest) {
+  const w = watching, from = parseUrl(item.referrer);
+  if (!w || item.byExtensionId) return undefined;
+  const pages = [...(w.ctx.open || []), ...(w.ctx.closed || [])].map((f) => f.origin);
+  if (from && !pages.includes(from.origin) && !w.tabs.length) return undefined;            // somebody else's download
+  const work = askFile(item, suggest, w);
+  if (w.over) work.then((l) => late.push(l)); else w.files.push(work);
+  return true;
+}
+async function askFile(item, suggest, w) {
+  const name = bare(item.filename).replace(/^.*[\\/]/, '').slice(0, 150) || 'a file';
+  const src = parseUrl(item.finalUrl || item.url), from = src && src.origin !== 'null' ? src.origin : w.ctx.origin;
+  const what = pageText(name + ' from ' + from);
+  const lines = ['File: ' + name, 'From: ' + from];
+  if (item.totalBytes > 0) lines.push('Size: ' + Math.max(1, Math.round(item.totalBytes / 1024)) + ' KB');
+  if (item.danger && item.danger !== 'safe' && item.danger !== 'accepted') lines.push('Chrome warns about this kind of file.');
+  let ok = false;
+  try { ok = await confirmCard('The page wants to save a file on your computer.', lines, false, w.over ? null : w.ctx); } catch (e) { /* the command has ended: nobody can agree any more */ }
+  if (!ok) await chrome.downloads.cancel(item.id).catch(() => {});
+  try { suggest(); } catch (e) { /* cancelled */ }
+  return ok ? 'The user allowed a download: ' + what : 'The page tried to save a file. The user did not allow it, so it was cancelled: ' + what;
+}
 // The answer of an action: what was done, then what came of it.
-async function answer(ctx, done) { const r = await receipt(ctx); return done + (r ? '\n' + r : ''); }
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function answer(ctx, done) {
+  if (late.length) done += '\nAfter the action before this one: ' + late.splice(0).join('\n');
+  const r = await receipt(ctx);
+  return done + (r ? '\n' + r : '');
+}
+// Out of view, Chrome slows the timers of the panel down as well (see background.js).
+async function sleep(ms) {
+  if (document.hidden && await chrome.runtime.sendMessage({ type: 'axon-wait', ms }).catch(() => false)) return;
+  await new Promise((r) => setTimeout(r, ms));
+}
 const scales = new Map(); // tabId -> scale of last screenshot (screenshot px per CSS px)
 const lastFill = new Map(); // tabId -> frameIds touched by the last fill batch
 
@@ -1281,7 +1409,7 @@ async function inject(tabId, frames) {
   const put = (more) => async (f) => {
     try { await chrome.scripting.executeScript({ target: target(tabId, f), ...more }); } catch (e) { /* the frame is gone */ }
   };
-  await Promise.all(frames.map(put({ files: ['content.js'] })));
+  await answered(Promise.all(frames.map(put({ files: ['content.js'] }))), 'Nothing was done: ' + SILENT);
   // Console/network capture for BrowserDebug: only in the same frames. It buffers short, masked summaries in memory;
   // no bodies, headers or cookies.
   await Promise.all(frames.map(put({ world: 'MAIN', files: ['debug-hook.js'] })));
@@ -1465,9 +1593,10 @@ async function resolveTab(p, action, ctx) {
   const needed = NEEDED[action];
   ctx.passive = !!p.passive;
   // ctx.user: the user pressed the button in this panel, which is the permission for this one look at the page.
+  if (needed) await underOpeners(tab.id, action, needed);
   if (needed && !ctx.user) await ensureLevel(o, action, needed, ctx.passive, ctx);
   ctx.origin = o; ctx.tabId = tab.id;
-  ctx.sensitive = sensitiveUrl(tab.url);
+  ctx.sensitive = sensitiveUrl(tab.url) || (openers.get(tab.id) || []).some((o) => o.sensitive);
   return tab;
 }
 // Common approval: manual mode, sensitive sites (anything that presses, moves or opens) or an extra reason always ask.
@@ -1897,7 +2026,7 @@ async function locatePoint(ctx, tab, x, y) {
 async function aboutTab(t) {
   const u = parseUrl(t.url);
   if (!u) return t.url || '(no page)';
-  if (await mayRead(t.url)) return pageText(t.url + '\nTitle: ' + String(t.title || '').replace(/\s+/g, ' ').slice(0, 200));
+  if ((await mayRead(t.url)) && (await underOpeners(t.id, 'read', 'read').then(() => true, () => false))) return pageText(t.url + '\nTitle: ' + String(t.title || '').replace(/\s+/g, ' ').slice(0, 200));
   return u.origin + ' (Axon has no permission to read this site)';
 }
 // Where in the picture the frames of sites are that Axon may not read: those parts are covered before anything is sent.
@@ -1966,6 +2095,7 @@ const actions = {
     else if (p.tab_id != null) {
       try { tab = await chrome.tabs.get(Number(p.tab_id)); } catch (e) { throw new ActionError('no such tab: ' + p.tab_id); }
       if (!ownsTab(tab.id)) throw new ActionError(NOT_YOURS);
+      await underOpeners(tab.id, 'navigate', 'full');
     } else tab = await activeTab();
     ctx.sensitive = sensitiveUrl(u.href);
     ctx.origin = u.origin;
@@ -2322,6 +2452,7 @@ async function runItem(item) {
     body = { id: cmd.id, ok: false, result: '', error: err };
   }
   clearTimeout(ovTimer);
+  if (ctx.watch && !ctx.watch.over) { endBoxes(ctx).catch(() => {}); ctx.watch.over = true; stopWatch(ctx.watch); }       // it failed or was stopped
   {
     // update the narration line in place: what happened, in one sentence
     ctx.finished = true;

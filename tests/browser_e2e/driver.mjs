@@ -11,7 +11,12 @@ const [bin, ext, tmp] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const profile = path.join(tmp, 'profile');
-fs.mkdirSync(profile, { recursive: true });
+// Files go to the temporary folder too, never to the Downloads folder of the account.
+fs.mkdirSync(path.join(profile, 'Default'), { recursive: true });
+fs.writeFileSync(path.join(profile, 'Default', 'Preferences'), JSON.stringify({
+  download: { default_directory: path.join(tmp, 'downloads'), prompt_for_download: false }, savefile: { default_directory: path.join(tmp, 'downloads') },
+}));
+fs.mkdirSync(path.join(tmp, 'downloads'), { recursive: true });
 
 const chrome = spawn(bin, [
   '--user-data-dir=' + profile, '--remote-debugging-port=0', '--headless=new', '--no-first-run', '--no-default-browser-check',
