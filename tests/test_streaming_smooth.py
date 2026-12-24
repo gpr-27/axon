@@ -49,7 +49,7 @@ def _next_event(r, deadline: float):
     raise AssertionError("no event before the deadline")
 
 
-def test_server_forwards_each_delta_immediately(c):
+def test_server_forwards_each_delta_immediately(llm, c):
     """Latency from hub.emit (a provider delta reaching the server) to the client socket, measured per delta."""
     sid, rt = _session(c)
     conn, r = _open_stream(c, sid, since=rt.hub.seq)

@@ -127,6 +127,24 @@ def ledger():
     return Ledger()
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _no_internet():
+    """No test in this process finds an address on the internet: a forgotten stand-in fails at once instead of calling a real service."""
+    import socket
+    real = socket.getaddrinfo
+
+    def local_only(host, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else str(host or "")
+        numeric = name.replace(".", "").isdigit() or ":" in name
+        if name and not numeric and name != socket.gethostname() and not name.rstrip(".").endswith(("localhost", ".local")):
+            raise socket.gaierror(socket.EAI_NONAME, f"tests do not use the internet ({name})")
+        return real(host, *args, **kwargs)
+    patch = pytest.MonkeyPatch()
+    patch.setattr(socket, "getaddrinfo", local_only)
+    yield
+    patch.undo()
+
+
 @pytest.fixture(autouse=True)
 def _private_clipboard(tmp_path_factory, monkeypatch):
     """Copies made by tests go to a temp file, never to the developer's real clipboard."""
