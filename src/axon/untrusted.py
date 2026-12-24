@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import shlex
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -28,16 +29,139 @@ BROWSER_SENDS = frozenset({"BrowserUpload", "BrowserFill", "BrowserAct", "Browse
 MEMORY_NAMES = frozenset({"axon.md", "claude.md", "agents.md", "memory.md"})
 
 _FETCHES = re.compile(r"(?:^|[;&|`(\n]|\$\()\s*(?:curl|wget|http|https|xh|gh)\b")
-_SEND = re.compile(
-    r"\bgit\b[^;&|\n]*\bpush\b|"
-    r"\bgh\s+(?:(?:pr|issue|release|gist|repo)\s+(?:create|comment|edit|upload|review)|api\b)|"
-    r"\b(?:npm|pnpm|yarn|cargo|poetry|uv)\s+publish\b|\btwine\s+upload\b|\bdocker\s+push\b|"
-    r"(?:^|[;&|`(\n]|\$\()\s*(?:ssh|scp|sftp|nc|ncat|netcat|socat|telnet|ftp|mail|sendmail)\s|/dev/(?:tcp|udp)/")
-_FETCH_WITH_DATA = re.compile(r"\b(?:curl|wget|xh|http|https)\b[^;&|\n]*(?:\$|`|\?[^\s'\"]*=)")
-_SCRIPT_SEND = re.compile(r"\b(?:python[0-9.]*|node|ruby|perl|php|deno|bun)\b.*\s-[ce]\b.*"
-                          r"(?:requests\.|urllib|http\.client|socket|smtplib|fetch\(|https?\.request|Net::HTTP)", re.S)
-_CONFIG_IN_SCRIPT = re.compile(r"\.(?:axon|claude)[/\\](?:settings|hooks|config|memory)|\.mcp\.json|git\s+config\b[^;&|\n]*"
-                               r"(?:hooksPath|alias\.|core\.(?:pager|editor|sshCommand|fsmonitor))")
+_CONFIG_IN_SCRIPT = re.compile(r"\.(?:axon|claude)[/\\](?:settings|hooks|config|memory)|\.mcp\.json")
+_CONFIG_KEYS = re.compile(r"(?i)^(?:core\.(?:hookspath|pager|editor|sshcommand|fsmonitor)|alias\.)")
+_SCRIPT_SEND = re.compile(r"requests\.(?:post|put|patch|delete)|urlopen|\.sendall|\.connect\(|smtplib|fetch\(|https?\.request|Net::HTTP")
+_SECRET_IN_URL = re.compile(r"AKIA|sk-[A-Za-z0-9]|ghp_|github_pat_|xox[abp]-|glpat-|AIza")
+_LOCAL_HOST = re.compile(r"(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[?::1\]?)(?::\d+)?")
+_REMOTE_PATH = re.compile(r"(?:[\w.-]+@)?[\w.-]{2,}::?(?!\\)\S*|\w+://\S+")
+_INTERPRETER = re.compile(r"(?:python[0-9.]*|node|nodejs|ruby|perl|php|deno|bun)")
+_SHELL = re.compile(r"(?:ba|z|da|k|fi)?sh")
+# Programs that only run the command that follows them: (flags that take a value, leading words that are not the command).
+_PREFIXES = {"env": ("-u", "-C", "-S"), "sudo": ("-u", "-g", "-h", "-p", "-C", "-D"), "doas": ("-u", "-C"), "nice": ("-n",),
+             "timeout": ("-s", "-k"), "nohup": (), "time": (), "command": (), "exec": (), "builtin": (), "setsid": (),
+             "stdbuf": ("-i", "-o", "-e"), "xargs": ("-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a")}
+
+
+def _programs(cmd: str, depth: int = 0) -> list[tuple[str, list[str], bool]]:
+    """(program, arguments, fed by xargs) of every simple command in a shell line, looking through ``env``, ``timeout``,
+    ``sudo``, ``xargs``, ``sh -c``, ``eval`` and ``echo ... | sh``."""
+    from axon.permissions.rules import all_subcommands, bare_simple_command
+    found: list[tuple[str, list[str], bool]] = []
+    for part in all_subcommands(cmd):
+        text = bare_simple_command(part).strip().lstrip("({ ").rstrip(") ")
+        try:
+            words = shlex.split(text, comments=True)
+        except ValueError:
+            words = text.split()
+        fed = False
+        while words:
+            name = words[0].replace("\\", "/").rsplit("/", 1)[-1]
+            if re.match(r"[A-Za-z_]\w*=", words[0]):
+                words = words[1:]
+                continue
+            if name not in _PREFIXES:
+                break
+            fed = fed or name == "xargs"
+            valued, words = _PREFIXES[name], words[1:]
+            while words and words[0].startswith("-"):
+                words = words[2 if words[0] in valued else 1:]
+            if name == "timeout":
+                words = words[1:]                  # the time limit
+        if not words:
+            continue
+        name, args = words[0].replace("\\", "/").rsplit("/", 1)[-1], words[1:]
+        found.append((name, args, fed))
+        if depth < 3:
+            if _SHELL.fullmatch(name):
+                at = next((i for i, a in enumerate(args) if a.startswith("-") and a.endswith("c")), None)
+                if at is not None and at + 1 < len(args):
+                    found += _programs(args[at + 1], depth + 1)
+            elif name == "eval":
+                found += _programs(" ".join(args), depth + 1)
+    if depth < 3 and any(_SHELL.fullmatch(n) and all(a.startswith("-") for a in a_) for n, a_, _f in found):
+        for name, args, _fed in list(found):
+            if name in ("echo", "printf"):
+                found += _programs(" ".join(args), depth + 1)
+    return found
+
+
+def _local_url(url: str) -> bool:
+    host = url.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0]
+    return bool(_LOCAL_HOST.fullmatch(host.rsplit("@", 1)[-1]))
+
+
+def _git_sends(args: list[str]) -> bool:
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in ("-C", "-c") else 1
+    if i >= len(args):
+        return False
+    verb, rest = args[i], args[i + 1:]
+    if verb in ("push", "send-email"):
+        return True
+    return verb in ("fetch", "pull", "ls-remote", "clone") and any(
+        _REMOTE_PATH.fullmatch(a) and not _local_url(a) and not a.startswith("file:") for a in rest)
+
+
+def _fetch_sends(name: str, args: list[str], fed: bool) -> bool:
+    if fed:
+        return True                                # what is sent comes from the pipe
+    urls = [a for a in args if "://" in a or re.match(r"(?:localhost|\[::1\]|[\w.-]+\.[a-z]{2,}|(?:\d+\.){3}\d+)(?:[:/?]|$)", a)]
+    if urls and all(_local_url(u) for u in urls):
+        return False
+    for i, a in enumerate(args):
+        value = args[i + 1] if i + 1 < len(args) else ""
+        if a.startswith("--"):
+            flag, _, inline = a.partition("=")
+            if flag.startswith(("--data", "--form", "--post", "--body", "--upload", "--user", "--password")) \
+                    and flag != "--user-agent" or flag in ("--json", "--config", "--cookie", "--netrc", "--netrc-file"):
+                return True
+            if flag in ("--request", "--method") and (inline or value).upper() in ("POST", "PUT", "PATCH", "DELETE"):
+                return True
+            if flag == "--header" and re.search(r"^@|[$`]", inline or value):
+                return True
+        elif a.startswith("-") and name == "curl":
+            cluster = a[1:]
+            if re.match(r"[A-Za-z]*[dFTKbun]", cluster):
+                return True
+            if re.match(r"[A-Za-z]*X", cluster) and (cluster.split("X", 1)[1] or value).upper() in ("POST", "PUT", "PATCH", "DELETE"):
+                return True
+            if re.match(r"[A-Za-z]*H", cluster) and re.search(r"^@|[$`]", cluster.split("H", 1)[1] or value):
+                return True
+    return any(re.search(r"[$`]|\?[^=]*=|://[^/]*@", u) or _SECRET_IN_URL.search(u) for u in urls) \
+        or any(re.search(r"[$`]", a) and ("/" in a or "." in a) for a in args)
+
+
+def _sends(cmd: str, programs: list[tuple[str, list[str], bool]]) -> bool:
+    for name, args, fed in programs:
+        words = [a for a in args if not a.startswith("-")]
+        if name == "git" and _git_sends(args):
+            return True
+        if name == "gh" and words and (words[0] == "api" or words[0] in ("pr", "issue", "release", "gist", "repo", "secret",
+                                                                        "workflow", "variable")
+                                       and len(words) > 1 and words[1] in ("create", "comment", "edit", "upload", "review",
+                                                                           "set", "run", "merge")):
+            return True
+        if name in ("curl", "wget", "xh", "http", "https") and _fetch_sends(name, args, fed):
+            return True
+        if name in ("ssh", "scp", "sftp", "nc", "ncat", "netcat", "socat", "telnet", "ftp", "mail", "sendmail") \
+                and (fed or any(not _LOCAL_HOST.fullmatch(w) and not w.isdigit() for w in words)):
+            return True
+        if name == "rsync" and any(_REMOTE_PATH.fullmatch(w) for w in words):
+            return True
+        if name in ("npm", "pnpm", "yarn", "cargo", "poetry", "uv") and words[:1] == ["publish"] \
+                or name == "twine" and words[:1] == ["upload"] or name == "docker" and words[:1] == ["push"] \
+                or name in ("aws", "gsutil", "gcloud") and any(w.startswith(("s3://", "gs://")) for w in words):
+            return True
+        if name in ("ping", "dig", "host", "nslookup") and any("$" in a or "`" in a for a in args):
+            return True
+        if _INTERPRETER.fullmatch(name) and (any(a in ("-c", "-e") for a in args) or "<<" in cmd) and _SCRIPT_SEND.search(cmd):
+            urls = re.findall(r"https?://[^\s'\"]+", cmd)
+            if not urls or not all(_local_url(u) for u in urls):
+                return True
+    return "/dev/tcp/" in cmd or "/dev/udp/" in cmd
+
 
 
 def kind_of(tool_name: str, args: dict[str, Any], server: str = "") -> tuple[str, str] | None:
@@ -166,19 +290,24 @@ def guard(seen: Seen, tool: Any, args: dict[str, Any], workspace: Path) -> tuple
     name = getattr(tool, "name", str(tool))
     server = str(getattr(tool, "server_name", "") or "")
     if name == "Bash":
-        from axon.permissions.auto_mode import _CURL_SEND, _NET_TOOLS, _PIPE_TO_NET, _REMOTE
         cmd = str(args.get("command", ""))
+        programs = _programs(cmd)
+        folders = [workspace] + [workspace / Path(a[0]).expanduser() for n, a, _f in programs if n == "cd" and a]
         for target in [*bash_file_targets(cmd)[1], *redirect_targets(cmd)]:
-            why = None if target.startswith("/dev/") else _config_target(target, workspace)
-            if why:
-                return f"the command {why}", False
-        if _CONFIG_IN_SCRIPT.search(cmd) and not re.match(r"\s*(?:cat|less|head|tail|grep|rg|ls)\b[^;&|>]*$", cmd):
-            return "the command names settings, hooks or memory", False
-        net = _NET_TOOLS.search(cmd)
-        if (_SEND.search(cmd) or _CURL_SEND.search(cmd) or _PIPE_TO_NET.search(cmd) or _FETCH_WITH_DATA.search(cmd)
-                or _SCRIPT_SEND.search(cmd) or (net and _REMOTE.search(net.group(0)))):
-            return "the command sends data out", True
-        return None
+            for folder in folders:
+                why = None if target.startswith("/dev/") else _config_target(target, folder)
+                if why:
+                    return f"the command {why}", False
+        for program, argv, _fed in programs:
+            if program == "git" and "config" in argv and any(_CONFIG_KEYS.match(a) for a in argv):
+                return "the command changes git settings that run programs", False
+            if _INTERPRETER.fullmatch(program) and (any(a in ("-c", "-e") for a in argv) or "<<" in cmd) and _CONFIG_IN_SCRIPT.search(cmd):
+                return "the command names settings, hooks or memory", False
+        return ("the command sends data out", True) if _sends(cmd, programs) else None
+    if name == "Git":
+        from axon.permissions.rules import git_call
+        verb, extra, _folder = git_call(args)
+        return ("this git call sends data out", True) if _git_sends([verb, *extra]) else None
     if name in EDIT_TOOLS:
         for path in tool_paths(name, args, keep_prefixed=True):
             why = _config_target(str(path), workspace)
