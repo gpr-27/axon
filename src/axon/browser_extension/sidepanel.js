@@ -1197,6 +1197,11 @@ try {
   });
 } catch (e) { /* ignore */ }
 
+// ---------- text of the page in an answer ----------
+// It stands between these two characters. Axon turns them into marks that the page cannot know (browser_bridge.py).
+const bare = (s) => String(s == null ? '' : s).replace(/[\uE000\uE001]/g, '');
+const pageText = (s) => '\uE000' + bare(s) + '\uE001';
+
 // ---------- frame-aware page access ----------
 class ActionError extends Error {}
 class StopError extends ActionError { constructor(done) { super('stopped by user'); this.done = String(done || ''); } }
@@ -1233,9 +1238,39 @@ async function act(ctx, tabId, frameId, action, params) {
     const level = await levelFor(origin);
     if (!(RANK[level] >= RANK[NEEDED[action]])) throw new ActionError(level === 'ask' ? 'Axon has no permission for ' + origin : lvlMsg(origin, level, action, NEEDED[action]));
   }
+  if (RECEIPT.has(action) && !ctx.before) {
+    ctx.before = await chrome.tabs.get(tabId);
+    await Promise.all(ctx.open.map((x) => runIn(tabId, x, 'before', {}, ctx.job)));
+  }
   await begin(ctx);
   return call(ctx, tabId, frameId, action, params);
 }
+const RECEIPT = new Set(['click', 'click_at', 'type', 'key', 'fill', 'drag', 'upload']);
+// What the action did, as far as it can be seen: the page it led to, or the few lines that are different now.
+async function receipt(ctx) {
+  const id = ctx.tabId, was = ctx.before, out = [];
+  if (!was) return '';
+  ctx.before = null;
+  const rs = await Promise.all(ctx.open.map((f) => runIn(id, f, 'changes', {}, ctx.job)));
+  stopCheck(ctx);
+  let now = await chrome.tabs.get(id).catch(() => null);
+  for (const end = Date.now() + 8000; now && now.status === 'loading' && Date.now() < end;) { stopCheck(ctx); await sleep(100); now = await chrome.tabs.get(id).catch(() => null); }
+  if (!now) return 'The tab was closed by this.';
+  const main = (await listFrames(id))[0], first = ctx.open.find((f) => f.frameId === 0);
+  const left = !main || !first || main.documentId !== first.documentId;
+  ctx.pageChanged = left || now.url !== was.url;
+  if (ctx.pageChanged) scales.delete(id);
+  if (left) out.push('The tab shows another page now' + (now.status === 'loading' ? ' (still loading)' : '') + ': ' + (await aboutTab(now)) + '\nRead it with BrowserRead before you go on. The refs from before are gone.');
+  else {
+    if (now.url !== was.url) out.push('The address changed: ' + (await aboutTab(now)));
+    const lines = rs.flatMap((r) => (r.ok && r.meta && r.meta.lines) || []), more = rs.reduce((n, r) => n + ((r.ok && r.meta && r.meta.more) || 0), 0);
+    if (lines.length) { ctx.pageChanged = true; out.push('What changed on the page:\n' + pageText(lines.slice(0, 20).join('\n')) + (more ? '\n(' + more + ' more changes; BrowserRead shows the page)' : '')); }
+    else if (now.url === was.url) out.push('Nothing changed on the page that can be seen.');
+  }
+  return out.join('\n');
+}
+// The answer of an action: what was done, then what came of it.
+async function answer(ctx, done) { const r = await receipt(ctx); return done + (r ? '\n' + r : ''); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const scales = new Map(); // tabId -> scale of last screenshot (screenshot px per CSS px)
 const lastFill = new Map(); // tabId -> frameIds touched by the last fill batch
@@ -1862,7 +1897,7 @@ async function locatePoint(ctx, tab, x, y) {
 async function aboutTab(t) {
   const u = parseUrl(t.url);
   if (!u) return t.url || '(no page)';
-  if (await mayRead(t.url)) return t.url + '\nTitle: ' + t.title;
+  if (await mayRead(t.url)) return pageText(t.url + '\nTitle: ' + String(t.title || '').replace(/\s+/g, ' ').slice(0, 200));
   return u.origin + ' (Axon has no permission to read this site)';
 }
 // Where in the picture the frames of sites are that Axon may not read: those parts are covered before anything is sent.
@@ -1921,7 +1956,7 @@ const actions = {
   },
   async history() {
     if (!log.length) return '(no activity yet)';
-    return log.slice(-100).map((e) => new Date(e.t).toISOString() + ' ' + e.action + (e.summary ? ' ' + e.summary : '') + (e.origin ? ' @ ' + e.origin : '') + ' ' + (e.ok ? 'ok' : 'ERR ' + (e.err || '')) + ' ' + e.ms + 'ms').join('\n');
+    return log.slice(-100).map((e) => new Date(e.t).toISOString() + ' ' + e.action + (e.summary ? ' ' + e.summary : '') + (e.origin ? ' @ ' + e.origin : '') + ' ' + (e.ok ? 'ok' : 'ERR ' + (e.err ? pageText(e.err) : '')) + ' ' + e.ms + 'ms').join('\n');
   },
   async navigate(p, ctx) {
     const u = parseUrl(p.url);
@@ -2037,7 +2072,7 @@ const actions = {
     if (stopped) throw new StopError(lines.map((l, i) => l || (fields[i] && fields[i].ref) + ' ✗ not filled').join('\n'));
     ctx.fillOks = lines.slice(0, fields.length).map((l) => !!(l && l.includes('✓')));
     ctx.fillN = fields.length;
-    return lines.filter((l) => l != null).concat(extra).join('\n');
+    return answer(ctx, lines.filter((l) => l != null).concat(extra).join('\n'));
   },
   async upload(p, ctx) {
     const tab = await resolveTab(p, 'upload', ctx);
@@ -2054,7 +2089,7 @@ const actions = {
     if (meta && meta.text) lines.push('Target: ' + String(meta.text).slice(0, 100));
     const ok = await confirmCard('Axon wants to upload ' + files.length + ' file(s) to ' + ctx.origin, lines, false, ctx);
     if (!ok) throw new ActionError('user denied');
-    return (await act(ctx, tab.id, fr, 'upload', { ref, files })).result || 'uploaded';
+    return answer(ctx, (await act(ctx, tab.id, fr, 'upload', { ref, files })).result || 'uploaded');
   },
   async click(p, ctx) {
     const tab = await resolveTab(p, 'click', ctx);
@@ -2064,14 +2099,8 @@ const actions = {
     const meta = await inspect(ctx, tab.id, fr, { ref });
     if (meta === null) throw new ActionError(ref + ' could not be inspected; read the page again');
     const approved = await confirmEffect(ctx, 'click', { ref }, meta, 'click');
-    const before = await chrome.tabs.get(tab.id);
     const r = await act(ctx, tab.id, fr, 'click', { ref, approved });
-    await sleep(600);
-    let after;
-    try { after = await chrome.tabs.get(tab.id); } catch (e) { return 'Clicked ' + ref + '; tab closed.'; }
-    const changed = after.url !== before.url || after.title !== before.title;
-    if (changed) { scales.delete(tab.id); ctx.pageChanged = true; }
-    return (r.result || 'Clicked ' + ref + '.') + '\nNow: ' + (await aboutTab(after)) + '\nPage changed: ' + (changed ? 'yes' : 'no/unknown');
+    return answer(ctx, r.result || 'Clicked ' + ref + '.');
   },
   async click_at(p, ctx) {
     const tab = await resolveTab(p, 'click_at', ctx);
@@ -2084,9 +2113,8 @@ const actions = {
     const approved = await confirmEffect(ctx, 'click_at', p, loc.meta, 'click');
     ctx.point = loc.frame === 0 ? { x: loc.x, y: loc.y } : null;
     const r = await act(ctx, tab.id, loc.frame, 'click_at', { x: loc.x, y: loc.y, approved });
-    await sleep(600);
-    scales.delete(tab.id); ctx.pageChanged = true;
-    return r.result || 'Clicked at (' + p.x + ',' + p.y + ')';
+    scales.delete(tab.id);
+    return answer(ctx, r.result || 'Clicked at (' + p.x + ',' + p.y + ')');
   },
   async type(p, ctx) {
     const tab = await resolveTab(p, 'type', ctx);
@@ -2097,7 +2125,7 @@ const actions = {
     // In a one-line field a line break is Enter. In an editor it is only a new line.
     if (meta && meta.tag === 'input') approved = await confirmEffect(ctx, 'type', p, meta, 'type text and press Enter:');
     else await approve(ctx, 'type', p, [String((p.text || '').length) + ' characters' + (p.ref ? ' into ' + p.ref : '')]);
-    return (await act(ctx, tab.id, fr, 'type', { text: p.text, ref: p.ref, clear: p.clear, approved })).result || 'typed';
+    return answer(ctx, (await act(ctx, tab.id, fr, 'type', { text: p.text, ref: p.ref, clear: p.clear, approved })).result || 'typed');
   },
   async key(p, ctx) {
     const tab = await resolveTab(p, 'key', ctx);
@@ -2106,7 +2134,7 @@ const actions = {
     const meta = await inspect(ctx, tab.id, fr, { ref: p.ref, how: 'key', key: p.key, modifiers: p.modifiers });
     const name = (p.modifiers && p.modifiers.length ? p.modifiers.join('+') + '+' : '') + (p.key === ' ' ? 'Space' : p.key);
     const approved = meta ? await confirmEffect(ctx, 'key', p, meta, 'press ' + name + ' on') : '';
-    return (await act(ctx, tab.id, fr, 'key', { key: p.key, ref: p.ref, modifiers: p.modifiers || [], approved })).result || 'key sent';
+    return answer(ctx, (await act(ctx, tab.id, fr, 'key', { key: p.key, ref: p.ref, modifiers: p.modifiers || [], approved })).result || 'key sent');
   },
   async scroll(p, ctx) {
     const tab = await resolveTab(p, 'scroll', ctx);
@@ -2162,11 +2190,11 @@ const actions = {
       const sc = scales.get(tab.id);
       if (!sc) throw new ActionError('take a screenshot first: drag positions are pixels of the latest screenshot');
       const cv = (v) => Number(v) / sc;
-      return (await act(ctx, tab.id, 0, 'drag', await ask(0, { from_x: cv(p.from_x), from_y: cv(p.from_y), to_x: cv(p.to_x), to_y: cv(p.to_y) }))).result || 'dragged';
+      return answer(ctx, (await act(ctx, tab.id, 0, 'drag', await ask(0, { from_x: cv(p.from_x), from_y: cv(p.from_y), to_x: cv(p.to_x), to_y: cv(p.to_y) }))).result || 'dragged');
     }
     const a = refFrame(p.from_ref), b = refFrame(p.to_ref);
     if (a !== b) throw new ActionError('drag between different frames is not supported');
-    return (await act(ctx, tab.id, a, 'drag', await ask(a, { from_ref: p.from_ref, to_ref: p.to_ref }))).result || 'dragged';
+    return answer(ctx, (await act(ctx, tab.id, a, 'drag', await ask(a, { from_ref: p.from_ref, to_ref: p.to_ref }))).result || 'dragged');
   },
   async wait(p, ctx) {
     const tab = await resolveTab(p, 'wait', ctx);
@@ -2297,7 +2325,7 @@ async function runItem(item) {
   {
     // update the narration line in place: what happened, in one sentence
     ctx.finished = true;
-    const txt = body.ok ? String(body.result || '') : String(body.error || '');
+    const txt = bare(body.ok ? body.result : body.error);
     const lines = txt.split('\n').filter((l) => l.trim());
     let head, extra = '';
     if (!body.ok) head = '✗ ' + (lines[0] || 'failed').slice(0, 200);
@@ -2305,7 +2333,7 @@ async function runItem(item) {
       head = '✓ ' + narrate(cmd.action, p, ctx, true);
       if (cmd.action === 'read') head += ' (' + lines.length + ' lines)';
       if (cmd.action === 'fill') {
-        const bad = lines.filter((l) => l.includes('✗'));
+        const bad = lines.slice(0, ctx.fillN).filter((l) => l.includes('✗'));
         if (bad.length) { head = '✓ Filled ' + (ctx.fillN - bad.length) + ' of ' + ctx.fillN + ' fields'; extra = '\n' + bad.slice(0, 6).join('\n'); }
       }
     }
@@ -2319,7 +2347,7 @@ async function runItem(item) {
   current = null;
   if (ctx.warn.length) addWarnChip(ctx.warn);
   pushLog({
-    t: t0, action: cmd.action, summary: summarize(cmd.action, p), origin: ctx.origin || '', ok: body.ok, err: body.error, ms: Date.now() - t0,
+    t: t0, action: cmd.action, summary: summarize(cmd.action, p), origin: ctx.origin || '', ok: body.ok, err: bare(body.error), ms: Date.now() - t0,
     warn: ctx.warn.slice(0, 5), undoable: !!ctx.undoable, tabId: ctx.tabId, frames: ctx.frames,
   });
   await postResult(body);

@@ -26,7 +26,7 @@ async function shut(code) {
   if (closing) return;
   closing = true;
   try { await Promise.race([send('Browser.close'), sleep(3000)]); } catch (e) { /* already gone */ }
-  await sleep(200);
+  for (let i = 0; i < 80 && chrome.exitCode === null; i++) await sleep(100);      // killed too early it leaves its helpers behind
   if (chrome.exitCode === null) chrome.kill('SIGKILL');
   process.exit(code);
 }

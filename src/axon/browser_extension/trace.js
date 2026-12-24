@@ -44,7 +44,8 @@
         return str(b);
       }).join("\n");
     } else s = str(c);
-    s = s.replace(/data:[a-z]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+\/=]+/gi, "[image omitted]")
+    s = s.replace(/<\/?page-text \w+>\n?/g, "")          // the marks around page text are for the model
+         .replace(/data:[a-z]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+\/=]+/gi, "[image omitted]")
          .replace(/[A-Za-z0-9+\/=]{400,}/g, "[binary omitted]");
     if (s.length > MAX_CHARS) s = s.slice(0, MAX_CHARS) + "\n… (" + (s.length - MAX_CHARS) + " more chars)";
     return s;

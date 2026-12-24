@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import urllib.request
 
@@ -111,7 +112,8 @@ def test_act_and_extract_route_to_actions(server, monkeypatch):
     t.join()
     bb.get_bridge().last_poll = time.time()
     t = _answer_once(server, "[]", lambda c: c["params"]["kind"] == "table")
-    assert bb.BrowserExtractTool().run({"kind": "table"}, None) == "[]"
+    out = bb.BrowserExtractTool().run({"kind": "table"}, None)                     # page data stands between marks
+    assert re.search(r"<page-text (\w+)>\n\[\]\n</page-text \1>$", out)
     t.join()
 
 
