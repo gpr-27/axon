@@ -11,7 +11,7 @@ from typing import Any, Literal
 from axon import platform as plat
 from axon.ui import decision_help, live_status
 from axon.ui.picker import SelectItem, Selector
-from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE, sanitize, strip_ansi
+from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE, sanitize, strip_ansi, wrap_ansi
 
 
 def _clean(text: Any) -> str:
@@ -120,33 +120,41 @@ def _diff_preview(tool_name: str, args: dict[str, Any], width: int) -> list[str]
         return []
 
 
+_COMMAND_ROWS = 200
+
+
+def _whole(text: Any, width: int, lead: str, style: str, limit: int = _COMMAND_ROWS) -> list[str]:
+    """What you are asked to allow, never cut without saying so."""
+    rows = [r for line in str(text).splitlines() or [""] for r in wrap_ansi(_clean(line).expandtabs(4), width)]
+    shown = [f"    {lead if i == 0 else ' ' * len(strip_ansi(lead))}{style}{r}{RST}" for i, r in enumerate(rows[:limit])]
+    if len(rows) > limit:
+        shown.append(f"    {ROSE}{len(rows) - limit} more lines are not shown here{RST}")
+    return shown
+
+
 def _detail_lines(tool_name: str, args: dict[str, Any], reason: str) -> list[str]:
     cols = plat.term_size()[0]
     width = max(20, cols - 8)
     lines: list[str] = []
     if tool_name == "Bash":
-        cmd = str(args.get("command", ""))
-        for i, part in enumerate(cmd.splitlines()[:12] or [""]):
-            lines.append(f"    {GOLD}{'$' if i == 0 else ' '}{RST} {WHITE}{BOLD}{plat.truncate_ansi(_clean(part), width)}{RST}")
+        lines += _whole(args.get("command", ""), width, f"{GOLD}${RST} ", WHITE + BOLD)
         if args.get("description"):
-            lines.append(f"    {SLATE}{plat.truncate_ansi(_clean(args['description']), width)}{RST}")
+            lines += _whole(args["description"], width, "", SLATE)
         lines.append(f"    {DARK_SLATE}runs in {plat.shell_name()}{RST}")
     elif "path" in args or "file_path" in args:
         preview = _diff_preview(tool_name, args, cols - 4)
         if preview:
             lines.extend(preview)
-            if reason:
-                lines.append(f"    {DARK_SLATE}{plat.truncate_ansi(_clean(reason), width)}{RST}")
-            return lines
-        lines.append(f"    {WHITE}{BOLD}{plat.truncate_ansi(_clean(args.get('path') or args.get('file_path')), width)}{RST}")
+            return lines + (_whole(reason, width, "", DARK_SLATE) if reason else [])
+        lines += _whole(args.get("path") or args.get("file_path"), width, "", WHITE + BOLD)
     else:
         try:
             text = json.dumps(args, ensure_ascii=False)
         except (TypeError, ValueError):
             text = str(args)
-        lines.append(f"    {SLATE}{plat.truncate_ansi(_clean(text), width)}{RST}")
+        lines += _whole(text, width, "", SLATE, limit=30)
     if reason:
-        lines.append(f"    {DARK_SLATE}{plat.truncate_ansi(_clean(reason), width)}{RST}")
+        lines += _whole(reason, width, "", DARK_SLATE)
     return lines
 
 

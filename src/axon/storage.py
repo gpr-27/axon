@@ -629,6 +629,9 @@ HOME_ENTRIES: dict[str, str] = {
     "bug-reports": "saved bug reports", "backup": "originals kept by migrations",
     "migrations": "migration markers", "projects": "per-project data",
     "run": "what the running chats are doing, and messages not sent yet (axon.db)",
+    "memory.db": "index of what Axon remembers", "memory.db-shm": "part of memory.db while Axon runs",
+    "memory.db-wal": "part of memory.db while Axon runs", "memory.lock": "lets one Axon at a time change the memory (empty)",
+    "files": "list of files uploaded to a provider",
 }
 LEGACY_HOME_ENTRIES: dict[str, str] = {
     "sessions": "legacy flat transcripts (moved into projects/ at startup)",

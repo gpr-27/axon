@@ -231,10 +231,9 @@ def _tool_lines(v: View, now: float) -> list[str]:
                 _join(f"running {len(v.tools)} tools at once", tail), _join(f"{len(v.tools)} tools", tail)]
     tool = v.tools[0]
     name = _clip(tool.name, 30)
-    what = _clip(tool.what, 70)
     tail = _join(secs(now - tool.t0), step)
-    return [_join(f"running {name}: {what}" if what else f"running {name}", tail),
-            _join(f"running {name}", tail)]
+    whats = [_clip(tool.what, n) for n in (70, 45, 30, 18)] if tool.what else []       # cut the command before dropping it
+    return [*(_join(f"running {name}: {what}", tail) for what in whats), _join(f"running {name}", tail)]
 
 
 def _model_lines(v: View, now: float) -> list[str]:

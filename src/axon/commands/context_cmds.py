@@ -11,6 +11,7 @@ from axon.commands.common import (
     typed_hint,
 )
 from axon.commands.registry import CommandResult, command
+from axon.tools.base import plural
 from axon.ui.theme import BOLD, CYAN, DARK_SLATE, DIM, GOLD, LBLUE, MINT, PURPLE, ROSE, RST, SLATE, TEAL, WHITE
 
 CAT = "Context & Cost"
@@ -457,7 +458,8 @@ def handle_compact(agent: Any, arg: str) -> CommandResult:
         call = f"{int(u.input or 0):,} in · {int(u.output or 0):,} out"
         try:
             from axon.providers.pricing import cost_for
-            call += f" · {fmt_usd(cost_for(agent.settings.model, u), 4)}"
+            from axon.ui.render import cost_note
+            call += cost_note(cost_for(agent.settings.model, u))
         except Exception:
             pass
     if conv.messages == original:
@@ -694,7 +696,7 @@ def handle_cost(agent: Any, arg: str) -> CommandResult:
     from axon.session.store import is_user_prompt
     user_turns = sum(1 for m in getattr(agent.conversation, "messages", []) if isinstance(m, dict) and is_user_prompt(m)) if hasattr(agent, "conversation") else 0
     print()
-    kv("Total", f"{GOLD}{BOLD}{fmt_usd(total, 5)}{RST}  {SLATE}{calls} calls · {fmt_tokens(tok_in)} in · {fmt_tokens(tok_out)} out{RST}")
+    kv("Total", f"{GOLD}{BOLD}{fmt_usd(total, 5)}{RST}  {SLATE}{plural(calls, 'call')} · {fmt_tokens(tok_in)} in · {fmt_tokens(tok_out)} out{RST}")
     if tok_in:
         kv("Cache hit rate", f"{cache_read / tok_in * 100:.1f}% of input tokens read from cache")
     cache = prompt_cache_stats(agent)
@@ -702,7 +704,7 @@ def handle_cost(agent: Any, arg: str) -> CommandResult:
         warm = f"{MINT}warm{RST}" if cache["warm"] else f"{SLATE}cold{RST}"
         cause = f" · last miss: {cache['last_miss_cause']}" if cache["last_miss_cause"] else ""
         kv("Prompt cache (main)", f"{cache['hit_ratio'] * 100:.0f}% of input read from cache · {cache['hits']} hit / "
-                                  f"{cache['misses']} miss call(s) · {warm}{SLATE}{cause}{RST}")
+                                  f"{cache['misses']} miss · {warm}{SLATE}{cause}{RST}")
     try:
         cf = Decimal(str(ledger.uncached_counterfactual(model) if model else ledger.uncached_counterfactual()))
         saved = cf - total
@@ -712,14 +714,14 @@ def handle_cost(agent: Any, arg: str) -> CommandResult:
         pass
     turns = user_turns or main_calls
     if turns:
-        kv("Per turn", f"{fmt_usd(total / turns, 5)} avg over {turns} turn(s)")
+        kv("Per turn", f"{fmt_usd(total / turns, 5)} avg over {plural(turns, 'turn')}")
     if sub_cost:
         kv("Subagents", f"{fmt_usd(sub_cost, 5)} ({float(sub_cost / total * 100) if total else 0:.0f}% of total)")
     try:
         ws_ledger = session.load_workspace_ledger(model)
         if _is_ledger(ws_ledger):
             chats = getattr(ws_ledger, "chat_count", 0)
-            kv("Workspace total", f"{fmt_usd(ws_ledger.total(), 4)} across {chats} session(s)")
+            kv("Workspace total", f"{fmt_usd(ws_ledger.total(), 4)} across {plural(chats, 'session')}")
     except Exception:
         pass
     typed_hint("    /cost calls lists every API call · /pricing shows model rates")

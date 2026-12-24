@@ -22,6 +22,7 @@ from typing import Any
 
 from axon import platform as plat
 from axon.ui.picker import Selector
+from axon.tools.base import plural
 from axon.ui.theme import (
     BOLD, CYAN, DARK_SLATE, GOLD, GRAY_BG, MINT, RST, ROSE, SLATE, TEAL, WHITE,
     display_width, glyph, middle_ellipsis, pad, truncate, wrap_ansi,
@@ -449,7 +450,7 @@ def usage_lines(agent: Any, width: int) -> list[str]:
     else:
         def kv(label: str, value: str) -> None:
             out.append(_fit(f"    {SLATE}{pad(label, 15)}{RST} {value}", width))
-        kv("Total cost", f"{WHITE}{BOLD}{usd(su.total_cost)}{RST}  {SLATE}{su.calls} API calls{RST}")
+        kv("Total cost", f"{WHITE}{BOLD}{usd(su.total_cost)}{RST}  {SLATE}{plural(su.calls, 'API call')}{RST}")
         wall = dur(su.wall_s)
         kv("API duration", f"{WHITE}{dur(su.api_s)}{RST}  {SLATE}provider wait{RST}"
            if su.api_s is not None else f"{SLATE}n/a (no timed call recorded){RST}")

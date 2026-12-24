@@ -255,8 +255,8 @@ def real_reason(c: CardCall) -> str:
     description = c.inp.get("description") if isinstance(c.inp, dict) else None
     if isinstance(description, str) and " ".join(description.split()).rstrip(".").lower() == why.rstrip(".").lower():
         return ""
-    if c.total > 1 and c.why_source != "model-thinking" and c.said and _same_words(c.said, why):
-        return ""           # one sentence for the whole batch, printed right above: not this one call's reason
+    if c.why_source != "model-thinking" and c.said and _same_words(c.said, why):
+        return ""           # the sentence is printed right above the cards
     return why
 
 
@@ -383,7 +383,7 @@ def run_text(c: CardCall, note: str = "") -> str:
         code = bash_exit_code(c.content) if c.name in _BASH_TOOLS else 0
         if code:
             bits.append(f"exit {code}")
-        if secs:
+        if secs and not _plain_decline(c):      # nothing ran: the time was yours, reading the question
             bits.append(secs)
         if note:
             bits.append(note)
@@ -585,6 +585,10 @@ def output_rows(c: CardCall, width: int) -> list[str]:
     if name in _DIFF_TOOLS:
         return _diff_output(c, width)
     lines = _text_lines(text)
+    if name == "AskUserQuestion":
+        picked = re.findall(r'^- "(.*)" -> (.*)$', text, re.M)       # one question is on the input row already
+        return [r for q, a in picked for r in _wrap(f"{MUTED}{q} {glyph('arrow')}{RST} {TEXT}{a}{RST}" if len(picked) > 1
+                                                    else f"{TEXT}{a}{RST}", width, INPUT_ROWS)] or _generic_output(c, width)
     if name in _LS_TOOLS:
         names = _ls_names(lines)
         return [_names_row(names, width, c.hint)] if names else [f"{MUTED}(empty directory){RST}"]
@@ -604,7 +608,7 @@ def output_rows(c: CardCall, width: int) -> list[str]:
 
 # ─── the card ──────────────────────────────────────────────────────────────
 
-def _one_row(rows: list[str], width: int) -> list[str]:
+def _one_row(rows: list[str], width: int, hint: str = "") -> list[str]:
     """The preview squeezed to one row: the first row, with the '+N more' pointer behind it when there is room."""
     if len(rows) <= 1:
         return rows
@@ -614,7 +618,8 @@ def _one_row(rows: list[str], width: int) -> list[str]:
         short = f"{SUBTLE}+{m.group(1)} {glyph('dot')} {m.group(2)}{RST}"
         room = width - display_width(short) - 2
         return [truncate(rows[0], max(8, room)) + "  " + short]
-    return rows[:1]
+    short = f"{SUBTLE}+{len(rows) - 1} {glyph('dot')} {hint or '/output'}{RST}"
+    return [truncate(rows[0], max(8, width - display_width(short) - 2)) + "  " + short]
 
 
 def card_rows(c: CardCall, width: int) -> list[str]:
@@ -632,8 +637,8 @@ def card_rows(c: CardCall, width: int) -> list[str]:
     note = ""
     if len(output) == 1 and strip_ansi(output[0]).strip() in _EMPTY_NOTES:
         note, output = strip_ansi(output[0]).strip().strip("()"), []       # said on the run line, not as an empty row
-    if width < SHOW_PREVIEW_FROM:
-        output = _one_row(output, text_w)
+    if width < SHOW_PREVIEW_FROM and c.name not in _DIFF_TOOLS and c.name != "TodoWrite":     # a change and the plan stay whole
+        output = _one_row(output, text_w, c.hint)
     fields: list[tuple[str, list[str]]] = []
     reason = choose_text(c, with_name=display_width(label) > name_w) if width >= SHOW_CHOOSE_FROM else ""
     if reason:

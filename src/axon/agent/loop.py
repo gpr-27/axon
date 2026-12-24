@@ -380,6 +380,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self._prev_round_tools: list[ToolUseBlock] = []
         self._rationales: dict[str, tuple[str, str]] = {}
         self._tool_timings: dict[str, float] = {}
+        self._answer_waits: dict[str, float] = {}        # call id -> seconds its permission question was open
         self._pending_context: list[str] = []       # `!cmd` output etc., prepended to the next prompt
         self._hook_stop: str = ""                    # set when a hook returned continue:false mid-turn
         self.decline_ends_turn = False               # set where a person answers prompts (the terminal, the web page)

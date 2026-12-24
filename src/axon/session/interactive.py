@@ -12,8 +12,9 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from axon.session.store import SessionStore
+from axon.tools.base import plural
 from axon.ui.picker import pick
-from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, term_width
+from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, display_width, term_width, truncate
 
 if TYPE_CHECKING:
     from axon.agent.loop import Agent
@@ -43,7 +44,7 @@ def handle_sessions_list(store: SessionStore) -> None:
     if not recent:
         print(f"\n  {SLATE}No saved sessions for project {_project_name(store)} (store: {store.session_dir}).{RST}")
         if trash:
-            print(f"  {SLATE}{len(trash)} deleted session(s) in the trash: /restore lists them.{RST}")
+            print(f"  {SLATE}{plural(len(trash), 'deleted session')} in the trash: /restore lists them.{RST}")
         print()
         return
 
@@ -77,7 +78,7 @@ def handle_sessions_list(store: SessionStore) -> None:
         " · `←` opens the switcher",
     ]
     if trash:
-        table_lines.append(f"> {len(trash)} deleted session(s) in the trash (`/restore` to list)")
+        table_lines.append(f"> {plural(len(trash), 'deleted session')} in the trash (`/restore` to list)")
     print(format_markdown("\n".join(table_lines)))
 
 
@@ -110,7 +111,7 @@ def handle_session_delete(store: SessionStore, session_id: str = "") -> None:
     clean_arg = session_id.strip()
     if clean_arg in ("--all", "-a", "all", "clear"):
         count = store.delete_all_sessions()
-        print(f"\n  {MINT}✓ Moved {count} session(s) of this workspace to the trash.{RST} "
+        print(f"\n  {MINT}✓ Moved {plural(count, 'session')} of this workspace to the trash.{RST} "
               f"{SLATE}{_typed_only('(/restore <id> brings one back)')}{RST}\n")
         return
 
@@ -128,7 +129,8 @@ def handle_session_delete(store: SessionStore, session_id: str = "") -> None:
                 print(f"\n  {ROSE}✗ Session not found: {clean_arg}{RST}\n")
             return
     else:
-        picker_options = [f"{m.session_id}  (${m.total_cost:.4f} · {m.first_prompt[:25]})" for m in recent]
+        from axon.ui import render
+        picker_options = [f"{m.session_id}  ({m.first_prompt[:25]}{render.cost_note(m.total_cost)})" for m in recent]
         chosen = pick(picker_options, title="Select Session to Delete")
         if not chosen:
             print(f"\n  {SLATE}(Delete cancelled){RST}\n")
@@ -156,11 +158,12 @@ def render_restored_conversation(conversation: Any, session_id: str, ledger: Any
     out_tok = int(getattr(ledger, "total_output_tokens", 0) or 0) if ledger is not None else 0
     tot_tok = in_tok + out_tok
     cost_val = float(getattr(ledger, "total_cost", 0.0) or 0.0) if ledger is not None else 0.0
-    hdr_metrics = f" · {tot_tok:,} tokens · ${cost_val:.5f}" if tot_tok > 0 else ""
+    from axon.ui import render
+    hdr_metrics = f" · {tot_tok:,} tokens" if tot_tok > 0 else ""
 
-    fill = max(2, width - len(session_id) - len(hdr_metrics) - 45)
-    print(f"\n  {DARK_SLATE}╭── {TEAL}Restored Chat Session:{RST} {BOLD}{WHITE}{session_id}{RST} "
-          f"{SLATE}({len(msgs)} messages{hdr_metrics}){DARK_SLATE} {'─' * fill}╮{RST}\n")
+    head = truncate(f"{TEAL}Restored Chat Session:{RST} {BOLD}{WHITE}{session_id}{RST} "
+                    f"{SLATE}({plural(len(msgs), 'message')}{hdr_metrics}){RST}", width - 7)
+    print(f"\n  {DARK_SLATE}╭──{RST} {head} {DARK_SLATE}{'─' * (width - 6 - display_width(head))}╮{RST}\n")
 
     rows: list[str] = []
     if path:
@@ -178,7 +181,7 @@ def render_restored_conversation(conversation: Any, session_id: str, ledger: Any
     sys.stdout.write("\n".join(rows) + "\n")
     print(f"  {SLATE}{_typed_only('/transcript opens it with every tool output expandable')}{RST}\n")
 
-    if ledger is not None:
+    if ledger is not None and render.USAGE_SUMMARY:
         reason_tok = int(getattr(ledger, "total_reasoning_tokens", 0) or 0)
         reason_info = f" · reasoning: {reason_tok:,}" if reason_tok > 0 else ""
         usage_txt = f"{WHITE}{BOLD}{tot_tok:,}{RST} {SLATE}tokens (in: {in_tok:,} · out: {out_tok:,}{reason_info}){RST}" if tot_tok else f"{SLATE}no usage recorded{RST}"
@@ -193,12 +196,13 @@ def pick_session(recent: list[Any], active_id: str = "", project: str = "") -> s
         labels = {f"{m.session_id}  · {m.first_prompt[:40]}": m.session_id for m in recent}
         sel = pick(list(labels), title="Select Session to Resume")
         return labels.get(sel) if sel else None
+    from axon.ui import render
     from axon.ui.picker import SelectItem, Selector
     items = []
     for m in recent:
         star = f"{GOLD}★{RST}" if getattr(m, "is_starred", False) else " "
         tags = " ".join(f"#{t}" for t in getattr(m, "tags", []) or [])
-        hint = f"{_fmt_ts(m.created_at)} · {m.message_count} msgs · ${float(getattr(m, 'total_cost', 0.0)):.4f}"
+        hint = f"{_fmt_ts(m.created_at)} · {m.message_count} msgs{render.cost_note(getattr(m, 'total_cost', 0.0))}"
         items.append(SelectItem(label=(m.first_prompt or m.session_id)[:70], value=m.session_id, hint=hint, badge=star,
                                 search=f"{m.session_id} {tags} {m.model}"))
     title = f"Resume session · {project}" if project else "Resume session"

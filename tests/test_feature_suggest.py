@@ -63,7 +63,7 @@ def test_edit_without_tests_suggests_verify(ws: Path) -> None:
     a = agent_for([_trace([edit()])], ws)
     sugs = sg.suggest_next(a, available=avail(), check_git=False)
     assert cmds(sugs) == ["/verify"]
-    assert "1 file(s) edited" in sugs[0].reason
+    assert "1 file edited" in sugs[0].reason
 
 
 def test_verify_falls_back_to_test_command(ws: Path) -> None:
@@ -150,7 +150,7 @@ def test_max_three_and_deterministic(tmp_path: Path) -> None:
     first = sg.suggest_next(a, available=avail(), check_git=False)
     assert len(first) == 3
     assert first == sg.suggest_next(a, available=avail(), check_git=False)
-    assert cmds(first)[:2] == ["/fix", "Continue with the remaining 1 todo item(s)."]
+    assert cmds(first)[:2] == ["/fix", "Continue with the remaining 1 todo item."]
 
 
 def test_render_suggestions() -> None:

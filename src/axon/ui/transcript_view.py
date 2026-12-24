@@ -552,9 +552,11 @@ class Layout:
 
 # ─── the viewer ────────────────────────────────────────────────────────────
 
-def footer_help() -> str:
+def footer_help(width: int = 0) -> str:
+    """The keys, on one row: a narrow window (*width* columns) gets the main ones."""
     d = glyph("dot")
-    return f"click/enter expand {d} e/c all {d} {{ }} prompts {d} / search {d} y copy {d} v editor {d} q close"
+    full = f"click/enter expand {d} e/c all {d} {{ }} prompts {d} / search {d} y copy {d} v editor {d} q close"
+    return full if not width or len(full) <= width else f"enter expand {d} / search {d} y copy {d} q close"
 
 
 class TranscriptViewer:
@@ -695,7 +697,7 @@ class TranscriptViewer:
         elif self.message:
             foot = f"{T.TEXT}{self.message}{R}"
         else:
-            foot = f"{T.MUTED}{footer_help()}{R}"
+            foot = f"{T.MUTED}{footer_help(w - (10 if self.query else 0))}{R}"
             if self.query:
                 foot = f"{T.MUTED}n/N next {d} {R}" + foot
         out.append(truncate(foot, w))

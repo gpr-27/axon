@@ -852,7 +852,7 @@ class PermissionEngine:
             return Decision("allow", f"'{name}' is allowed by default.")
         if mode == "acceptEdits":
             return Decision("ask", "acceptEdits requires confirmation for shell/network commands.")
-        return Decision("ask", f"Command or modification '{name}' requires user approval.")
+        return Decision("ask", "This mode asks before it runs commands or changes files.")
 
     def _redirects_outside(self, rule: Rule, args: dict[str, Any]) -> bool:
         """True when a prefix/glob allow rule matched a command that redirects its output to a file outside the

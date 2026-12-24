@@ -1,8 +1,10 @@
 """
 Tests for Session store and Ledger accounting.
 """
+import contextlib
 from pathlib import Path
 from decimal import Decimal
+from unittest import mock
 from axon.session.store import SessionStore
 from axon.session.ledger import Ledger
 from axon.providers.base import Usage
@@ -91,15 +93,14 @@ def test_unlimited_session_loading_and_token_metrics(workspace: Path):
     # Verify render_restored_conversation includes tokens and cost
     conv = store.load("test_bulk_sess_05")
     ledger = store.load_ledger("test_bulk_sess_05", "claude-3-7-sonnet-20250219")
-    buf = io.StringIO()
-    old_stdout = sys.stdout
-    try:
-        sys.stdout = buf
-        render_restored_conversation(conv, "test_bulk_sess_05", ledger=ledger)
-    finally:
-        sys.stdout = old_stdout
+    def restored(costs: bool) -> str:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch("axon.ui.render.USAGE_SUMMARY", costs):
+            render_restored_conversation(conv, "test_bulk_sess_05", ledger=ledger)
+        return buf.getvalue()
 
-    rendered_text = buf.getvalue()
+    assert "$" not in restored(False)                    # dollar figures only with the usage_summary setting
+    rendered_text = restored(True)
     assert "Restored Chat Session" in rendered_text
     assert "tokens" in rendered_text
     assert "Total Cost" in rendered_text

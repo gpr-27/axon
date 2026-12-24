@@ -30,6 +30,7 @@ from typing import Any, Callable, Iterable
 from axon import childenv
 
 from axon.features import FeatureCommand
+from axon.tools.base import plural
 from axon.ui.theme import BOLD, DIM, GOLD, MINT, RST, SLATE, WHITE, glyph, safe_text
 
 MAX_SUGGESTIONS = 3
@@ -244,16 +245,16 @@ def suggest_next(agent: Any, result: Any = None, *, available: Callable[[str], b
         add(("/fix", "/autofix"), "tests failed in the last Bash run",
             ("fix the tests", "Fix the failing tests from the last run, then re-run them."))
     elif failed_turn or errors:
-        why = f"{len(errors)} tool call(s) failed ({', '.join(sorted(set(errors)))})" if errors else f"turn ended with '{stop}'"
+        why = f"{plural(len(errors), 'tool call')} failed ({', '.join(sorted(set(errors)))})" if errors else f"turn ended with '{stop}'"
         add(("/fix", "/autofix"), why, ("fix it", "Investigate and fix the error from the last step."))
 
     todos = pending_todos(agent)
     if todos:
-        add((), f"{todos} plan item(s) still pending", ("continue", f"Continue with the remaining {todos} todo item(s)."))
+        add((), f"{plural(todos, 'plan item')} still pending", ("continue", f"Continue with the remaining {plural(todos, 'todo item')}."))
 
     if edits and not tests:
         n = len([e for e in edits if e != "?"]) or len(edits)
-        add(("/verify", "/test", "/autofix"), f"{n} file(s) edited but no tests were run",
+        add(("/verify", "/test", "/autofix"), f"{plural(n, 'file')} edited but no tests were run",
                 ("run tests", "Run the project's tests and report the results."))
     if edits and check_git and git_dirty(_workspace(agent)):
         add(("/commit",), "working tree has uncommitted changes",

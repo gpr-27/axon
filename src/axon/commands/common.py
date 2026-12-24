@@ -10,19 +10,60 @@ import shlex
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from axon import childenv
 
 from axon.storage import axon_home as _axon_home
-from axon.ui.theme import BOLD, DARK_SLATE, DIM, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, strip_ansi, term_width
+from axon.ui.theme import BOLD, DARK_SLATE, DIM, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, fold_row, strip_ansi, term_width
 
 
 # ─── Output ─────────────────────────────────────────────────────────────────
 
 def width() -> int:
-    return max(48, min(100, term_width() - 4))
+    return max(30, min(100, term_width() - 4))
+
+
+class _Folded:
+    """``sys.stdout`` while a command prints: a printed row wider than the window is folded at spaces instead of being
+    cut in the middle of a word by the terminal. Everything else about the stream is the real one's."""
+
+    def __init__(self, real: Any) -> None:
+        self._real = real
+        self._at_start = True
+        self.active = True
+
+    def write(self, text: str) -> int:
+        text_out = text
+        if self.active and len(text) > 20:
+            cols, rows = term_width(), text.split("\n")
+            first = 0 if self._at_start else 1           # the end of a row that is partly written stays as it is
+            text_out = "\n".join(rows[:first] + [fold_row(row, cols) for row in rows[first:]])
+        if text:
+            self._at_start = text.endswith("\n")
+        self._real.write(text_out)
+        return len(text)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+@contextmanager
+def folded_output() -> Iterator[None]:
+    """Long rows printed inside are folded to the window. Only for a terminal: a file or a pipe gets the rows as they are."""
+    if not is_tty():
+        yield
+        return
+    out = _Folded(sys.stdout)
+    sys.stdout = out  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        out.active = False                 # whoever kept a reference (full screen started here) gets the plain stream
+        if sys.stdout is out:
+            sys.stdout = out._real
 
 
 def header(title: str, subtitle: str = "", color: str = GOLD) -> None:

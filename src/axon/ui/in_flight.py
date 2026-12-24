@@ -394,6 +394,8 @@ class InFlightInputListener:
         item = take() if callable(take) else None
         if item is not None:
             self._ed.set_text(getattr(item, "text", "") or "")
+            if self._footer is not None:
+                self._footer.notice("", 0.0)            # "#1 queued" is over
 
     def _edit_queued(self, item_id: int) -> None:
         """Take a waiting message back into the editor (a click on "edit"); a draft in progress is not overwritten."""
@@ -453,7 +455,10 @@ class InFlightInputListener:
             _thread.interrupt_main()
         if not self._interrupting:      # a second Esc while the turn winds down says nothing new
             self._interrupting = True
-            _say(f"\n  {ROSE}⏹ Interrupting…{RST}\n")
+            if self._footer is not None and self._footer.height():
+                self._footer.notice("⏹ Interrupting…", 5.0)      # printed, it would land in the middle of the answer
+            else:
+                _say(f"\n  {ROSE}⏹ Interrupting…{RST}\n")
 
     # ── submissions ────────────────────────────────────────────────────────
     def _submit_line(self, line: str, steer: bool = True) -> None:
@@ -496,7 +501,7 @@ class InFlightInputListener:
             if footer is not None and footer.height():
                 # the pinned footer lists the queue under the input box: nothing is printed into the reply
                 # that is streaming above it; the turn echoes the message when the model reads it
-                footer.notice(f"queued #{item.id}" + (f" \u00b7 {state}" if state else ""), 3.0)
+                footer.notice(f"#{item.id} {state or 'queued'}", 3.0)
             else:
                 try:
                     item.shown = True

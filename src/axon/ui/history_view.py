@@ -22,6 +22,7 @@ from axon.ui.theme import (
     ACCENT, BOLD, BORDER, DIM, ERROR, INFO, ITALIC, MUTED, RST, SUBTLE, SUCCESS, TEXT, WARNING,
     display_width, glyph, layout_width, sanitize, truncate, wrap_ansi,
 )
+from axon.untrusted import unwrap
 
 
 def _text_of(content: Any) -> str:
@@ -61,22 +62,30 @@ def _full_output(result: dict[str, Any]) -> str:
             return relocate_recorded_path(full).read_text(encoding="utf-8", errors="replace")
         except OSError:
             pass
-    content = result.get("content", "")
-    return content if isinstance(content, str) else _text_of(content) or json.dumps(content, default=str)
+    return _model_text(result)
 
 
 def _then_text(result: dict[str, Any], next_step: int) -> str:
     """Where a stored result went: the content the model saw, sized like the live timeline sizes it."""
-    content = result.get("content", "")
-    text = content if isinstance(content, str) else _text_of(content) or json.dumps(content, default=str)
+    text = _model_text(result)
     est = max(1, int(len(text) / 3.7)) if text else 0
     return _decision.then_text(len(text.encode("utf-8", errors="replace")), est, next_step)
 
 
 def _model_text(result: dict[str, Any]) -> str:
-    """The tool result exactly as the model received it (the transcript keeps that text)."""
+    """The tool result as the model received it (the transcript keeps that text), without the ``<untrusted>`` markers
+    around it, which the live view does not show or count either."""
     content = result.get("content", "")
-    return content if isinstance(content, str) else _text_of(content) or json.dumps(content, default=str)
+    return unwrap(content if isinstance(content, str) else _text_of(content) or json.dumps(content, default=str))
+
+
+def _without_added(content: str, added: list[str]) -> str:
+    """The tool result without the messages typed while it ran, which the loop joins to it: they have their own row."""
+    from axon.context.messages import STEER_PREFIX
+    for text in added:
+        for gap in ("\n\n", "\n"):
+            content = content.replace(f"{gap}{STEER_PREFIX} {text}", "", 1)
+    return content
 
 
 _PAGE_DATA = ("\n[Axon in Chrome observed", "\n[Active tab:")      # page data the side panel adds after the typed text
@@ -133,10 +142,13 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
     records = _records(path)
     results: dict[str, dict[str, Any]] = {}
     permissions: dict[str, dict[str, Any]] = {}     # tool_use_id -> its permission decision
+    added = [str(r["data"].get("text", "")) for r in records if r.get("type") == "steer_message" and isinstance(r.get("data"), dict)]
     for r in records:
         if r.get("type") == "tool_results" and isinstance(r.get("data"), list):
             for res in r["data"]:
                 if isinstance(res, dict) and res.get("tool_use_id"):
+                    if isinstance(res.get("content"), str):
+                        res["content"] = _without_added(res["content"], added)
                     results[str(res["tool_use_id"])] = res
         elif r.get("type") == "permission" and isinstance(r.get("data"), dict) and r["data"].get("tool_use_id"):
             permissions[str(r["data"]["tool_use_id"])] = r["data"]
@@ -318,7 +330,8 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
                 add_many((f"{rail}{r}" for r in tool_cards.compact_rows(call, width - 2)), (tool_tags or {}).get(call_id))
             else:
                 add_many((f"{rail}  {r}" for r in tool_cards.card_rows(call, width - 6)), (tool_tags or {}).get(call_id))
-        if not clean:
+        found = [results.get(str(tu.get("id", ""))) for tu in uses]
+        if not clean and all(r is not None and str(r.get("content", "")) != "User declined this action." for r in found):
             add(f"{rail}  {tool_cards.step_results_text(len(uses), n_bytes, n_tokens, state['step'] + 1, width - 6)}")
 
     typed = _typed_prompts(records)

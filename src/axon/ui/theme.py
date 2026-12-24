@@ -19,6 +19,7 @@ import re
 import sys
 import threading
 import unicodedata
+from typing import Any
 
 # Every component that writes to the terminal from more than one thread (renderer, spinner,
 # in-flight input listener, background notifiers) must hold this lock while writing.
@@ -111,7 +112,7 @@ STRIKE = _sgr("9")
 _DARK: dict[str, tuple[tuple[int, int, int], int]] = {
     "PRIMARY": ((94, 210, 200), 80), "ACCENT": ((206, 209, 216), 252), "SUCCESS": ((134, 222, 140), 114),
     "WARNING": ((246, 196, 92), 221), "ERROR": ((255, 120, 120), 210), "INFO": ((122, 182, 255), 111),
-    "TEXT": ((228, 230, 236), 254), "MUTED": ((140, 146, 160), 245), "SUBTLE": ((100, 106, 120), 241),
+    "TEXT": ((228, 230, 236), 254), "MUTED": ((140, 146, 160), 245), "SUBTLE": ((120, 126, 142), 244),
     "BORDER": ((72, 78, 92), 239), "CODE_FG": ((240, 190, 140), 216), "CODE_BG": ((38, 41, 50), 236),
     "DIFF_ADD": ((134, 222, 140), 114), "DIFF_DEL": ((255, 120, 120), 210),
     "DIFF_ADD_BG": ((24, 58, 36), 22), "DIFF_DEL_BG": ((70, 28, 32), 52), "LINK": ((122, 182, 255), 111),
@@ -126,7 +127,7 @@ _DARK: dict[str, tuple[tuple[int, int, int], int]] = {
 _LIGHT = {
     "PRIMARY": ((0, 128, 120), 30), "ACCENT": ((58, 62, 72), 238), "SUCCESS": ((20, 130, 50), 28),
     "WARNING": ((165, 105, 0), 136), "ERROR": ((190, 40, 40), 160), "INFO": ((20, 90, 200), 26),
-    "TEXT": ((30, 32, 40), 235), "MUTED": ((88, 94, 108), 242), "SUBTLE": ((125, 130, 145), 245),
+    "TEXT": ((30, 32, 40), 235), "MUTED": ((88, 94, 108), 242), "SUBTLE": ((106, 111, 125), 243),
     "BORDER": ((180, 184, 192), 250), "CODE_FG": ((150, 70, 20), 130), "CODE_BG": ((236, 238, 242), 255),
     "DIFF_ADD": ((20, 130, 50), 28), "DIFF_DEL": ((190, 40, 40), 160),
     "DIFF_ADD_BG": ((218, 244, 222), 194), "DIFF_DEL_BG": ((250, 224, 224), 224), "LINK": ((20, 90, 200), 26),
@@ -146,11 +147,11 @@ _HIGH_CONTRAST = {
     "CYAN": ((0, 255, 255), 51), "AMBER": ((255, 175, 0), 214), "SKY": ((95, 215, 255), 81),
     "DIFF_ADD_WORD_BG": ((0, 150, 0), 28), "DIFF_DEL_WORD_BG": ((175, 0, 0), 124), "MATCH_BG": ((135, 95, 0), 94),
 }
-# The Axon theme: a firing neuron. Signal aqua carries the impulse, synapse pink marks where it lands.
+# The Axon theme: neutral grays with one teal accent. ACCENT is the strong gray, as in the dark and light themes.
 _AXON = {
-    "PRIMARY": ((56, 232, 198), 79), "ACCENT": ((255, 111, 181), 205), "SUCCESS": ((143, 227, 110), 113),
+    "PRIMARY": ((56, 232, 198), 79), "ACCENT": ((206, 209, 216), 252), "SUCCESS": ((143, 227, 110), 113),
     "WARNING": ((255, 200, 87), 221), "ERROR": ((255, 107, 122), 203), "INFO": ((111, 183, 255), 75),
-    "TEXT": ((230, 234, 240), 254), "MUTED": ((140, 150, 168), 246), "SUBTLE": ((98, 108, 124), 242),
+    "TEXT": ((230, 234, 240), 254), "MUTED": ((140, 150, 168), 246), "SUBTLE": ((120, 130, 146), 244),
     "BORDER": ((58, 68, 82), 238), "CODE_FG": ((165, 232, 220), 152), "CODE_BG": ((20, 28, 36), 234),
     "DIFF_ADD": ((143, 227, 110), 113), "DIFF_DEL": ((255, 107, 122), 203),
     "DIFF_ADD_BG": ((16, 56, 44), 22), "DIFF_DEL_BG": ((72, 24, 38), 52), "LINK": ((111, 183, 255), 75),
@@ -162,9 +163,9 @@ _AXON = {
 }
 _AXON_LIGHT = {
     **_LIGHT,
-    "PRIMARY": ((0, 124, 104), 30), "ACCENT": ((190, 24, 108), 162), "SUCCESS": ((38, 116, 28), 28),
+    "PRIMARY": ((0, 124, 104), 30), "ACCENT": ((58, 62, 72), 238), "SUCCESS": ((38, 116, 28), 28),
     "WARNING": ((150, 92, 0), 130), "ERROR": ((190, 30, 54), 161), "INFO": ((20, 90, 200), 26),
-    "TEXT": ((22, 28, 38), 234), "MUTED": ((84, 94, 110), 242), "SUBTLE": ((120, 130, 145), 245),
+    "TEXT": ((22, 28, 38), 234), "MUTED": ((84, 94, 110), 242), "SUBTLE": ((104, 113, 127), 243),
     "BORDER": ((190, 198, 208), 251), "CODE_FG": ((0, 104, 94), 23), "CODE_BG": ((234, 240, 242), 255),
     "DIFF_ADD": ((38, 116, 28), 28), "DIFF_DEL": ((190, 30, 54), 161), "LINK": ((20, 90, 200), 26),
 }
@@ -238,6 +239,27 @@ def current_theme() -> str:
     return _current_theme
 
 
+_table_colors: dict[tuple[Any, ...], str] = {}     # (module, table, key, index) -> the colour constant written there
+
+
+def _recolour_tables(mod_name: str, md: dict[str, Any], names: dict[str, str], new: dict[str, str]) -> None:
+    """Module tables such as {"plan": ("plan mode on", PURPLE)} hold the colours of the theme they were read under."""
+    for table_name, table in list(md.items()):
+        if not isinstance(table, dict) or not table_name.isupper():
+            continue
+        for key, val in list(table.items()):
+            parts = val if type(val) is tuple else (val,)
+            out = []
+            for i, part in enumerate(parts):
+                at = (mod_name, table_name, key, i)
+                const = _table_colors.get(at) or (names.get(part) if isinstance(part, str) else None)
+                if const:
+                    _table_colors[at] = const
+                out.append(new[const] if const else part)
+            if tuple(out) != parts:
+                table[key] = tuple(out) if type(val) is tuple else out[0]
+
+
 def set_theme(name: str | None) -> str:
     """Switch the palette live: rebinds the colour constants here and in every loaded axon module
     that imported them by name. Returns the resolved theme ("auto" resolves to dark/light)."""
@@ -249,6 +271,7 @@ def set_theme(name: str | None) -> str:
     g.update(new)
     _current_theme = resolved
     if old != new:
+        names = {v: k for k, v in reversed(list(old.items())) if isinstance(v, str) and v.startswith("\x1b[") and k not in ("BOLD", "DIM", "RST")}
         for mod_name, mod in list(sys.modules.items()):
             if mod is None or not (mod_name == "axon" or mod_name.startswith("axon.")) or mod_name == __name__:
                 continue
@@ -258,6 +281,7 @@ def set_theme(name: str | None) -> str:
             for k, v in new.items():
                 if k in md and isinstance(md[k], str) and md[k] == old[k]:
                     md[k] = v
+            _recolour_tables(mod_name, md, names, new)
     return resolved
 
 
@@ -396,19 +420,51 @@ def pad(s: str, width: int, align: str = "left") -> str:
     return s + " " * gap
 
 
-def wrap_ansi(s: str, width: int) -> list[str]:
+def wrap_ansi(s: str, width: int, whole_words: bool = False) -> list[str]:
     """Word-wrap a styled string to *width* columns.
 
     Active SGR styles and OSC 8 hyperlinks are closed at the end of each row and re-opened on the
-    next one, so every row is self-contained.  Words longer than *width* are hard-broken.
+    next one, so every row is self-contained.  Words longer than *width* are hard-broken, or with
+    *whole_words* left whole on a row of their own.
     """
     width = max(1, width)
     if display_width(s) <= width and "\n" not in s:
         return [s]
     rows: list[str] = []
     for para in s.split("\n"):
-        rows.extend(_wrap_one(para, width))
+        rows.extend(_wrap_one(para, width, whole_words))
     return rows
+
+
+_RAIL_RE = re.compile(r"\s*(?:[│▎] ?)?\s*")
+_BULLET_RE = re.compile(r"(?:[-•*·✓✗!⚠⚡ℹ→] +|\d+[.)] +)?")
+
+
+def fold_row(s: str, cols: int) -> str:
+    """A printed row that is wider than the window, folded at spaces so that the text lines up under itself, after
+    the rail or label column in front of it. A link or path longer than a row stays whole, so it can still be copied
+    and opened. A row that moves the cursor comes back as it is."""
+    if display_width(s) <= cols or "\x1b" in _OSC_RE.sub("", re.sub(r"\x1b\[[0-9;]*m", "", s)):
+        return s
+    plain = strip_ansi(s)
+    over = display_width(plain) - cols + 1
+    if plain.endswith("─" * over):                              # a rule or the edge of a box: shorter, not folded
+        at = s.rindex("─" * over)
+        return s[:at] + s[at + over:]
+    rail = _RAIL_RE.match(plain).group()                        # type: ignore[union-attr]
+    columns = [m.end() for m in re.finditer(r"\s{2,}(?=\S)", plain) if display_width(plain[:m.end()]) <= cols // 2]
+    start = max([_BULLET_RE.match(plain, len(rail)).end(), *columns])       # type: ignore[union-attr]
+    lead = rail + " " * (display_width(plain[:start]) - display_width(rail))
+    room = max(8, cols - 1 - display_width(lead))
+    at = seen = 0                                               # where the text starts in the styled row
+    styles = ""                                                 # and the colours it starts with
+    for is_esc, tok in _tokens(s):
+        if not is_esc and seen >= start:
+            break
+        at += len(tok)
+        seen += 0 if is_esc else len(tok)
+        styles = "" if tok in ("\x1b[0m", "\x1b[m") else styles + tok if is_esc and tok.endswith("m") else styles
+    return s[:at] + f"\n{lead}".join(wrap_ansi(styles + s[at:], room, whole_words=True))
 
 
 def hard_wrap_ansi(s: str, width: int, first_width: int | None = None) -> list[str]:
@@ -450,7 +506,7 @@ def hard_wrap_ansi(s: str, width: int, first_width: int | None = None) -> list[s
     return rows
 
 
-def _wrap_one(s: str, width: int) -> list[str]:
+def _wrap_one(s: str, width: int, whole_words: bool = False) -> list[str]:
     rows: list[str] = []
     styles: list[str] = []   # active SGR codes
     link: str = ""           # active OSC 8 opener
@@ -495,7 +551,7 @@ def _wrap_one(s: str, width: int) -> list[str]:
                 apply_escape(tok)
                 continue
             w = char_width(tok)
-            if cur_w + w > width and cur_w > 0:
+            if cur_w + w > width and cur_w > 0 and not whole_words:
                 close_row()
             cur.append(tok)
             cur_w += w

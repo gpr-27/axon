@@ -250,7 +250,8 @@ def test_restored_view_shows_the_exact_text_and_the_same_summary(tmp_path: Path)
 
 def test_restored_normal_view_draws_the_same_cards_as_the_live_view(tmp_path: Path):
     out = strip_ansi("\n".join(format_session_history(_session(tmp_path), width=100)))
-    assert "▣ TOOLS · 1 call" in out and "WebSearch  choose" in out and "exact call" not in out
+    assert "▣ TOOLS · 1 call" in out and "WebSearch  input" in out and "exact call" not in out
+    assert out.count("Let me search the docs first.") == 1                                # above the card, not in it again
     assert "output  Tool use with Claude, page 1" in out and re.search(r"… \+4 more results · /transcript", out)
     assert "→ 1 result (" in out and "goes to step 2" in out
     assert out.index("▍ ANSWER") < out.index("▣ TOOLS") < out.index("usage by step")      # the model wrote text, then called

@@ -102,6 +102,7 @@ from axon.ui.theme import (
     sanitize,
     strip_ansi,
     supports_emoji,
+    fold_row,
     layout_width,
     term_height,
     term_width,
@@ -471,7 +472,9 @@ def _doctor_rows(content: str) -> list[str]:
 
 def render_doctor_box(content: str, max_width: int = 88) -> str:
     """Diagnostics panel (key: value rows)."""
-    return box(f"{BOLD}Axon System Diagnostics{RST}", _doctor_rows(content), max_width, wrap=True)
+    max_width = min(max_width, layout_width())
+    rows = [r for row in _doctor_rows(content) for r in fold_row(row, max_width - 3).split("\n")]
+    return box(f"{BOLD}Axon System Diagnostics{RST}", rows, max_width, wrap=True)
 
 
 def render_queue_box(queue: Any, max_width: int = 88) -> str:
@@ -912,7 +915,7 @@ def _usage_line(usage: Any, *, duration: float | None = None, cost: Any = None, 
     parts.append(f"{_fmt_tokens(out)} out" + (f" ({_fmt_tokens(reasoning)} reasoning)" if reasoning else ""))
     if duration is not None:
         parts.append(f"{duration:.1f}s")
-    if cost is not None:
+    if cost is not None and USAGE_SUMMARY:
         try:
             parts.append(f"${float(cost):.4f}")
         except (TypeError, ValueError):
@@ -1044,6 +1047,11 @@ def footer_error(stop_reason: str, error: Any, final_text: Any) -> str:
     return text[at + 2:] if at >= 0 else text
 
 
+def cost_note(cost: Any, places: int = 4) -> str:
+    """' · $0.0123' for the end of a line, or nothing unless ``usage_summary`` is on."""
+    return f" {glyph('dot')} ${float(cost or 0):.{places}f}" if USAGE_SUMMARY else ""
+
+
 def footer_parts(llm_calls: int, tool_count: int, in_t: int, out_t: int, cost: Any, turn_cost: float | None = None,
                  context: tuple[int, int] = (0, 0)) -> list[str]:
     """The figures after 'Done in 4.8s' when ``usage_summary`` is on."""
@@ -1092,10 +1100,9 @@ def footer_rows(stop_reason: str, elapsed: float | None, parts: list[str], *, ra
             err_rows = err_rows[:6] + ["…"]
         rows += [f"{ERROR}{r}{RST}" for r in err_rows]
     if stop_reason in ("error", "exception", "interrupted"):
-        if kept:
-            rows.append(f"{MUTED}Work done so far is kept {glyph('dot')} type {BOLD}continue{RST}{MUTED} to resume{RST}")
-        else:
-            rows.append(f"{MUTED}Nothing was done yet {glyph('dot')} {BOLD}/retry{RST}{MUTED} sends your message again{RST}")
+        note = (f"{MUTED}Work done so far is kept {glyph('dot')} type {BOLD}continue{RST}{MUTED} to resume{RST}" if kept else
+                f"{MUTED}Nothing was done yet {glyph('dot')} {BOLD}/retry{RST}{MUTED} sends your message again{RST}")
+        rows += wrap_ansi(note, max(20, term_width() - 6))
     if stop_reason == "declined":
         rows.append(f"{MUTED}Tell Axon what to do instead{RST}")
     return rows
@@ -1212,6 +1219,8 @@ def _tool_target(name: str, inp: dict[str, Any]) -> str:
         return f"{str(_first(inp, 'method', default='GET')).upper()} {_first(inp, 'url')}"
     if name == "TodoWrite":
         return _plural(len(inp.get("todos") or []), "item")
+    if name == "AskUserQuestion":
+        return " / ".join(str(q.get("question") or "") for q in inp.get("questions") or [] if isinstance(q, dict))
     if name == "Task":
         what = _one_line(_first(inp, "description", "title") or str(_first(inp, "prompt")).split("\n")[0], 60)
         kind = _one_line(_first(inp, "subagent_type") or "general-purpose", 30)
@@ -1312,6 +1321,7 @@ for _names, _keys in (
     ({"WebFetch"}, ("url",)),
     ({"Http"}, ("method", "url")),
     ({"TodoWrite"}, ("todos",)),
+    ({"AskUserQuestion"}, ("questions",)),
     ({"Task", "Agent"}, ("description", "title", "subagent_type")),
     ({"Process", "Env"}, ("action", "variable")),
     ({"Diff"}, ("path_a", "path_b")),
@@ -2908,6 +2918,7 @@ class Renderer:
         # Number turns like the session does (/clear and /resume start over); count locally otherwise.
         traces = getattr(getattr(self, "_agent", None), "traces", None)
         self._turn_no = len(traces) if isinstance(traces, list) and traces else self._turn_no + 1
+        self._answer_label_step = 0                 # steps count from 1 again in each turn
         self._t_turn = _record(TranscriptEntry("turn", self._turn_no, title=f'Turn {self._turn_no}' + (f' · "{_one_line(prompt, 80)}"' if prompt else ""),
                                                summary=f"{model}" + (f" · {mode} mode" if mode else ""), body=_plain(prompt),
                                                started_at=time.time(), status="running"))
@@ -3735,7 +3746,7 @@ class Renderer:
         self._step_results[2] += max(1, int(len(content) / 3.7)) if content else 0
         self._step_calls_due -= 1
         self._step_line_open = True
-        if self._step_calls_due <= 0:
+        if self._step_calls_due <= 0 and content and not self._turn_denied:   # stopped or refused: there may be no next step
             self._flush_step_line()
 
     def _flush_step_line(self) -> None:
@@ -3821,6 +3832,10 @@ class Renderer:
             self._allowed_info[call_id] = allowed_text
             if call_id in self._t_tools:
                 self._t_tools[call_id].allowed = allowed_text
+            if source == "user" and outcome != "deny":        # the tool starts now: the wait for your answer is not its run time
+                for info in (self._active_tools.get(call_id), self._calls.get(call_id)):
+                    if info is not None:
+                        info["t0"] = time.time()
             if self.level <= 1:
                 return          # the card says it; the transcript and /output keep it at every level
             self._annotate_tool(call_id, str(_get(e, "tool", default="")), text)
@@ -4130,6 +4145,9 @@ class Renderer:
         failed = stop_reason in STOP_LABELS
         with self._lock:
             self._finish_stream()
+            stopped = len(self._calls)
+            self._flush_cards(force=True)     # a call that was running when the turn stopped is still a step
+            self._step_line_open = False      # and there is no next step to read its result
             self._close_step_stats()
             self._note_unfinished_step()
             self._pending_exact.clear()       # calls that never got a result (the turn was stopped)
@@ -4156,7 +4174,7 @@ class Renderer:
                 parts = []          # no token, cost or call-count math unless the user turned the summary on
             shown = parts if self.level >= 1 or not parts else compact_footer_parts(tool_count, turn_cost if turn_cost is not None else cost)
             rows = footer_rows(stop_reason, elapsed, shown, railed=railed, denied=self._turn_denied, error=error,
-                               kept=tool_count > 0 or bool(self._turn_text))
+                               kept=tool_count > 0 or stopped > 0 or bool(self._turn_text))
             self._turn_denied = False
             _tag_rows(self._t_turn.uid if self._t_turn is not None else None)
             if self._t_turn is not None:
@@ -4372,7 +4390,7 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
             out.append(f"{v}  {WARNING}{glyph('warn')} {_one_line(d.get('error', '') or 'provider error', 100)} {dot} retried in {float(d.get('delay_s') or 0):.1f}s (retry {d.get('attempt')} of {d.get('max_attempts')}){RST}")
         elif kind == "compaction":
             out.append(f"{v}  {INFO}{glyph('info')} context compacted{RST} {MUTED}{_fmt_tokens(int(d.get('tokens_before') or 0))} {glyph('arrow')} "
-                       f"{_fmt_tokens(int(d.get('tokens_after') or 0))} tokens {dot} ${float(d.get('cost') or 0):.4f}"
+                       f"{_fmt_tokens(int(d.get('tokens_after') or 0))} tokens{cost_note(d.get('cost'))}"
                        + (f" {dot} no model summary, facts kept by Axon" if d.get("fallback") else "") + RST)
         elif kind == "subagent":
             label = _one_line(d.get("title", "") or d.get("agent_type", "") or "subagent", 50)
@@ -4381,7 +4399,8 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
                 facts.append(_plural(int(d.get("iterations") or 0), "step"))
             if d.get("duration_s"):
                 facts.append(f"{float(d.get('duration_s') or 0):.1f}s")
-            facts.append(f"${float(d.get('cost') or 0):.4f}")
+            if USAGE_SUMMARY:
+                facts.append(f"${float(d.get('cost') or 0):.4f}")
             out.append(f"{v}  {CYAN}{glyph('play')} subagent{RST} {TEXT}{label}{RST} {MUTED}"
                        + f" {dot} ".join(f for f in facts if f) + RST)
             for sub in d.get("steps") or []:

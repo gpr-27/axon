@@ -199,13 +199,14 @@ def sessions_menu(agent: Any) -> None:
     store = agent.session
 
     def rows() -> list[SelectItem]:
+        from axon.ui.render import cost_note
         items = []
         for meta in store.list_recent(limit=None):
             when = datetime.datetime.fromtimestamp(meta.created_at).strftime("%m-%d %H:%M")
             current = meta.session_id == store.active_session_id
             items.append(SelectItem(
                 label=(meta.first_prompt or "New session").replace("\n", " ")[:48], value=meta.session_id,
-                hint=f"{when} · {meta.message_count} msgs · ${meta.total_cost:.2f}",
+                hint=f"{when} · {meta.message_count} msgs{cost_note(meta.total_cost, 2)}",
                 badge="●" if current else "", search=meta.session_id))
         return items
 
