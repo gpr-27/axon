@@ -381,7 +381,7 @@ def test_a_running_subagent_is_told_about_its_own_command_else_the_lead(agent) -
     tool(sub, "Bash", command="true", run_in_background=True)
     until(lambda: notices(sub))
     assert not notices(agent)
-    sub.message_queue.pop()
+    sub.message_queue.retract(sub.message_queue.items[0].id)
     shell = shell_of(tool(sub, "Bash", command="sleep 0.5", run_in_background=True))
     sub.subagent_task.status = "completed"
     until(lambda: notices(agent))
