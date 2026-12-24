@@ -953,8 +953,19 @@ class BrowserTabsTool(_BrowserTool):
     name = "BrowserTabs"
     action = "tabs"
     readonly = True
-    description = "List the open Chrome tabs (id, active, title, url). Use first to see what the user has open."
-    schema = {"type": "object", "properties": {}, "additionalProperties": False}
+    changing_args = frozenset({"close"})
+    serial = True                 # a tab is not closed beside a call that still works in it
+    description = ("List the open Chrome tabs (id, active, title, url). Use first to see what the user has open. "
+                   "close=<tab_id> closes a tab that this chat opened, when the user asks for it.")
+    schema = {"type": "object", "properties": {"close": {"type": "integer"}}, "additionalProperties": False}
+
+    def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if args.get("close") is None:
+            return super().run({}, ctx)
+        if "close" not in self.schema["properties"]:          # the form for agents that may only read
+            raise ToolError("This agent may only read, so it cannot close a tab.")
+        check_not_masked(args)
+        return tool_call(ctx, "close", {"tab_id": args["close"]})
 
 
 class _ObservingTool(_BrowserTool):
@@ -2257,17 +2268,33 @@ def _nudge(panel: str, tab_id: int | None, used_tool: bool = False) -> str:
 
 
 def _active_tab_line(owner: str | None = None, tab_id: int | None = None) -> str:
+    """The tab the chat works in, and after it the other tabs of this chat. Only titles and addresses are page text."""
     try:
         tabs = get_bridge().call("tabs", {}, timeout=8.0, owner=owner)
     except ToolError:
         return ""
+
+    def shown(parts: list[str], title: int, url: int) -> str:
+        mark = secrets.token_hex(6)
+        line = _LOOKALIKE.sub("‹", mask_page_secrets(f"{parts[2][:title]} | {parts[3][:url]}"))
+        return f"<page-text {mark}>{line}</page-text {mark}>"
+    here: list[str] = []
+    others = []
     for line in tabs.splitlines():
         parts = [x.strip() for x in line.split("|")]
-        if len(parts) >= 4 and (str(tab_id) == parts[0] if tab_id is not None else parts[1] == "active"):
-            mark = secrets.token_hex(6)
-            line = _LOOKALIKE.sub("‹", mask_page_secrets(f"{parts[2][:120]} | {parts[3][:200]}"))
-            return f"<page-text {mark}>{line}</page-text {mark}>"
-    return ""
+        if len(parts) < 4:
+            continue
+        if not here and (str(tab_id) == parts[0] if tab_id is not None else parts[1] == "active"):
+            here = parts
+        elif len(parts) > 4 and parts[4].startswith("this chat"):       # the extension's own word; "|" in page text is escaped
+            others.append(parts)
+    if not here:
+        return ""
+    if not others:
+        return shown(here, 120, 200)
+    rest = "; ".join(f"tab_id {p[0]} {shown(p, 80, 120)}" for p in others[-8:])
+    return (f"tab_id {here[0]} {shown(here, 120, 200)}, the working tab: a tool without tab_id uses it. "
+            f"This chat's other tabs, to use with their tab_id: {rest}")
 
 
 def _with_page_context(prompt: str, emit: Any = None, mode: str = "full", owner: str | None = None,

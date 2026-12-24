@@ -3,7 +3,8 @@
 const $ = (id) => document.getElementById(id);
 const DEFAULT_URL = 'http://127.0.0.1:8799';
 // One Axon per tab: Chrome opens this page as sidepanel.html?tab=<id> for that tab only. Everything below (the page
-// it reads, the clicks it makes, the chat it shows) belongs to that tab, whichever tab you are looking at.
+// it reads, the clicks it makes, the chat it shows) belongs to that tab, whichever tab you are looking at. The tabs that
+// the chat opens join it: there the same panel is opened a second time, and the pages show one conversation (`peer`).
 const boundTabId = (() => { const n = Number(new URLSearchParams(location.search).get('tab')); return Number.isInteger(n) && n > 0 ? n : null; })();
 const panelId = boundTabId ? 'tab' + boundTabId : 'p' + Math.random().toString(36).slice(2, 8);
 const pageId = Math.random().toString(36).slice(2) + Date.now().toString(36);   // this page of the panel: a reload is a new one
@@ -226,7 +227,7 @@ let recTimer = null;
 const REC_SKIP = new Set(['llm_request', 'large_input', 'memory_loaded']);
 function recBegin(id, title, events) { chatRecord = { id, title: title || 'Chat', events: Array.isArray(events) ? events : [] }; }
 function recSave() {
-  if (!chatRecord || replaying) return;
+  if (!chatRecord || replaying || !keeps()) return;
   clearTimeout(recTimer);
   recTimer = setTimeout(() => {
     const r = chatRecord;
@@ -333,7 +334,7 @@ async function replayEvents(events, id, live) {
         endTurn();
         userEl = makeUserEl(String(ev.text || ''), ev.images);
         msgs.appendChild(userEl);
-        trace = window.AxonTrace ? window.AxonTrace.create(msgs, { renderMarkdown: renderMd }) : null;
+        trace = newTrace();
       } else if (t === 'axon_image') {
         let src = ev.dataUrl || '';
         if (!src && ev.file) {
@@ -348,6 +349,7 @@ async function replayEvents(events, id, live) {
         try { trace.onEvent(t, ev); } catch (e) { /* ignore */ }
       }
     }
+    for (const h of openCards) if (h.card) msgs.appendChild(h.card);        // a question that waits stays on screen
     if (live) return { userEl, trace };
     endTurn();
   } finally { replaying = false; }
@@ -380,8 +382,10 @@ async function openChat(id) {
   updateEmpty();
   scrollDown();
   if (ok && live) resumeTurn(id, drawn, server).catch(() => {});
+  else toPeers(chatState());
 }
 async function resumeTurn(chatId, drawn, server) {
+  if (!(await claim(null))) { await askState(); return; }        // another page of this panel follows it already
   const abort = new AbortController();
   chatAbort = abort;
   setBusy(true);
@@ -389,9 +393,11 @@ async function resumeTurn(chatId, drawn, server) {
   const view = turnView(chatId, drawn.trace);
   view.live = server.live;
   for (const ask of server.asks || []) if (ask.type === 'approval_request') approvalCard(ask, chatId);
+  toPeers(chatState());
+  let note = null;
   try { await followLive(chatId, view, abort.signal); }
-  catch (e) { if (e && e.name === 'AbortError') addStep('stopped'); }
-  finally { endOfTurn(drawn.userEl, view, abort); }
+  catch (e) { if (e && e.name === 'AbortError') note = { text: 'stopped' }; }
+  finally { endOfTurn(drawn.userEl, view, abort, note); }
 }
 // After the panel is reopened, bring back the last chat (from disk) instead of an empty screen.
 let versionWarned = false;
@@ -413,19 +419,24 @@ async function checkVersions() {
     }
   } catch (e) { /* ignore */ }
 }
-// Which chat belongs to this tab, kept for the life of the tab (cleared by background.js when the tab closes).
+// Which chat belongs to this tab, kept as long as the chat has a tab (cleared by sw/connection.js).
 function tabChatKey() { return boundTabId ? 'tabChat:' + boundTabId : null; }
 function rememberTabChat(id) { const k = tabChatKey(); if (k) chrome.storage.session.set({ [k]: id }).catch(() => {}); }
 function forgetTabChat() { const k = tabChatKey(); if (k) chrome.storage.session.remove(k).catch(() => {}); }
 async function savedTabChat() { const k = tabChatKey(); if (!k) return null; try { return (await chrome.storage.session.get(k))[k] || null; } catch (e) { return null; } }
-let restored = false;
+let restored = false, restoring = false;
+const shows = () => !!chatAbort || !!msgs.querySelector(':scope > :not(.confirm)');
 async function restoreLast() {
-  if (restored || chatAbort || msgs.childElementCount > 0) return;
+  if (restored || restoring || shows()) return;
   if (boundTabId) {
-    // A tab only ever comes back to its own chat; a fresh tab starts clean.
+    // A tab only ever comes back to its own chat; a fresh tab starts clean. Another page of this panel knows it best.
+    restoring = true;
+    await Promise.race([greeted, sleep(3000)]);
+    if (others && await askState()) return;
+    if (restored) return;
     restored = true;
     const id = await savedTabChat();
-    if (id && msgs.childElementCount === 0 && !chatAbort) await openChat(id);
+    if (id && !shows()) await openChat(id);
     return;
   }
   return restoreLastAny();
@@ -605,7 +616,7 @@ $('fileInput').addEventListener('change', async () => {
 $('addShot').addEventListener('click', async () => {
   closePops();
   try {
-    const out = await rpc('screenshot', {});
+    const out = await rpc('screenshot', { tabId: ((await activeTab()) || {}).id });
     attachments.push({ name: 'Screenshot of ' + (out.origin || 'page'), image: 'data:' + (out.mime || 'image/jpeg') + ';base64,' + out.data_b64 });
     renderAttach();
   } catch (e) { addStep('screenshot failed: ' + (e && e.message ? e.message : e)); }
@@ -698,8 +709,11 @@ function setWorking(label) {
 // With a daemon, the turn goes on when this panel is closed: each event has a number, and a panel that comes back
 // follows from the last one it saw (`live`). Without a daemon the turn ends with the request.
 const approvalCards = new Map();      // approval id -> close its card
+const approvals = new Map();          // approval id -> what is asked, for a page of this panel that opens later
 function approvalCard(d, chatId) {
   if (approvalCards.has(d.id)) return;
+  approvals.set(d.id, d);
+  if (lead && document.hidden) toWorker({ type: 'waiting' });
   askCard({
     label: 'Axon asks for approval', cancelValue: null, timeoutMs: 24 * 3600e3,
     build: (card, finish) => {
@@ -717,6 +731,7 @@ function approvalCard(d, chatId) {
     },
   }).then(async (choice) => {
     approvalCards.delete(d.id);
+    approvals.delete(d.id);
     if (!choice) return;              // answered elsewhere, or the turn was stopped
     try {
       const r = await api('/browser/approve', { method: 'POST', body: JSON.stringify({ chat_id: chatId, id: d.id, choice, args_hash: d.args_hash }) });
@@ -724,10 +739,12 @@ function approvalCard(d, chatId) {
     } catch (e) { addStep('Axon did not get your answer.'); }
   });
 }
+const newTrace = () => (window.AxonTrace ? window.AxonTrace.create(msgs, { renderMarkdown: renderMd }) : null);
 function turnView(chatId, trace) {
   if (trace) trace.scrollHint = scrollDown;
   let bubble = null, buf = '', gotText = false, rec = null, lastResult = null, live = null, gap = false;
   const handle = (type, data) => {
+    if (lead && type !== 'axon_ping') toPeers({ op: 'ev', t: type, d: data });
     if (data && data.seq && live) live.after = data.seq;
     if (type === 'axon_live') { live = { after: data.after, epoch: data.epoch }; return; }
     if (type === 'axon_done') { live = null; return; }
@@ -771,8 +788,10 @@ function turnView(chatId, trace) {
         recMsg('assistant', fin);
       }
       if (trace) trace.finish();
-      try { for (const cb of window.AxonPanel.turnEnd.slice()) cb(data); } catch (e) { /* ignore */ }
-      toWorker({ type: 'turn', on: false });
+      if (lead) {
+        try { for (const cb of window.AxonPanel.turnEnd.slice()) cb(data); } catch (e) { /* ignore */ }
+        toWorker({ type: 'turn', on: false });
+      }
       scrollDown();
     }
   };
@@ -821,18 +840,121 @@ async function followLive(chatId, view, signal) {
   if (view.live || view.gap) addStep('Part of this answer is not shown. Open the chat again from History to read it.');
   for (const close of Array.from(approvalCards.values())) close(null);
 }
-function endOfTurn(userEl, view, abort) {
-  toWorker({ type: 'turn', on: false });
+// `note`: the last line, when the turn did not end with an answer: {text, err}.
+function endOfTurn(userEl, view, abort, note) {
+  if (note) { msgs.appendChild(el('div', note.err ? 'step err' : 'step', note.text)); recMsg(note.err ? 'err' : 'step', note.text); }
+  if (lead) { toWorker({ type: 'turn', on: false }); toPeers({ op: 'end', note }); }
+  toWorker({ type: 'release' });
   if (chatAbort === abort) chatAbort = null;
   setBusy(false);
   try { foldTurn(userEl, view.result); } catch (e) { /* ignore */ }
   scrollDown();
-  saveChats().catch(() => {});
+  if (lead) saveChats().catch(() => {});
 }
+// The person's message on the screen and in the record of the chat.
+function drawUser(id, title, shown, images) {
+  const userEl = makeUserEl(shown, images);
+  if (!chatRecord || chatRecord.id !== id) recBegin(id, title, []);
+  recEvent({ type: 'user', text: shown, images });
+  msgs.appendChild(userEl);
+  recMsg('user', shown);
+  scrollDown();
+  return userEl;
+}
+
+// ---------- one chat in several panels ----------
+// Chrome makes a page of this panel for every tab of the chat. One of them runs a turn: the worker gives it out (claim),
+// so nothing is sent twice. That page (`lead`) passes on what it shows, and the others draw it too (`mirror`).
+let others = 0;               // how many more pages of this panel are open
+let lead = false;             // this page ran the last turn, or runs it now
+let mirror = null;            // a turn that another page runs: {userEl, view, abort}
+let greet = null;
+const greeted = new Promise((res) => { greet = res; });       // the worker has told how many pages there are
+let gotState = null;          // someone waits for the state of the chat
+let peerWork = Promise.resolve();
+const keeps = () => lead || !others;       // one page saves what all of them show
+function toPeers(m) { if (others) toWorker({ type: 'peer', ...m }); }
+async function claim(front) {
+  let got = {};
+  try { got = await rpc('claim', { front }); } catch (e) { /* the worker was restarted: Axon refuses a second turn itself */ }
+  if (!got) return false;
+  lead = true;
+  if (got.tabId) working = got.tabId;
+  return true;
+}
+function chatState(to) {
+  return { op: 'state', to, id: curChat && curChat.id, title: curChat && curChat.title, msgs: curChat ? curChat.msgs : [],
+    events: chatRecord ? chatRecord.events : [], live: !!chatAbort, asks: [...approvals.values()], newNext };
+}
+// Ask the other pages for the chat. False: nobody answered.
+function askState() {
+  return new Promise((res) => {
+    const timer = setTimeout(() => res(false), 2000);
+    gotState = () => { clearTimeout(timer); res(true); };
+    toPeers({ op: 'want', from: pageId });
+  });
+}
+function startMirror(userEl, trace) {
+  mirror = { userEl, view: turnView(curChat.id, trace), abort: new AbortController() };
+  chatAbort = mirror.abort;
+  setBusy(true);
+  setWorking('Working');
+}
+function endMirror(note) {
+  const m = mirror;
+  mirror = null;
+  for (const close of Array.from(approvalCards.values())) close(null);
+  if (m) endOfTurn(m.userEl, m.view, m.abort, note);
+}
+async function onPeer(m) {
+  if (m.op === 'want') { if (chatAbort ? !mirror : restored) toPeers(chatState(m.from)); }
+  else if (m.op === 'state') { if (!m.to || (m.to === pageId && (mirror || !chatAbort))) await takeState(m); }
+  else if (m.op === 'start') {
+    endMirror();
+    lead = false; restored = true; newNext = false;
+    $('historyView').hidden = true;
+    if (!curChat || curChat.id !== m.id) curChat = { id: m.id, title: m.title, ts: Date.now(), msgs: [] };
+    startMirror(drawUser(m.id, m.title, m.shown, m.images), newTrace());
+  } else if (m.op === 'ev' && mirror) mirror.view.handle(m.t, m.d);
+  else if (m.op === 'end' && mirror) endMirror(m.note);
+}
+async function takeState(s) {
+  endMirror();
+  lead = false; restored = true; newNext = s.newNext;
+  curChat = s.id ? { id: s.id, title: s.title, ts: Date.now(), msgs: s.msgs } : null;
+  $('historyView').hidden = true;
+  msgs.textContent = '';
+  const drawn = await replayEvents(s.events, s.id, s.live);
+  if (!drawn) { for (const m of s.msgs) renderMsg(m); for (const h of openCards) if (h.card) msgs.appendChild(h.card); }
+  if (s.id) recBegin(s.id, s.title, s.events); else chatRecord = null;
+  if (s.live && drawn) {
+    startMirror(drawn.userEl, drawn.trace);
+    for (const ask of s.asks) approvalCard(ask, s.id);
+  }
+  updateEmpty();
+  scrollDown();
+  if (gotState) { gotState(); gotState = null; }
+}
+// The page that ran the turn is gone. With the daemon the turn goes on, and one of the others follows it now.
+async function takeOver() {
+  if (!mirror || !(await claim(null)) || !mirror) return;
+  const server = await fetchServerChat(curChat.id);
+  if (!server || !server.live) { endMirror({ text: 'The panel that ran this answer was closed, so it ended there.' }); return; }
+  mirror = null; chatAbort = null;
+  for (const close of Array.from(approvalCards.values())) close(null);
+  await openChat(curChat.id);
+}
+
+let sending = false;
 async function sendPrompt() {
   const ta = $('prompt');
+  if ((!ta.value.trim() && !attachments.length) || chatAbort || sending) return;
+  sending = true;
+  let mine = false;
+  try { mine = await claim(((await frontTab()) || {}).id || 0); } finally { sending = false; }
+  if (!mine || chatAbort) { if (!chatAbort) addStep('Axon is still busy with this chat in another tab. Send it again in a moment.'); return; }
   const typed = ta.value.trim();
-  if ((!typed && !attachments.length) || chatAbort) return;
+  restored = true;
   const sentImages = attachments.filter((a) => a.image).map((a) => a.image);
   const sentDocs = attachments.filter((a) => a.doc).map((a) => a.doc);
   const prompt = (typed + (attachments.some((a) => a.note) ? '\n\n' + attachments.filter((a) => a.note).map((a) => a.note).join('\n\n') : '')).trim() || (sentImages.length ? 'Look at the attached image.' : (sentDocs.length ? 'Read the attached file.' : ''));
@@ -845,12 +967,8 @@ async function sendPrompt() {
   newNext = false;
   if (!curChat) curChat = { id: 'c' + Date.now() + Math.random().toString(36).slice(2, 6), title: (typed || attNames[0] || 'Chat').slice(0, 60), ts: Date.now(), msgs: [] };
   rememberTabChat(curChat.id);
-  const userEl = makeUserEl(shown, sentImages);
-  if (!chatRecord || chatRecord.id !== curChat.id) recBegin(curChat.id, curChat.title, []);
-  recEvent({ type: 'user', text: shown, images: sentImages });
-  msgs.appendChild(userEl);
-  recMsg('user', shown);
-  scrollDown();
+  const userEl = drawUser(curChat.id, curChat.title, shown, sentImages);
+  toPeers({ op: 'start', id: curChat.id, title: curChat.title, shown, images: sentImages });
   chatAbort = new AbortController();
   const myAbort = chatAbort;
   setBusy(true);
@@ -866,10 +984,11 @@ async function sendPrompt() {
   try { const t = await activeTab(); if (t && t.id != null) toWorker({ type: 'turn', on: true, tabId: t.id }); } catch (e) { /* ignore */ }
   setWorking('Starting');
   try { window.AxonPanel.clearFrames(); } catch (e) { /* ignore */ }
-  const view = turnView(curChat.id, window.AxonTrace ? window.AxonTrace.create(msgs, { renderMarkdown: renderMd }) : null);
+  const view = turnView(curChat.id, newTrace());
+  let note = null;
   try {
     const body = { prompt, new: isNew, observe: observeMode, chat_id: curChat.id, panel: panelId };
-    if (boundTabId) body.tab_id = boundTabId;
+    if (boundTabId) body.tab_id = working;
     if (sentImages.length) body.images = sentImages;
     if (sentDocs.length) body.files = sentDocs;
     if (modelSel.model) { body.model = modelSel.model; if (modelSel.provider) body.provider = modelSel.provider; if (modelSel.effort) body.effort = modelSel.effort; }
@@ -885,10 +1004,10 @@ async function sendPrompt() {
     catch (e) { if (!view.live || myAbort.signal.aborted) throw e; }      // a daemon turn can be followed again
     await followLive(curChat.id, view, myAbort.signal);
   } catch (e) {
-    if (e && e.name === 'AbortError') { addStep('stopped'); recMsg('step', 'stopped'); }
-    else { const t = 'chat failed: ' + (e && e.message ? e.message : e); msgs.appendChild(el('div', 'step err', t)); recMsg('err', t); setConn(false); }
+    if (e && e.name === 'AbortError') note = { text: 'stopped' };
+    else { note = { text: 'chat failed: ' + (e && e.message ? e.message : e), err: true }; setConn(false); }
   } finally {
-    endOfTurn(userEl, view, myAbort);
+    endOfTurn(userEl, view, myAbort, note);
   }
 }
 $('send').addEventListener('click', () => { if (chatAbort) stopAll(false); else sendPrompt().catch(() => {}); });
@@ -902,6 +1021,7 @@ $('newChat').addEventListener('click', async () => {
   $('historyView').hidden = true;
   newNext = true;
   updateEmpty();
+  toPeers(chatState());
 });
 $('prompt').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendPrompt().catch(() => {}); }
@@ -969,31 +1089,83 @@ $('prompt').addEventListener('keydown', (e) => {
   $('micAccept').addEventListener('click', () => end(true));
 })();
 
-// ---------- current tab ----------
-const activeTab = () => activeTabOf(boundTabId);
+// ---------- the tabs of this chat, and the one it works in ----------
+let ownTabs = [boundTabId];       // told by the worker: the first tab and those the chat opened
+let working = boundTabId;
+async function frontTab() { return (await chrome.tabs.query({ active: true, currentWindow: true }))[0] || null; }
+// While a turn runs: the tab it works in. Else the one the next message is about: the tab in front, when it is one of ours.
+async function activeTab() {
+  const front = boundTabId && !chatAbort ? await frontTab() : null;
+  return front && ownTabs.includes(front.id) ? front : activeTabOf(working);
+}
+// Titles, addresses and icons come from web pages: they are set as text and as an image address, never as HTML.
+let tabsDrawn = '';
+function drawTabs(tabs, here) {
+  const box = $('tabs');
+  const now = tabs.length > 1 ? JSON.stringify([here && here.id, tabs.map((t) => [t.id, t.title, t.url, t.favIconUrl])]) : '';
+  if (now === tabsDrawn) return;
+  tabsDrawn = now;
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.tab : '';
+  box.textContent = '';
+  box.hidden = !now;
+  $('siteFor').hidden = !now;
+  if (!now) return;
+  for (const t of tabs) {
+    const site = hostOf(t.url).replace(/^www\./, '') || 'no page', title = (t.title || site).replace(/\s+/g, ' ').slice(0, 200), on = !!here && t.id === here.id;
+    const b = el('button', 'tab');
+    b.type = 'button';
+    b.dataset.tab = t.id;
+    if (on) b.setAttribute('aria-current', 'true');
+    b.title = title + '\n' + site + (on ? '\nAxon works in this tab' : '\nShow this tab');
+    b.setAttribute('aria-label', title + ', ' + site + (on ? ', Axon works in this tab' : ''));
+    const icon = el('span', 'tab-icon', (site[0] || '?').toUpperCase());
+    if (/^(https:|data:image\/)/.test(t.favIconUrl || '')) {
+      const im = new Image();
+      im.alt = ''; im.referrerPolicy = 'no-referrer';
+      im.onload = () => icon.replaceChildren(im);
+      im.src = t.favIconUrl;
+    }
+    b.append(icon, el('span', 'tab-title', title), el('span', 'tab-site', site));
+    // This click also lets Chrome open the panel in that tab, which it does for no other reason than a click.
+    b.addEventListener('click', () => {
+      try { chrome.sidePanel.open({ tabId: t.id }).catch(() => {}); } catch (e) { /* not in this window */ }
+      chrome.tabs.update(t.id, { active: true }).catch(() => {});
+      chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
+    });
+    box.appendChild(b);
+    if (focused === String(t.id)) b.focus();
+  }
+  const cur = box.querySelector('[aria-current]');
+  if (cur) box.scrollTop = Math.max(0, cur.offsetTop - box.clientHeight + cur.offsetHeight);
+}
+let siteRun = 0, shownOrigin = '';
 async function refreshSite() {
+  const run = ++siteRun;
   let t = null;
   try { t = await activeTab(); } catch (e) { /* ignore */ }
+  const tabs = boundTabId ? (await Promise.all(ownTabs.map((id) => chrome.tabs.get(id).catch(() => null)))).filter(Boolean) : [];
+  const o = t && t.url && actable(t.url) ? new URL(t.url).origin : '', level = o ? await levelFor(o) : 'off';
+  if (run !== siteRun) return;
+  drawTabs(tabs, t);
+  shownOrigin = o;
   const sel = $('level');
-  if (!t || !t.url || !actable(t.url)) {
+  sel.title = 'Axon permission on ' + (o || 'this site');
+  sel.setAttribute('aria-label', sel.title);
+  if (!o) {
     $('origin').textContent = t && t.url ? 'not available here' : 'no page';
     $('origin').title = '';
     sel.value = 'off'; sel.disabled = true;
     $('sens').hidden = true;
     return;
   }
-  const o = new URL(t.url).origin;
-  $('origin').textContent = o; $('origin').title = o;
+  $('origin').textContent = tabs.length > 1 ? hostOf(o) : o; $('origin').title = o;
   sel.disabled = false;
-  sel.value = await levelFor(o);
+  sel.value = level;
   $('sens').hidden = !sensitiveUrl(t.url);
 }
 $('level').addEventListener('change', async () => {
-  try {
-    const t = await activeTab();
-    if (!t || !actable(t.url)) return;
-    await saveLevel(new URL(t.url).origin, $('level').value);
-  } catch (e) { addStep('The permission could not be saved: ' + (e && e.message ? e.message : e)); }
+  if (!shownOrigin) return;               // the site that stands beside it, whatever tab is in front by now
+  try { await saveLevel(shownOrigin, $('level').value); } catch (e) { addStep('The permission could not be saved: ' + (e && e.message ? e.message : e)); }
 });
 $('newSites').addEventListener('change', () => { store.set({ newSites: $('newSites').value }).then(refreshSite).catch(() => {}); });
 chrome.storage.onChanged.addListener((ch, area) => {
@@ -1002,7 +1174,7 @@ chrome.storage.onChanged.addListener((ch, area) => {
   if (ch.siteLevels || ch.newSites) refreshSite().catch(() => {});
 });
 chrome.tabs.onActivated.addListener(() => refreshSite().catch(() => {}));
-chrome.tabs.onUpdated.addListener((id, info) => { if (info.url || info.status === 'complete') refreshSite().catch(() => {}); });
+chrome.tabs.onUpdated.addListener((id, info) => { if (info.url || info.status === 'complete' || ownTabs.includes(id)) refreshSite().catch(() => {}); });
 chrome.windows.onFocusChanged.addListener(() => refreshSite().catch(() => {}));
 
 // ---------- activity log ----------
@@ -1069,7 +1241,7 @@ function askCard({ label, cls, cancelValue = null, timeoutMs = 300000, build, ct
     card.setAttribute('role', 'alertdialog');
     card.setAttribute('aria-label', label);
     let timer = null;
-    const handle = { finish: null, item: (ctx && ctx.item) || null };
+    const handle = { finish: null, item: (ctx && ctx.item) || null, card };
     const finish = (v) => { clearTimeout(timer); openCards.delete(handle); card.remove(); resolve(v); };
     handle.finish = () => finish(cancelValue);
     openCards.add(handle);
@@ -1103,12 +1275,17 @@ function toWorker(message) {
   if (!port) {
     port = chrome.runtime.connect({ name: 'panel:' + panelId });
     port.onMessage.addListener(onWorker);
+    port.postMessage({ type: 'shown', on: !document.hidden });
     port.onDisconnect.addListener(() => {                    // the worker was restarted: its questions are gone
       port = null;
       for (const close of Array.from(workerCards.values())) close(false);
       for (const r of rpcs.values()) r.reject(new Error('Axon restarted. Try again.'));
       rpcs.clear();
-      setTimeout(() => toWorker({ type: 'connect' }), 500);
+      setTimeout(() => {
+        toWorker({ type: 'connect' });
+        if (chatAbort && !mirror) claim(null).catch(() => {});       // the new worker does not know who runs the turn
+        if (mirror) setTimeout(() => { if (mirror && !others) takeOver().catch(() => {}); else if (mirror) askState(); }, 3000);
+      }, 500);
     });
   }
   port.postMessage(message);
@@ -1130,8 +1307,14 @@ function workerCard({ id, kind, data }) {
     build: (card, finish) => { workerCards.set(id, (answer) => { tell = answer !== false; finish(cancelValue); }); build(card, finish); },
   }).then((value) => { workerCards.delete(id); if (tell && port) toWorker({ type: 'card_reply', id, value }); });
 }
+document.addEventListener('visibilitychange', () => toWorker({ type: 'shown', on: !document.hidden }));
 function onWorker(m) {
   if (m.type === 'card') workerCard(m);
+  else if (m.type === 'peer') peerWork = peerWork.then(() => onPeer(m)).catch(() => {});
+  else if (m.type === 'tabs') { ownTabs = m.own; working = m.working; refreshSite().catch(() => {}); }
+  else if (m.type === 'peers') { others = m.n; greet(); }
+  else if (m.type === 'lead_gone') peerWork = peerWork.then(takeOver).catch(() => {});
+  else if (m.type === 'moved') location.replace(m.path);
   else if (m.type === 'card_close') { const close = workerCards.get(m.id); if (close) close(false); }
   else if (m.type === 'step') {
     let line = stepEls.get(m.key);
@@ -1223,6 +1406,7 @@ function stopAll(pause, fromWorker) {
   // First the worker (so the action reports "stopped by user"), then the cards.
   if (!fromWorker) toWorker({ type: 'stop', pause: pause !== false, chat_id: curChat ? curChat.id : '' });
   for (const h of Array.from(openCards)) { try { h.finish(); } catch (e) { /* ignore */ } }
+  if (mirror) endMirror({ text: 'stopped' });
 }
 function stopEverywhere() {
   setPaused(true);
@@ -1310,7 +1494,7 @@ function addShotCard({ src, w, h, host, label, caption, after, annotated, persis
   }
   if (!replaying) recMsg('step', '[screenshot]');
   if (!replaying && src && String(src).startsWith('data:image/')) recEvent({ type: 'axon_image', dataUrl: src, caption: cap, kind: annotated ? 'action' : 'screenshot' });
-  if (!replaying && persist !== false && curChat && src && String(src).startsWith('data:image/')) {
+  if (!replaying && persist !== false && keeps() && curChat && src && String(src).startsWith('data:image/')) {
     // keep the picture with the chat on disk, so it is there when the panel is reopened
     api('/browser/chats/' + encodeURIComponent(curChat.id) + '/asset', { method: 'POST', body: JSON.stringify({ kind: annotated ? 'action' : 'screenshot', caption: cap, data_url: src, ts: Date.now() }) }).catch(() => {});
   }
@@ -1381,7 +1565,7 @@ CARDS.question = ({ q, index, total }) => [(card, finish) => {
   }, 'question', 'Axon asks', null];
 
 window.addEventListener('pagehide', () => {
-  if (cfg.token) api('/browser/panel_closed', { method: 'POST', keepalive: true, body: JSON.stringify({ panel: panelId, page: pageId }) }).catch(() => {});
+  if (cfg.token && !mirror) api('/browser/panel_closed', { method: 'POST', keepalive: true, body: JSON.stringify({ panel: panelId, page: pageId }) }).catch(() => {});
 });
 
 // ---------- automatic connection (no token to paste) ----------

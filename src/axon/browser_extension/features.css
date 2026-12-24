@@ -113,7 +113,7 @@ body.dropping::after{content:"Drop to attach";position:fixed;inset:8px;display:f
 .msg.user .user-img{max-width:140px;max-height:110px;border-radius:8px;border:1px solid #3a3a3a;object-fit:cover}
 
 /* the model button never wraps: provider · model, cut with an ellipsis (full text in the tooltip) */
-#modelBtn{max-width:140px;flex:0 1 140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block}
+#modelBtn{max-width:100%;flex:0 1 140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block}
 #modelPop select{max-width:100%}
 
 #modelPop .provhead{display:flex;justify-content:space-between;align-items:center;margin-top:2px}

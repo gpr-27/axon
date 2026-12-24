@@ -3,6 +3,7 @@ Tool base class, execution context and small helpers shared by every tool.
 """
 from __future__ import annotations
 
+import copy
 import inspect
 import re
 import threading
@@ -41,6 +42,8 @@ class Tool(ABC):
     description: ClassVar[str]
     schema: ClassVar[dict[str, Any]]
     readonly: ClassVar[bool] = False
+    # Arguments that turn a call of a read-only tool into one that changes something (see is_readonly).
+    changing_args: ClassVar[frozenset[str]] = frozenset()
     # True: never runs beside another call of the same batch (file edits, git writes, Bash). None: derived,
     # every tool that is not read-only is serial. A read-only tool can opt in with True.
     serial: ClassVar[bool | None] = None
@@ -74,6 +77,22 @@ class Tool(ABC):
 
 
 # ─── Shared helpers ──────────────────────────────────────────────────────────
+
+def is_readonly(tool: Any, args: dict[str, Any] | None) -> bool:
+    """Does this very call only read? The name of the tool alone does not say it (``BrowserTabs close=...``)."""
+    changing = getattr(tool, "changing_args", None)
+    changes = isinstance(changing, frozenset) and any((args or {}).get(a) is not None for a in changing)
+    return bool(getattr(tool, "readonly", False)) and not changes
+
+
+def reading_form(tool: Any) -> Any:
+    """The tool as an agent that may only read gets it: without the arguments that change something."""
+    if not getattr(tool, "changing_args", None):
+        return tool
+    form = copy.copy(tool)
+    form.schema = {**tool.schema, "properties": {k: v for k, v in tool.schema["properties"].items() if k not in tool.changing_args}}
+    return form
+
 
 def is_serial(tool: Any) -> bool:
     """Must *tool* run alone (in the order the model asked) when a batch holds several calls?"""

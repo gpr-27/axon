@@ -722,11 +722,12 @@ class PermissionEngine:
             mode = "default"  # bypass is locked off by settings
         name = getattr(tool, "name", str(tool))
         args = args if isinstance(args, dict) else {}
+        from axon.tools.base import is_readonly
         from axon.tools.registry import AliasTool
         if isinstance(tool, AliasTool):
             args = tool.canonical_args(args)       # a legacy alias renames arguments (AbsolutePath -> path) before it runs
         ws = self.workspace
-        readonly = bool(getattr(tool, "readonly", False))
+        readonly = is_readonly(tool, args)
         default_perm = getattr(tool, "default_permission", "ask")
         server = getattr(tool, "server_name", None) or getattr(tool, "server", None)
         server = server if isinstance(server, str) else None

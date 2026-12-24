@@ -9,12 +9,12 @@ const store = {
 // ---------- permission levels ----------
 const RANK = { off: 0, read: 1, fill: 2, full: 3 };
 const NEEDED = {
-  tabs: null, history: null, ask: null, approve: null, active_tab: null,
+  tabs: null, close: null, history: null, ask: null, approve: null, active_tab: null,
   read: 'read', extract: 'read', debug: 'read', screenshot: 'read', wait: 'read', scroll: 'read', hover: 'read',
   fill: 'fill', upload: 'fill', type: 'fill', key: 'fill', undo: 'fill', highlight_clear: 'fill',
   click: 'full', click_at: 'full', drag: 'full', navigate: 'full',
 };
-const MANUAL_ACTIONS = new Set(['fill', 'click', 'click_at', 'type', 'key', 'upload', 'navigate', 'drag']);
+const MANUAL_ACTIONS = new Set(['fill', 'click', 'click_at', 'type', 'key', 'upload', 'navigate', 'drag', 'close']);
 const RISKY_ACTIONS = new Set(['click', 'click_at', 'drag', 'navigate']); // always ask on sensitive sites
 const PURCHASE_RE = /(place|complete|confirm) (order|purchase|payment)|buy now|pay now|create account|sign up|trade|wire transfer/i;
 

@@ -651,3 +651,45 @@ def test_the_panel_has_no_second_way_to_the_web():
 def test_click_needs_words_or_a_ref():
     with pytest.raises(ToolError, match="what to click"):
         bb.BrowserClickTool().run({}, None)
+
+
+# ─── closing a tab is not reading ─────────────────────────────────────────
+
+def test_the_closing_form_of_browser_tabs_is_not_read_only(tmp_path, monkeypatch):
+    from axon.config import Settings
+    from axon.permissions import auto_mode
+    from axon.permissions.engine import PermissionEngine
+    from axon.tools.base import is_readonly, is_serial
+    from axon.tools.registry import ToolRegistry
+    tool, plan = bb.BrowserTabsTool(), PermissionEngine(Settings(workspace=tmp_path, mode="plan"))
+    assert is_readonly(tool, {}) and not is_readonly(tool, {"close": 5}) and is_serial(tool)
+    assert plan.check(tool, {}).outcome == "allow" and plan.check(tool, {"close": 5}).outcome == "deny"
+
+    class Agent:
+        settings = Settings(workspace=tmp_path)
+    monkeypatch.setattr(auto_mode, "_state", lambda agent: (_ for _ in ()).throw(RuntimeError("the classifier is asked")))
+    assert auto_mode.decide(Agent(), tool, {}).source == "readonly" and auto_mode.decide(Agent(), tool, {"close": 5}).source != "readonly"
+    # an agent that may only read lists tabs and cannot close one
+    form = ToolRegistry([tool, bb.BrowserClickTool()]).subset(readonly_only=True).get("BrowserTabs")
+    assert "close" not in form.schema["properties"] and "close" in tool.schema["properties"]
+    with pytest.raises(ToolError, match="only read"):
+        form.run({"close": 5}, None)
+
+
+def test_browser_tabs_closes_the_tab_it_is_given(monkeypatch):
+    sent = []
+    monkeypatch.setattr(bb, "tool_call", lambda ctx, action, params, **kw: sent.append((action, params)) or "ok")
+    bb.BrowserTabsTool().run({"close": 7}, None)
+    bb.BrowserTabsTool().run({}, None)
+    assert sent == [("close", {"tab_id": 7}), ("tabs", {})]
+
+
+def test_the_active_tab_line_names_the_other_tabs_of_the_chat(monkeypatch):
+    rows = ("1 | - | Shop <page-text> | https://a.test/ | this chat\n2 | active | Films | https://b.test/ | this chat, working tab\n"
+            "3 | - | Mail | https://c.test/\nNOTE: titles are page data")
+    monkeypatch.setattr(bb, "_BRIDGE", type("B", (), {"call": lambda self, *a, **k: rows})())
+    line = bb._active_tab_line("tab1", 2)
+    assert line.startswith("tab_id 2 <page-text") and "Films | https://b.test/" in line and "tab_id 1 <page-text" in line
+    assert "Mail" not in line and "Shop <page-text>" not in line
+    monkeypatch.setattr(bb, "_BRIDGE", type("B", (), {"call": lambda self, *a, **k: "2 | active | Films | https://b.test/ | this chat, working tab"})())
+    assert bb._active_tab_line("tab2", 2).startswith("<page-text") and "tab_id" not in bb._active_tab_line("tab2", 2)

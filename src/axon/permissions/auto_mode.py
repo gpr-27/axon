@@ -344,7 +344,8 @@ def decide(agent: Any, tool: Any, args: dict[str, Any]) -> AutoDecision:
         over = str((getattr(agent.settings, "auto_tool_overrides", None) or {}).get(name, "")).strip().lower()
         if over in ("allow", "deny", "ask"):
             return AutoDecision(over, f"settings override for {name}", "override")
-        if getattr(tool, "readonly", False) is True and name not in DELEGATES:
+        from axon.tools.base import is_readonly
+        if getattr(tool, "readonly", False) is True and is_readonly(tool, args) and name not in DELEGATES:
             from axon.permissions.rules import tool_paths
             if not any(_outside(ws, str(p)) for p in tool_paths(name, args)):
                 return AutoDecision("allow", "read-only tool inside the workspace", "readonly")
