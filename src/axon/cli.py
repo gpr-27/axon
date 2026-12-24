@@ -1166,9 +1166,17 @@ def _answer_subagents(agent: Any, result: Any) -> Any:
         if not items:
             return result
         left = limit - result.iterations
+        notices = [it for it in items if it.origin == "system"]
+        if left < 1 and len(notices) == len(items):
+            return result                    # no step left to read a notice with: the answer stands
         if left < 1:
             return TurnResult(result.final_text, "max_iterations", result.iterations, result.tool_calls_count, result.usage,
                               error=f"the step limit ({limit}) was reached before {len(items)} subagent report(s) could be read")
+        if notices:                          # -p shows nothing else between the turns
+            from axon.agent.state import agents_heard
+            sys.stderr.write(agents_heard(notices) + "\n")
+            if getattr(agent, "_print_format", "") == "stream-json":
+                _StreamJsonEmitter().emit({"type": "background_notice", "text": agents_heard(notices)})
         text, before = queued_turn_text(agent, items), agent.settings
         agent._model_written_prompt = True
         agent.settings = agent.settings.model_copy(update={"max_iterations": left})
@@ -1189,6 +1197,7 @@ def _answer_subagents(agent: Any, result: Any) -> Any:
 def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None, plain: bool = False,
                 typed_text: str | None = None) -> int:
     _journal("prompt", {"text": prompt, "source": "print", "format": fmt}, agent=agent)
+    agent._print_format = fmt
     if plain:
         agent._model_written_prompt = True
     else:
@@ -1722,7 +1731,7 @@ def drain_queue(agent: Any, renderer: Any) -> bool:
     from axon.agent.state import agents_heard, queued_turn_text
     while not getattr(agent, "busy", False) and (items := agent.message_queue.pop_turn()):
         nxt = items[0]
-        if nxt.origin == "agent":
+        if nxt.origin in ("agent", "system"):
             print(f"\n  {CYAN}{agents_heard(items)}{RST}\n")
             try:
                 process_line(agent, renderer, queued_turn_text(agent, items), from_queue=True, plain=True)

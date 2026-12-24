@@ -21,6 +21,7 @@ from typing import Any, Callable, ClassVar
 
 from axon import childenv, envvars, interruptible
 from axon import platform as plat
+from axon.agent import shell_notices
 from axon.childenv import is_secret_name as _is_secret_env  # noqa: F401  (imported from here elsewhere)
 from axon.errors import ToolError
 from axon.permissions import sandbox
@@ -32,6 +33,8 @@ INLINE_OUTPUT_CHARS = 30_000   # output past this is saved to a file; the result
 MAX_READ_BACK_CHARS = 150_000  # hard ceiling of BASH_MAX_OUTPUT_LENGTH
 MAX_SAVED_CHARS = 64 * 1024 * 1024
 MAX_STREAMED_BYTES = 5 * 1024 ** 3  # a command whose output passes this is killed
+MAX_LOG_CHARS = MAX_SAVED_CHARS     # a background command's log stops growing here (the command keeps running)
+DRAIN_S = 2.0                       # how long the end of a command waits for output still in its pipe
 
 
 def _ms_env(name: str) -> int | None:
@@ -209,7 +212,8 @@ def _describe() -> str:
         f"{_os_label()}. {shell_syntax_hint(info)} The working directory persists between calls (use cd); "
         f"environment variables and other shell state do not. Commands run non-interactively with stdin closed: "
         f"never start editors, pagers or prompts. Default timeout {timeout_limits(None)[0]}s (timeout_s, max "
-        f"{timeout_limits(None)[1]}s); on timeout the whole process tree is killed. Output over about 30,000 characters "
+        f"{timeout_limits(None)[1]}s). In an interactive session a command still running then moves to the background and you "
+        f"get its shell_id; in an unattended run its whole process tree is killed. Output over about 30,000 characters "
         f"is saved to a file; you get its head and tail and the file path. Prefer the "
         f"dedicated Read/Grep/Glob/Edit tools over cat/grep/find/sed. Always give a short 'description'."
     )
@@ -383,6 +387,19 @@ class _Capture:
             overflow, self.on_overflow = self.on_overflow, None
             overflow()
 
+    def take_all(self) -> str:
+        """Everything captured, for a command that moves to the background; the spooled copy is removed."""
+        path = self.close_spill()
+        if path:
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace", newline="") as f:
+                    full = f.read()
+                os.unlink(path)
+                return full
+            except OSError:
+                pass
+        return self.text()
+
     def text(self) -> str:
         with self.lock:
             head = "".join(self.head)
@@ -391,6 +408,65 @@ class _Capture:
             if elided <= 0:
                 return head + tail
             return f"{head}\n\n[... {elided} characters elided by Axon ...]\n\n{tail}"
+
+
+class _Relay:
+    """The foreground reader's output, sent to whoever keeps it now."""
+
+    def __init__(self, sink: Callable[[str], None]) -> None:
+        self.sink = sink
+        self.on_close: Callable[[], None] | None = None
+        self.closed = False
+        self.lock = threading.Lock()
+
+    def add(self, text: str) -> None:
+        with self.lock:
+            self.sink(text)
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            if self.on_close is not None:
+                self.on_close()
+
+
+class _DropCwdLine:
+    """Takes the working-directory line Axon's wrapper prints after a command out of a stream, however it is cut up."""
+
+    def __init__(self, sentinel: str, out: Callable[[str], None]) -> None:
+        self.sentinel, self.out = sentinel, out
+        self.held, self.skipping = "", False
+
+    def add(self, text: str) -> None:
+        if self.skipping:
+            _, newline, text = text.partition("\n")
+            self.skipping = not newline
+        buf = self.held + text
+        self.held = ""
+        at = buf.find(self.sentinel)
+        if at >= 0:
+            self.out(buf[:at])
+            self.skipping = True
+            self.add(buf[at:])
+            return
+        keep = next((k for k in range(min(len(buf), len(self.sentinel) - 1), 0, -1) if buf.endswith(self.sentinel[:k])), 0)
+        self.held = buf[len(buf) - keep:]
+        self.out(buf[:len(buf) - keep])
+
+    def close(self) -> None:
+        held, self.held = self.held, ""
+        self.out(held)
+
+
+def promise(ctx: Any) -> str:
+    """What the caller is told about hearing of a command's end, true for this run."""
+    agent = getattr(ctx, "agent", None)
+    lead = shell_notices.lead_of(agent)
+    if getattr(lead, "person_present", False) is not True:
+        return ("This run is unattended: you are told only if it ends while you are still working, and it is stopped "
+                "when the run ends.")
+    after = " If it ends after you have finished, the lead is told." if agent is not lead else ""
+    return f"You will be told when it ends: do not poll.{after}"
 
 
 def _session_of(ctx: Any) -> tuple[Path, str]:
@@ -459,7 +535,7 @@ class BashTool(Tool):
                           "description": "Timeout in seconds (default 180)"},
             "run_in_background": {"type": "boolean",
                                   "description": "Start without waiting (dev servers, watchers). Returns a shell_id "
-                                                 "for BashOutput / KillShell."},
+                                                 "for BashOutput / KillShell. The result says whether you will hear when it ends."},
         },
         "required": ["command", "description"],
         "additionalProperties": False,
@@ -571,14 +647,38 @@ class BashTool(Tool):
             shell = BACKGROUND.start(self._prelude(info) + cmd if not info.is_powershell and info.kind != "cmd" else cmd,
                                      cwd, env, info, log_path=log_path, session_folder=_session_folder(ctx),
                                      wrap=lambda argv: _apply_shell_prefix(sandbox.wrap_argv(argv, ctx.settings)),
-                                     display=cmd)
+                                     display=cmd, agent=getattr(ctx, "agent", None))
         except FileNotFoundError as e:
             raise ToolError(f"Shell not found ({info.name}): {e}. Set AXON_SHELL to a valid shell.") from e
         except OSError as e:
             raise ToolError(f"Failed to start {info.name}: {e}") from e
         logged = f"\nIts complete output is also logged to {log_path}." if log_path else ""
         return (f"Started background shell {shell.id} (pid {shell.proc.pid}) in {cwd}.\n"
-                f"Use BashOutput with shell_id={shell.id!r} to read its output and KillShell to stop it.{logged}")
+                f"Use BashOutput with shell_id={shell.id!r} to read its output and KillShell to stop it. "
+                f"{promise(ctx)}{logged}")
+
+    def _may_move(self, ctx: ToolContext) -> bool:
+        """At its time limit: keep it running? Only when a person is there to see it, and the setting allows."""
+        lead = shell_notices.lead_of(getattr(ctx, "agent", None))
+        return (getattr(lead, "person_present", False) is True and not background_disabled()
+                and getattr(ctx.settings, "bash_timeout_background", True))
+
+    def _move_to_background(self, cmd: str, ctx: ToolContext, proc: subprocess.Popen[bytes], relay: _Relay,
+                            reader: threading.Thread, capture: _Capture, child: children.Child, timeout: int,
+                            inline: int) -> str:
+        log_path: Path | None = None
+        try:
+            from axon import storage
+            log_path = storage.outputs_dir(*_session_of(ctx)) / f"background-{int(time.time() * 1000)}.log"
+        except Exception:  # noqa: BLE001 - no log: the output is still kept in memory
+            log_path = None
+        shell, so_far = BACKGROUND.adopt(cmd, proc, relay, reader, capture, child, self._sentinel, log_path=log_path,
+                                         session_folder=_session_folder(ctx), agent=ctx.agent)
+        output = capture_excerpt(_clean_output(so_far).strip("\n"), inline)
+        logged = f"\nComplete log: {log_path}" if shell.logged else ""
+        return (f"Still running after {timeout}s, so the command moved to the background as shell {shell.id} "
+                f"(pid {proc.pid}). It was not restarted. {promise(ctx)} BashOutput reads new "
+                f"output and KillShell stops it.{logged}\nOutput so far:\n{output or '(none yet)'}")
 
     # ── execution ─────────────────────────────────────────────────────────
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -638,31 +738,51 @@ class BashTool(Tool):
                 recorded[0].finish(proc_box[0].poll())
             raise
 
+        relay = _Relay(capture.add)          # where the output goes: moving to the background switches it
+
         def pump() -> None:
             dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
             assert proc.stdout is not None
             try:
                 for chunk in iter(lambda: proc.stdout.read1(65536), b""):  # type: ignore[union-attr]
-                    capture.add(dec.decode(chunk))
-                capture.add(dec.decode(b"", final=True))
+                    relay.add(dec.decode(chunk))
+                relay.add(dec.decode(b"", final=True))
             except (OSError, ValueError):
                 pass
+            finally:
+                relay.close()
 
         reader = threading.Thread(target=pump, daemon=True, name="bash-output")
         started = time.monotonic()
-        timed_out = False
+        timed_out = moved = False
         try:
             reader.start()
             interruptible.wait_process(proc, timeout)   # in slices: on Windows one long wait would hold Esc
         except subprocess.TimeoutExpired:
-            timed_out = True
-            plat.kill_process_tree(proc)
+            if proc.poll() is not None:     # it ended just at the limit: an ordinary result
+                pass
+            elif self._may_move(ctx):
+                try:
+                    message = self._move_to_background(cmd, ctx, proc, relay, reader, capture, recorded[0], timeout, inline)
+                    moved = True
+                    return message
+                except BaseException:       # stopped during the move: the command stops, and no notice follows
+                    moved = True
+                    BACKGROUND.discard(proc)
+                    _discard_spill(capture)
+                    recorded[0].kind = "foreground"
+                    recorded[0].finish(proc.poll())
+                    raise
+            else:
+                timed_out = True
+                plat.kill_process_tree(proc)
         except KeyboardInterrupt:
             plat.kill_process_tree(proc)
             _discard_spill(capture)
             raise
         finally:
-            recorded[0].finish(proc.returncode)
+            if not moved:
+                recorded[0].finish(proc.returncode)
         reader.join(timeout=2.0 if timed_out else 1.0)
         detached = reader.is_alive()  # a background child still holds the pipe; the daemon reader drains it
         output = self._extract_cwd(_clean_output(capture.text())).strip("\n")
@@ -779,8 +899,26 @@ class _Stream:
 
 
 class BackgroundShell:
+    # Who is told when it ends (see axon.agent.shell_notices); class values are what a shell read back from disk has.
+    lead: Any = None
+    starter: Any = None
+    session_id = ""
+    told = True
+    notice: Any = None
+    notice_lock = threading.RLock()
+    stopped_by = ""
+    ended_at = 0.0
+    log_cut = False
+
     def __init__(self, shell_id: str, command: str, proc: subprocess.Popen[bytes], log_path: Path | None = None,
-                 child: children.Child | None = None, on_end: Callable[[], None] | None = None) -> None:
+                 child: children.Child | None = None, on_end: Callable[[], None] | None = None, agent: Any = None,
+                 reader: threading.Thread | None = None, watch: bool = True) -> None:
+        """*reader*: the thread that already reads the output (a moved command); without it one is started here."""
+        self.starter, self.lead = agent, shell_notices.lead_of(agent)
+        self.session_id = shell_notices.session_id(self.lead)
+        self.told = self.lead is None
+        self.notice_lock = threading.RLock()
+        self._logged_chars = 0
         self.id = shell_id
         self.command = command
         self.proc = proc
@@ -802,33 +940,51 @@ class BackgroundShell:
                 self.logged = True
             except OSError:
                 self._log = None
-        self.reader = threading.Thread(target=self._pump, daemon=True, name=f"bg-shell-{shell_id}")
-        self.reader.start()
-        threading.Thread(target=self._wait, args=(on_end,), daemon=True, name=f"bg-wait-{shell_id}").start()
+        if reader is None:
+            reader = threading.Thread(target=self._pump, daemon=True, name=f"bg-shell-{shell_id}")
+            reader.start()
+        self.reader = reader
+        self._on_end = on_end
+        if watch:
+            self.watch_end()
+
+    def watch_end(self) -> None:
+        """Start waiting for the end: what tells the owner about it."""
+        threading.Thread(target=self._wait, args=(self._on_end,), daemon=True, name=f"bg-wait-{self.id}").start()
 
     def _pump(self) -> None:
         dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
         try:
             for chunk in iter(lambda: self.proc.stdout.read1(65536), b""):  # type: ignore[union-attr]
-                text = dec.decode(chunk)
-                self.stream.add(text)
-                self._write_log(text)
-            tail = dec.decode(b"", final=True)
-            self.stream.add(tail)
-            self._write_log(tail)
+                self.feed(dec.decode(chunk))
+            self.feed(dec.decode(b"", final=True))
         except (OSError, ValueError):
             pass
         finally:
-            if self._log is not None:
-                try:
-                    self._log.close()
-                except OSError:
-                    self.logged = False
-                self._log = None
+            self.close_log()
+
+    def feed(self, text: str) -> None:
+        self.stream.add(text)
+        self._write_log(text)
+
+    def close_log(self) -> None:
+        if self._log is not None:
+            try:
+                self._log.close()
+            except OSError:
+                self.logged = False
+            self._log = None
 
     def _write_log(self, text: str) -> None:
         if self._log is not None and text:
             try:
+                room = MAX_LOG_CHARS - self._logged_chars
+                self._logged_chars += len(text)
+                if len(text) > room:
+                    self._log.write(text[:room] + "\n[Axon: the log stops here, at its size limit]\n")
+                    self.log_cut, self.logged = True, False
+                    self.close_log()
+                    return
                 self._log.write(text)
                 self._log.flush()
             except (OSError, ValueError):
@@ -837,6 +993,8 @@ class BackgroundShell:
     def _wait(self, on_end: Callable[[], None] | None) -> None:
         self.proc.wait()
         self.note_end()
+        self.reader.join(DRAIN_S)    # a program it left behind may hold the pipe open for as long as it likes
+        shell_notices.command_ended(self)
         self.reader.join()
         if on_end is not None:
             on_end()
@@ -844,6 +1002,8 @@ class BackgroundShell:
     def note_end(self) -> None:
         """Once the command has ended: put its exit code, and what it left running, on record."""
         with self._end_lock:
+            if not self.ended_at and self.proc.returncode is not None:
+                self.ended_at = time.time()
             if self._ended or self.child is None or self.proc.returncode is None:
                 return
             self._ended = True
@@ -913,7 +1073,7 @@ class BackgroundShells:
 
     def start(self, command: str, cwd: str, env: dict[str, str], info: plat.ShellInfo,
               log_path: Path | None = None, wrap: Callable[[Any], Any] | None = None,
-              display: str | None = None, session_folder: Path | None = None) -> BackgroundShell:
+              display: str | None = None, session_folder: Path | None = None, agent: Any = None) -> BackgroundShell:
         argv = plat.shell_command_argv(command, info)
         shown = display if display is not None else command
         proc = subprocess.Popen(wrap(argv) if wrap else argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
@@ -924,9 +1084,50 @@ class BackgroundShells:
             if session_folder is not None:
                 child = children.record(session_folder, proc, shown, "background", shell_id, str(log_path or ""))
                 self._folders.add(session_folder)
-            shell = BackgroundShell(shell_id, shown, proc, log_path=log_path, child=child, on_end=self._drop_finished)
+            shell = BackgroundShell(shell_id, shown, proc, log_path=log_path, child=child, on_end=self._drop_finished,
+                                    agent=agent)
             self._shells[shell.id] = shell
         return shell
+
+    def adopt(self, command: str, proc: subprocess.Popen[bytes], relay: _Relay, reader: threading.Thread, capture: _Capture,
+              child: children.Child, sentinel: str, log_path: Path | None = None, session_folder: Path | None = None,
+              agent: Any = None) -> tuple[BackgroundShell, str]:
+        """Take over a running foreground command: the same process, process group, record and reader thread. Returns the
+        shell and the output so far, which the caller shows: BashOutput continues after it."""
+        with self._lock:
+            self._seq += 1
+            shell_id = f"bash_{self._seq}"
+        child.kind, child.id, child.log = "background", shell_id, str(log_path or "")
+        child.save()
+        with relay.lock:                        # no output can arrive between what was captured and what follows
+            shell = BackgroundShell(shell_id, command, proc, log_path=log_path, child=child, on_end=self._drop_finished,
+                                    agent=agent, reader=reader, watch=False)
+            keep = _DropCwdLine(sentinel, shell.feed)
+            keep.add(capture.take_all())
+
+            def close() -> None:
+                keep.close()
+                shell.close_log()
+            relay.sink, relay.on_close = keep.add, close
+            if relay.closed:
+                close()
+            with shell.stream.lock:
+                so_far = shell.stream.buf
+                shell.stream.read_at = shell.stream.base + len(so_far)
+        with self._lock:
+            self._shells[shell.id] = shell
+            if session_folder is not None:
+                self._folders.add(session_folder)
+        shell.watch_end()       # last: stopped before this, there is no one to announce it
+        return shell, so_far
+
+    def discard(self, proc: subprocess.Popen[bytes]) -> None:
+        """Stop a command whose move was interrupted and forget it."""
+        with self._lock:
+            for shell in [s for s in self._shells.values() if s.proc is proc]:
+                shell_notices.seen(shell)
+                del self._shells[shell.id]
+        plat.kill_process_tree(proc)
 
     def _drop_finished(self) -> None:
         """Keep the newest KEEP_FINISHED finished shells in memory. The output of the others is in their logs."""
@@ -963,9 +1164,10 @@ class BackgroundShells:
         with self._lock:
             return list(self._shells.values())
 
-    def kill(self, shell_id: str) -> BackgroundShell:
+    def kill(self, shell_id: str, by: str = "the user") -> BackgroundShell:
         shell = self.get(shell_id)
         if shell.proc.poll() is None:
+            shell.stopped_by = by
             plat.kill_process_tree(shell.proc)
             shell.note_end()
         return shell
@@ -973,13 +1175,26 @@ class BackgroundShells:
     def kill_all(self) -> None:
         for shell in self.all():
             if shell.proc.poll() is None:
+                shell_notices.seen(shell)
                 plat.kill_process_tree(shell.proc, grace=0.2)
                 shell.note_end()
+
+    def stop_at_exit(self) -> None:
+        """Quitting: stop the commands Axon started, and say which."""
+        live = [s for s in self.all() if s.proc.poll() is None]
+        self.kill_all()
+        if live:
+            names = ", ".join(f"{s.id} ({shell_notices.one_line(s.command, 60)})" for s in live)
+            try:
+                sys.stderr.write(f"Axon stopped {len(live)} background command{'s' if len(live) != 1 else ''} it had "
+                                 f"started: {names}\n")
+            except (OSError, ValueError):
+                pass
 
 
 BACKGROUND = BackgroundShells()
 import atexit as _atexit  # noqa: E402
-_atexit.register(BACKGROUND.kill_all)
+_atexit.register(BACKGROUND.stop_at_exit)
 
 
 def background_result(shell: BackgroundShell, text: str) -> str:
@@ -1011,14 +1226,18 @@ class BashOutputTool(Tool):
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
         import re
         shell = BACKGROUND.get(str(args.get("shell_id", "")).strip())
+        pattern = str(args.get("filter") or "")
+        try:        # before anything is marked as read: a bad filter must lose nothing
+            rx = re.compile(pattern) if pattern else None
+        except re.error as e:
+            raise ToolError(f"Invalid filter regex: {e}") from e
+        ended = shell.proc.poll() is not None
+        if ended:
+            shell.reader.join(timeout=DRAIN_S)
+            shell_notices.seen(shell, getattr(ctx, "agent", None))
         text, skipped = shell.stream.read_new()
         text = _clean_output(text)
-        pattern = str(args.get("filter") or "")
-        if pattern:
-            try:
-                rx = re.compile(pattern)
-            except re.error as e:
-                raise ToolError(f"Invalid filter regex: {e}") from e
+        if rx is not None:
             text = "\n".join(ln for ln in text.splitlines() if rx.search(ln))
         cap = int(getattr(ctx.settings, "tool_output_cap", 0) or 30000)
         if len(text) > cap:
@@ -1045,8 +1264,10 @@ class KillShellTool(Tool):
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
         shell_id = str(args.get("shell_id", "")).strip()
-        if BACKGROUND.get(shell_id).proc.poll() is not None:
-            shell = BACKGROUND.get(shell_id)
+        shell = BACKGROUND.get(shell_id)
+        agent = getattr(ctx, "agent", None)
+        shell_notices.seen(shell, agent)        # the result of this call says how it ended
+        if shell.proc.poll() is not None:
             return f"{shell.id} ({shell.command}) had already {shell.status}; nothing to kill."
-        shell = BACKGROUND.kill(shell_id)
+        shell = BACKGROUND.kill(shell_id, by="the lead" if agent is shell.lead else "a subagent")
         return f"Killed {shell.id} ({shell.command}); {shell.status}."

@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 from typing import Any, Iterable
 
+from axon.context.messages import split_notices
 from axon.agent import decision as _decision
 from axon.ui.markdown import format_markdown
 from axon.ui.theme import (
@@ -292,8 +293,11 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
         t, data = rec.get("type"), rec.get("data")
         if t == "user_message" and isinstance(data, dict):
             text = _SHELL_CTX.sub("", _text_of(data.get("content"))).strip()
-            if text:
+            heard, text = split_notices(text)
+            if heard or text:
                 open_turn(text)
+            for line in heard:      # Axon's notice: not something the person typed
+                add(f"{rail}  {INFO}{glyph('info')}{RST} {MUTED}{_one_line(line, 160)}{RST}")
         elif t == "assistant_turn" and isinstance(data, dict):
             if not state["open"]:
                 open_turn("")

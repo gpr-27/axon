@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
+from axon.context.messages import split_notices, without_notices
 from axon import storage
 from axon.storage import axon_home as _axon_home
 from axon.agent.state import INTERRUPTED_RESULT, Conversation, answer_open_calls
@@ -231,9 +232,12 @@ def is_user_prompt(m: dict[str, Any]) -> bool:
         return False
     c = m.get("content")
     if isinstance(c, str):
-        return bool(c.strip())
+        return bool(without_notices(c).strip())
     if isinstance(c, list):
         kinds = {b.get("type") for b in c if isinstance(b, dict)}
+        text = "\n".join(str(b.get("text") or "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+        if text and not without_notices(text) and "image" not in kinds:     # Axon's own notice, nobody's words
+            return False
         return "tool_result" not in kinds and bool(kinds & {"text", "image"})
     return False
 
@@ -396,7 +400,7 @@ def _scan(path: Path, default_model: str | None) -> _Summary:
                 texts = [txt.strip()]
             elif isinstance(txt, list):
                 texts = [str(b["text"]).strip() for b in txt if isinstance(b, dict) and b.get("text")]
-            for tx in texts:
+            for tx in filter(None, map(without_notices, texts)):
                 if not s.first_prompt:
                     s.first_prompt = tx.splitlines()[0].strip()[:48]
                 if len(s.user_prompts) < 8:
@@ -1347,6 +1351,9 @@ def iter_history(path: Path) -> Iterator[dict[str, Any]]:
             c = data.get("content")
             text = c if isinstance(c, str) else " ".join(
                 str(b.get("text", "")) for b in (c or []) if isinstance(b, dict) and b.get("type") == "text")
+            heard, rest = split_notices(text)
+            if heard:
+                role, text = ("user", rest) if rest else ("event", "; ".join(heard))
         elif t == "assistant_turn" and isinstance(data, dict):
             role = "assistant"
             text = str(data.get("text") or "")

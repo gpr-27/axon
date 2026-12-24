@@ -213,7 +213,7 @@ def earlier_messages(agent: Any) -> list[str]:
     is left out."""
     from axon.agent.state import AGENT_NOTE, LEAD_NOTE, SCHEDULE_NOTE
     from axon.context.checkpoint import _typed
-    from axon.context.messages import is_prompt, is_summary
+    from axon.context.messages import SYSTEM_NOTE, is_prompt, is_summary
     main = _main_agent(agent)
     conv = getattr(main, "conversation", None)
     ckpt = getattr(conv, "checkpoint", None) or {}
@@ -222,7 +222,7 @@ def earlier_messages(agent: Any) -> list[str]:
         if m.get("role") == "user" and is_prompt(m) and not is_summary(m):
             said.append(_typed(m.get("content")))
     said += list(getattr(main, "_earlier_requests", None) or [])        # with what was typed while a turn ran
-    notes = tuple(n[:24] for n in (AGENT_NOTE, LEAD_NOTE, SCHEDULE_NOTE))
+    notes = tuple(n[:24] for n in (AGENT_NOTE, LEAD_NOTE, SCHEDULE_NOTE, SYSTEM_NOTE))
     now = str(getattr(main, "_user_request", "") or "")
     out: dict[str, None] = {}
     for text in said:

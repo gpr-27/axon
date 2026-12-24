@@ -1742,8 +1742,10 @@ class Agent:
         total = self.context.reread_chars(self.conversation, POST_COMPACT_FILES * POST_COMPACT_FILE_CHARS)
         files = self._recent_files.load(self._recent_edited_files(), self.settings.workspace, max_chars=POST_COMPACT_FILE_CHARS,
                                         total_chars=total, on_read=self.file_state.record_read)
+        from axon.agent import shell_notices
         from axon.agent.subagent import running_note
-        self._running_subagents = running_note(self)       # as it was at the compaction
+        # Subagents and background commands as they were at the compaction.
+        self._running_subagents = "\n\n".join(t for t in (running_note(self), shell_notices.running_note(self)) if t)
         return "\n\n".join(t for t in (files, self._running_subagents) if t)
 
     def _refresh_recent_files(self) -> bool:
@@ -1963,7 +1965,7 @@ class Agent:
         added to their request here, at the moment the model gets it."""
         from axon.agent.state import LEAD_NOTE, SCHEDULE_NOTE, agent_items_text
         parts: list[str] = []
-        agents = [it for it in items if getattr(it, "origin", "user") == "agent" and getattr(it, "sender", "") != "lead"]
+        agents = [it for it in items if getattr(it, "origin", "user") in ("agent", "system") and getattr(it, "sender", "") != "lead"]
         for it in items:
             origin = getattr(it, "origin", "user")
             if origin == "user":
@@ -2005,8 +2007,9 @@ class Agent:
                               mode="interrupt", shown=self._steer_shown))
         self.journal("steer", {"action": "interrupted", "texts": texts, "iteration": iteration, "kept_text": kept})
         try:
-            for t in texts:
-                self.session.append("steer_message", {"text": t, "iteration": iteration, "mode": "interrupt"})
+            for it in items:
+                if it.origin != "system":
+                    self.session.append("steer_message", {"text": it.text, "iteration": iteration, "mode": "interrupt"})
         except Exception:
             pass
         return True
@@ -2025,8 +2028,9 @@ class Agent:
                               mode="next_step", shown=self._steer_shown))
         self.journal("steer", {"action": "delivered", "texts": texts, "iteration": iteration})
         try:
-            for t in texts:
-                self.session.append("steer_message", {"text": t, "iteration": iteration})
+            for it in items:             # a steer_message record is shown as the person's words
+                if it.origin != "system":
+                    self.session.append("steer_message", {"text": it.text, "iteration": iteration})
         except Exception:
             pass
         return results
@@ -2251,6 +2255,7 @@ class Agent:
         # Only a turn the person started changes "what the person asked": a report or a scheduled prompt does not.
         self._turn_from = self.__dict__.pop("_turn_origin", "") or ("schedule" if self._model_written_prompt_flag() else "user")
         if self._turn_from == "user" and not self.is_subagent:
+            self._auto_turns = 0
             self._note_user_request(raw_prompt)
         self.last_failed_turn = None
         self.budget_pause = None
