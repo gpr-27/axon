@@ -183,7 +183,7 @@ def test_erase_never_removes_another_note_with_a_similar_name(workspace: Path) -
     note(workspace, "Use tabs in the makefile", "The makefile needs tab characters.")
     note(workspace, "Kept", "Never use tabs always and everywhere at once.")
     st = store()
-    [f] = [f for f in purge.matches(st, workspace, "Use tabs always") if f["norm"] == "use tabs always"]
+    [f] = [f for f in purge.matches(st, workspace, "Use tabs always") if f["text"] == "Use tabs always."]
     rep = purge.erase(st, workspace, [f["id"]])
     assert texts(workspace) == ["Never use tabs always and everywhere at once.", "The makefile needs tab characters."]
     assert rep.longer == ["kept.md"] and "part of another statement" in "\n".join(rep.lines())

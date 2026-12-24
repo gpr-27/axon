@@ -322,7 +322,9 @@ def forget_matches(ws: Path, text: str) -> list[dict[str, Any]]:
             for n, ln in enumerate(m.body.splitlines(), 1):
                 if ln.strip() and not ln.lstrip().startswith("#") and q in _norm_text(ln):
                     hits.append({"key": key, "path": str(m.path), "line_no": n, "line": ln.strip(), "memory": m.file})
-    return hits
+    from axon.memory import text as tx
+    whole = tx.norm(_clean_line(text)).rstrip(".!")                  # a whole statement was given: only that, not every line that contains it
+    return [h for h in hits if tx.norm(_clean_line(h["line"])).rstrip(".!") == whole] or hits
 
 
 @mf._locked

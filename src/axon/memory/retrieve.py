@@ -117,7 +117,8 @@ def _narrowest(hits: list[Hit]) -> list[Hit]:
     out: list[Hit] = []
     claims = {h.fact["id"]: tx.claim(h.fact["text"]) for h in hits}
     for h in hits:
-        if not any(NARROW[o.scope] < NARROW[h.scope] and (tx.contradicts(claims[o.fact["id"]], claims[h.fact["id"]]) or o.fact["norm"] == h.fact["norm"])
+        if not any(NARROW[o.scope] < NARROW[h.scope] and (tx.contradicts(claims[o.fact["id"]], claims[h.fact["id"]])
+                                                              or tx.may_replace(claims[o.fact["id"]], claims[h.fact["id"]]) or o.fact["norm"] == h.fact["norm"])
                    for o in hits):
             out.append(h)
     return out

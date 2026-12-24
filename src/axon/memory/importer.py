@@ -6,6 +6,7 @@ that was imported once is only synced afterwards."""
 from __future__ import annotations
 
 import contextlib
+import re
 import shutil
 import time
 from pathlib import Path
@@ -22,12 +23,19 @@ def backup_root() -> Path:
     return storage.axon_home() / "memory-backup"
 
 
+def backups(kind: str, sid: int, unfinished: bool = False) -> list[Path]:
+    """The copies of exactly this scope: ``<time>-<kind>-<number>``. Scope 1 is not scope 12."""
+    name = re.compile(rf"\d{{8}}-\d{{6}}(?:\.\d+)?-{re.escape(kind)}-{int(sid)}" + (r"\.partial" if unfinished else r"(?:\.partial)?"))
+    root = backup_root()
+    return sorted(p for p in root.iterdir() if name.fullmatch(p.name)) if root.is_dir() else []
+
+
 def _copy(folder: Path, kind: str, sid: int) -> Path:
     """Every ``*.md`` of the folder, byte for byte, under ``memory-backup/<time>-<scope>/``. Verified after copying."""
     from axon import storage
     root = backup_root()
     storage.make_dirs(root)
-    for old in root.glob(f"*-{kind}-{sid}.partial"):          # ours, from an import that was cut off
+    for old in backups(kind, sid, unfinished=True):           # ours, from an import that was cut off
         shutil.rmtree(old, ignore_errors=True)
     now, n = time.strftime("%Y%m%d-%H%M%S"), 0
     dest = root / f"{now}-{kind}-{sid}"

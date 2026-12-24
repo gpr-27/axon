@@ -200,13 +200,14 @@ class Store:
     # ── deleted on purpose ──────────────────────────────────────────────────
     def bury(self, scope_id: int, text: str, reason: str, actor: str) -> None:
         """Remember, without its words, that ``text`` was deleted, so that no automatic writer brings it back."""
-        cl = tx.claim(text)
-        if not cl.norm:
+        n = tx.norm(text)
+        if not n:
             return
+        own, hard = tx.marks(text)
         with self.db.tx() as c:
             c.execute("INSERT OR REPLACE INTO tombstones(scope_id, exact_hmac, shingles, hard, polarity, reason, actor, ts) VALUES(?,?,?,?,?,?,?,?)",
-                      (scope_id, self._mac(cl.norm), " ".join(sorted(self._mac(w) for w in tx.key(text))),
-                       " ".join(sorted(self._mac(w) for w in tx.key(text) if tx.is_hard(w))), cl.polarity, reason, actor, time.time()))
+                      (scope_id, self._mac(n), " ".join(sorted(map(self._mac, own))), " ".join(sorted(map(self._mac, hard))),
+                       tx.polarity(text[:tx.LOOKED_AT]), reason, actor, time.time()))
 
     def unbury(self, scope_ids: Iterable[int], text: str) -> None:
         for t in self._graves(scope_ids, text):
@@ -218,16 +219,15 @@ class Store:
         n = tx.norm(text)
         if not ids or not n:
             return []
-        exact, pol = self._mac(n), tx.polarity(text)
-        mine = {self._mac(w) for w in tx.key(text)}
-        hard = {self._mac(w) for w in tx.key(text) if tx.is_hard(w)}
+        exact, pol = self._mac(n), tx.polarity(text[:tx.LOOKED_AT])
+        mine, hard = (set(map(self._mac, ws)) for ws in tx.marks(text))
         out = []
         for t in self.db.all(f"SELECT * FROM tombstones WHERE scope_id IN ({_marks(ids)})", ids):
             if t["exact_hmac"] == exact:
                 out.append(t)
                 continue
             theirs, their_hard = set(t["shingles"].split()), set(t["hard"].split())
-            if t["polarity"] != pol or not mine or (hard and their_hard and not hard & their_hard):
+            if t["polarity"] != pol or not mine or hard != their_hard:
                 continue                     # another value for the same thing is news, not the deleted fact
             if len(mine & theirs) / len(mine | theirs) >= SIMILAR:
                 out.append(t)
