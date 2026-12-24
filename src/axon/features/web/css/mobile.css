@@ -101,7 +101,6 @@ img,svg,video,canvas{max-width:100%}
 @media (max-width:480px){
  .top .brand{display:none}
  .top .tbi{width:40px}
- html.is-phone .tbi[data-wb=terminal],html.is-phone .tbi[data-wb=browser]{display:none}
  .strip,.vz-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 /* a phone or narrow window has no room for the chips beside +, Collapse steps, mic and Send: they get their own line */

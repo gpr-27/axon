@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
 import signal
 import subprocess
@@ -82,7 +83,9 @@ class App:
         log = self.root / "dash.log"
         with open(log, "wb") as out:
             self.proc = subprocess.Popen([sys.executable, "-m", "axon", "dash", "--no-open", "--port", str(self.port), "--workspace", str(self.ws)],
-                                         cwd=self.ws, env=self.env.env, stdout=out, stderr=subprocess.STDOUT)
+                                         cwd=self.ws, env=self.env.env, stdout=out, stderr=subprocess.STDOUT,
+                                         # tests run from a background job inherit an ignored SIGINT: stop() would end in a kill
+                                         preexec_fn=None if os.name != "posix" else lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         end = time.monotonic() + 90
         while time.monotonic() < end:
             m = re.search(r"http://127\.0\.0\.1:(\d+)/\?t=\S+", log.read_text("utf-8", "replace"))

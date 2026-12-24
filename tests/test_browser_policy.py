@@ -39,6 +39,11 @@ def test_a_risky_press_asks_even_in_bypass_mode(tmp_path):
     assert engine.check(bb.BrowserClickTool(), {"ref": "e3_a"}).outcome == "allow"      # a field is not a press
 
 
+def test_rows_of_what_an_action_changed_count_too():
+    out = bb.seal("What changed on the page:\n" + bb._FROM + '+ e4 | button | Delete all | button\ne5 button "Pay now" label: Next \u2192 Pay now\n+ f1.e6 | link | Send' + bb._TO)
+    assert browser_policy.risky_rows(out) == {"e4": "Delete all", "e5": "Pay now", "f1.e6": "Send"}
+
+
 def test_the_words_are_those_of_the_page_engine():
     js = (bb.extension_dir() / "content.js").read_text(encoding="utf-8")
     for name, pattern in (("RISKY", browser_policy.RISKY), ("RISKY2", browser_policy.RISKY2)):

@@ -316,7 +316,7 @@ async function inPage(ctx, func, args) {
 }
 async function startWatch(ctx) {
   if (watching) stopWatch(watching);
-  const w = watching = ctx.watch = { ctx, tabId: ctx.tabId, sensitive: ctx.sensitive, origins: new Set([ctx.origin]), tabs: [], files: [], over: false };
+  const w = watching = ctx.watch = { ctx, tabId: ctx.tabId, sensitive: ctx.sensitive, origins: new Set([ctx.origin]), tabs: [], tabOrigins: new Set(), files: [], over: false };
   w.claim = onFile;
   watchDownloads(w);
   w.timer = setTimeout(() => stopWatch(w), 120000);          // an action that never gets to its answer
@@ -347,6 +347,7 @@ async function endWatch(ctx) {
 function adopt(id, w) {
   if (id === w.tabId || w.tabs.includes(id)) return;
   w.tabs.push(id);
+  chrome.tabs.get(id).then((t) => { const u = parseUrl(t.pendingUrl || t.url); if (u) w.tabOrigins.add(u.origin); }).catch(() => {});
   openers.set(id, [...(openers.get(w.tabId) || []), ...[...w.origins].map((origin) => ({ origin, sensitive: w.sensitive }))]);
   ownedTabs.add(id);
   groupTab(id).catch(() => {});
@@ -372,8 +373,10 @@ async function underOpeners(tabId, action, needed) {
 function onFile(item, suggest) {
   const w = watching, from = parseUrl(item.referrer);
   if (!w || item.byExtensionId) return undefined;
-  const pages = [...(w.ctx.open || []), ...(w.ctx.closed || [])].map((f) => f.origin);
-  if (from && !pages.includes(from.origin) && !w.tabs.length) return undefined;            // somebody else's download
+  const pages = [...[...(w.ctx.open || []), ...(w.ctx.closed || [])].map((f) => f.origin), ...w.tabOrigins];
+  // Without a referrer only the page's own blob: or data: address is its work; anything else may be the person's.
+  const url = item.url || '', own = url.startsWith('data:') || (url.startsWith('blob:') && pages.includes((parseUrl(url) || {}).origin));
+  if (from ? !pages.includes(from.origin) : !own) return undefined;                        // somebody else's download
   const work = askFile(item, suggest, w);
   if (w.over) work.then((l) => late.push(l)); else w.files.push(work);
   return true;
@@ -550,7 +553,7 @@ async function confirmEffect(ctx, action, p, meta, what) {
   const name = meta.text ? '“' + String(meta.text).slice(0, 100) + '”' : 'a button without a name';
   const purchase = PURCHASE_RE.test(meta.words || meta.text || '');
   // The person already allowed exactly this button in Axon (its own policy asked first): do not ask twice.
-  if (!purchase && ctx.approved && meta.text === ctx.approved) return meta.sig;
+  if (!purchase && !(meta.facts || []).length && ctx.approved && meta.text === ctx.approved) return meta.sig;
   if (purchase) {
     const ok = await confirmCard('This looks like a purchase, payment, trade or account creation.', ['Element: ' + name, 'Action: ' + what + ' on ' + ctx.origin, ...lines, 'Allow only if you want Axon to do this for you.'], true, ctx);
     if (!ok) throw new ActionError('user denied: purchase / account creation / trade requires explicit approval');

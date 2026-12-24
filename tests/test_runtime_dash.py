@@ -96,6 +96,20 @@ def test_an_answer_counts_for_the_arguments_that_were_shown(rt):
     assert box["r"] == "deny"
 
 
+@pytest.mark.parametrize("choice", ["always", "rule"])
+def test_a_hard_ask_cannot_be_allowed_for_good(rt, choice):
+    class Hard(Decision):
+        hard = True
+    box = {}
+    t = threading.Thread(target=lambda: box.update(r=rt.approver("Bash", {"command": "ls"}, Hard())), daemon=True)
+    t.start()
+    (shown,) = _wait(lambda: _events(rt, "approval_request"), "the request")
+    assert shown["hard"] is True
+    rt.answer(shown["id"], choice)
+    t.join(5)
+    assert box["r"] == "once"
+
+
 def test_a_device_called_like_one_of_axons_own_words(rt):
     t, box, aid = _open(rt, "approval")
     rt.answer(aid, "once", by="stop")

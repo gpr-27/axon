@@ -6,6 +6,5 @@
 .phone-cap{display:flex;gap:6px;align-items:baseline;padding:4px 0;font-size:14px}
 html.no-control .cfoot .fw{pointer-events:none}
 html.no-control .approve[id^="ap-"] .acts .btn:not(.primary):not(.danger){display:none}
-html.no-control .tbicons [data-wb="terminal"],html.no-control .tbicons [data-wb="browser"]{display:none}
 html.no-chat .composer{display:none}
 html.no-approve .approve .acts{display:none}
