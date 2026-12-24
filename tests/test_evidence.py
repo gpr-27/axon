@@ -208,3 +208,12 @@ def test_a_line_that_redefines_the_check_does_not_count(command):
     E.record(agent, "Edit", {"path": "a.py"}, "ok", False)
     E.record(agent, "Bash", {"command": command}, "ok", False)
     assert E.summary(E.ledger(agent))["state"] == "unchecked"
+
+
+@pytest.mark.parametrize("is_error", [False, True])
+def test_a_failed_check_is_failed_however_the_tool_reports_it(is_error):
+    agent = SimpleNamespace(is_subagent=False)
+    E.start_turn(agent)
+    E.record(agent, "Edit", {"path": "a.py"}, "ok", False)
+    E.record(agent, "Bash", {"command": "pytest -q"}, "Command exited with non-zero code 1.\n1 failed", is_error)
+    assert E.summary(E.ledger(agent))["state"] == "failed"

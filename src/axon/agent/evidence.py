@@ -345,10 +345,10 @@ def _shell(led: Ledger, args: dict[str, Any], content: str, is_error: bool, chan
     else:
         failed = _FAILED_EXIT.match(content)
         code = int(failed.group(1)) if failed else 0
-        if is_error:                        # timed out, or it never started
-            status, code = UNCLEAR, None
-        elif failed:
+        if failed:                          # before is_error: a failed command may be reported as an error too
             status = UNCLEAR if other else FAILED      # with other commands in the line, which one failed is unknown
+        elif is_error:                      # timed out, or it never started
+            status, code = UNCLEAR, None
         else:
             status = PASSED
     visible = [s for s in checks if not s[2]]
