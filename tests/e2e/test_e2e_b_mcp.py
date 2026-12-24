@@ -438,17 +438,19 @@ def test_repl_asks_before_using_a_project_mcp_server(axon_env: AxonEnv) -> None:
     """A cloned repo's .mcp.json must not launch programs unasked: the REPL shows the servers and waits for an
     answer; approving connects them, and the answer is remembered."""
     write_file(axon_env.workspace / ".mcp.json", json.dumps({"mcpServers": {"srv": _stdio_spec(axon_env)}}))
-    s = axon_env.pty([])
-    s.expect(r"not approved yet", timeout=25)
-    s.drain(0.3)
-    s.sendline("a")
-    s.expect(r"(?i)(ask anything|❯)", timeout=25)
-    s.drain(0.8)
-    repl_cmd(s, "/mcp", "srv", 20)
-    s.sendline("/exit")
-    s.wait(10)
-    s2 = axon_env.pty([])        # remembered: no second question
-    s2.expect(r"(?i)(ask anything|❯)", timeout=25)
-    assert "not approved yet" not in s2.screen
-    s2.sendline("/exit")
-    s2.wait(10)
+    with axon_env.pty([]) as s:
+        s.expect(r"not approved yet", timeout=25)
+        s.drain(0.3)
+        s.sendline("a")
+        s.expect(r"(?i)(ask anything|❯)", timeout=25)
+        s.drain(0.8)
+        repl_cmd(s, "/mcp", "srv", 20)
+        s.send("\x1b")              # leave the server list, or "/exit" is typed into it and the program stays
+        s.drain(0.5)
+        s.sendline("/exit")
+        assert s.wait(10) == 0, s.screen[-1500:]
+    with axon_env.pty([]) as s2:     # remembered: no second question
+        s2.expect(r"(?i)(ask anything|❯)", timeout=25)
+        assert "not approved yet" not in s2.screen
+        s2.sendline("/exit")
+        assert s2.wait(10) == 0, s2.screen[-1500:]

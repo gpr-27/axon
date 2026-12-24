@@ -240,8 +240,10 @@ class PtySession:
         self.drain(0.05)
         return len(self.screen)
 
-    def drain(self, quiet: float = 0.3) -> str:
-        while self._pump(quiet):
+    def drain(self, quiet: float = 0.3, limit: float = 10.0) -> str:
+        """Read until ``quiet`` seconds pass without output, or ``limit``: a program that keeps repainting never is."""
+        deadline = time.monotonic() + limit
+        while self._pump(quiet) and time.monotonic() < deadline:
             pass
         return self.screen
 
