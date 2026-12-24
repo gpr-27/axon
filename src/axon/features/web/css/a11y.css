@@ -1,0 +1,24 @@
+
+/* ── Accessibility: skip link, hidden text, focus, hit targets, reduced motion ── */
+.sr-only{position:absolute!important;width:1px!important;height:1px!important;margin:-1px!important;padding:0!important;overflow:hidden!important;clip:rect(0 0 0 0)!important;white-space:nowrap!important;border:0!important}
+.skip-link{position:fixed;left:8px;top:-60px;z-index:100;background:var(--surface);color:var(--ink);border:2px solid var(--primary);border-radius:6px;padding:8px 14px;text-decoration:none;font-weight:600}
+.skip-link:focus{top:8px}
+[tabindex="-1"]:focus{outline:none}
+.approve[role=alertdialog]:focus{outline:2px solid var(--primary);outline-offset:2px}
+.ap-key{font-size:12px;margin-top:8px}
+@media (hover:none){.ap-key{display:none}}
+/* a visible ring everywhere, on a halo so it shows on any background */
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px;box-shadow:0 0 0 4px color-mix(in srgb,var(--page) 85%,transparent)}
+.tl:focus-visible,.tx:focus-visible,.node:focus-visible{outline-offset:-2px}
+/* hit targets of at least 24 by 24 CSS pixels */
+button,a.brand,a.plink,summary,select,[role=tab],[role=menuitem],.mini,.btn,.tbi,.wpb,.tx,.tl,.rfid,.mg-star,.mg-th,.mg-more-btn,.fw,.cplus,.cmic,.node{min-height:24px}
+button:not(.node):not(.btn):not(.fw):not(.turnbar):not(.foldbtn),.tbi,.wpb,.tx,.cplus,.cmic{min-width:24px}
+a.brand,a.plink{display:inline-flex;align-items:center}
+a[href]:not(.skip-link){min-height:24px;min-width:24px}
+input:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=range]):not([type=file]),select,textarea{min-height:24px}
+input[type=checkbox],input[type=radio]{width:24px;height:24px;margin:2px;vertical-align:middle}
+/* reduced motion: the system setting turns animation and transitions off, unless the person chose On in Appearance */
+@media (prefers-reduced-motion:reduce){html:not([data-motion=on]) *,html:not([data-motion=on]) *::before,html:not([data-motion=on]) *::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;scroll-behavior:auto!important}}
+/* zoom to 200% and small windows: nothing forces the page wider than the window */
+html,body{max-width:100%}
+.modal{max-width:calc(100vw - 16px)}

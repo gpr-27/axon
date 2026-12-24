@@ -1,0 +1,29 @@
+
+/* The design's colours (web-design/DESIGN.md): neutral grays and one teal accent. Type and size settings stay with appearance.css. */
+:root,:root[data-theme=light]{
+  color-scheme:light;
+  --canvas:#EDEDED; --page:#FAFAFA; --raised:#F0F0F0; --raised2:#E3E3E3; --field:#FFFFFF; --float:#FFFFFF; --you:#EBEBEB;
+  --ink:#1A1A1A; --ink2:#555555; --line:#DADADA; --line2:#838383; --fibre:#BDBDBD;
+  --primary:#00705E; --on-primary:#FFFFFF; --primary-soft:#DCEDE9;
+  --warn:#805000; --bad:#B01C39; --bad-soft:#F9E4E8;
+  --add:#00604F; --del:#A01631; --add-bg:#DCEFEA; --del-bg:#FAE3E7; --code-bg:#F1F1F1;
+}
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --canvas:#0E0E0E; --page:#161616; --raised:#212121; --raised2:#2E2E2E; --field:#1D1D1D; --float:#242424; --you:#262626;
+  --ink:#EDEDED; --ink2:#ABABAB; --line:#303030; --line2:#7C7C7C; --fibre:#4A4A4A;
+  --primary:#4FD6BC; --on-primary:#06231E; --primary-soft:#16322D;
+  --warn:#E5B45A; --bad:#FF8C97; --bad-soft:#391F23;
+  --add:#74DEC8; --del:#FFA0A9; --add-bg:#14302A; --del-bg:#3A2024; --code-bg:#1F1F1F;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme]){
+  color-scheme:dark;
+  --canvas:#0E0E0E; --page:#161616; --raised:#212121; --raised2:#2E2E2E; --field:#1D1D1D; --float:#242424; --you:#262626;
+  --ink:#EDEDED; --ink2:#ABABAB; --line:#303030; --line2:#7C7C7C; --fibre:#4A4A4A;
+  --primary:#4FD6BC; --on-primary:#06231E; --primary-soft:#16322D;
+  --warn:#E5B45A; --bad:#FF8C97; --bad-soft:#391F23;
+  --add:#74DEC8; --del:#FFA0A9; --add-bg:#14302A; --del-bg:#3A2024; --code-bg:#1F1F1F;
+}}
+:root[data-contrast=high]{--ink:#000;--ink2:#1F1F1F;--line:#767676;--line2:#000;--fibre:#767676}
+:root[data-contrast=high][data-theme=dark]{--page:#000;--canvas:#000;--ink:#FFF;--ink2:#E6E6E6;--line:#8A8A8A;--line2:#FFF;--fibre:#8A8A8A}
+@media (prefers-color-scheme:dark){:root[data-contrast=high]:not([data-theme]){--page:#000;--canvas:#000;--ink:#FFF;--ink2:#E6E6E6;--line:#8A8A8A;--line2:#FFF;--fibre:#8A8A8A}}

@@ -1,0 +1,65 @@
+
+/* complete tool cards and per-call statistics (grayscale, no horizontal page scroll at 390px) */
+.tool.both>.tdet .tabs2{display:none}
+.tool.both>.tdet .tpane{display:block!important;min-width:0}
+.tool.both>.tdet .tpane::before{content:none!important;display:none!important}
+.tool.both>.tdet pre.out{max-height:none;overflow:auto;white-space:pre;max-width:100%}
+.tool.both>.tdet{position:static;min-width:0;max-width:100%;overflow:hidden}
+.tool.both>.tdet pre.out.json{white-space:pre}
+.pdoing{font:500 13px/1.5 var(--font-ui);color:var(--ink);margin:0 0 6px;overflow-wrap:anywhere}
+.psec{display:flex;align-items:center;gap:8px;margin:8px 0 3px;font:600 12px/1.6 var(--font-ui);color:var(--ink2)}
+.psec b{font-weight:600;flex:1 1 auto;min-width:0}
+.psec .copy{flex:none;border:1px solid var(--line)}
+.pstat{flex:none;font:400 12px/1.6 var(--font-ui);color:var(--ink2)}
+.pstat[data-s=bad]{color:var(--bad)}
+.json .jk{color:var(--ink)}.json .js{color:var(--ink2)}.json .jn,.json .jb{color:var(--muted);font-style:italic}
+.axpg .clipped{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin-top:4px;font-size:12px;color:var(--ink2)}
+.axcount{font-size:12px;margin:0 0 3px}
+.pwhy{margin:2px 0 6px 26px;padding:6px 10px;border-left:2px solid var(--line);font:13px/1.5 var(--font-ui);color:var(--ink)}
+.pwhy p{margin:2px 0;overflow-wrap:anywhere}.plabel{display:block;font:600 12px/1.6 var(--font-ui);color:var(--ink2)}
+.handoff{margin:4px 0 6px 26px;padding:5px 10px;border-radius:8px;background:var(--raised);font:12.5px/1.5 var(--font-ui);color:var(--ink2);overflow-wrap:anywhere}
+.sstats{margin:2px 8px 6px 24px;padding:6px 10px 8px;border-radius:10px;background:var(--raised);font:12px/1.45 var(--font-ui);color:var(--ink2);min-width:0}
+.sstitle{font:600 12px/1.6 var(--font-ui);color:var(--ink2);margin-bottom:3px}
+.sgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:3px 12px}
+.sc{display:flex;flex-direction:column;min-width:0}
+.sc .sl{color:var(--muted)}.sc .sv{color:var(--ink);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.sc.nr .sv{color:var(--muted);font-style:italic}
+.t-compact .sstats{display:none}
+.tool.think pre.out{white-space:pre-wrap;overflow-wrap:anywhere;max-height:none}
+.tool.both,.pgroup,.prows,.step,.sbody{min-width:0;max-width:100%}
+@media (max-width:560px){.sstats{margin-left:4px;margin-right:0}.sgrid{grid-template-columns:repeat(2,minmax(0,1fr))}.pwhy,.handoff{margin-left:4px}}
+
+.chat-main{position:relative}
+.feed>.entry{position:relative}
+.mxa{position:absolute;right:6px;display:flex;flex-wrap:wrap;gap:2px;max-width:calc(100% - 12px);padding:2px;background:var(--surface);border:1px solid var(--line);border-radius:6px;opacity:0;z-index:6}      /* above the sticky turn header (z-index 4) */
+.entry:hover>.mxa,.entry:focus-within>.mxa,.mxa:focus-within{opacity:1}
+.entry.a.live>.mxa{display:none}
+.entry.a>.mxa{bottom:-28px}      /* in the gap under the reply, so no text is covered */
+.entry.u>.mxa{top:50%;transform:translateY(-50%)}      /* the script moves it to the left of the bubble */
+@media (max-width:560px){.feed>.entry>.mxa{position:static;transform:none;margin:6px 0 0;opacity:1;width:max-content;max-width:100%}}
+@media (hover:none){.mxa{opacity:1}}
+.mxa button{background:none;border:0;border-radius:4px;padding:2px 8px;font-size:12px;color:var(--ink2);cursor:pointer;white-space:nowrap}
+.mxa button:hover,.mxa button:focus-visible{background:var(--raised);color:var(--ink)}
+.mxa button[aria-pressed=true]{color:var(--primary)}
+.mxa button[disabled]{opacity:.45;cursor:default}
+.cx-edit{width:100%;min-height:84px;max-height:50vh;resize:vertical;background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:8px 10px}
+.cx-edit:focus{border-color:var(--primary);outline:0}
+.cx-editbar{display:flex;gap:8px;margin-top:6px}
+.cx-find{position:absolute;top:8px;right:16px;z-index:6;display:flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:calc(100% - 32px);background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:6px 8px}
+.cx-find input{width:min(240px,50vw);background:var(--page);border:1px solid var(--line);border-radius:5px;padding:4px 8px}
+.cx-find input:focus{border-color:var(--primary);outline:0}
+.cx-find .cnt{font-size:12px;color:var(--ink2);min-width:64px}
+.cx-find .more{flex-basis:100%;font-size:12px;color:var(--ink2)}
+.cx-find .more button{margin-left:6px}
+::highlight(cx-match){background:color-mix(in srgb,var(--warn) 38%,transparent);color:inherit}
+::highlight(cx-cur){background:color-mix(in srgb,var(--primary) 60%,transparent);color:inherit}
+.cx-flash{outline:2px solid var(--primary);outline-offset:2px;border-radius:4px}
+.cx-dlg input[type=radio],.cx-share input[type=radio],.cx-share input[type=checkbox]{width:16px;height:16px;margin:2px 0 0;padding:0;flex:none;accent-color:var(--primary)}
+.cx-dlg p{margin:.4em 0}
+.cx-dlg label{display:flex;gap:8px;align-items:flex-start;margin:6px 0;cursor:pointer}
+.cx-dlg ul{margin:.2em 0 .4em 1.2em;padding:0;color:var(--ink2);font-size:13px}
+.cx-share .fmt{display:flex;flex-wrap:wrap;gap:6px 14px;margin:8px 0}
+.cx-share .fmt label{display:flex;gap:6px;align-items:center;cursor:pointer}
+.cx-share iframe{width:100%;height:min(46vh,420px);border:1px solid var(--line);border-radius:5px;background:#fff}
+.cx-share .sum{margin:8px 0;font-size:13px}
+.cx-share .sum b{font-weight:600}

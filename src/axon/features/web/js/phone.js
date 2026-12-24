@@ -1,0 +1,58 @@
+
+// ---------- phone access: a QR code that pairs a phone on the same network, and the phones that are paired ----------
+async function phoneModal() {
+  const top = h('div'), ask = h('div', { 'aria-live': 'polite' }), list = h('div');
+  const body = h('div', { class: 'phone-box' }, ask, top, list);
+  top.append(h('p', { class: 'muted' }, 'Preparing a code...'));
+  const m = mgModal('Open on your phone', body, [{ label: 'Close', fn: (close) => close() }]);
+  let seen = '', known = null;
+  const six = (s) => s.slice(0, 3) + ' ' + s.slice(3);
+  const act = async (action, more) => { try { const r = await api('/api/phone', Object.assign({ action }, more)); seen = ''; draw(r); return r; } catch (e) { toast(e.message); refresh(); return null; } };
+  const drawAsk = (r) => {     // a group, not an alertdialog: the keys that answer a chat's requests must not let a phone in
+    ask.replaceChildren(...r.waiting.map(w => h('div', { class: 'approve', role: 'group', 'aria-label': 'A phone wants to pair' },
+      h('h4', null, w.name + ' wants to pair'), h('p', null, 'From ' + w.address + '. Allow it only if the phone in your hand shows these digits:'),
+      h('p', { class: 'phone-digits' }, six(w.digits)),
+      h('div', { class: 'acts' }, h('button', { class: 'btn primary', type: 'button', onclick: async () => { if (await act('allow', { id: w.id })) toast(w.name + ' is allowed. It signs in by itself now.'); } }, 'Allow'),
+        h('button', { class: 'btn danger', type: 'button', onclick: () => act('deny', { id: w.id }) }, 'Deny')))));
+  };
+  const deviceRow = (d, r) => {
+    const box = (c) => h('label', { class: 'phone-cap' }, h('input', { type: 'checkbox', checked: d.caps.includes(c.id), disabled: c.id === 'read', onchange: async (e) => {
+      if (c.id === 'control' && e.target.checked && !(await wbConfirm('Give ' + d.name + ' full control?', 'Whoever holds that phone can then run any program on this computer, and change its settings and files.', 'Give full control', true))) { e.target.checked = false; return; }
+      act('caps', { id: d.id, caps: e.target.checked ? [...d.caps, c.id] : d.caps.filter(x => x !== c.id) }); } }), ' ' + c.label);
+    return h('div', { class: 'phone-dev' }, h('div', { class: 'formrow' }, h('b', null, d.name), h('span', { class: 'muted' }, r.online.includes(d.id) ? 'connected now' : 'last seen ' + age(d.last_seen)), h('span', { style: 'flex:1' }),
+      h('button', { class: 'mini', type: 'button', onclick: async () => { const v = await mgAsk('Rename this phone', 'Name', d.name, 'Rename', 40); if (v) act('rename', { id: d.id, name: v }); } }, 'Rename'),
+      h('button', { class: 'mini', type: 'button', onclick: async () => { if (await wbConfirm('Sign out ' + d.name + '?', 'It is cut off now and has to pair again.', 'Sign out', true)) act('revoke', { id: d.id }); } }, 'Sign out')),
+      h('details', { class: 'adv' }, h('summary', null, 'What it may do'), ...r.caps.map(box)));
+  };
+  const drawList = (r) => {
+    const was = [...list.querySelectorAll('.phone-dev')].filter(x => x.querySelector('details').open).map(x => x.dataset.id);
+    list.replaceChildren(...(r.devices.length ? [h('h4', null, 'Paired phones'), ...r.devices.map(d => { const el = deviceRow(d, r); el.dataset.id = d.id; if (was.includes(d.id)) el.querySelector('details').open = true; return el; })] : []),
+      h('div', { class: 'acts' }, r.active ? h('button', { class: 'btn', type: 'button', onclick: async () => { if (await act('stop')) off(r); } }, 'Turn off phone access') : null,
+        r.devices.length > 1 ? h('button', { class: 'btn danger', type: 'button', onclick: async () => { if (await wbConfirm('Sign out all phones?', 'Every phone is cut off now and has to pair again.', 'Sign out all', true)) act('revoke_all'); } }, 'Sign out all phones') : null));
+  };
+  const off = () => { top.replaceChildren(h('p', null, 'Phone access is off. Paired phones stay paired and can come back when it is on.'), h('div', { class: 'acts' }, h('button', { class: 'btn primary', type: 'button', onclick: pair }, 'Turn on and make a code'))); };
+  const used = () => { top.replaceChildren(h('p', null, 'To pair another phone, make a new code.'), h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: pair }, 'New code'))); };
+  const draw = (r) => {
+    const now = JSON.stringify([r.waiting.map(w => w.id), r.devices, r.online, r.active, r.code_open]); if (now === seen) return; seen = now;
+    if (known && !r.waiting.length && r.devices.some(d => !known.includes(d.id))) toast(r.devices.filter(d => !known.includes(d.id)).map(d => d.name).join(', ') + ' is paired.');
+    known = r.devices.map(d => d.id);
+    if (!r.active) off(); else if (!r.code_open) used();
+    drawAsk(r); drawList(r);
+  };
+  const pair = async () => {
+    let r; try { r = await api('/api/phone', { action: 'pair' }); } catch (e) { top.replaceChildren(h('p', { class: 'bad' }, e.message), h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: pair }, 'Try again'))); refresh(); return; }
+    top.replaceChildren(
+      h('p', null, 'Scan this with your phone camera (same Wi-Fi as this computer). It opens this same chat: messages show live here, in the terminal and on the phone.'),
+      h('div', { class: 'phone-qr', html: r.svg, style: 'width:240px;max-width:100%;margin:12px auto;background:#fff;padding:6px;border-radius:8px' }),
+      h('p', { class: 'muted', style: 'word-break:break-all;user-select:all' }, r.link),
+      h('p', { class: 'muted' }, 'The code works once and expires in ' + Math.round(r.expires_in / 60) + ' minutes. Then compare six digits here and press Allow.'),
+      h('p', { class: 'muted' }, 'The first time, the phone warns that it does not know this certificate, because this computer made it. To be sure nobody is in between, open the certificate details in that warning and compare its SHA-256 fingerprint:'),
+      h('p', { class: 'phone-fp' }, r.fingerprint),
+      h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: pair }, 'New code')));
+    draw(r);
+  };
+  const refresh = async () => { try { draw(await api('/api/phone')); } catch (e) { /* the page says so when Axon is gone */ } };
+  await pair();
+  const t = setInterval(() => { if (!document.body.contains(m.box)) { clearInterval(t); return; } refresh(); }, 1000);
+  return m;
+}

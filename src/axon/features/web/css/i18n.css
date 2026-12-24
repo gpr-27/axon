@@ -1,0 +1,11 @@
+
+/* Telugu and Hindi: taller glyphs and stacked marks need more line height, and a font chain that names the system fonts for each script. */
+html:lang(te){--lh-extra:1.75}
+html:lang(hi){--lh-extra:1.65}
+html:lang(te) body,html:lang(te) button,html:lang(te) input,html:lang(te) select,html:lang(te) textarea{font-family:ui-sans-serif,-apple-system,"Segoe UI Variable","Segoe UI",system-ui,"Noto Sans Telugu","Telugu MN","Telugu Sangam MN","Nirmala UI",Gautami,sans-serif}
+html:lang(hi) body,html:lang(hi) button,html:lang(hi) input,html:lang(hi) select,html:lang(hi) textarea{font-family:ui-sans-serif,-apple-system,"Segoe UI Variable","Segoe UI",system-ui,"Noto Sans Devanagari","Devanagari MT","Devanagari Sangam MN","Nirmala UI","Mangal",sans-serif}
+html:lang(te) body,html:lang(hi) body{line-height:var(--lh-extra)}
+html:lang(te) button,html:lang(hi) button,html:lang(te) .btn,html:lang(hi) .btn,html:lang(te) .mini,html:lang(hi) .mini{line-height:var(--lh-extra)}
+html:lang(te) .md,html:lang(hi) .md{line-height:1.8}
+/* long words wrap instead of pushing buttons and rows wider than their box */
+html:lang(te) button,html:lang(hi) button,html:lang(te) .tabs [role=tab],html:lang(hi) .tabs [role=tab]{overflow-wrap:anywhere}
