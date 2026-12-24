@@ -72,7 +72,10 @@ def test_the_token_budget_and_the_number_of_facts_hold(workspace: Path) -> None:
 
 
 def test_a_question_in_other_words_gets_all_the_facts_of_the_named_subject(workspace: Path) -> None:
-    mine = [f"- Billing fact {i}: the value is kept in box {i}." for i in range(18)]
+    about = ["listens on port 5000", "is hosted in Oslo", "stores data in Postgres", "is owned by Mara", "deploys on Tuesdays", "logs to syslog",
+             "needs 2 GB of memory", "was rewritten in Go", "speaks gRPC", "keeps backups for a week", "has two reviewers", "exports CSV files",
+             "uses teal buttons", "retries three times", "alerts the ops channel", "ships German texts", "signs in through Okta", "ends in March"]
+    mine = [f"- Billing {a}." for a in about]
     note(workspace, "Many", "\n".join([*mine, *(f"- Unit{i} has its own queue on shard {i}." for i in range(80))]))
     got = retrieve.recall(store(), workspace, "what number do I connect to for billing?")
     assert len(got.hits) == 18 and sum(h.tokens for h in got.hits) <= retrieve.RECALL_TOKENS
