@@ -1663,7 +1663,7 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
     It goes to the model as it is: no shell, command, memory or @file handling, each of which would skip the
     permission check that a tool call gets."""
     from axon.commands.builtin import dispatch_command
-    from axon.ui.theme import BOLD, CYAN, GOLD, MINT, RST, SLATE, TEAL, WHITE
+    from axon.ui.theme import BOLD, CYAN, GOLD, MINT, RST, SLATE, WHITE
 
     line = line.strip()
     if not line or line in _ESCAPE_FRAGMENTS:
@@ -1932,7 +1932,7 @@ def _serve_page_requests(agent: Any, renderer: Any, log: Any) -> bool:
 
 def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
     from axon.ui.input import read_input
-    from axon.ui.theme import GOLD, RST, SLATE, TEAL
+    from axon.ui.theme import RST, SLATE, TEAL
 
     if sys.stdin.isatty() and sys.stdout.isatty():
         sys.stdout.write("\033[2J\033[H\n")
