@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from axon.context.excerpt import error_lines, excerpt, has_requirement, requirement_lines
+from axon.untrusted import unwrap
 from axon.context.messages import (STEER_PREFIX, Exchange, compaction_block, exchanges, is_prompt, is_summary, lead, prompt_starts,
                                    text_of)
 
@@ -103,7 +104,8 @@ def agent_state(agent: Any) -> dict[str, Any]:
 # ── reading single tool calls ───────────────────────────────────────────────
 
 def _bare(text: str) -> str:
-    return text[7:] if text.startswith("Error: ") else text       # OpenAI-style results carry the error flag as a prefix
+    text = text[7:] if text.startswith("Error: ") else text       # OpenAI-style results carry the error flag as a prefix
+    return unwrap(text)
 
 
 def _outcome(ex: Exchange) -> tuple[str, Any]:

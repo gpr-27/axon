@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from axon import untrusted
 from axon.storage import axon_home as _axon_home, secret_home_kind
 from axon.config import Mode, Settings
 from axon.permissions.paths import additional_dirs, critical_removal_targets, is_network_path, is_protected_path, is_within, named, outside_allowlist, protected_write, same_place
@@ -483,6 +484,7 @@ def broad_allow_rule(rule: Rule) -> bool:
 
 class PermissionEngine:
     def __init__(self, settings: Settings) -> None:
+        self.seen = untrusted.Seen()      # outside text read in this conversation (SEC-17)
         self.settings = settings
         self.session_rules: list[RuleEntry] = []
         self.reload()
@@ -639,9 +641,26 @@ class PermissionEngine:
         # auto mode: the rules apply as in default mode; what would ask is then put to the classifier (permissions/auto_mode.py)
         # In auto mode an allow rule broad enough to run any code is set aside, so the check sees those calls.
         decision = self._check(tool, args, "default" if mode == "auto" else mode, narrow_only=mode == "auto")
+        if decision.outcome != "deny" and not decision.hard:
+            decision = self._after_outside_text(tool, args, decision)
         if mode == "dontAsk" and decision.outcome == "ask":
             return Decision("deny", f"dontAsk mode denies anything that would prompt. {decision.reason}", decision.rule)
         return decision
+
+    def _after_outside_text(self, tool: Any, args: dict[str, Any], decision: Decision) -> Decision:
+        """Once text from outside was read, sending data out or changing settings or memory asks in every mode."""
+        args = args if isinstance(args, dict) else {}
+        if hasattr(tool, "canonical_args"):
+            args = tool.canonical_args(args)
+        hit = untrusted.guard(self.seen, getattr(tool, "target", tool), args, self.workspace)
+        if hit is None:
+            return decision
+        why, rule_may_answer = hit
+        rule = decision.rule or ""
+        if (rule_may_answer and decision.outcome == "allow" and rule
+                and not (rule.startswith("Bash") and broad_allow_rule(parse_rule(rule)))):
+            return decision                 # a narrow allow rule of the person's own names this call
+        return Decision("ask", f"Text from a file, page or tool was read earlier, and {why}.", hard=True)
 
     def _groups(self, kind: str) -> list[list[Rule]]:
         """Rules of one kind, one list per settings source: a ! pattern reaches only rules from its own source."""

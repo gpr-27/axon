@@ -22,7 +22,7 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable, Iterator
-from axon import interruptible
+from axon import interruptible, untrusted
 from axon.config import Settings
 from axon.errors import ProviderError, ToolError
 from axon.agent import filechanges
@@ -3460,7 +3460,7 @@ class Agent:
         t1 = time.time()
         self._save_result_early(res, block.name)
         self._tool_timings[block.id] = t1 - t0
-        text = str(res.content)
+        text = untrusted.unwrap(str(res.content))
         try:
             from axon.session.activity import summarize_input
             inp = block.input if isinstance(block.input, dict) else {}
@@ -3546,6 +3546,7 @@ class Agent:
             hook_perm = pre.permission_decision if pre.permission_decision in ("allow", "ask") else None
             pre_context = pre.additional_context
 
+        untrusted.restore(self)
         decision = self.permissions.check(tool, tool_input, self.settings.mode)
         outcome = decision.outcome
         reason = str(decision.reason)
@@ -3685,6 +3686,8 @@ class Agent:
         changes = self._file_changes(snapshot)
         if changes:
             content = f"{content}\n{filechanges.summary_line(changes)}"
+        outside = (getattr(tool, "target", tool).name, tool_input, self._mcp_server_of(block.name))
+        content = untrusted.mark(self, outside[0], outside[1], content, outside[2])     # outside text is marked (SEC-17)
 
         if not is_error:
             content = self._after_file_access(tool.name, tool_input, content)
@@ -3694,14 +3697,14 @@ class Agent:
         post = self._hook(
             "PostToolUse",
             {"tool_name": tool.name, "tool_input": tool_input, "duration_ms": duration_ms,
-             "tool_response": {"content": content[:100_000], "is_error": is_error}},
+             "tool_response": {"content": untrusted.unwrap(content)[:100_000], "is_error": is_error}},
             tool_use_id=block.id,
         )
         if post is not None:
             if getattr(post, "stop", False):
                 self._hook_stop = self._hook_stop or str(getattr(post, "stop_reason", "") or "Stopped by PostToolUse hook")
             if getattr(post, "updated_tool_output", None) is not None:
-                content = self._hook_tool_output(post.updated_tool_output)
+                content = untrusted.mark(self, outside[0], outside[1], self._hook_tool_output(post.updated_tool_output), outside[2])
             extra = []
             if post.blocked and post.message:
                 extra.append(f"[PostToolUse hook feedback]\n{post.message}")
@@ -3716,7 +3719,7 @@ class Agent:
 
         if is_error:
             fail = self._hook("PostToolUseFailure", {"tool_name": tool.name, "tool_input": tool_input,
-                                                     "error": content[:20_000], "is_interrupt": False,
+                                                     "error": untrusted.unwrap(content)[:20_000], "is_interrupt": False,
                                                      "duration_ms": duration_ms}, tool_use_id=block.id)
             if fail is not None and getattr(fail, "stop", False):
                 self._hook_stop = self._hook_stop or str(getattr(fail, "stop_reason", "") or "Stopped by PostToolUseFailure hook")
@@ -3726,7 +3729,7 @@ class Agent:
                 content = f"{content}\n\n[PostToolUseFailure hook context]\n{fail.additional_context}"
         res = ToolResultBlock(tool_use_id=block.id, content=content, is_error=is_error,
                               images=() if is_error else tuple(ctx.images))
-        self._emit(ToolExecutionResult(id=block.id, name=block.name, input=tool_input, content=res.content,
+        self._emit(ToolExecutionResult(id=block.id, name=block.name, input=tool_input, content=untrusted.unwrap(res.content),
                                        is_error=res.is_error, changes=tuple(changes),
                                        server=self._mcp_server_of(block.name), duration_ms=duration_ms))
         return res
