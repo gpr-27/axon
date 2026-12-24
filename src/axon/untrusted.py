@@ -141,13 +141,16 @@ def _fetch_sends(name: str, args: list[str], fed: bool) -> bool:
 
 
 # A command whose name is only known when it runs: ``$(echo curl) ...``, ``$CURL ...``.
-_COMPUTED = re.compile(r"(?:^|[;&|\n])\s*(?:\$\([^()]*\)|`[^`]*`|\$\{?\w+\}?)[ \t]+([^;&|\n]*)")
+_COMPUTED = re.compile(r"""(?:^|[;&|\n]|\b(?:then|do|else)\b)\s*                     # where a command starts
+    (?:(?:sudo|env|nohup|time|command|exec|xargs(?:\s+-\S+)*)\s+)*                       # what may stand before it
+    "?(?:\$\([^()]*\)|`[^`]*`|\$\{?\w+\}?)"?[ \t]+([^;&|\n]*)""", re.VERBOSE)
+_SENDING = re.compile(r"@|://|^(?:-d|-F|-T|--data|--form|--upload-file)")
 
 
 def _sends(cmd: str, programs: list[tuple[str, list[str], bool]]) -> bool:
     for m in _COMPUTED.finditer(cmd):
         args = m.group(1).split()
-        if any("@" in a or "://" in a for a in args) and _fetch_sends("curl", args, False):
+        if any(_SENDING.search(a) for a in args) and _fetch_sends("curl", args, False):
             return True
     for name, args, fed in programs:
         words = [a for a in args if not a.startswith("-")]

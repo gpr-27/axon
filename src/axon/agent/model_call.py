@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import replace
 import weakref
 from typing import Any, Iterator
 from axon import interruptible
@@ -246,6 +247,7 @@ class ModelCalls:
                           started: float, steer_on: bool, gen: int | None = None) -> tuple[AssistantTurn | None, str, BaseException | None]:
         attempt = 0
         empty = 0
+        spent = Usage()         # by empty replies asked again: they were billed too
         healed = False
         gen = self._call_gen if gen is None else gen
         while True:
@@ -310,8 +312,11 @@ class ModelCalls:
                 # Some models (Gemini Flash Lite after a tool result) now and then answer with nothing at all: ask again.
                 if empty < 2 and turn.stop_reason == "end_turn" and not turn.tool_uses and not turn.text.strip():
                     empty += 1
+                    spent += turn.usage
                     self.journal("retry", {"attempt": empty, "max_attempts": 2, "error": "empty reply", "iteration": iteration})
                     continue
+                if empty:
+                    turn = replace(turn, usage=spent + turn.usage)
                 self._last_call_window = (started, time.time())
                 return self._normalize_turn(turn), "ok", None
             except (_SteerAbort, KeyboardInterrupt) as stop:

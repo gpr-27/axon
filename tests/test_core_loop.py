@@ -328,3 +328,9 @@ def test_a_model_that_stays_silent_is_not_asked_for_ever(workspace) -> None:
     provider = FakeProvider([AssistantTurn(blocks=[], stop_reason="end_turn") for _ in range(4)])
     assert make_agent(provider, workspace).run_turn("hi").final_text == "(no response)"
     assert len(provider.requests) == 3
+
+
+def test_an_empty_reply_that_was_asked_again_still_counts(workspace) -> None:
+    empty = AssistantTurn(blocks=[], stop_reason="end_turn", usage=Usage(input=1000, output=10))
+    agent = make_agent(FakeProvider([empty, *scripted("the answer")]), workspace)
+    assert agent.run_turn("hi").usage.input == 1100
