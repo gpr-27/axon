@@ -51,3 +51,22 @@ def test_a_command_that_acted_is_not_run_again_when_it_is_sent_again(world):
     world.ext(f"receive({json.dumps({**command, 'id': 'cut-off'})}).then(() => 1)")
     time.sleep(1)
     assert world.site.count("/clicked") == 1
+
+
+def test_a_worker_killed_during_an_action_reports_unknown_and_does_not_repeat_it(world):
+    world.site.pages["/slow"] = """<!doctype html><title>Slow</title><button type=button
+onclick="fetch('/pressed'); const t = Date.now(); while (Date.now() - t < 4000);">Once</button>"""
+    world.allow("full")
+    panel = world.panel(world.tab("/slow"))
+    ref = world.refs(panel)("Once")
+    panel.close()
+    call = world.call("click", {"ref": ref}, panel, timeout=60)
+    wait_for(lambda: world.site.count("/pressed") == 1, 20, "the click")
+    worker = next(t for t in world.chrome.targets() if t["type"] == "service_worker" and "occlig" in t["url"])
+    world.chrome.cdp("Target.closeTarget", {"targetId": worker["targetId"]})
+    time.sleep(0.5)
+    world.tab("/")                                        # any tab event wakes it
+    world.sw = world._worker()
+    assert "Unknown result" in call.done(30).err
+    time.sleep(2)
+    assert world.site.count("/pressed") == 1
