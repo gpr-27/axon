@@ -71,6 +71,13 @@ def test_the_token_budget_and_the_number_of_facts_hold(workspace: Path) -> None:
     assert 0 < sum(h.tokens for h in p.hits) <= 60
 
 
+def test_a_question_in_other_words_gets_all_the_facts_of_the_named_subject(workspace: Path) -> None:
+    mine = [f"- Billing fact {i}: the value is kept in box {i}." for i in range(18)]
+    note(workspace, "Many", "\n".join([*mine, *(f"- Unit{i} has its own queue on shard {i}." for i in range(80))]))
+    got = retrieve.recall(store(), workspace, "what number do I connect to for billing?")
+    assert len(got.hits) == 18 and sum(h.tokens for h in got.hits) <= retrieve.RECALL_TOKENS
+
+
 def test_without_full_text_search_words_are_compared_instead(workspace: Path) -> None:
     many(workspace)
     st = store()
