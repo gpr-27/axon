@@ -110,3 +110,9 @@
 .ax-trail li.bad{border-left-color:var(--bad)}
 .ax-trail span{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--ink2)}
 @media (pointer:coarse),(max-width:759px){.ax-pn{--ax-hit:44px}.ax-pn .btn,.ax-pn summary{min-height:44px}}
+
+/* Settings: its sections take the place of the chat list */
+.ax-sects,.ide .side-nav.ax-side a.ax-tochats{display:none}
+body.ax-settings .ax-side>:is(.search,.ws-chip,.ax-list,.ax-foot),body.ax-settings .ax-brand>.btn,body.ax-settings .top .ax-tabs{display:none}
+body.ax-settings .ide .side-nav.ax-side a.ax-tochats{display:flex;color:var(--ink2)}
+body.ax-settings .ax-sects{display:flex;flex-direction:column;gap:1px;min-height:0;overflow:auto}

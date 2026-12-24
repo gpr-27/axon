@@ -205,7 +205,7 @@ function wbTitleMenu(anchor) {
     { label: 'Bookmarks…', disabled: !sid, run: () => cxBookmarksMenu(C, anchor) },
     { label: 'Compare models…', need: 'control', disabled: !sid, title: 'Ask two to four models the same question side by side. Read-only: nothing in your project changes.', run: () => cfCompareOpen(C) },
     '-', { head: 'Trace detail' }, ...trace.map(([v, l]) => ({ label: l, on: state.trace === v, keep: true, run: () => { state.trace = v; lsSet('axon-trace2', v); document.querySelectorAll('.feed').forEach(f => { f.className = 'feed t-' + v; }); drawStatus(); document.querySelectorAll('.wbmenu .on').forEach(x => x.classList.remove('on')); } })),
-    '-', { label: 'Notification settings…', need: 'control', title: 'Choose when Axon tells you a turn finished or needs you', run: () => { location.hash = '#/settings/preferences'; } },
+    '-', { label: 'Notification settings…', need: 'control', title: 'Choose when Axon tells you a turn finished or needs you', run: () => { location.hash = '#/settings/notifications'; } },
     '-', { label: 'Delete this chat…', need: 'control', cls: 'danger', disabled: !sid, run: () => wbDelete(C) }]);
 }
 async function wbRename(C) {

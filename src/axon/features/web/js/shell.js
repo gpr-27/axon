@@ -9,7 +9,12 @@ function axSide(logo) {
   setTimeout(axChats, 0); setInterval(() => { if (!document.hidden) axChats(); }, 5000);
   return h('nav', { 'aria-label': 'Chats', class: 'side-nav ax-side' },
     h('div', { class: 'ax-brand' }, logo, h('b', null, 'Axon'), h('button', { class: 'btn', type: 'button', onclick: async () => { try { const st = await api('/api/chat/new', {}); location.hash = '#/chat/' + encodeURIComponent(st.session); } catch (e) { toast(e.message); } } }, 'New chat')),
-    search, AX.list, h('div', { class: 'ax-foot' }, ...links));
+    search, AX.list, h('div', { class: 'ax-foot' }, ...links),
+    h('a', { class: 'ax-tochats', href: '#/chats' }, '\u2039 Chats'), h('div', { class: 'ax-sects', id: 'ax-sects' }));
+}
+// While Settings is open the list holds its sections.
+function axSettingsList(tab) {
+  document.getElementById('ax-sects')?.replaceChildren(...settingsFor().map(([k, label, href]) => h('a', { href: href || '#/settings/' + k, 'aria-current': k === tab ? 'page' : null }, label)));
 }
 async function axChats() {
   if (!AX.list || Date.now() - AX.t < 2000) return;

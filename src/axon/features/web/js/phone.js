@@ -1,5 +1,15 @@
 
 // ---------- phone access: a QR code that pairs a phone on the same network, and the phones that are paired ----------
+// One paired phone: its name, when it was here, what it may do, rename and sign out. Also used by Settings > Devices.
+function phoneDevice(d, r, act) {
+  const box = (c) => h('label', { class: 'phone-cap' }, h('input', { type: 'checkbox', checked: d.caps.includes(c.id), disabled: c.id === 'read', onchange: async (e) => {
+    if (c.id === 'control' && e.target.checked && !(await wbConfirm('Give ' + d.name + ' full control?', 'Whoever holds that phone can then run any program on this computer, and change its settings and files.', 'Give full control', true))) { e.target.checked = false; return; }
+    act('caps', { id: d.id, caps: e.target.checked ? [...d.caps, c.id] : d.caps.filter(x => x !== c.id) }); } }), ' ' + c.label);
+  return h('div', { class: 'phone-dev', 'data-id': d.id }, h('div', { class: 'formrow' }, h('b', null, d.name), h('span', { class: 'muted' }, r.online.includes(d.id) ? 'connected now' : 'last seen ' + age(d.last_seen)), h('span', { style: 'flex:1' }),
+    h('button', { class: 'mini', type: 'button', 'aria-label': 'Rename ' + d.name, onclick: async () => { const v = await mgAsk('Rename this phone', 'Name', d.name, 'Rename', 40); if (v) act('rename', { id: d.id, name: v }); } }, 'Rename'),
+    h('button', { class: 'mini', type: 'button', 'aria-label': 'Sign out ' + d.name, onclick: async () => { if (await wbConfirm('Sign out ' + d.name + '?', 'It is cut off now and has to pair again.', 'Sign out', true)) act('revoke', { id: d.id }); } }, 'Sign out')),
+    h('details', { class: 'adv' }, h('summary', null, 'What it may do'), ...r.caps.map(box)));
+}
 async function phoneModal() {
   const top = h('div'), ask = h('div', { 'aria-live': 'polite' }), list = h('div');
   const body = h('div', { class: 'phone-box' }, ask, top, list);
@@ -15,18 +25,9 @@ async function phoneModal() {
       h('div', { class: 'acts' }, h('button', { class: 'btn primary', type: 'button', onclick: async () => { if (await act('allow', { id: w.id })) toast(w.name + ' is allowed. It signs in by itself now.'); } }, 'Allow'),
         h('button', { class: 'btn danger', type: 'button', onclick: () => act('deny', { id: w.id }) }, 'Deny')))));
   };
-  const deviceRow = (d, r) => {
-    const box = (c) => h('label', { class: 'phone-cap' }, h('input', { type: 'checkbox', checked: d.caps.includes(c.id), disabled: c.id === 'read', onchange: async (e) => {
-      if (c.id === 'control' && e.target.checked && !(await wbConfirm('Give ' + d.name + ' full control?', 'Whoever holds that phone can then run any program on this computer, and change its settings and files.', 'Give full control', true))) { e.target.checked = false; return; }
-      act('caps', { id: d.id, caps: e.target.checked ? [...d.caps, c.id] : d.caps.filter(x => x !== c.id) }); } }), ' ' + c.label);
-    return h('div', { class: 'phone-dev' }, h('div', { class: 'formrow' }, h('b', null, d.name), h('span', { class: 'muted' }, r.online.includes(d.id) ? 'connected now' : 'last seen ' + age(d.last_seen)), h('span', { style: 'flex:1' }),
-      h('button', { class: 'mini', type: 'button', onclick: async () => { const v = await mgAsk('Rename this phone', 'Name', d.name, 'Rename', 40); if (v) act('rename', { id: d.id, name: v }); } }, 'Rename'),
-      h('button', { class: 'mini', type: 'button', onclick: async () => { if (await wbConfirm('Sign out ' + d.name + '?', 'It is cut off now and has to pair again.', 'Sign out', true)) act('revoke', { id: d.id }); } }, 'Sign out')),
-      h('details', { class: 'adv' }, h('summary', null, 'What it may do'), ...r.caps.map(box)));
-  };
   const drawList = (r) => {
     const was = [...list.querySelectorAll('.phone-dev')].filter(x => x.querySelector('details').open).map(x => x.dataset.id);
-    list.replaceChildren(...(r.devices.length ? [h('h4', null, 'Paired phones'), ...r.devices.map(d => { const el = deviceRow(d, r); el.dataset.id = d.id; if (was.includes(d.id)) el.querySelector('details').open = true; return el; })] : []),
+    list.replaceChildren(...(r.devices.length ? [h('h4', null, 'Paired phones'), ...r.devices.map(d => { const el = phoneDevice(d, r, act); el.dataset.id = d.id; if (was.includes(d.id)) el.querySelector('details').open = true; return el; })] : []),
       h('div', { class: 'acts' }, r.active ? h('button', { class: 'btn', type: 'button', onclick: async () => { if (await act('stop')) off(r); } }, 'Turn off phone access') : null,
         r.devices.length > 1 ? h('button', { class: 'btn danger', type: 'button', onclick: async () => { if (await wbConfirm('Sign out all phones?', 'Every phone is cut off now and has to pair again.', 'Sign out all', true)) act('revoke_all'); } }, 'Sign out all phones') : null));
   };
