@@ -370,7 +370,7 @@ function drawHeadStatus(C) {
     const quiet = C.lastEv ? Date.now() - C.lastEv : 0;
     const ask = C.dock && C.dock.querySelector('.approve');
     if (ask) {
-      el.append(h('button', { class: 'pill wait-pill need', type: 'button', title: 'The turn is paused until you answer', onclick: () => ask.scrollIntoView({ block: 'center', behavior: 'smooth' }) }, 'Waiting for your answer \u2193'));
+      // the request itself sits above the message box: nothing to say twice
     } else if (quiet > 12000) {
       const run = C.cur && Object.values(C.cur.tools || {}).filter(c => c.dataset.state === 'run' || c.dataset.state === 'wait');
       const what = run && run.length ? 'Running ' + run.map(c => c.axName).slice(0, 3).join(', ') : 'Waiting for the model';

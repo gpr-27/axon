@@ -54,11 +54,20 @@
  .ax-tabs a[aria-current=page]{background:none;border-color:var(--primary)}
  html.kb-open .ax-tabs{display:none}
  .ax-dock .acts .btn{flex:1}
+ .ax-dock{max-height:42dvh}
+ .ax-dock .ap-key{display:none}
+ .ax-dock .approve .acts{display:flex;flex-wrap:wrap}
+ .ax-dock .approve .acts .btn{flex:1 1 40%;min-height:44px}
+ /* a decision is waiting: the box keeps one row, so Allow and Deny are never under it */
+ .composer-wrap:has(.ax-dock .approve) .composer textarea{min-height:44px;height:44px}
+ .composer-wrap:has(.ax-dock .approve) .composer :is(.cfoot,#cstatus,.cplus,.cmic),
+ .composer-wrap:has(.ax-dock .approve) .cbar .chat-head>:not(:last-child){display:none}
  html.kb-open .ax-dock{max-height:92px}
 }
 .side-nav.ax-side>.search{flex:none;width:100%}
 .ax-queue .held{flex-wrap:wrap}
 .ax-queue .held input{flex:1;min-width:0}
 .ide .mxa{flex-wrap:wrap}
-.ide .mxa>*{white-space:nowrap}
+.ide .mxa>*{flex:none;width:auto;white-space:nowrap}
+.tool[data-state=wait]>.tdet{display:none}   /* the request above the message box holds the details */
 #tabstrip{display:none}                /* the chat list and the view tabs replace the old page tabs */
