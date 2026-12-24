@@ -32,7 +32,9 @@ def test_bash_cwd_persists_and_exit_codes(tmp_path: Path) -> None:
     tool.run({"command": "cd sub", "description": "cd"}, ctx)
     out = tool.run({"command": "pwd", "description": "pwd"}, ctx)
     assert out.splitlines()[0].endswith("sub")
-    res = tool.run({"command": "echo oops; exit 4", "description": "fail"}, ctx)
+    with pytest.raises(ToolError) as failed:
+        tool.run({"command": "echo oops; exit 4", "description": "fail"}, ctx)
+    res = str(failed.value)
     assert "non-zero code 4" in res and "oops" in res
     assert "__AXON_CWD_" not in res
 

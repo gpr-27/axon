@@ -3679,6 +3679,7 @@ class Agent:
             self._note_full_output(block, str(out))
             content, is_error = self._cap_output(str(out), block), False
         except ToolError as e:
+            self._note_full_output(block, str(e))    # a failed command may have saved its complete output too
             content, is_error = self._cap_output(str(e), block), True
         except Exception as e:
             content, is_error = f"Unexpected {type(e).__name__}: {e}", True

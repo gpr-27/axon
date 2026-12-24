@@ -37,7 +37,12 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _run(ws: Path, cmd: str, **settings) -> str:
     s = Settings(workspace=ws, sandbox_enabled=True, **settings)
     ctx = ToolContext(workspace=ws, file_state=FileState(), todos=TodoState(), settings=s)
-    return BashTool().run({"command": cmd}, ctx)
+    try:
+        return BashTool().run({"command": cmd}, ctx)
+    except ToolError as e:
+        if not str(e).startswith("Command exited with"):
+            raise
+        return str(e)       # a failed command: these tests read what it printed
 
 
 def test_write_inside_workspace_works(workspace: Path, home: Path):

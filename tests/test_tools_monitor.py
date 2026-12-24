@@ -46,7 +46,9 @@ def test_returns_on_match_before_exit(reg, ctx):
 
 def test_returns_on_exit(reg, ctx):
     sid = _start(reg, ctx, f'\"{sys.executable}\" -c "print(\'done\'); raise SystemExit(3)"')
-    out = reg.get("Monitor").run({"shell_id": sid, "pattern": "never-appears", "timeout_s": 20}, ctx)
+    with pytest.raises(ToolError) as failed:
+        reg.get("Monitor").run({"shell_id": sid, "pattern": "never-appears", "timeout_s": 20}, ctx)
+    out = str(failed.value)
     assert "exited with code 3" in out and "done" in out
 
 

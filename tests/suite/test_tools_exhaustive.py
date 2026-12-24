@@ -210,8 +210,8 @@ def test_bash_execution(tool_ctx: ToolContext):
 def test_bash_error_exit(tool_ctx: ToolContext):
     registry = create_default_registry()
     tool = registry.get("Bash")
-    res = tool.run({"command": "false"}, tool_ctx)
-    assert "non-zero code" in res
+    with pytest.raises(ToolError, match="non-zero code"):
+        tool.run({"command": "false"}, tool_ctx)
 
 def test_doctor_diagnostic(tool_ctx: ToolContext):
     registry = create_default_registry()

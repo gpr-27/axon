@@ -714,9 +714,10 @@ class BashTool(Tool):
                     why += f" (killed by {signal.Signals(-code).name})"
                 except (ValueError, AttributeError):
                     pass
+            # A ToolError, so that the result is marked as failed. The text is what the UI and checkpoints read.
             if not output:
-                return f"Command exited with {why} and no output.{suffix}"
-            return f"Command exited with {why}.\nOutput:\n{output}{suffix}"
+                raise ToolError(f"Command exited with {why} and no output.{suffix}")
+            raise ToolError(f"Command exited with {why}.\nOutput:\n{output}{suffix}")
         if not output:
             return f"(Command completed with exit code 0 and no output in {elapsed:.1f}s){suffix}"
         return output + suffix
@@ -981,6 +982,14 @@ import atexit as _atexit  # noqa: E402
 _atexit.register(BACKGROUND.kill_all)
 
 
+def background_result(shell: BackgroundShell, text: str) -> str:
+    """*text* about a background shell; raised as a ToolError (marked failed) once its command has failed."""
+    code = shell.proc.poll()
+    if code in (0, None) or (code == 1 and benign_exit_one(shell.command)):
+        return text
+    raise ToolError(text)
+
+
 class BashOutputTool(Tool):
     name: ClassVar[str] = "BashOutput"
     description: ClassVar[str] = (
@@ -1019,7 +1028,7 @@ class BashOutputTool(Tool):
         log = getattr(shell, "log_path", None)
         note = (f"\n[{skipped} earlier characters not shown here" + (f"; complete log: {log}" if log else "") + "]"
                 if skipped else "")
-        return f"{head}{note}\n{text.strip(chr(10)) or '(no new output)'}"
+        return background_result(shell, f"{head}{note}\n{text.strip(chr(10)) or '(no new output)'}")
 
 
 class KillShellTool(Tool):

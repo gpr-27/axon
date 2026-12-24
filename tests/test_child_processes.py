@@ -246,7 +246,8 @@ def test_finished_shells_leave_memory_but_stay_readable(ctx, shells, monkeypatch
     running = _background(ctx, "sleep 60")
     first = _background(ctx, "echo früh; exit 3")
     _wait(lambda: shells.get(first).finished)
-    assert "früh" in _tool("BashOutput").run({"shell_id": first}, ctx)
+    with pytest.raises(ToolError, match="früh"):     # exit 3: reported as a failure
+        _tool("BashOutput").run({"shell_id": first}, ctx)
     second = _background(ctx, "printf 'a\\nb\\n'")
     _wait(lambda: shells.get(second).finished)
     for _ in range(3):
@@ -257,7 +258,9 @@ def test_finished_shells_leave_memory_but_stay_readable(ctx, shells, monkeypatch
 
     assert _tool("BashOutput").run({"shell_id": second}, ctx).endswith("a\nb")
     assert "(no new output)" in _tool("BashOutput").run({"shell_id": second}, ctx)
-    out = _tool("BashOutput").run({"shell_id": first}, ctx)
+    with pytest.raises(ToolError) as failed:
+        _tool("BashOutput").run({"shell_id": first}, ctx)
+    out = str(failed.value)
     assert "exited with code 3" in out and "(no new output)" in out       # it was read before it was dropped
     assert "had already exited with code 3" in _tool("KillShell").run({"shell_id": first}, ctx)
     assert len(shells._shells) == 3

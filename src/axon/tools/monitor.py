@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 from axon import interruptible
 from axon.errors import ToolError
 from axon.tools.base import Tool, ToolContext, int_arg, output_cap
-from axon.tools.shell import BACKGROUND, _clean_output
+from axon.tools.shell import BACKGROUND, _clean_output, background_result
 
 MAX_WAIT_S = 600
 
@@ -79,7 +79,8 @@ class MonitorTool(Tool):
             clean = clean[-cap:]
         note = f"\n[{skipped} earlier characters not shown]" if skipped else ""
         head = f"[{shell.id}] {reason} · {shell.status} · {time.time() - shell.started:.0f}s"
-        return f"{head}{note}\n{clean.strip(chr(10)) or '(no new output)'}"
+        result = f"{head}{note}\n{clean.strip(chr(10)) or '(no new output)'}"
+        return background_result(shell, result) if reason.startswith("process ") else result   # a match is what was asked for
 
     def summarize(self, args: dict[str, Any], output: str, is_error: bool = False) -> str:
         if is_error:
