@@ -19,7 +19,7 @@ from typing import Any, Callable
 from axon.config import ConfigError, PermissionConfig, Settings
 from axon.errors import AxonError
 
-SUBCOMMANDS = ("mcp", "doctor", "purge", "agents")
+SUBCOMMANDS = ("mcp", "doctor", "purge", "agents", "daemon")
 _FAILED_STOPS = {"error", "blocked", "interrupted", "budget_exceeded", "token_budget", "max_iterations", "loop", "declined"}
 _ESCAPE_FRAGMENTS = {"[A", "[B", "[C", "[D", "OA", "OB", "OC", "OD", "\x1b"}
 
@@ -109,6 +109,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("-v", "--version", action="version", version=f"%(prog)s v{getattr(axon, '__version__', '?')}")
     parser.add_argument("prompt", nargs="*", default=[], help="Prompt to run (starts the REPL when omitted)")
+    parser.add_argument("--daemon", action="store_true", help="Run the chat in the background service (it survives this terminal)")
+    parser.add_argument("--no-daemon", dest="daemon", action="store_false", help="Run the chat in this process (the default)")
     parser.add_argument("-p", "--print", dest="print_mode", action="store_true", help="Run one prompt non-interactively and exit")
     parser.add_argument("--output-format", choices=["text", "json", "stream-json"], default="text", help="Print-mode output format")
     parser.add_argument("--model", help="Model to use")
@@ -2251,6 +2253,12 @@ def main(argv: list[str] | None = None) -> int:
     _setup_console()
     argv = list(sys.argv[1:] if argv is None else argv)
 
+    if argv and argv[0] in ("dash", "open") and "--daemon" in argv:
+        from axon.runtime.daemon import open_page
+        return open_page([a for a in argv[1:] if a != "--daemon"])
+    if argv and argv[0] in ("dash", "open"):
+        argv = [a for a in argv if a != "--no-daemon"]
+
     if argv and not argv[0].startswith("-") and argv[0] not in SUBCOMMANDS:
         try:
             from axon.features import cli_subcommands
@@ -2274,6 +2282,9 @@ def main(argv: list[str] | None = None) -> int:
                 return run_purge_subcommand(argv[1:])
             if argv[0] == "agents":
                 return run_agents_subcommand(argv[1:])
+            if argv[0] == "daemon":
+                from axon.runtime.daemon import main as daemon_main
+                return daemon_main(argv[1:])
             return run_doctor_subcommand(argv[1:])
         except KeyboardInterrupt:
             return 130
@@ -2300,6 +2311,18 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             pass
         worktree_note = f"Worktree: {info.worktree_path} (branch {info.branch_name}{', new' if info.created else ''})"
+
+    if args.daemon:                                        # the turn runs in the background service; this terminal only shows it
+        from axon.runtime.client import attach
+        if args.resume_id == "":
+            sys.stderr.write("axon: with --daemon, --resume needs an ID\n")
+            return 2
+        ignored = [f for f, v in (("--model", args.model), ("--mode", args.mode), ("--provider", args.provider)) if v]
+        if ignored:
+            sys.stderr.write(f"axon: {', '.join(ignored)} not used with --daemon; set it in the chat (/model, /mode)\n")
+        return attach(workspace=Path(args.workspace or os.getcwd()).expanduser().resolve(), prompt=prompt,
+                      resume="latest" if args.continue_session else args.resume_id or "",
+                      headless=bool(args.print_mode or not sys.stdin.isatty()))
 
     if args.agents_json:
         try:
