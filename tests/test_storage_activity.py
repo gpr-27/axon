@@ -111,7 +111,7 @@ def test_journal_records_every_kind_of_action(workspace: Path, monkeypatch: pyte
     side = activity.read(workspace, kinds=["side_question"])[-1]["data"]
     assert side["question"] == "what is the answer" and side["answer"] == "42"
     end = activity.read(workspace, kinds=["session_end"])[-1]["data"]
-    assert end["unsent_queue"][0]["text"] == "never sent"
+    assert [e["text"] for e in end["unsent_queue"]] == ["unsent at clear", "never sent"]     # /clear keeps it with its session
     settings = activity.read(workspace, kinds=["settings"])[-1]["data"]["changes"]
     assert settings["effort"]["to"] == "high"
     q = [e["data"]["action"] for e in activity.read(workspace, kinds=["queue"])]

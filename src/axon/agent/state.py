@@ -687,7 +687,9 @@ class MessageQueue:
         self._save()
         with self._lock:
             self.detached.update(it.id for it in self.items)
-            self.items, self._saved = [], None
+            left, self.items, self._saved = len(self.items), [], None
+        if left:
+            _journal_queue("clear", dropped=left)
 
     def _leave_other_sessions(self, path: Any) -> None:
         """Another session was opened: the person's messages typed in the one before stay in that one's file only."""
