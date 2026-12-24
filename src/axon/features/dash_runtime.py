@@ -1213,16 +1213,18 @@ class Runtime:
             return self.core.store.accept_input(self.session_id, line, boot=self.core.boot_id, key=client_id, text_hash=S.args_hash("message", shown),
                                                 shown=shown, typed={"display": display, **typed}, steer=steer, client=client, run=run, event=ev)
         with self.lock:
-            run = not self.busy
+            run, new = not self.busy, False
+            self.turn_active = self.turn_active or run        # busy from here on, also while the message is stored
             try:
                 row, new = self._store("input_state", {"state": S.INPUT_QUEUED}, lambda ev: accept(ev, run))
             except KeyReused as e:
                 raise DashError(str(e), 409) from None
             except StoreError:
                 raise DashError("Axon could not save this message, so it was not sent. Check that the disk is not full, then send it again.", 503) from None
-            if not new:
-                return RuntimeCore.repeat(row)
-            return self._begin(row, line, display, steer, typed)
+            finally:
+                if run and not new:
+                    self.turn_active = False
+            return self._begin(row, line, display, steer, typed) if new else RuntimeCore.repeat(row)
 
     def send_waiting(self, input_id: str, client: str = "") -> dict[str, Any]:
         """The person sends on a message that a crash left behind."""
