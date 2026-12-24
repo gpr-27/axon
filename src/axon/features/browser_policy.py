@@ -13,15 +13,17 @@ from urllib.parse import unquote_plus, urlsplit
 RISKY = re.compile(r"submit|pay\b|payment|purchase|buy|place order|order now|confirm|send|apply|delete|remove|sign ?up|register|checkout|book|donate|publish|transfer|subscribe|authorize|unsubscribe|agree|accept|cancel (my |your )?(subscription|account|order)", re.I)
 RISKY2 = re.compile(r"\b(erase|wipe|deactivate|close account|withdraw|approve|post|place (a )?bid)\b|löschen|kaufen|bezahlen|absenden|senden|bestellen|bestätigen|überweisen|kündigen|supprimer|acheter|payer|envoyer|commander|confirmer|valider|eliminar|borrar|comprar|pagar|enviar|confirmar|transferir|elimina|acquista|\bpaga\b|invia|conferma|excluir|apagar|verwijderen|kopen|betalen|verzenden|bevestigen|удалить|купить|оплатить|отправить|подтвердить|हटाएं|खरीदें|भुगतान|भेजें|తొలగించు|కొనండి|చెల్లించు|పంపు|削除|購入|支払|送信|注文|確認|删除|刪除|购买|購買|支付|付款|提交|发送|發送|确认|삭제|구매|결제|보내기|확인|제출", re.I)
 
-# A row of BrowserRead: ref | kind | name | ...  Only things that are pressed, not fields.
-_ROW = re.compile(r"^((?:f\d+\.)?e\w+) \| (?:button|link|menuitem\w*|tab|option|div|span) \| ([^|\n]+)", re.M)
+# A row of BrowserRead: ref | kind | name | ...  Only things that are pressed, not fields. An action's answer lists a new
+# one with "+ " in front, and a changed one as: ref kind "name" ...; its first line follows the page-text mark.
+_PRESSED = r"(?:button|link|menuitem\w*|tab|option|div|span)"
+_ROW = re.compile(rf'^(?:<page-text \w+>)?(?:\+ )?((?:f\d+\.)?e\w+)(?: \| {_PRESSED} \| ([^|\n]+?)(?=\||</page-text |$)| {_PRESSED} "([^"\n]+)")', re.M)
 
 
 def risky_rows(text: str) -> dict[str, str]:
     """ref -> name, for the buttons and links of a page whose name says they delete, buy, send and the like."""
     out: dict[str, str] = {}
-    for ref, name in _ROW.findall(text):
-        name = name.strip()
+    for ref, name, changed in _ROW.findall(text):
+        name = (name or changed).strip()
         if RISKY.search(name) or RISKY2.search(name):
             out[ref] = name
     return out
