@@ -2818,6 +2818,8 @@ class Renderer:
         prompt = self._SHELL_CTX_RE.sub("", prompt or "").strip()
         if prompt.startswith("[Written by subagents"):      # state.AGENT_NOTE: nobody typed this turn's text
             prompt = "messages from subagents"
+        elif prompt.startswith("[Automatic notice"):        # messages.SYSTEM_NOTE
+            prompt = "a background command notice"
         # Number turns like the session does (/clear and /resume start over); count locally otherwise.
         traces = getattr(getattr(self, "_agent", None), "traces", None)
         self._turn_no = len(traces) if isinstance(traces, list) and traces else self._turn_no + 1
@@ -3865,7 +3867,7 @@ class Renderer:
             from axon.agent.loop import STEER_STATE_TEXT
             texts = list(_get(e, "texts", default=()) or ())
             mode = str(_get(e, "mode", default="next_step") or "next_step")
-            told = [t for t in texts if t.startswith(("[Background subagent", "[Message from subagent"))]
+            told = [t for t in texts if t.startswith(("[Background ", "[Message from subagent"))]
             texts = [t for t in texts if t not in told]
             for t in told:                           # not typed by the person: never shown as "you"
                 self._line(f"{MUTED}{glyph('info')} read {_one_line(t.splitlines()[0].strip('[]'), 120)}{RST}", "  ")

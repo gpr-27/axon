@@ -20,7 +20,7 @@ from typing import Any, Callable
 
 from axon.context.excerpt import error_lines, excerpt, has_requirement, requirement_lines
 from axon.context.messages import (STEER_PREFIX, Exchange, compaction_block, exchanges, is_prompt, is_summary, lead, prompt_starts,
-                                   text_of)
+                                   text_of, without_notices)
 
 VERSION = 1
 CUT_NOTE = "[This summary was cut off by the output limit: its last part is missing.]"
@@ -186,7 +186,7 @@ def _last_lines(text: str, n: int = 3) -> str:
 # ── user messages ───────────────────────────────────────────────────────────
 
 def _typed(content: Any) -> str:
-    text = text_of(content)
+    text = without_notices(text_of(content))
     for mark in _PAGE:
         at = text.find("\n" + mark)
         if at >= 0:

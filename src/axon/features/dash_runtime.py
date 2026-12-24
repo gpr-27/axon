@@ -894,7 +894,7 @@ class Runtime:
             self.agent._model_written_prompt = True
         words = getattr(items[0], "typed_text", None)
         said = {"typed_text": words, "origin": "user"} if words else {}
-        return queued_turn_text(self.agent, items), agents_heard(items) if items[0].origin == "agent" else None, said
+        return queued_turn_text(self.agent, items), agents_heard(items) if items[0].origin in ("agent", "system") else None, said
 
     def _turn_loop(self, line: str | None, display: str | None, typed: dict[str, Any] | None = None) -> None:
         """Run *line* (nothing for a wake), then what is queued."""

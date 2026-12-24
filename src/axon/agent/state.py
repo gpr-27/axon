@@ -587,22 +587,35 @@ LEAD_NOTE = "[Message from the lead agent that gave you this task]:"
 SCHEDULE_NOTE = "[Scheduled prompt that came due while you were working, not typed by the user just now]:"
 
 
+# The origins that are not a person and not a schedule: what subagents wrote, and Axon's own notices.
+AUTOMATIC = ("agent", "system")
+
+
 def agent_items_text(items: list[QueuedMessage]) -> str:
-    """Agent items as one message: the note once, then each item as it was sent."""
-    texts = [it.text for it in items if str(it.text or "").strip()]
-    return "\n\n".join([AGENT_NOTE, *texts]) if texts else ""
+    """Automatic items as one message: each kind's note once, then each item as it was sent."""
+    from axon.context.messages import SYSTEM_END, SYSTEM_NOTE
+    wrote = [it.text for it in items if it.origin != "system" and str(it.text or "").strip()]
+    notices = [it.text for it in items if it.origin == "system" and str(it.text or "").strip()]
+    parts = [AGENT_NOTE, *wrote] if wrote else []
+    if notices:
+        parts += [SYSTEM_NOTE, *notices, SYSTEM_END]
+    return "\n\n".join(parts)
 
 
 def agents_heard(items: list[QueuedMessage]) -> str:
-    """'Reading 2 subagent messages: sub-1, sub-3'"""
-    who = ", ".join(dict.fromkeys(it.sender or "a subagent" for it in items))
-    return f"Reading {'a subagent message' if len(items) == 1 else f'{len(items)} subagent messages'}: {who}"
+    """'Reading 2 subagent messages: sub-1, sub-3'; a notice is shown by its own first line."""
+    heard = [str(it.text).split("\n", 1)[0].strip("[]") for it in items if it.origin == "system"]
+    wrote = [it for it in items if it.origin != "system"]
+    if wrote:
+        who = ", ".join(dict.fromkeys(it.sender or "a subagent" for it in wrote))
+        heard.insert(0, f"Reading {'a subagent message' if len(wrote) == 1 else f'{len(wrote)} subagent messages'}: {who}")
+    return "\n".join(heard)
 
 
 def queued_turn_text(agent: Any, items: list[QueuedMessage]) -> str:
     """The text of the next queued turn (what ``MessageQueue.pop_turn`` returned). A turn made of agent messages is
     marked as such, so it neither counts as the user's request nor has anything in it expanded or run."""
-    if items[0].origin != "agent":
+    if items[0].origin not in AUTOMATIC:
         return str(items[0].text)
     agent._turn_origin = "agent"
     return agent_items_text(items)
@@ -647,12 +660,12 @@ class MessageQueue:
     def has_agent_items(self) -> bool:
         """Does an agent's message wait that deserves a turn?"""
         with self._lock:
-            return any(getattr(it, "origin", "user") == "agent" and not getattr(it, "quiet", False) for it in self.items)
+            return any(getattr(it, "origin", "user") in AUTOMATIC and not getattr(it, "quiet", False) for it in self.items)
 
     def take_agent_items(self) -> list[QueuedMessage]:
         with self._lock:
-            taken = [it for it in self.items if getattr(it, "origin", "user") == "agent"]
-            self.items = [it for it in self.items if getattr(it, "origin", "user") != "agent"]
+            taken = [it for it in self.items if getattr(it, "origin", "user") in AUTOMATIC]
+            self.items = [it for it in self.items if getattr(it, "origin", "user") not in AUTOMATIC]
             return taken
 
     def put_back(self, items: list[QueuedMessage]) -> None:
@@ -665,7 +678,7 @@ class MessageQueue:
         (several subagents that finished close together are answered in one turn). What the person typed goes first.
         Empty when nothing here is worth a turn."""
         with self._lock:
-            first = next((it for it in self.items if getattr(it, "origin", "user") != "agent"), None)
+            first = next((it for it in self.items if getattr(it, "origin", "user") not in AUTOMATIC), None)
             if first is None:
                 return self.take_agent_items() if self.has_agent_items() else []
             self.items = [it for it in self.items if it is not first]

@@ -236,6 +236,7 @@ class Settings(BaseSettings):
     auto_effort: bool = False            # pick the reasoning effort per message / step (low for routine follow-ups) without breaking the cache
     fast_models: dict[str, str] = {}     # provider id -> model /fast switches to where the provider has no native fast mode
     bash_timeout_s: int = 180
+    bash_timeout_background: bool = True  # a command at its time limit moves to the background when a person is there (else it is stopped)
     sandbox_enabled: bool = False        # run Bash under the OS sandbox (macOS sandbox-exec, Linux bwrap)
     sandbox_allow_network: bool = False  # the sandbox blocks network access unless this is true
     lsp_diagnostics_after_edit: bool = True   # append new language-server errors to Edit, Write and MultiEdit results
@@ -733,6 +734,7 @@ _JSON_KEY_MAP = {
     "contextEditing": "context_editing", "context_editing": "context_editing",
     "contextEditTrigger": "context_edit_trigger", "context_edit_trigger": "context_edit_trigger",
     "contextEditKeep": "context_edit_keep", "context_edit_keep": "context_edit_keep",
+    "bashTimeoutBackground": "bash_timeout_background", "bash_timeout_background": "bash_timeout_background",
     "contextEditClearAtLeast": "context_edit_clear_at_least", "context_edit_clear_at_least": "context_edit_clear_at_least",
     "compactKeepTurns": "compact_keep_turns", "compact_keep_turns": "compact_keep_turns", "compactBackground": "compact_background", "compact_background": "compact_background",
     "compactBackgroundAt": "compact_background_at", "compact_background_at": "compact_background_at", "compactServerSide": "compact_server_side", "compact_server_side": "compact_server_side",
