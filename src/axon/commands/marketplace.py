@@ -568,11 +568,13 @@ def plugin_runs(plugin_dir: Path, workspace: Path, name: str = "", entry: dict[s
     return [i.line() for i in items]
 
 
-_COMMAND_RUNS = re.compile(r"!`[^`]*`|^```!.*?^```|^allowed[-_]tools:.*?(?=^\S|\Z)", re.M | re.S)
+_COMMAND_RUNS = re.compile(r"!`[^`]*`|^```!.*?^```|^(?:allowed[-_]tools|disallowed[-_]?[Tt]ools|tools|hooks|mcpServers|"
+                           r"permissionMode):.*?(?=^\S|\Z)", re.M | re.S)
 
 
-def plugin_commands(plugin_dir: Path, entry: dict[str, Any] | None = None) -> dict[str, str]:
-    """Each command of a plugin folder -> what it runs or pre-approves (shell lines and ``allowed-tools``)."""
+def plugin_commands(plugin_dir: Path, entry: dict[str, Any] | None = None) -> dict[tuple[str, str], str]:
+    """(kind, name) of each command, skill and agent of a plugin folder -> what it runs or allows (shell lines and
+    the frontmatter that grants tools, hooks or a permission mode)."""
     mp = pl._manifest_path(plugin_dir)
     manifest = (pl._read_json_dict(mp) if mp else {}) or {}
     if entry is None:
@@ -580,15 +582,18 @@ def plugin_commands(plugin_dir: Path, entry: dict[str, Any] | None = None) -> di
         entry = recorded if isinstance(recorded, dict) else {}
     plug = pl.Plugin(name=plugin_dir.name, path=plugin_dir, scope="user",
                      manifest=pl.merge_marketplace_entry(manifest, entry, mp is not None))
-    found: dict[str, str] = {}
-    for base, file in pl.plugin_command_files(plug):
+    files = [("command", file.relative_to(base).with_suffix("").as_posix(), file) for base, file in pl.plugin_command_files(plug)]
+    files += [("skill", file.parent.relative_to(plugin_dir).as_posix(), file) for file in pl.plugin_skill_files(plug)]
+    files += [("agent", file.relative_to(plugin_dir).with_suffix("").as_posix(), file) for file in pl.plugin_agent_files(plug)]
+    found: dict[tuple[str, str], str] = {}
+    for kind, name, file in files:
         try:
             text = file.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        found[file.relative_to(base).with_suffix("").as_posix()] = "\n".join(_COMMAND_RUNS.findall(text))
+        found[kind, name] = "\n".join(_COMMAND_RUNS.findall(text))
     for name, spec in pl.plugin_inline_commands(plug).items():
-        found[name] = "\n".join(_COMMAND_RUNS.findall(spec["body"]) + spec["allowed_tools"])
+        found["command", name] = "\n".join(_COMMAND_RUNS.findall(spec["body"]) + spec["allowed_tools"])
     return found
 
 
@@ -789,7 +794,7 @@ class UpdateReview:
     """What an update would change, shown before anything is replaced."""
     plugin: str
     lines: list[str]
-    runs_changed: bool = False        # a hook, MCP server or command was added, or what one runs was edited
+    runs_changed: bool = False        # a hook, MCP server, command, skill or agent was added, or what one runs was edited
     local_edits: bool = False         # the installed files differ from what was recorded at install
     old_commit: str = ""
     new_commit: str = ""
@@ -827,9 +832,10 @@ def update_plugin(plugin: pl.Plugin, workspace: Path, review: Any = None) -> boo
         new_runs = plugin_runs(src_root, workspace, plugin.name, _entry_parts(market, entry))
         old_commands = plugin_commands(plugin.path)
         new_commands = plugin_commands(src_root, _entry_parts(market, entry))
-        command_lines = ([f"    new command: {c}" for c in sorted(set(new_commands) - set(old_commands))]
-                         + [f"    command {c} now runs or allows: {' '.join(new_commands[c].split()) or 'nothing'}"
-                            for c in sorted(set(new_commands) & set(old_commands)) if new_commands[c] != old_commands[c]])
+        command_lines = ([f"    new {kind}: {c}" for kind, c in sorted(set(new_commands) - set(old_commands))]
+                         + [f"    {kind} {c} now runs or allows: {' '.join(new_commands[kind, c].split()) or 'nothing'}"
+                            for kind, c in sorted(set(new_commands) & set(old_commands))
+                            if new_commands[kind, c] != old_commands[kind, c]])
         # by the files, or by the marketplace entry alone
         runs_changed = sorted(old_runs) != sorted(new_runs) or bool(command_lines)
         if bundle_mod.hash_files(new_files) == old_hash and not runs_changed:
@@ -874,7 +880,12 @@ def _replace_plugin(plugin: pl.Plugin, new_files: Path, record: dict[str, Any], 
     was_ok = reviewed and plugin.scope == "project" and trust.status(workspace) == "trusted"
     backup = plugin.path.with_name(f".{plugin.path.name}.old")      # a dot name: never loaded as a second plugin
     stage = plugin.path.with_name(f".{plugin.path.name}.new")
-    _rmtree(backup, ignore_errors=True)
+    if backup.exists():                          # left by an update that was killed: it may hold your edits
+        recorded = pl.read_install_record(backup).get("content_hash")
+        if recorded and content_hash(backup) == recorded:
+            _rmtree(backup, ignore_errors=True)
+        else:
+            backup.rename(backup.with_name(f"{backup.name}-{int(time.time())}"))
     _rmtree(stage, ignore_errors=True)
 
     def finish(folder: Path) -> None:
