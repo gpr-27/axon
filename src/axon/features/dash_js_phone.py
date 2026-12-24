@@ -174,7 +174,7 @@ function phoneRights() {
   const plain = () => { const t = document.querySelectorAll('.composer textarea'); if (!phoneMay('control')) for (const x of t) if (x.placeholder.includes('! shell')) x.placeholder = 'Message Axon   (/ commands, @ files)'; };
   plain(); new MutationObserver(plain).observe(document.body, { childList: true, subtree: true });
 }
-function onPhone() { return !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname); }
+function onPhone() { return location.protocol === 'https:'; }      // phones get https only, the page on this computer is http
 const PHONE_ONLY_HERE = 'This phone may not do that. It can be allowed on the computer: More, then Open on your phone.';
 """
 
