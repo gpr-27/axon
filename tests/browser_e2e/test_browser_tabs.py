@@ -102,7 +102,7 @@ def test_a_tab_that_a_click_opens_is_worked_in_unless_it_comes_late(world):
     p = world.panel(world.tab("/first"))
     out = world.call("click", {"ref": world.refs(p)("Go on")}, p).done().ok
     assert "You work in it now" in out and "words of the second page" in world.call("read", {"mode": "text"}, p).done().ok
-    home = world.tab("/first")
+    home = world.tab("/first?again")                          # its own address: world.page finds a tab by it
     p = world.panel(home)
     ref = world.refs(p)
     page = world.page(home)
@@ -365,7 +365,7 @@ def test_the_header_lists_the_tabs_and_a_click_shows_one(world):
     real = wait_for(lambda: next((t for t in world.chrome.targets() if t["targetId"] not in before and "sidepanel.html" in t["url"]), None), 20, "its side panel")
     assert real["url"].endswith(f"?tab={home}&at={second}")        # the shared one, without a click on the icon
     s = world.chrome.attach(real["targetId"])
-    wait_for(lambda: "three films" in world.chrome.eval(s, "document.getElementById('messages').innerText"), 20, "the conversation there")
+    wait_for(lambda: "three films" in world.chrome.eval(s, "(document.getElementById('messages') || {}).innerText || ''"), 20, "the conversation there")
     wait_for(lambda: world.chrome.eval(s, "document.querySelector('#tabs [aria-current]').dataset.tab") == str(second), 10, "the mark on that tab")
     p.eval("document.getElementById('level').value = 'read'; document.getElementById('level').dispatchEvent(new Event('change')); 1")
     wait_for(lambda: world.ext("chrome.storage.local.get('siteLevels').then((v) => v.siteLevels['" + world.site.origin() + "'])") == "read", 10, "the level of the site shown")

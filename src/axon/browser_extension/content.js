@@ -72,10 +72,16 @@
     return out;
   }
   // Something that is pressed without saying so in its markup: a plain box with a hand cursor and a few words or a picture.
-  const wordy = (el) => clean(el.textContent).length;
+  // How much text is in it; counting ends at 101, because this is asked about large parts of the page again and again.
+  function wordy(el) {
+    let n = 0;
+    const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let t = tw.nextNode(); t && n <= 100; t = tw.nextNode()) n += clean(t.nodeValue).length;
+    return n;
+  }
   function loose(el) {
     if (getComputedStyle(el).cursor !== 'pointer' || /^(HTML|BODY|LABEL|OPTION|IFRAME)$/.test(el.tagName) || el.ownerSVGElement) return false;
-    if (el.closest(SEL) || el.querySelector(SEL) || wordy(el) > 100 || !(wordy(el) || el.querySelector('img[alt]:not([alt=""])') || attr(el, 'alt'))) return false;
+    if (wordy(el) > 100 || closestUp(el, (n) => n.matches(SEL)) || el.querySelector(SEL) || !(wordy(el) || el.querySelector('img[alt]:not([alt=""])') || attr(el, 'alt'))) return false;
     const up = el.parentElement;
     return !up || getComputedStyle(up).cursor !== 'pointer' || wordy(up) > 100 || !!up.querySelector(SEL);
   }
@@ -214,7 +220,7 @@
   }
   function kindOf(el) {
     const tag = el.tagName.toLowerCase();
-    const role = lc(attr(el, 'role'));
+    const role = lc(clean(attr(el, 'role')));
     if (tag === 'input') {
       const t = lc(el.type || 'text');
       if (t === 'checkbox' || t === 'radio' || t === 'file') return t;
@@ -264,7 +270,7 @@
     if (kind === 'combobox' || attr(el, 'aria-autocomplete') || (attr(el, 'aria-haspopup') && el.tagName !== 'BUTTON' && el.tagName !== 'A')) {
       extra = (extra ? extra + '; ' : '') + 'autocomplete';
     }
-    value = bare(value).slice(0, 100);
+    value = bare(value).replace(/\s*\n\s*/g, ' ').slice(0, 100);      // one row stays one line
     const lab = kind === 'radio' ? (label((members || [el])[0]).replace(/:.*$/, '') || el.name) : label(el);
     return [refFor(el), kind, one(lab, 80), type || '-', req, value || '-', extra || '-', dis];
   }
@@ -1195,7 +1201,12 @@
     return { list, links, capped };
   }
   // ---------- finding something by its words ----------
-  const wordsOf = (s) => lc(s).split(/[^\p{L}\p{N}+#]+/u).filter(Boolean).map((w) => (w.length > 3 ? w.replace(/s$/, '') : w));
+  // Vowel signs (\p{M}) are part of a word in many scripts. A name with no letters at all ("›", "×") is a word itself.
+  const wordsOf = (s) => {
+    s = norm(s).replace(/[\uFE0F\u200B-\u200F\u202A-\u202E\u2060-\u2069]/g, '');
+    const w = s.split(/[^\p{L}\p{N}\p{M}+#]+/u).filter(Boolean).map((x) => (x.length > 3 ? x.replace(/s$/, '') : x));
+    return w.length || !s ? w : [s];
+  };
   // The part of the page something is in, as a person would name it.
   function area(el) {
     for (let n = el; n && n !== document.body; n = parentOf(n)) {
@@ -1224,22 +1235,26 @@
     const free = (el) => { const b = seenBox(el); return !!b && !b.out && inside(topAt(document, b.x + b.w / 2, b.y + b.h / 2) || document.body, el); };
     return (el) => some.some((l) => inside(el, l)) || free(el);
   }
-  // How well words fit a name: 4 the same, 3 one after the other in it, 2 all in it, below 1 only some of them.
+  const inView = (el) => { const b = seenBox(el); return !!b && !b.out && b.w > 2 && b.h > 2; };      // not a text for screen readers only
+  // Parked beside the window (a closed phone menu): nobody can scroll to it.
+  const parked = (el) => { const b = el.getBoundingClientRect(); return (b.right <= 0 || b.left >= innerWidth) && !!closestUp(el, (n) => /^(fixed|absolute)$/.test(getComputedStyle(n).position)); };
+  // How well words fit a name: 5 letter by letter (in seek), 4 the same, 3 one after the other in it, 2 all in it, below 1 only some of them.
   function fits(want, name) {
     const have = wordsOf(name), all = ' ' + have.join(' ') + ' ', phrase = want.join(' ');
     if (!want.length || !have.length) return 0;
     if (have.join(' ') === phrase) return 4;
     if (all.includes(' ' + phrase + ' ')) return 3;
-    const n = want.filter((w) => have.includes(w)).length;
+    // Chinese, Japanese, Thai and others write no spaces: there a word may be anywhere in a longer one.
+    const n = want.filter((w) => have.some((h) => h === w || (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(w) && h.includes(w)))).length;
     return n === want.length ? 2 : n / (want.length + 1);
   }
   // Everything visible that carries these words, best first. No cap on what is looked at: what is missing here is
   // missing on the page. Plain text is the last resort: some pages react to a click on it without any sign of that.
   function seek(text) {
-    const all = listed(Infinity, Infinity).list, found = [];
+    const all = listed(Infinity, Infinity).list, found = [], asked = lc(clean(text)), same = (el) => !!asked && lc(label(el)) === asked;
     const look = (want) => {
       found.length = 0;
-      for (const [el, members] of all) { const s = fits(want, label(el)); if (s) found.push({ el, members, s }); }
+      for (const [el, members] of all) { const s = same(el) ? 5 : fits(want, label(el)); if (s) found.push({ el, members, s }); }
       if (found.some((f) => f.s >= 2)) return true;
       const tw = document.createTreeWalker(document.body || document, NodeFilter.SHOW_TEXT);
       for (let t = tw.nextNode(); t; t = tw.nextNode()) {
@@ -1250,12 +1265,13 @@
       return found.some((f) => f.s >= 2);
     };
     const want = wordsOf(text), cut = /^(.{4,}?)\s*(…|\.\.\.)\s*$/.exec(clean(text));
-    if (cut) {                                         // a name copied from a list that shortened it
-      const same = all.filter(([el]) => lc(label(el)).startsWith(lc(cut[1])));
-      if (same.length) return same.map(([el, members]) => ({ el, members, s: 4 }));
+    if (cut && !all.some(([el]) => same(el))) {        // a name copied from a list that shortened it
+      const begin = all.filter(([el]) => lc(label(el)).startsWith(lc(cut[1])));
+      if (begin.length) return begin.map(([el, members]) => ({ el, members, s: 4 }));
     }
     const core = want.filter((w) => !/^(the|page|link|button|tab|menu|sidebar|section|option|icon)$/.test(w));
-    if (!look(want) && core.length && core.length < want.length && look(core)) {
+    const says = core.some((w) => /\p{L}/u.test(w)) || want.includes('page');       // "Option 2" is not the "2" of a page list
+    if (!look(want) && says && core.length < want.length && look(core)) {
       const at = ['sidebar', 'menu'].find((a) => want.includes(a));          // "HTML Images sidebar": the one that is there
       for (const f of found) if (f.s >= 2 && at && area(f.el) === at) f.s += 0.5;
     }
@@ -1272,19 +1288,23 @@
       }
       hits.sort((a, b) => b.s - a.s);
     }
-    const open = front ? hits.filter((h) => front(h.el)) : [];           // what is behind an open box cannot be pressed
-    for (const { el, s, plain } of open.some((h) => h.s >= 2) ? open : hits) {
+    const open = front ? hits.filter((h) => h.s >= 2 && front(h.el)) : [];           // what is behind an open box cannot be pressed
+    // When a thing behind it fits better ("Settings", and the box has "Cookie settings"), it is not clear which is meant.
+    let use = !open.length ? hits : open[0].s >= hits[0].s ? open : [...open, ...hits.filter((h) => h.s === hits[0].s && !front(h.el))].map((h) => ({ ...h, s: 2 }));
+    const best = use.filter((h) => h.s === use[0].s), near = best.filter((h) => !parked(h.el));
+    if (near.length) use = [...near, ...use.filter((h) => !best.includes(h))];
+    for (const { el, s, plain } of use) {
       const name = one(plain ? textOf(el) : label(el), 80), url = el.tagName === 'A' ? el.href : '', key = url ? name + '|' + url : '';
       if (key && seen.has(key)) continue;                     // the same link twice is one thing
       if (key) seen.add(key);
       if (out.length >= 12) break;
       note(el);
-      out.push({ ref: refFor(el), s, url, line: [refFor(el), plain ? 'text' : kindOf(el), name, bare(url).slice(0, 120) || '-', area(el)].join(' | ') });
+      out.push({ ref: refFor(el), s, url, line: [refFor(el), plain ? 'text' : kindOf(el), name, bare(url).slice(0, 120) || '-', open.length && !front(el) ? 'behind the open box' : area(el)].join(' | ') });
     }
     // Two links with the same name: the one in the part of the site that is open, if only one is. The other is mentioned.
     const same = out.filter((f) => f.s === (out[0] || {}).s), dir = location.origin + location.pathname.replace(/[^/]*$/, '');
     const here = same.filter((f) => f.url.startsWith(dir));
-    if (same.length > 1 && here.length === 1 && dir !== location.origin + '/') here[0].s += 0.1;
+    if (same.length > 1 && same.every((f) => f.url) && here.length === 1 && dir !== location.origin + '/') here[0].s += 0.1;
     return { ok: true, result: '', meta: { found: out.map((f) => ({ ...f, line: withoutSecrets(f.line) })) } };
   }
   // ---------- what an action changed ----------
@@ -1417,7 +1437,7 @@
         meta.count = good.length;
       } else {
         const front = overPage(), within = front ? list.filter(([el]) => front(el)) : [];
-        if (within.length && within.length < list.length) {
+        if (within.length && list.some(([el]) => !front(el) && inView(el))) {
           names = 'A box is open over the page. Only what is in it can be pressed; use or close it first (' + (list.length - within.length) + ' things behind it are left out):\n';
           list = within;
         }
@@ -1438,6 +1458,12 @@
           names += Array.from(parts).filter(([, s]) => s.size).map(([at, s]) => 'Links in the ' + at + ' (press one with BrowserClick text="its words"): ' + Array.from(s).join(' · ') + '\n').join('')
             + (more ? '[' + more + ' more links; look for one with filter]\n' : '');
           list = list.filter(([el]) => !plain(el));
+        }
+        // The same for boxes that only show a hand cursor: the fields and buttons must not drown in them.
+        const soft = list.filter(([el]) => !el.matches(SEL));
+        if (soft.length > 40) {
+          names += '[' + soft.length + ' texts and boxes that react to a click have no row here; press one with BrowserClick text="its words", or look for one with filter]\n';
+          list = list.filter(([el]) => el.matches(SEL));
         }
         const capped = list.length > 300;
         const lines = list.slice(0, 300).map(([el, members]) => describeLine(el, members));
@@ -1567,7 +1593,8 @@
     if (act.tagName === 'LABEL' && act.control) act = act.control;
     const type = lc(act.type), buttonish = act.tagName === 'BUTTON' || attr(act, 'role') === 'button' || (act.tagName === 'INPUT' && /^(button|submit|image|reset)$/.test(type));
     const text = label(act) || textOf(act) || (typeof act.value === 'string' && type !== 'password' ? act.value : '') || attr(act.querySelector && act.querySelector('img[alt],svg[aria-label],[title]'), 'alt') || '';
-    const words = clean([text, buttonish || act.tagName === 'A' || attr(act, 'role') ? textOf(act).slice(0, 200) : '', attr(act, 'aria-label'), attr(act, 'title'), buttonish && typeof act.value === 'string' ? act.value : ''].join(' '));
+    const said = isTextField(act) || act.tagName === 'SELECT' ? '' : textOf(act);       // all of it: a name can be cut, or say something else
+    const words = clean([text, buttonish || act.tagName === 'A' || attr(act, 'role') || said.length <= 200 ? said.slice(0, 200) : '', attr(act, 'aria-label'), attr(act, 'title'), buttonish && typeof act.value === 'string' ? act.value : ''].join(' '));
     const submits = !!act.form && ((act.tagName === 'BUTTON' && type === 'submit') || (act.tagName === 'INPUT' && /^(submit|image)$/.test(type)));
     const nameless = buttonish && !(clean(attr(act, 'aria-label')) || textOf(act) || clean(act.value) || clean(act.title) || clean(act.alt) || (act.querySelector && act.querySelector('[alt]:not([alt=""]),[title],[aria-label],title')));
     const risky = RISKY.test(words) || RISKY2.test(words);
@@ -2410,6 +2437,11 @@
       const p = params && typeof params === 'object' ? params : {};
       p.__job = job || '';
       stopIf(p);
+      // What is not there yet is not missing. Only once, and not for ever: a script of the page can hang.
+      if ((action === 'read' || action === 'find') && !S.frame && !S.waited) {
+        for (const end = Date.now() + 5000; document.readyState === 'loading' && Date.now() < end; await sleep(100)) stopIf(p);
+        S.waited = true;
+      }
       if (isChallenge(location.href) && ['fill', 'click', 'click_at', 'type', 'key', 'drag'].indexOf(action) >= 0) return { ok: false, error: 'nothing was done: ' + CHECK };
       let r;
       const ARM = ['read', 'fill', 'click', 'click_at', 'type', 'key', 'scroll', 'hover', 'drag', 'wait', 'extract', 'upload', 'annotate'];

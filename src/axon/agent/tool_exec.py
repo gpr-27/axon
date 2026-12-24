@@ -180,7 +180,7 @@ class ToolExecution:
             for idx, tu in enumerate(tool_uses):
                 step = getattr(self.registry.get(tu.name), "steps", False) is True
                 if step and failed:
-                    results[idx] = self._error_result(tu, f"Not done: {failed} before it in this turn failed. Look at that answer first.")
+                    results[idx] = self._error_result(tu, f"Not run, so nothing was done: {failed} before it in this turn failed. Look at that answer first.")
                     continue
                 try:
                     results[idx] = self._run_one(tu)

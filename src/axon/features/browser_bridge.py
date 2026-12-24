@@ -111,12 +111,12 @@ PERSONA = (
     "click the date field and pick the day in the calendar. For any date use the tokens {{today}}, "
     "{{tomorrow}}, {{today+7d}} in BrowserFill instead of writing the date yourself; dates and other personal "
     "values you write may be masked on the way. If a fill fails twice, stop retrying the same thing: click the "
-    "field and pick the value in the UI, or tell the user what blocks you. After acting, check the fresh fields list and continue until the task is done, then "
+    "field and pick the value in the UI, or tell the user what blocks you. After acting, look at what the answer says has changed and continue until the task is done, then "
     "reply with a short summary. Stop before pressing Submit unless they asked you to submit.\n\n"
     "NEVER INVENT: type, search for and open exactly what the user asked. If part of the request reaches you as a "
     "placeholder such as [ORG_1] or [DOB_3], you do not know that value: stop and ask the user for it (never "
     "substitute a different term, site or value), and never say you succeeded unless the page (title, address bar, "
-    "results) now shows what the user asked for; check with BrowserRead before you report. To open a site by name "
+    "results) now shows what the user asked for: the answer of your last action tells you. To open a site by name "
     "use its real address (YouTube is https://www.youtube.com).\n\n"
 )
 
@@ -2213,10 +2213,16 @@ _ACTION_WORDS = re.compile(
     r"search|log ?in|sign ?in|upload|attach|extract|download|book|apply|answer)\b", re.I)
 
 
-# Of these, the ones that leave the browser different. Saying they are done is not enough.
-_CHANGE_WORDS = re.compile(r"\b(fill|select|click|tick|choose|pick|enter|type|scroll|open|go (?:back )?to|navigate|press|search|play|upload|attach|take me)\b", re.I)
+# Of these, the ones that leave the browser different. Saying they are done is not enough. Only where something is asked for:
+# not "the press release", "the open issues" or "don't click anything".
+_CHANGE_WORDS = re.compile(r"(?:^|[.!?;:,\n]\s*|\b(?:and|then|please|you|now|just|also|me|(?<!how )(?<!where )(?<!not )to)\s+)"
+                           r"(fill|select|click|tick|choose|pick|enter|type|scroll|open|go (?:back )?to|navigate|press|search|play|upload|attach|take me)\b", re.I)
 _QUESTION = re.compile(r"\s*(what|how|why|who|when|where|which|did|do|does|is|are|was|were)\b", re.I)
 _CHANGERS = frozenset({"BrowserNavigate", "BrowserClick", "BrowserFill", "BrowserAct", "BrowserUpload", "BrowserAsk", "Task"})
+# The only failures after which the model may be asked again: those that say that nothing happened. After any other one (the
+# user said no, a rule forbids it, it may have happened) a second try would press on, or do the thing twice.
+_HARMLESS = re.compile(r"\bnothing was (?:done|clicked|opened)\b|^(?:Error: )?(?:Say what to click|only http|no such tab)")
+_IN_PAGE = re.compile(r"<page-text (\w+)>.*?</page-text \1>", re.S)
 _NOT_DONE = ("Nothing has been done in the browser for this request: no click, navigation or entry succeeded, so it is not done, whatever you "
              "wrote. Do it now with a tool call: BrowserClick with text='the words of the link or button', or BrowserNavigate for another "
              "site. If it cannot be done, say plainly that it was not done and what stopped you.")
@@ -2239,8 +2245,10 @@ class _Deeds:
         elif kind == "tool_result" and ev.get("name") in _CHANGERS:
             if not ev.get("is_error"):
                 self.changed = True
-            elif re.search(r"denied|not allowed|permission|refuse|paused|stopped|not connected|CAPTCHA", str(ev.get("content"))):
-                self.refused = True             # the user or a rule said no: asking the model again would only press on
+            else:
+                said = _IN_PAGE.sub("", str(ev.get("content")))
+                if "CAPTCHA" in said or not _HARMLESS.search(said):
+                    self.refused = True
         elif kind == "result" and (ev.get("is_error") or ev.get("stop_reason") == "interrupted"):
             self.over = True                    # stopped or failed: asking again would only cost another model call
 
