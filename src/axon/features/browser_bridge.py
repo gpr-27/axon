@@ -415,6 +415,7 @@ class Bridge:
         self._open: dict[str, int] = {}                  # panel -> polls waiting right now
         self._pages: dict[str, dict[str, float]] = {}    # panel -> page id -> last seen, oldest page first
         self._latest: dict[tuple[str, str], object] = {}   # (panel, page) -> its newest poll
+        self._serving: dict[tuple[str, str], list[str]] = {}   # (panel, page) -> the panels that poll is for
         self._notices: dict[str, list[str]] = {}         # panel -> ids of commands that ended while it held them
         self.pins: dict[Any, str] = {}                   # session without a panel of its own -> the panel it works in
         self.grace = 0.0                                 # how long a command waits for its panel to come back
@@ -560,29 +561,34 @@ class Bridge:
 
     # ── the panel's side
     def next_command(self, wait: float = POLL_SECONDS, panel: str | None = None, page: str = "", have: Any = None,
-                     exact: bool = False, alive: Any = None) -> dict[str, Any] | None:
+                     exact: bool = False, alive: Any = None, panels: list[str] | None = None) -> dict[str, Any] | None:
         """The next command for a panel, or None after ``wait`` seconds. ``alive`` says whether the client is still
         connected: a command is never handed to a dead connection. ``have`` lists the commands the page holds; one that
-        was handed over but never arrived is handed over again (it cannot have been started: see :meth:`progress`)."""
+        was handed over but never arrived is handed over again (it cannot have been started: see :meth:`progress`).
+        ``panels``: one poll for several panels, which is how the extension's service worker asks."""
         deadline = time.monotonic() + wait
         me = object()
-        key = (panel or "", page)
+        names = list(panels) if panels else ([panel] if panel else [])
+        key = ("*" if panels else panel or "", page)
         with self._cv:
             self._latest[key] = me
-            if panel:
-                self._open[panel] = self._open.get(panel, 0) + 1
-                if exact and isinstance(have, list):
-                    for s in self._slots.values():
-                        if s.owner == panel and s.state == "given" and s.cmd["id"] not in have:
-                            s.state = "queued"
-                            self._cmds.insert(0, s.cmd)
+            self._serving[key] = names
+            for name in names:
+                self._open[name] = self._open.get(name, 0) + 1
+            if exact and isinstance(have, list):
+                for s in self._slots.values():
+                    if s.owner in names and s.state == "given" and s.cmd["id"] not in have:
+                        s.state = "queued"
+                        self._cmds.insert(0, s.cmd)
             try:
                 while True:
                     if (alive is not None and not alive()) or self._latest.get(key) is not me:
                         return None
-                    self._seen(panel, page)
-                    if not panel or self._newest_page(panel) == page:
-                        got = self._take(panel, exact)
+                    for name in names or [None]:
+                        self._seen(name, page)
+                    mine = [n for n in names if self._newest_page(n) == page]
+                    if mine or not names:
+                        got = self._take(mine, exact)
                         if got is not None:
                             return got
                     left = deadline - time.monotonic()
@@ -590,10 +596,11 @@ class Bridge:
                         return None
                     self._cv.wait(timeout=min(left, 0.5))
             finally:
-                if panel:
-                    self._open[panel] -= 1
+                for name in names:
+                    self._open[name] -= 1
                 if self._latest.get(key) is me:
                     del self._latest[key]
+                    self._serving.pop(key, None)
 
     def _seen(self, panel: str | None, page: str) -> None:
         now = time.time()
@@ -610,20 +617,20 @@ class Bridge:
             del pages[old]
         return next(reversed(pages), "")
 
-    def _take(self, panel: str | None, exact: bool) -> dict[str, Any] | None:
-        ended = self._notices.pop(panel, None) if panel and exact else None
+    def _take(self, panels: list[str], exact: bool) -> dict[str, Any] | None:
+        ended = [cid for p in panels for cid in self._notices.pop(p, [])] if exact else []
         if ended:
             return {"type": "cancel", "ids": ended}
         for i, c in enumerate(self._cmds):
-            if c.get("owner") in (None, "", panel):
+            if c.get("owner") in (None, "") or c.get("owner") in panels:
                 del self._cmds[i]
                 slot = self._slots.get(c["id"])
                 if slot is None:
                     return c
                 slot.state, slot.exact = "given", exact
-                if slot.owner is None:
-                    slot.owner = panel
-                return {**c, "deadline_ms": max(0, int(slot.left * 1000))}
+                if slot.owner is None and panels:
+                    slot.owner = panels[0]
+                return {**c, "owner": slot.owner, "deadline_ms": max(0, int(slot.left * 1000))}
         return None
 
     def requeue(self, cmd: dict[str, Any], panel: str | None = None) -> None:
@@ -663,7 +670,7 @@ class Bridge:
                     return False
             self._pages.pop(panel, None)
             self.panel_poll.pop(panel, None)
-            for key in [k for k in self._latest if k[0] == panel]:
+            for key in [k for k in self._latest if k[0] == panel or panel in self._serving.get(k, ())]:
                 del self._latest[key]                    # ends a poll that is still open
             for s in [s for s in self._slots.values() if s.owner == panel]:
                 self._end(s, CLOSED)
@@ -1471,7 +1478,8 @@ class BridgeServer(ThreadingHTTPServer):
                 sess.cancel()
             except Exception:
                 pass
-        for p in {None} if everything else {t.panel for t in turns} | {panel or ""}:
+        # keep_daemon (a panel closed): only the commands of turns that end with it. The worker runs the rest.
+        for p in {None} if everything else {t.panel for t in turns} | (set() if keep_daemon else {panel or ""}):
             if p != "" and not (keep_daemon and self.daemon):
                 get_bridge().cancel(p, reporting=reporting)
         owned = 0
@@ -1786,13 +1794,15 @@ class _Handler(BaseHTTPRequestHandler):
             if route == "/browser/poll":
                 name = str(body.get("panel") or "")
                 panel = name if _PANEL_ID.match(name) else None
+                many = body.get("panels")           # the service worker asks for all its tabs at once
+                many = [str(p) for p in many[:200] if _PANEL_ID.match(str(p))] if isinstance(many, list) else []
                 cmd = get_bridge().next_command(panel=panel, page=str(body.get("page") or "")[:64], have=body.get("have"),
-                                                exact=body.get("proto") == PROTOCOL, alive=self._client_there)
+                                                exact=body.get("proto") == PROTOCOL, alive=self._client_there, panels=many)
                 try:
                     self._empty(204) if cmd is None else self._json(200, cmd)
                 except OSError:
                     if cmd is not None:
-                        get_bridge().requeue(cmd, panel)
+                        get_bridge().requeue(cmd, panel or next(iter(many), None))
                     raise
             elif route == "/browser/progress":
                 self._json(200, {"ok": get_bridge().progress(str(body.get("id", "")), str(body.get("state") or ""))})
@@ -1829,9 +1839,12 @@ class _Handler(BaseHTTPRequestHandler):
                 if not _PANEL_ID.match(panel):
                     self._json(400, {"ok": False, "error": "bad panel id"})
                 else:
-                    if get_bridge().drop_panel(panel, str(body["page"]) if body.get("page") else None):
-                        # With a page id the panel closed or reloaded, and a daemon turn goes on. Without, the tab is gone.
-                        self.server.cancel_chat(panel=panel, keep_daemon=bool(body.get("page")))
+                    # With a page id the panel closed or reloaded: the worker goes on serving its tab, and so does a
+                    # daemon turn; a turn that lived in the panel's own request ends. Without, the tab is gone.
+                    if body.get("page"):
+                        self.server.cancel_chat(panel=panel, keep_daemon=True)
+                    elif get_bridge().drop_panel(panel):
+                        self.server.cancel_chat(panel=panel)
                     self._json(200, {"ok": True})
             elif route.startswith("/browser/chats/") and route.endswith("/asset"):
                 cid = route[len("/browser/chats/"):-len("/asset")]

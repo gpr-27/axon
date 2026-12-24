@@ -199,7 +199,7 @@ def test_a_risky_button_asks_however_it_is_pressed(world, how, label, path):
         assert world.call("screenshot", {"format": "jpeg", "quiet": True}, p).done().ok
         at = json.loads(world.chrome.eval(world.page(tab), "(() => { const r = [...document.querySelectorAll('button')].find((b) => b.textContent === "
                         + json.dumps(label) + ").getBoundingClientRect(); return JSON.stringify({x: r.x + r.width / 2, y: r.y + r.height / 2}); })()"))
-        scale = p.eval(f"scales.get({tab})")
+        scale = world.ext(f"panels.get({json.dumps(p.id)}).executor.scales.get({tab})")
         c = world.call("click_at", {"x": at["x"] * scale, "y": at["y"] * scale}, p)
     else:
         c = world.call("key", {"key": " " if how == "space" else "Enter", "ref": ref}, p)
@@ -341,7 +341,7 @@ def test_closing_the_panel_ends_its_command_and_its_turn_at_once(world):
     world.model._turns = scripted(("BrowserAct", {"action": "wait", "ms": 9000}), "done")
     p.send("wait on this page")
     busy = lambda: any(e.get("busy") for e in world.server.sessions.values())  # noqa: E731
-    wait_for(lambda: p.eval("!!current && current.cmd.action === 'wait'"), 20, "the command to start")
+    wait_for(lambda: world.ext(f"!!panels.get('{p.id}').executor.current && panels.get('{p.id}').executor.current.cmd.action === 'wait'"), 20, "the command to start")
     assert busy()
     t0 = time.time()
     p.close()

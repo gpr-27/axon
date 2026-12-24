@@ -543,21 +543,6 @@
     $('newChat') && $('newChat').addEventListener('click', removeReplayBar);
 
     // ---------- tab groups ----------
-    P.groupTab = async function (tabId) {
-      try {
-        if (!hasChrome || !chrome.tabs || !chrome.tabs.group || !chrome.tabGroups) return null;
-        const tab = await chrome.tabs.get(tabId);
-        const key = 'axonGroup:' + tab.windowId;
-        let gid = await sessGet(key);
-        if (gid != null) { try { const g = await chrome.tabGroups.get(gid); if (g.windowId !== tab.windowId) gid = null; } catch (e) { gid = null; } }
-        if (gid != null) { await chrome.tabs.group({ tabIds: [tabId], groupId: gid }); return gid; }
-        gid = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
-        await chrome.tabGroups.update(gid, { title: 'Axon', color: 'grey', collapsed: false });
-        await sessSet({ [key]: gid });
-        return gid;
-      } catch (e) { return null; }
-    };
-
     // ---------- selection + pending insert ----------
     function wrapSelection(text, url) { return 'About this selected text from ' + hostOf(url) + ':\n"""' + String(text).slice(0, 4000) + '"""\n\n'; }
     const plusMenu = $('plusMenu');

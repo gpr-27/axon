@@ -108,8 +108,10 @@ stored conversation and is pruned the same way.
   model change until you press Stop. Opening the same chat in two tabs: the second one is told to wait.
 - Each chat keeps its own panel owner and its own "look after acting" mode (no global state shared between tabs).
 - With the daemon (`axon daemon start`), a panel chat is a daemon session: closing or reopening the panel does not stop
-  its turn, the reopened panel follows it from where it was, and the page or a phone can answer its approvals. Page
-  actions still need the panel: one that finds it closed for 20 seconds fails.
+  its turn, the reopened panel follows it from where it was, and the page or a phone can answer its approvals.
+- Page actions run in the extension's service worker, so they work with the panel closed. A question about one (a
+  delete, an upload, a new site) waits until you open the panel of that tab; Chrome shows a notification. Unanswered,
+  it counts as No. Screenshot cards are only kept while the panel is open.
 - Closing a tab cancels its running turn and fails what was waiting on it at once; **Stop** cancels the turn on the
   server immediately.
 - An Axon may **read** other tabs (compare, summarise) but only **change** its own tab and tabs it opened.
