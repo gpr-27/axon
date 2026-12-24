@@ -134,6 +134,9 @@ MEMORY_USAGE = """/memory                       every scope at a glance: global,
 /memory add <scope> <text>    append a line (global=~/.axon/AXON.md, project=AXON.md, local=AXON.local.md, auto, repo)
 /memory edit <scope> [text]   open it in $EDITOR (or replace its text inline); local is added to .gitignore
 /memory forget <text>         delete every remembered line that contains the text (asks first)
+/memory forget <text> --purge   erase it for good, with every copy Axon keeps (asks first)
+/memory proposals             changes that wait for you   /memory accept|reject <n|all>
+/memory pin|unpin <text>      always give a fact to the model   /memory repo [on|off]   use this repository's notes
 /memory history [<scope|note>]  who wrote what and when; /memory restore <note> <v>, /memory redact <note> <v> [value]
 /dream [--apply|--undo]       consolidate notes from past sessions (dry run by default)
 /memory auto [on|off]         auto memory: Axon saves durable facts you state, per project
@@ -312,6 +315,8 @@ def _doctor(agent: Any) -> None:
     mf = _mf()
     findings = mf.doctor(ws)
     header("Memory doctor", f"{len(mf.list_memories(ws))} memories in global, project and repo scopes")
+    from axon.commands.memory_facts_cmds import print_state
+    print_state(ws)
     if not findings:
         ok("All memory indexes match their files; nothing stale.")
         print()
@@ -363,6 +368,8 @@ def _why(agent: Any) -> None:
             print(f"    {DARK_SLATE}○ {_short(r['path'])}{RST}\n      {SLATE}{r['why']}{RST}")
     for w in rep["warnings"]:
         print(f"    {GOLD}!{RST} {SLATE}{w}{RST}")
+    from axon.commands.memory_facts_cmds import print_used
+    print_used(agent)
     print(f"\n    {DARK_SLATE}{rep['note']}{RST}\n")
 
 
@@ -424,7 +431,11 @@ def _import_cmd(agent: Any, rest: str) -> None:
         info("Nothing imported." + typed_only("  Re-run with --yes to confirm."))
         return
     results = mf.apply_import(ws, scope, todo)
-    ok(f"Imported {len(results)} memor{'y' if len(results) == 1 else 'ies'} into {_short(mf.scope_dir(ws, scope))}")
+    n = sum(1 for r in results if r.action != "not written")
+    ok(f"Imported {n} memor{'y' if n == 1 else 'ies'} into {_short(mf.scope_dir(ws, scope))}")
+    for r in results:
+        if r.warning:
+            info(r.warning)
     _reload(agent)
 
 
@@ -570,7 +581,7 @@ def _hub_command(agent: Any, sub: str, rest: str) -> bool:
             info("Nothing forgotten.")
             return True
         n = hub.forget(ws, hits)
-        ok(f"Forgot {n} line{'s' if n != 1 else ''}")
+        ok(f"Forgot {n} line{'s' if n != 1 else ''}. Axon will not save {'them' if n != 1 else 'it'} again by itself; a copy is in the memory trash (--purge erases that too).")
         _reload(agent)
         return True
     return False
@@ -589,6 +600,9 @@ def handle_memory(agent: Any, arg: str) -> CommandResult:
 
     from axon.commands.memory_history_cmds import handle_history_command
     if handle_history_command(agent, sub, rest):
+        return done
+    from axon.commands.memory_facts_cmds import handle_facts_command
+    if handle_facts_command(agent, sub, rest):
         return done
 
     if _hub_command(agent, sub, rest):

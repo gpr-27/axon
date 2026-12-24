@@ -2323,6 +2323,7 @@ class Agent:
             self._drop_from(prompt_message)
             raise
         self._current_turn_prompt = user_input
+        self._give_saved_notes(prompt_message, typed or raw_prompt)
 
         total_tool_calls = 0
         final_text = ""
@@ -3388,6 +3389,17 @@ class Agent:
 
     def _model_written_prompt_flag(self) -> bool:
         return bool(self.__dict__.get("_model_written_prompt", False))
+
+    def _give_saved_notes(self, message: dict[str, Any], query: str) -> None:
+        """Saved facts that fit this message go to the model with it; facts deleted since are taken out (axon.memory.chat)."""
+        if self.is_subagent:
+            return
+        try:
+            from axon.memory import chat
+            for text in chat.give(self, message, query):
+                self._emit(MemoryLoadedEvent(path="", reason="saved", message=text))
+        except Exception as e:                       # the turn goes on without saved notes
+            _log.debug("saved notes were not added: %s", e)
 
     def _auto_memory_capture(self, text: str) -> None:
         """Save durable facts the user just stated to this project's auto memory (regex only: no model call, no wait)."""

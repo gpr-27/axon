@@ -93,8 +93,8 @@ def test_html_comments_stripped_from_memory(axon_env: AxonEnv) -> None:
 
 
 def test_memory_never_auto_written(axon_env: AxonEnv) -> None:
-    """A normal run (with tools) creates nothing in the workspace beyond what tools wrote, and no auto memory
-    files under AXON_HOME."""
+    """A normal run (with tools) creates nothing in the workspace beyond what tools wrote, and only the words the
+    user typed get into memory: never the model's, even when it says "remember"."""
     (axon_env.workspace / "AXON.md").write_text("rules\n", encoding="utf-8")
     axon_env.llm.enqueue([{"tool": "Write", "args": {"path": "out.txt", "content": "x"}}], [{"text": "remember: I like tabs"}])
     r = axon_env.run(["-p", "remember that I prefer tabs"])
@@ -102,7 +102,9 @@ def test_memory_never_auto_written(axon_env: AxonEnv) -> None:
     assert _ws_files(axon_env) == ["AXON.md", "out.txt"]
     assert (axon_env.workspace / "AXON.md").read_text(encoding="utf-8") == "rules\n"
     mem_files = [p for p in axon_env.axon_home.rglob("*") if p.is_file() and "memory" in p.parts]
-    assert mem_files == [], mem_files
+    said = [ln for p in mem_files for ln in p.read_text(encoding="utf-8").splitlines() if "tabs" in ln]
+    assert {ln for ln in said if ln.startswith("- ")} == {"- I prefer tabs"}, said
+    assert not [ln for ln in said if "I like tabs" in ln]
 
 
 def test_auto_memory_file_is_loaded(axon_env: AxonEnv) -> None:

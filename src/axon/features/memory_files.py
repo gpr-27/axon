@@ -10,17 +10,26 @@ A memory file has frontmatter ``name, description, type (user|feedback|project|r
 created, updated``. Nothing is deleted or overwritten in place: the previous version goes to the
 trash first (``~/.axon/memory-trash/`` for global, ``~/.axon/projects/<key>/memory-trash/<scope>/``
 otherwise) and ``restore`` brings it back.
+
+Every change holds the write lock of :mod:`axon.memory.db`, so two Axon processes never lose each other's work, and goes
+through :func:`_put`, which changes the file, its history, the index and the facts in ``memory.db`` as one step.
 """
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import json
+import logging
+import os
 import re
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 SCOPES = ("global", "project", "repo")
 SCOPE_ALIASES = {"user": "global", "auto": "project", "local": "project", "workspace": "repo", "shared": "repo"}
@@ -363,10 +372,32 @@ def parse_memory(path: Path, scope: str) -> Memory | None:
                   modern=modern, meta=meta)
 
 
+def leads_out(folder: Path) -> bool:
+    """``<repository>/.axon/memory`` is really somewhere else. A repository decides what is in it, so it could point at
+    private files of this computer."""
+    root = os.path.realpath(Path(folder).parent.parent)
+    return not Path(os.path.realpath(folder)).is_relative_to(root)
+
+
+def is_link(entry: Any) -> bool:
+    """A note of a repository that is a link, or a second name of another file."""
+    try:
+        return bool(entry.is_symlink() or entry.stat(follow_symlinks=False).st_nlink > 1)
+    except OSError:
+        return True
+
+
+def _of_repo(directory: Path) -> bool:
+    return directory.name == "memory" and directory.parent.name == ".axon" and directory != _home() / "memory"
+
+
 def memory_files(directory: Path) -> list[Path]:
     try:
+        repo = _of_repo(directory)
+        if repo and leads_out(directory):
+            return []
         return sorted(p for p in directory.glob("*.md")
-                      if p.is_file() and p.name != INDEX and not p.name.startswith("."))
+                      if p.is_file() and p.name != INDEX and not p.name.startswith(".") and not (repo and is_link(p)))
     except OSError:
         return []
 
@@ -388,7 +419,6 @@ def list_memories(ws: Path, scopes: tuple[str, ...] | list[str] | None = None, t
 
 
 def _project_dir_nocreate(ws: Path) -> Path | None:
-    import os
     from axon import storage
     if os.environ.get("AXON_AUTO_MEMORY_DIR", "").strip():
         return storage.memory_dir(Path(ws))
@@ -473,9 +503,12 @@ class WriteResult:
     backup: Path | None = None
     redacted: list[str] = field(default_factory=list)
     warning: str | None = None       # index size warning
+    replaced: list[str] = field(default_factory=list)      # statements elsewhere in this scope that this one replaced
 
     def notes(self) -> list[str]:
         out = []
+        if self.replaced:
+            out.append("Replaced what it contradicts: " + "; ".join(self.replaced) + " (/memory restore has the old version).")
         if self.redacted:
             out.append("Redacted " + ", ".join(self.redacted) + " before saving (secrets are never stored in memory).")
         if self.backup:
@@ -483,6 +516,51 @@ class WriteResult:
         if self.warning:
             out.append(self.warning)
         return out
+
+
+def _trash_text(ws: Path, scope: str, file: str, text: str) -> None:
+    """Keep a text that could not be written because somebody edited the note meanwhile."""
+    d = trash_dir(ws, scope)
+    _write_atomic(d / f"{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000:03d}~replaced~{file}", text)
+
+
+def _finish_write(ws: Path, scope: str, path: Path, before: str | None, text: str | None, action: str, note: str, who: Any = None) -> str | None:
+    """The file part of one change: the note itself, its history entry and its line in the index. Returns the index warning.
+    Runs again after a crash, so each step looks at what is there."""
+    from axon.features import memory_history as _mh
+    if text is None:
+        if path.is_file():
+            path.unlink()
+    elif before != text:
+        _write_atomic(path, text)
+    with _mh.writing_as(who.actor, who.session) if who is not None else contextlib.nullcontext():
+        _mh.record(ws, _mh.note_key(scope, path.name), before, text, action, note=note)
+    if text is None:
+        remove_index_entry(ws, scope, path.name)
+        return None
+    mem = parse_memory(path, scope)
+    return upsert_index(ws, scope, mem.name, path.name, mem.description) if mem is not None else None
+
+
+def _put(ws: Path, scope: str, path: Path, before: str | None, text: str | None, action: str, note: str = "", who: Any = None) -> str | None:
+    """Make ``text`` the content of a note (None: delete it), everywhere at once."""
+    from axon.features import memory_history as _mh
+    from axon.memory import store as _st
+    st = _st.get()
+    if st is None:
+        return _finish_write(ws, scope, path, before, text, action, note, who)
+    who = who or _st.who_is(_mh._ACTOR.get(), _mh._SESSION.get())
+    return st.put(ws, scope, path.name, text, who, action, lambda: _finish_write(ws, scope, path, before, text, action, note, who), note)
+
+
+def _locked(fn: Any) -> Any:
+    """Run a read-modify-write of memory files alone: no other Axon process or thread changes memory meanwhile."""
+    @functools.wraps(fn)
+    def run(*a: Any, **k: Any) -> Any:
+        from axon.memory import store as _st
+        with _st.lock():
+            return fn(*a, **k)
+    return run
 
 
 def _record(ws: Path, path: Path, action: str, scope: str) -> None:
@@ -494,11 +572,12 @@ def _record(ws: Path, path: Path, action: str, scope: str) -> None:
         pass
 
 
+@_locked
 def write_memory(ws: Path, scope: str, *, name: str, body: str, description: str = "", type_: str = "project",
                  file: str = "", extra: dict[str, Any] | None = None, created: str = "",
-                 expected_sha: str | None = None, note: str = "") -> WriteResult:
+                 expected_sha: str | None = None, note: str = "", who: Any = None) -> WriteResult:
     """Create or update one memory: secrets redacted, previous version trashed, written atomically, indexed.
-    ``note``: a remark for the history entry.
+    ``note``: a remark for the history entry. ``who``: who said it (:class:`axon.memory.store.Who`), else from ``writing_as``.
     ``expected_sha``: the sha256 of the file text the caller read; a different current text raises
     ``memory_history.Conflict`` and nothing is written."""
     scope = norm_scope(scope)
@@ -508,6 +587,8 @@ def write_memory(ws: Path, scope: str, *, name: str, body: str, description: str
     if labels:
         name, description, body = redact(name), redact(description), redact(body)
     d = scope_dir(ws, scope)
+    if scope == "repo" and leads_out(d):
+        raise OSError(f"{d} is a link to a folder outside this repository. Axon does not read or write notes there.")
     d.mkdir(parents=True, exist_ok=True)
     fname = file if file and _SAFE_FILE.match(file) else slugify(name) + ".md"
     path = d / fname
@@ -548,12 +629,20 @@ def write_memory(ws: Path, scope: str, *, name: str, body: str, description: str
         before = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
     except OSError:
         before = None
-    _write_atomic(path, text)
+    warning = _put(ws, scope, path, before, text, action, note, who)
     _record(ws, path, action, scope)
+    return WriteResult(path, action, backup, labels, warning, _replace_elsewhere(ws, scope, path.name, before, text, who, note))
+
+
+def _replace_elsewhere(ws: Path, scope: str, file: str, before: str | None, text: str, who: Any, note: str) -> list[str]:
+    """What a person adds by hand counts now: take out the statement it contradicts in the other notes of this scope."""
     from axon.features import memory_history as _mh
-    _mh.record(ws, _mh.note_key(scope, path.name), before, text, action, note=note)
-    warning = upsert_index(ws, scope, name, path.name, desc)
-    return WriteResult(path, action, backup, labels, warning)
+    from axon.memory import edit, store as _st
+    st = _st.get()
+    who = who or _st.who_is(_mh._ACTOR.get(), _mh._SESSION.get())
+    if st is None or who.origin != "user" or note or st.plain(ws, scope):
+        return []
+    return edit.settle_contradictions(st, ws, scope, file, before, text, who)
 
 
 def replace_body(ws: Path, mem: Memory, text: str, expected_sha: str | None = None) -> WriteResult:
@@ -563,26 +652,22 @@ def replace_body(ws: Path, mem: Memory, text: str, expected_sha: str | None = No
                         type_=mem.type, file=mem.file, created=mem.created, extra=mem.meta, expected_sha=expected_sha)
 
 
+@_locked
 def delete_memory(ws: Path, mem: Memory) -> Path | None:
     """Trash the file (so ``restore`` can bring it back), drop its index line. Returns the trash copy."""
     backup = trash_copy(ws, mem.scope, mem.path, "deleted")
     if backup is None and mem.path.is_file():
         raise OSError(f"Could not keep a copy of {mem.path}; not deleted.")
     _record(ws, mem.path, "deleted", mem.scope)
-    from axon.features import memory_history as _mh
     try:
         _before = mem.path.read_text(encoding="utf-8", errors="replace") if mem.path.is_file() else None
     except OSError:
         _before = None
-    _mh.record(ws, _mh.note_key(mem.scope, mem.file), _before, None, "deleted")
-    try:
-        mem.path.unlink()
-    except FileNotFoundError:
-        pass
-    remove_index_entry(ws, mem.scope, mem.file)
+    _put(ws, mem.scope, mem.path, _before, None, "deleted")
     return backup
 
 
+@_locked
 def move_memory(ws: Path, mem: Memory, dest_scope: str) -> WriteResult:
     dest_scope = norm_scope(dest_scope)
     if dest_scope == mem.scope:
@@ -598,14 +683,8 @@ def move_memory(ws: Path, mem: Memory, dest_scope: str) -> WriteResult:
     delete_kind = trash_copy(ws, mem.scope, mem.path, "moved")
     if delete_kind is None:
         raise OSError(f"Could not keep a copy of {mem.path}; it was copied to {res.path} but not removed.")
-    from axon.features import memory_history as _mh
-    _mh.record(ws, _mh.note_key(mem.scope, mem.file), delete_kind.read_text(encoding="utf-8", errors="replace"), None, "deleted",
-               note=f"moved to {dest_scope}:{res.path.stem}")
-    try:
-        mem.path.unlink()
-    except FileNotFoundError:
-        pass
-    remove_index_entry(ws, mem.scope, mem.file)
+    _put(ws, mem.scope, mem.path, delete_kind.read_text(encoding="utf-8", errors="replace"), None, "deleted",
+         f"moved to {dest_scope}:{res.path.stem}")
     return res
 
 
@@ -639,6 +718,16 @@ def guard_write(ws: Path, path: Path, new_text: str) -> tuple[str, list[str]]:
         notes.append(f"Redacted {', '.join(labels)} before saving: secrets are never stored in memory.")
     p = Path(path).expanduser()
     from axon.features import memory_history as _mh
+    from axon.memory import store as _st
+    st = _st.get()
+    if st is not None and p.name != INDEX:
+        new_text, n = st.keep_out(ws, new_text)
+        if n:
+            notes.append(f"Left out {n} statement{'s' if n != 1 else ''} the user deleted from memory before. Only the user can add {'them' if n != 1 else 'it'} back (/memory add).")
+        try:
+            st.expect(p, new_text, _st.who_is("model (Write/Edit tool)", _mh._SESSION.get()))
+        except _st.StoreUnavailable as e:             # then the change counts as made by somebody outside Axon, which is trusted no more
+            _log.debug("the memory write was not announced: %s", e)
     _old = None
     if p.is_file():
         try:
@@ -686,6 +775,7 @@ def _project_trash_nocreate(ws: Path, scope: str) -> Path | None:
     return storage.project_dir(Path(ws), create=False) / "memory-trash" / scope
 
 
+@_locked
 def restore(ws: Path, ref: str) -> tuple[Path, Path | None] | None:
     """Bring a trashed file back (``ref``: list number, or a file/name fragment, newest wins).
     Returns (restored path, backup of what it replaced)."""
@@ -709,14 +799,10 @@ def restore(ws: Path, ref: str) -> tuple[Path, Path | None] | None:
     if target.exists() and target.read_bytes() != data:
         backup = trash_copy(ws, entry.scope, target, "replaced")
     text = data.decode("utf-8", errors="replace")
-    _write_atomic(target, text)
-    if target.name != INDEX:
-        from axon.features import memory_history as _mh
-        _mh.record(ws, _mh.note_key(entry.scope, target.name), before, text, "restored",
-                   note=f"from the trash ({entry.kind} {entry.when})")
-        mem = parse_memory(target, entry.scope)
-        if mem is not None:
-            upsert_index(ws, entry.scope, mem.name, mem.file, mem.description)
+    if target.name == INDEX:
+        _write_atomic(target, text)
+    else:
+        _put(ws, entry.scope, target, before, text, "restored", f"from the trash ({entry.kind} {entry.when})")
     _record(ws, target, "restored", entry.scope)
     return target, backup
 
@@ -735,6 +821,7 @@ def _read_index(path: Path) -> list[str]:
         return []
 
 
+@_locked
 def upsert_index(ws: Path, scope: str, name: str, file: str, description: str) -> str | None:
     """Add or replace the pointer for ``file``; returns a size warning when the index is near its limit."""
     from axon.agent.memory import check_memory_index
@@ -745,6 +832,7 @@ def upsert_index(ws: Path, scope: str, name: str, file: str, description: str) -
     return check_memory_index(idx)
 
 
+@_locked
 def remove_index_entry(ws: Path, scope: str, file: str) -> None:
     idx = index_path(ws, scope)
     if not idx.is_file():
@@ -760,6 +848,12 @@ def _line_points_to(line: str, file: str) -> bool:
     return bool(m and m.group(2) == file)
 
 
+def index_pointer(line: str) -> bool:
+    """This line of an index points to a note (and is not something a person wrote there)."""
+    m = _POINTER.match(line)
+    return bool(m and "/" not in m.group(2) and "://" not in m.group(2))
+
+
 def index_pointers(path: Path) -> list[tuple[str, str]]:
     """(file, line) for every pointer line in an index."""
     out = []
@@ -770,6 +864,7 @@ def index_pointers(path: Path) -> list[tuple[str, str]]:
     return out
 
 
+@_locked
 def reindex(ws: Path, scope: str, *, migrate: bool = True, dry_run: bool = False) -> dict[str, Any]:
     """Rebuild the scope's MEMORY.md from its files. Lines that are not pointers (headings, notes) are kept.
     Legacy files get the standard frontmatter first (their old text is trashed)."""
@@ -1009,13 +1104,46 @@ def read_import(ws: Path, source: Path, scope: str) -> tuple[list[ImportItem], l
     return items, problems
 
 
+@_locked
 def apply_import(ws: Path, scope: str, items: list[ImportItem]) -> list[WriteResult]:
+    """Write imported notes. They count as somebody else's: what contradicts a note that is here already is not written
+    but proposed (``/memory proposals``), and what the person deleted stays out."""
+    from axon.memory import store as _st
+    from axon.memory import text as _tx
+    st, who = _st.get(), _st.who_is("import")
     out = []
     for it in items:
         if it.status == "same":
             continue
-        out.append(write_memory(ws, scope, name=it.name, body=it.body, description=it.description, type_=it.type,
-                                file=it.file, extra={"source": "imported", "imported": today()}))
+        body, asked, kept_out = it.body, 0, 0
+        if st is not None:
+            st.sync(ws)
+            if not st.plain(ws, scope):
+                skip = set()
+                for u in _tx.units(body):
+                    d = st.decide(ws, scope, u.text, who)
+                    if d.action == "blocked":
+                        kept_out += 1
+                    elif d.action in ("propose", "supersede"):
+                        for old in d.old:
+                            st.propose(ws, "supersede", new=u.text, old=old["text"], file=old["file"] or "", topic=it.type, reason=f"an imported note says otherwise: {d.reason}",
+                                       trust=who.trust, kind=scope)
+                        asked += 1
+                    else:
+                        continue
+                    skip.add(_tx.norm(u.text))
+                body, _n = _tx.drop_units(body, skip) if skip else (body, 0)
+        if asked or kept_out:
+            said = [f"{asked} statement{'s' if asked != 1 else ''} contradicted your notes and wait in /memory proposals"] if asked else []
+            said += [f"{kept_out} you had deleted stayed out"] if kept_out else []
+        if not body.strip():
+            out.append(WriteResult(scope_dir(ws, scope) / it.file, "not written", None, [], f"{it.name}: " + "; ".join(said)))
+            continue
+        res = write_memory(ws, scope, name=it.name, body=body, description=it.description if body == it.body else "", type_=it.type,
+                           file=it.file, extra={"source": "imported", "imported": today()}, who=who)
+        if asked or kept_out:
+            res.warning = "; ".join(filter(None, [res.warning, f"{it.name}: " + "; ".join(said)]))
+        out.append(res)
     return out
 
 
