@@ -108,7 +108,8 @@ img,svg,video,canvas{max-width:100%}
 }
 /* a phone or narrow window has no room for the chips beside +, Collapse steps, mic and Send: they get their own line */
 /* no hover: the actions of a message are always there, so they get their own line instead of lying over the text */
-@media (hover:none){.feed>.entry>.mxa{position:static;transform:none;width:max-content;max-width:100%;margin:4px 0 0 -6px;padding:0 24px 0 0;background:none;box-shadow:none}}
+@media (hover:none){.feed>.entry>.mxa{position:static;transform:none;width:max-content;max-width:100%;margin:4px 0 0 -6px;padding:0 24px 0 0;background:none;box-shadow:none}
+ .feed>.entry.u>.mxa{align-self:flex-end;margin-right:-6px;padding:0;-webkit-mask-image:none;mask-image:none}}
 @media (max-width:600px){
  .cbar .cfoot{flex:1 0 100%;order:-1}
  .cbar .sp{display:block;flex-basis:0}      /* what comes after + stays at the right edge */

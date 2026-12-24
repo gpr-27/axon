@@ -155,6 +155,21 @@ def test_the_box_leaves_shell_mode_and_offers_files_and_waits_for_an_input_metho
     p.close()
 
 
+def test_the_box_stays_above_the_keyboard_and_the_home_indicator(app, browser, long_chat):
+    p = app.page(browser, f"/#/chat/{long_chat}", width=390, height=844, phone=True)
+    p.cdp("Emulation.setSafeAreaInsetsOverride", {"insets": {"top": 47, "bottom": 34}})
+    p.wait(f"{FEED}.innerText.includes('The very last line.')")
+    p.pause(0.5)
+    assert fits(p)[3] <= 844 - 34 and rect(p, ".top .ctitle")[1] >= 47
+    # iOS keeps the page height and only shrinks the visual viewport while its keyboard is open
+    p.js("Object.defineProperty(visualViewport, 'height', { value: 480, configurable: true }); visualViewport.dispatchEvent(new Event('resize'))")
+    p.wait("document.documentElement.classList.contains('kb-open')")
+    put(p, LINES)
+    bar = fits(p)
+    assert bar[3] <= 480 and rect(p, ".pane.on .feed")[3] - rect(p, ".pane.on .feed")[1] > 90          # some of the chat stays in view
+    p.close()
+
+
 def test_phone_tabs_are_easy_to_hit_and_say_where_you_are(app, browser):
     sid, p = new_chat(app, browser, width=390, height=844, phone=True)
     assert p.js("[...document.querySelectorAll('.ax-tabs a')].every(a => a.getBoundingClientRect().height >= 44)")
@@ -165,4 +180,16 @@ def test_phone_tabs_are_easy_to_hit_and_say_where_you_are(app, browser):
     p.wait("[...document.querySelectorAll('.pane.on .helptip')].some(e => e.getClientRects().length)")
     r = rect(p, ".pane.on .helptip")
     assert r[2] - r[0] == r[3] - r[1]                                        # a circle
+    p.close()
+
+
+def test_the_chosen_tab_of_a_long_strip_is_in_sight(app, browser):
+    sid, p = new_chat(app, browser, width=390, height=844, phone=True)
+    p.js("location.hash = '#/extensions'")
+    p.wait("[...document.querySelectorAll('.pane.on .tabs button')].some(b => b.innerText === 'Marketplace')")
+    p.js("[...document.querySelectorAll('.pane.on .tabs button')].find(b => b.innerText === 'Marketplace').click()")
+    seen = "(() => { const b = [...document.querySelectorAll('.pane.on .tabs button')].find(b => b.innerText === '%s'); if (!b || b.getAttribute('aria-selected') !== 'true') return false; const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })()"
+    p.wait(seen % "Marketplace")
+    p.js("location.hash = '#/insights/compaction'")
+    p.wait(seen % "Compaction")
     p.close()

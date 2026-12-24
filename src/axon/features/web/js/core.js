@@ -123,6 +123,8 @@ function toggleAll(scope, open) { scope.querySelectorAll('details').forEach(d =>
 // ---------- usage and sessions: see dash_js_manage.py (viewOverview, viewSessions) ----------
 
 // ---------- extensions ----------
+// A strip of tabs that scrolls sideways starts at its first tab when it is redrawn: bring the chosen one into sight.
+function showTab(tabs) { const on = tabs.querySelector('[aria-selected="true"]'); if (on) tabs.scrollLeft = on.offsetLeft - 40; }
 async function viewExtensions() {
   shell('extensions', async (main) => {
     main.append(h('div', { class: 'head' }, h('div', null, h('h1', null, 'Extensions'), h('div', { class: 'sub' }, 'MCP servers, skills, plugins, hooks and agents. Every button here runs the same command as in the terminal; its output appears below.'))));
@@ -245,6 +247,7 @@ async function viewExtensions() {
       key = order.includes(key) ? key : (Object.keys(defs).find(k => (d[k] || []).length) || 'mcp');
       state.ext = key;
       tabs.replaceChildren(...order.map(k => h('button', { role: 'tab', 'aria-selected': String(k === key), onclick: () => show(k) }, k === 'settings' ? 'Settings' : k === 'marketplace' ? 'Marketplace' : defs[k][0] + ' (' + (d[k] || []).length + ')')));
+      showTab(tabs);
       if (key === 'settings') {
         const s = d.settings || {};
         pane.replaceChildren(h('dl', { class: 'kv' }, Object.entries(s).map(([k, v]) => [h('dt', null, k), h('dd', null, typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v))])));
