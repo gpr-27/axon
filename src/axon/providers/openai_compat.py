@@ -42,6 +42,7 @@ from axon.providers.base import (
 )
 from axon.providers.transport import (
     note_rate_limits,
+    host_of,
     azure_chat_url,
     backoff_delay,
     chat_completions_url,
@@ -251,6 +252,23 @@ def sanitize_openai_messages(messages: list[dict[str, Any]], *, strict: bool = F
     return sanitized
 
 
+def pass_thought_signatures(messages: list[dict[str, Any]], *, gemini: bool) -> list[dict[str, Any]]:
+    """Gemini rejects a tool call sent back without the thought signature it came with (HTTP 400). Calls it did not
+    make itself (another model, an older session) get Google's documented placeholder on the first call of the message.
+    Other servers never see the field: strict ones refuse unknown keys."""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        calls = m.get("tool_calls") if m.get("role") == "assistant" else None
+        if calls:
+            if not gemini:
+                calls = [{k: v for k, v in c.items() if k != "extra_content"} for c in calls]
+            elif not (calls[0].get("extra_content") or {}).get("google", {}).get("thought_signature"):
+                calls = [{**calls[0], "extra_content": {"google": {"thought_signature": "skip_thought_signature_validator"}}}, *calls[1:]]
+            m = {**m, "tool_calls": calls}
+        out.append(m)
+    return out
+
+
 def normalize_tools_for_chat(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Accept OpenAI function tools or Anthropic {name, input_schema} tools; return OpenAI format."""
     out: list[dict[str, Any]] = []
@@ -328,7 +346,7 @@ def is_reasoning_model(model: str) -> bool:
 
 
 class _ToolAcc:
-    __slots__ = ("id", "item_id", "name", "arguments", "started")
+    __slots__ = ("id", "item_id", "name", "arguments", "started", "extra")
 
     def __init__(self, id: str = "", name: str = "", item_id: str = "") -> None:
         self.id = id
@@ -336,6 +354,7 @@ class _ToolAcc:
         self.name = name
         self.arguments = ""
         self.started = False
+        self.extra: dict[str, Any] | None = None     # the call's ``extra_content``: Gemini's thought signature
 
 
 class _Outcome:
@@ -504,7 +523,8 @@ class OpenAICompatProvider:
 
     def _chat_body(self, model: str, wire_model: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int, effort: str | None) -> dict[str, Any]:
         rejected = self._rejected(model)
-        body: dict[str, Any] = {"model": wire_model, "messages": messages, "stream": True}
+        gemini = "gemini" in wire_model.lower() or host_of(self._chat_url_for(wire_model)).endswith("googleapis.com")
+        body: dict[str, Any] = {"model": wire_model, "messages": pass_thought_signatures(messages, gemini=gemini), "stream": True}
         if "stream_options" not in rejected and getattr(self._preset, "id", None) != "mistral":
             body["stream_options"] = {"include_usage": True}
         limit = self._clamp_tokens(model, max_tokens)
@@ -911,6 +931,8 @@ class OpenAICompatProvider:
                         entry = acc[idx] = _ToolAcc(id=tc_id)
                     elif tc_id and not entry.id:
                         entry.id = tc_id
+                    if isinstance(tc.get("extra_content"), dict):
+                        entry.extra = tc["extra_content"]
                     name = fn.get("name")
                     if isinstance(name, str) and name and not entry.started:
                         # Fragments concatenate ("Wri" + "te"); servers that resend the full name each delta
@@ -1065,7 +1087,8 @@ class OpenAICompatProvider:
             native["reasoning_content"] = state.thinking
         if kept:
             native["tool_calls"] = [
-                {"id": tc.id, "type": "function", "function": {"name": tc.name, "arguments": (tc.arguments or "{}") if blk.parse_error is None else json.dumps(blk.input)}}
+                {"id": tc.id, "type": "function", "function": {"name": tc.name, "arguments": (tc.arguments or "{}") if blk.parse_error is None else json.dumps(blk.input)},
+                 **({"extra_content": tc.extra} if tc.extra else {})}
                 for tc, blk in kept
             ]
         return AssistantTurn(blocks=blocks, stop_reason=stop_reason, usage=state.usage, native=native)

@@ -208,3 +208,28 @@ def test_compaction_call_tokens_keep_their_cache_split_on_the_final_usage() -> N
     usage = prov.finalize().usage
     assert (usage.input, usage.output) == (100 + 10 + 1000 + 50, 3 + 20)     # the summarizing call is billed too
     assert (usage.cache_read, usage.cache_write) == (1000, 50)               # ...at its cache rates, not as fresh input
+
+
+# ─── Gemini thought signatures ──────────────────────────────────────────────
+
+@pytest.mark.parametrize("sent,expected", [("sig-1", "sig-1"), (None, "skip_thought_signature_validator")])
+def test_a_tool_call_goes_back_to_gemini_with_its_thought_signature(sent: str | None, expected: str) -> None:
+    call = _call(0, "call_A", "Read", '{"path": "a"}')
+    if sent:
+        call["extra_content"] = {"google": {"thought_signature": sent}}
+    first = httpx.Response(200, headers=SSE, content=_sse(_finish("tool_calls", tool_calls=[call])))
+    second = httpx.Response(200, headers=SSE, content=_sse(_finish("stop", content="done")))
+    prov, calls = _provider(first, second, base_url="https://generativelanguage.googleapis.com/v1beta/openai/")
+    _, turn = _run(prov, model="gemini-3.8-flash", tools=READ)
+    history = [{"role": "user", "content": "hi"}, turn.native, {"role": "tool", "tool_call_id": "call_A", "content": "x"}]
+    _run(prov, model="gemini-3.8-flash", tools=READ, messages=history)
+    sent_back = json.loads(calls[1].content)["messages"][-2]["tool_calls"][0]
+    assert sent_back["extra_content"] == {"google": {"thought_signature": expected}}
+
+
+def test_other_servers_never_get_the_signature_field() -> None:
+    old = {"role": "assistant", "content": "", "tool_calls": [{"id": "c", "type": "function", "function": {"name": "Read", "arguments": "{}"},
+                                                               "extra_content": {"google": {"thought_signature": "s"}}}]}
+    prov, calls = _provider(httpx.Response(200, headers=SSE, content=_sse(_finish("stop", content="ok"))))
+    _run(prov, messages=[{"role": "user", "content": "hi"}, old, {"role": "tool", "tool_call_id": "c", "content": "x"}])
+    assert "extra_content" not in json.loads(calls[0].content)["messages"][-2]["tool_calls"][0]
