@@ -19,6 +19,7 @@ import re
 import sys
 import threading
 import unicodedata
+from typing import Any
 
 # Every component that writes to the terminal from more than one thread (renderer, spinner,
 # in-flight input listener, background notifiers) must hold this lock while writing.
@@ -238,6 +239,27 @@ def current_theme() -> str:
     return _current_theme
 
 
+_table_colors: dict[tuple[Any, ...], str] = {}     # (module, table, key, index) -> the colour constant written there
+
+
+def _recolour_tables(mod_name: str, md: dict[str, Any], names: dict[str, str], new: dict[str, str]) -> None:
+    """Module tables such as {"plan": ("plan mode on", PURPLE)} hold the colours of the theme they were read under."""
+    for table_name, table in list(md.items()):
+        if not isinstance(table, dict) or not table_name.isupper():
+            continue
+        for key, val in list(table.items()):
+            parts = val if type(val) is tuple else (val,)
+            out = []
+            for i, part in enumerate(parts):
+                at = (mod_name, table_name, key, i)
+                const = _table_colors.get(at) or (names.get(part) if isinstance(part, str) else None)
+                if const:
+                    _table_colors[at] = const
+                out.append(new[const] if const else part)
+            if tuple(out) != parts:
+                table[key] = tuple(out) if type(val) is tuple else out[0]
+
+
 def set_theme(name: str | None) -> str:
     """Switch the palette live: rebinds the colour constants here and in every loaded axon module
     that imported them by name. Returns the resolved theme ("auto" resolves to dark/light)."""
@@ -249,6 +271,7 @@ def set_theme(name: str | None) -> str:
     g.update(new)
     _current_theme = resolved
     if old != new:
+        names = {v: k for k, v in reversed(list(old.items())) if isinstance(v, str) and v.startswith("\x1b[") and k not in ("BOLD", "DIM", "RST")}
         for mod_name, mod in list(sys.modules.items()):
             if mod is None or not (mod_name == "axon" or mod_name.startswith("axon.")) or mod_name == __name__:
                 continue
@@ -258,6 +281,7 @@ def set_theme(name: str | None) -> str:
             for k, v in new.items():
                 if k in md and isinstance(md[k], str) and md[k] == old[k]:
                     md[k] = v
+            _recolour_tables(mod_name, md, names, new)
     return resolved
 
 

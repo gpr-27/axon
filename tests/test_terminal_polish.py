@@ -464,3 +464,18 @@ def test_the_note_under_a_stopped_turn_breaks_between_words(monkeypatch):
     rows = [strip_ansi(r) for r in render.footer_rows("interrupted", 2.0, [], kept=True)]
     assert all(display_width(r) <= 44 for r in rows[1:])
     assert " ".join(r.strip() for r in rows[1:]) == "Work done so far is kept · type continue to resume"
+
+
+def test_a_theme_change_reaches_the_colour_tables():
+    from axon.commands import permissions_menu
+    from axon.ui import input as ui_input
+    before = theme.current_theme()
+    try:
+        for name in ("axon-light", "mono", "high-contrast", "dark", "axon"):
+            theme.set_theme(name)
+            assert ui_input._get_mode_info("bypass")[1] == theme.GOLD, name
+            assert ui_input._get_mode_info("plan")[1] == theme.PURPLE, name
+            assert permissions_menu.KIND_COLOR == {"allow": theme.MINT, "ask": theme.GOLD, "deny": theme.ROSE}, name
+        assert ui_input._MODE_LABELS["bypass"][0] == "bypass permissions on"
+    finally:
+        theme.set_theme(before)
