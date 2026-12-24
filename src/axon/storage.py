@@ -662,6 +662,12 @@ SECRET_HOME_DIRS = ("vault-backup",)
 KEYED_HOME_FILES = ("settings.json", "config.toml", "mcp.json")
 _SECRET_TMP_STEMS = (".dash-secret", "browser_profile")      # temporary names that do not start with the file's own name
 
+# A value that only says where a secret is, or stands in for one: ${X}, $X, os.environ[...], <...>, changeme.
+NOT_A_SECRET = (r"(?!\$\{|\$\(|\$(?-i:[A-Z_]{2,})\b|<|\*{3}|(?-i:os\.(?:environ|getenv)|process\.env|getenv\(|ENV\[)|vault:"
+                r"|change[-_]?me\b|your[-_])")
+# user:password@ in a template such as postgres://user:password@host
+NOT_A_TEMPLATE = r"(?!(?<=://user:)password@|(?<=://username:)password@)"
+
 # Key and token formats that are recognisable on their own.
 SECRET_FORMATS = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"

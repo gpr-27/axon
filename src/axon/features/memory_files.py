@@ -29,6 +29,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from axon.storage import NOT_A_SECRET, NOT_A_TEMPLATE
+
 _log = logging.getLogger(__name__)
 
 SCOPES = ("global", "project", "repo")
@@ -108,9 +110,9 @@ _SECRET_LABELS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bhf_[A-Za-z0-9]{30,}"), "Hugging Face token"),
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), "JWT"),
     (re.compile(r"(?i)\b(?:bearer|token)\s+[A-Za-z0-9._\-+/=]{16,}"), "bearer token"),
-    (re.compile(r"(?i)\b[A-Z0-9_]*(?:API[_-]?KEY|ACCESS[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*\s*[=:]\s*['\"]?[^\s'\"]{6,}"),
+    (re.compile(r"(?i)\b[A-Z0-9_]*(?:API[_-]?KEY|ACCESS[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*\s*[=:]\s*['\"]?" + NOT_A_SECRET + r"[^\s'\"]{6,}"),
      "key/secret/password assignment"),
-    (re.compile(r"(?i)://[^/\s:@]*:[^@\s/]{3,}@"), "password in a URL"),
+    (re.compile(r"(?i)://[^/\s:@]*:" + NOT_A_TEMPLATE + NOT_A_SECRET + r"[^@\s/]{3,}@"), "password in a URL"),
 ]
 
 
@@ -123,29 +125,31 @@ _LIVE_KEYS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bGOCSPX-[A-Za-z0-9_\-]{20,}|\bya29\.[A-Za-z0-9_\-]{20,}"), "Google credential"),
     (re.compile(r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|\bsq0(?:atp|csp)-[A-Za-z0-9_\-]{22,}"), "shop or payment token"),
     (re.compile(r"\bdo[op]_v1_[a-f0-9]{40,}|\bsbp_[a-f0-9]{40}|\bsb_secret_[A-Za-z0-9_\-]{20,}|\bATATT3[A-Za-z0-9_\-=]{20,}"
-                r"|\blin_api_[A-Za-z0-9]{30,}|\bntn_[A-Za-z0-9]{40,}|\bxapp-\d-[A-Za-z0-9\-]{20,}"), "service token"),
+                r"|\bAC[0-9a-f]{32}\b|\blin_api_[A-Za-z0-9]{30,}|\bntn_[A-Za-z0-9]{40,}|\bxapp-\d-[A-Za-z0-9\-]{20,}"), "service token"),
     (re.compile(r"\bgsk_[A-Za-z0-9]{40,}|\bxai-[A-Za-z0-9]{40,}|\bpplx-[A-Za-z0-9]{40,}|\br8_[A-Za-z0-9]{30,}|\bnvapi-[A-Za-z0-9_\-]{40,}"), "AI provider key"),
     (re.compile(r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{16,}"
                 r"|https://discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_\-]{30,}"), "webhook URL"),
 ]
 
 # Secrets said in words: "the staging db password is ...", "my PIN is ...", "account number 1234 5678".
-_PASS = r"(?:pass(?:word|wd|code|phrase)|pass phrase|pwd)"
+_PASS = (r"(?:pass(?:word|wd|code|phrase)|pass phrase|pwd|pw\b|pass(?=\s{1,4}(?:for|is)\b)|(?:wi-?fi|network)[ -]key"
+         r"|contrase(?:\u00f1|n)a|passwort|kennwort|mot de passe|senha|wachtwoord)")
+_PASS_HINTS = ("pass", "pwd", "pw", "key", "contrase", "kennwort", "senha", "wachtwoord")
 _KEYWORD = (r"(?:(?:api|access|secret|private|signing|encryption|licen[cs]e|account)[ _-]?(?:access[ _-]?)?keys?|(?:client|webhook|shared|app)[ _-]?secrets?"
             r"|secrets?|(?:[a-z]+[ _-])?tokens?|credentials?|creds)")
-_FOR = r"(?:\s{1,4}(?:for|of|on|to|in|at)\s{1,4}(?:[\w.@/-]{1,40}\s{1,4}){0,4}?[\w.@/-]{1,40})?"         # "password for the staging db is"
-_IS = (r"\s{0,4}(?:(?:\bis\b|\bare\b|\bwas\b|['\u2019]s\b)(?:\s{1,4}(?:now|still|currently|just|always|set\s{1,4}to|changed\s{1,4}to|called))?\s{0,4}[:=]?"
+_FOR = r"(?:\s{1,4}(?:for|of|on|to|in|at|del|de|do|da|du|des|vom)\s{1,4}(?:[\w.@/-]{1,40}\s{1,4}){0,4}?[\w.@/-]{1,40})?"         # "password for the staging db is"
+_IS = (r"\s{0,4}(?:(?:\bis\b|\bare\b|\bwas\b|\bremains\b|\bes\b|\bist\b|\best\b|\blautet\b|(?<!\w)\u00e9(?!\w)|['\u2019]s\b)(?:\s{1,4}(?:now|still|currently|just|always|set\s{1,4}to|changed\s{1,4}to|called))?\s{0,4}[:=]?"
        r"|=>|->|=|:)[ \t]{0,4}")
 _VALUE = r"(?P<v>\"[^\"\n]{3,80}\"|'[^'\n]{3,80}'|`[^`\n]{3,80}`|\S{1,2000})"
 # (words one of which must be in the text at all, pattern, kind of value, label)
 _SAID: list[tuple[tuple[str, ...], re.Pattern[str], str, str]] = [
-    (("pass", "pwd"), re.compile(rf"(?i)\b(?P<k>{_PASS}){_FOR}{_IS}{_VALUE}"), "password", "password"),
+    (_PASS_HINTS, re.compile(rf"(?i)\b(?P<k>{_PASS}){_FOR}{_IS}{_VALUE}"), "password", "password"),
     (("key", "secret", "token", "cred"), re.compile(rf"(?i)\b(?P<k>{_KEYWORD}){_FOR}{_IS}{_VALUE}"), "key", "key or token"),
-    (("pass", "pwd"), re.compile(rf"(?i)\b(?P<k>{_PASS})\s{{1,4}}(?:(?:was\s{{1,4}}|is\s{{1,4}})?(?:changed|set|reset|updated)\s{{1,4}})?(?:to\s{{1,4}})?{_VALUE}"), "strong", "password"),
+    (_PASS_HINTS, re.compile(rf"(?i)\b(?P<k>{_PASS})\s{{1,4}}(?:(?:was\s{{1,4}}|is\s{{1,4}})?(?:changed|set|reset|updated)\s{{1,4}})?(?:to\s{{1,4}})?{_VALUE}"), "strong", "password"),
     (("pass", "pwd"), re.compile(rf"(?i)(?:^|(?<=[\s,;(]))(?P<v>[^\s\"'`]{{4,64}})\s{{1,4}}(?:is|as|for)\s{{1,4}}(?:the|my|our|a)\s{{1,4}}(?:[\w-]{{1,40}}\s{{1,4}}){{0,3}}?(?P<k>{_PASS})(?=\s{{0,4}}(?:[.,;!)]|$))", re.M),
      "strong", "password"),
     (("cred", "login", "log-in"), re.compile(r"(?i)\b(?P<k>credentials?|creds|login|log-in)" + _FOR + _IS + r"[\w.@+-]+\s{0,4}[/:]\s{0,4}(?P<v>\S+)"), "strong", "password"),
-    (("pin", "code", "otp", "cvv", "cvc"), re.compile(r"(?i)\b(?P<k>pin(?:[ -]?(?:code|number|no\.?))?|(?:security|access|door|gate|entry|alarm|unlock|verification|one[ -]time|2fa|mfa|backup|sort)[ -]code"
+    (("pin", "code", "otp", "cvv", "cvc"), re.compile(r"(?i)\b(?P<k>pin(?:[ -]?(?:code|number|no\.?))?|(?:secret|security|access|door|gate|entry|alarm|unlock|verification|one[ -]time|2fa|mfa|backup|sort)[ -]code"
                 r"|otp|cvv2?|cvc2?)" + _FOR + _IS + r"[\"'`]?(?P<v>\d[\d -]{1,10}\d)(?!\w|\.\d)"), "pin", "PIN or code"),
     (("acc", "a/c", "routing", "sort", "iban", "passport", "security", "ssn"), re.compile(r"(?i)\b(?P<k>(?:(?:bank|savings|checking|current)\s{1,4})?(?:account|acct|a/c|routing|sort|iban|passport|social\s{1,4}security)\s{0,4}(?:number|num\b|no\b\.?|#)|ssn|iban)"
                 + _FOR + r"(?:" + _IS + r"|\s{1,4})[\"'`]?(?P<v>(?:[A-Z]{1,2}\s?)?\d[\d -]{4,32}\d)(?!\w|\.\d)"), "account", "account number"),
@@ -167,6 +171,47 @@ _NAME_LIKE = re.compile(r"^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[\w.\[\]]+\(.*|[\w.]
 _PATH_LIKE = re.compile(r"^(?:~|\.{1,2})?/|^[\w.-]+(?:/[\w.-]+)+\.\w{1,8}$|^[a-z-]+(?:/[a-z-]+)+$|^[a-z][a-z0-9+.-]*://", re.I)
 _SUPPOSED = re.compile(r"(?i)\b(?:if|when(?:ever)?|whether|unless|until|once|while|that|ensure|check|verify|assert|validate|sure|because|so)\b[^.!?;\n]*$")
 _WORDY_END = re.compile(r"(?:ed|ing|able|ible|ful|less|ive|ous|ally|ly)$")
+
+
+# Passwords given to a command.
+_IN_COMMAND = [re.compile(p) for p in (
+    r"(?:\s-u|\s--user)[ =]{1,3}[\"']?[\w.@+-]{1,64}:(?P<v>[^\s\"']{3,200})",
+    r"--(?:password|passwd|pass|token|secret|client-secret|api-key)[ =]{1,3}[\"']?(?P<v>(?=[^\s\"']*[\d!@#%^&*_.$-])[^\s\"'-][^\s\"']{3,200})",
+    r"\bsshpass\s{1,4}-p\s{0,4}[\"']?(?P<v>[^\s\"']{3,200})",
+    r"\b(?:mysql|mysqldump|mariadb)\b[^\n]{0,200}?\s-p[\"']?(?P<v>[^\s\"']{3,200})",
+    r"(?i)\b(?:auth|account|login|creds|credentials)\b[^\n]{0,40}?(?:\bis\b|:|=|\bwith\b)\s{0,4}[a-z][\w.-]{0,40}:(?P<v>(?=[^\s:]*[\d!@#$%^&*])[^\s:/{}]{6,200})",
+)]
+_REFERENCE = re.compile(r"(?i)^[\"'`]?" + NOT_A_SECRET + r"(?!\$[A-Z_{(])")
+
+# The last resort: a sentence that speaks of a secret and holds something that looks made up. When unsure, do not store it.
+_CUE = re.compile(rf"(?i)(?<![a-z])(?:{_PASS}|secret|token|api[ _-]?key|(?:access|private|signing|encryption|master|licen[cs]e|deploy)[ _-]key|credentials?|creds"
+                  r"|log(?:ged)?[ -]?in|sign(?:ed)?[ -]?in|(?:recovery|backup|2fa|mfa)[ -](?:\w+[ -])?codes?|(?:otp|totp)[ -](?:seed|secret)|security answer|\bsid\b)(?![a-z])")
+_SENTENCE = re.compile(r"[^\n]+?(?:[.!?](?=\s)|$)", re.M)
+_PLAIN_NAME = re.compile(r"^(?:[A-Z]{2,10}-\d+"                                   # PROJ-123
+                         r"|[a-z]+(?:-(?:[a-z]+|\d+))+|[a-z]+\d{0,2}(?:_(?:[a-z]+\d{0,2}|v?\d{1,3}))+"  # eu-west-10, test_oauth2_v3
+                         r"|[a-z0-9-]+(?:\.[a-z0-9-]+)+|[\w.-]+:\d+"               # db01.internal, localhost:5432
+                         r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\S+\.[a-z]{1,4})$")        # an address, a file
+
+
+def _made_up(v: str) -> bool:
+    if len(v) < 6 or any(c in v for c in "(){}[]<>=/\\") or _TECH.match(v) or _PLAIN_NAME.match(v) or v.startswith("$") or not any(c.isalpha() for c in v):
+        return False
+    if re.search(r"[!@#$%^&*~|?]", v):
+        return True
+    digits = sum(c.isdigit() for c in v)
+    return digits >= 2 or (digits == 1 and bool(re.search(r"[a-z][A-Z]|[A-Z].*[-_.]|[-_.].*[A-Z]", v)))
+
+
+def _near_a_cue(text: str) -> list[tuple[int, int, str]]:
+    out = []
+    for s in _SENTENCE.finditer(text):
+        if len(s.group(0)) > 600 or not _CUE.search(s.group(0)):
+            continue
+        for w in re.finditer(r"[^\s\"'`,;]+", s.group(0)):
+            v = w.group(0).rstrip(".:!?)]}>")
+            if _made_up(v) and _REFERENCE.match(v):
+                out.append((s.start() + w.start(), s.start() + w.start() + len(v), "secret near a password word"))
+    return out
 
 
 def _strong(v: str) -> bool:
@@ -207,7 +252,7 @@ def _is_secret_value(kind: str, raw: str, before: str, after: str, in_words: boo
 
 
 # "the passphrase is correct horse battery staple": several plain words, none of them grammar
-_PHRASE = re.compile(rf"(?i)\b(?:passphrase|pass phrase|recovery phrase|seed phrase|mnemonic){_FOR}{_IS}(?P<v>[a-z]+(?:[ -][a-z]+){{2,23}})(?=\s*(?:[.,;!)]|$))", re.M)
+_PHRASE = re.compile(rf"(?i)\b(?:passphrase|pass phrase|unlock phrase|recovery phrase|seed phrase|mnemonic){_FOR}{_IS}(?P<v>[a-z]+(?:[ -][a-z]+){{2,23}})(?=\s*(?:[.,;!)]|$))", re.M)
 _CARD = re.compile(r"(?<![\w.-])(?:\d{13,19}|\d{4}([ -])\d{4}\1\d{4}\1\d{4}|\d{4}([ -])\d{6}\2\d{4,5})(?![\w]|[.-]\d)")
 _CARD_PREFIX = re.compile(r"^(?:4\d{15}|5[1-5]\d{14}|2(?:2[2-9]|[3-6]\d|7[01])\d{13}|2720\d{12}|3[47]\d{13}|6(?:011|5\d\d|4[4-9]\d)\d{12}|3(?:0[0-5]|[68]\d)\d{11}"
                           r"|35(?:2[89]|[3-8]\d)\d{12}|62\d{14,17})$")
@@ -235,6 +280,8 @@ def _said_secrets(text: str) -> list[tuple[int, int, str]]:
         if _CARD_PREFIX.match(digits) and _luhn(digits):
             out.append((m.start(), m.end(), "card number"))
     out += [(m.start(), m.end(), "account number") for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
+    out += [(*m.span("v"), "password in a command") for rx in _IN_COMMAND for m in rx.finditer(text) if _REFERENCE.match(m.group("v")) and not m.group("v").isdigit()]
+    out += _near_a_cue(text)
     low = text.lower()
     for hints, rx, kind, label in _SAID:
         if not any(h in low for h in hints):
