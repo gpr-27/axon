@@ -135,7 +135,7 @@ def seen(shell: Any, agent: Any = None) -> None:
         shell.told = True
         sent, shell.notice = shell.notice, None
         if sent is not None:
-            sent[0].remove(sent[1].id)
+            sent[0].retract(sent[1].id)
 
 
 def running_note(agent: Any) -> str:

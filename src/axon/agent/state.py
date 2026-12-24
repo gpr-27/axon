@@ -857,6 +857,17 @@ class MessageQueue:
         _journal_queue("remove", id=item.id, text=item.text)
         return True
 
+    def retract(self, item_id: int) -> bool:
+        """Axon takes back a waiting message of any origin (a notice that is no longer due)."""
+        with self._lock:
+            found = next((i for i, it in enumerate(self.items) if it.id == item_id), None)
+            item = self.items.pop(found) if found is not None else None
+        if item is None:
+            return False
+        self._save()
+        _journal_queue("remove", id=item.id, text=item.text)
+        return True
+
     def remove_by_index(self, idx: int) -> QueuedMessage | None:
         """Remove a queued message by its 1-based positional index. Returns the removed item or None."""
         with self._lock:
