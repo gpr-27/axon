@@ -169,7 +169,7 @@ def test_shell_terminal_commands_have_one_line_descriptions_and_nav_order():
     assert ids == ["chat", "commands", "sessions", "usage", "insights", "memory", "extensions", "settings"]
     panels = re.search(r"const NAV_PANELS = \[(.*?)\];", APP_JS, re.S).group(1)
     assert re.findall(r"\['(\w+)', '", panels) == ["files", "terminal", "shell"]
-    assert "...NAV_PANELS.map(" in APP_JS            # Cmd+K reaches them
+    assert "...NAV_PANELS.filter(navOpen).map(" in APP_JS            # Cmd+K reaches them, where this device may open them
     for k in ("shell", "terminal", "commands"):
         assert re.search(k + r": ['\"].{20,}", APP_JS.split("const NAV_HELP")[1].split("};")[0]), k
         assert k in APP_JS.split("const PAGE_HINT")[1].split("};")[0] or k == "shell"

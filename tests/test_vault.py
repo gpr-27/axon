@@ -202,11 +202,12 @@ def test_project_settings_cannot_pick_the_backend(home, tmp_path):
 
 # ─── web ───────────────────────────────────────────────────────────────────
 
-def _req(port, method, path, host, cookie="", body=None):
+def _req(port, method, path, host, cookie="", body=None, key=""):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     h = {"Host": host, "Origin": f"http://{host}"}
     if cookie:
         h["Cookie"] = cookie
+        h["X-Axon-Key"] = key
     data = None
     if body is not None:
         data = json.dumps(body)
@@ -224,21 +225,21 @@ def test_web_routes_auth_metadata_only_and_blocked_on_phone(keychain, home, tmp_
         host = f"127.0.0.1:{s.port}"
         assert _req(s.port, "GET", "/api/vault", host)[0] == 401                       # no cookie
         cookie = _req(s.port, "GET", f"/?t={s.token}", host)[2].split(";")[0]
-        st, out, _ = _req(s.port, "POST", "/api/vault/set", host, cookie, {"name": "env:X_API_KEY", "value": SECRET, "type": "api_key"})
+        key = s.signins.page_key()
+        st, out, _ = _req(s.port, "POST", "/api/vault/set", host, cookie, {"name": "env:X_API_KEY", "value": SECRET, "type": "api_key"}, key=key)
         assert st == 200 and SECRET not in out
-        st, out, _ = _req(s.port, "GET", "/api/vault", host, cookie)
+        st, out, _ = _req(s.port, "GET", "/api/vault", host, cookie, key=key)
         assert st == 200 and "env:X_API_KEY" in out and SECRET not in out
-        st, out, _ = _req(s.port, "POST", "/api/vault/set", host, cookie, {"name": "bad name", "value": SECRET})
+        st, out, _ = _req(s.port, "POST", "/api/vault/set", host, cookie, {"name": "bad name", "value": SECRET}, key=key)
         assert st == 400 and SECRET not in out
-        assert _req(s.port, "POST", "/api/vault/archive", host, cookie, {"name": "env:X_API_KEY"})[0] == 200
+        assert _req(s.port, "POST", "/api/vault/archive", host, cookie, {"name": "env:X_API_KEY"}, key=key)[0] == 200
         assert vault.get_secret("env:X_API_KEY") is None
 
-        base = s.phone.start("127.0.0.1")
-        pport, phost = s.phone.port, f"127.0.0.1:{s.phone.port}"
-        pc = _req(pport, "GET", "/?t=" + s.phone.pairing_url().split("?t=")[1], phost)[2].split(";")[0]
+        from phone_client import Phone
+        phone = Phone(s).pair(caps=["read", "chat", "approve", "files", "control"])     # not even with full control
         for method, path in (("GET", "/api/vault"), ("POST", "/api/vault/set"), ("POST", "/api/vault/delete")):
-            st, out, _ = _req(pport, method, path, phost, pc, {} if method == "POST" else None)
-            assert st == 403 and "not available from a phone" in out
+            st, _, raw = phone.ask(method, path, {} if method == "POST" else None)
+            assert st == 403 and b"works only on the computer" in raw
     finally:
         s.phone.stop()
         s.shutdown()

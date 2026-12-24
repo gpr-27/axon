@@ -68,7 +68,7 @@ def test_a_stalled_connection_is_closed_while_memory_stays_bounded(server, c, mo
     s = socket.socket()
     s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     s.connect(("127.0.0.1", server.port))
-    s.sendall((f"GET /api/events?session={rt.key} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nCookie: axon_dash={c.cookie}\r\n\r\n").encode())
+    s.sendall((f"GET /api/events?session={rt.key}&k={server.signins.page_key()} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nCookie: axon_dash={c.cookie}\r\n\r\n").encode())
     assert s.recv(200).startswith(b"HTTP/1.1 200")
     end = time.monotonic() + 10
     while not rt.hub.readers and time.monotonic() < end:

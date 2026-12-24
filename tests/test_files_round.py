@@ -30,6 +30,23 @@ def test_creating_a_credential_file_from_the_page_is_refused(tmp_path):
     assert _save(tmp_path, "notes.txt", "hello\n", create=True)["created"]
 
 
+def test_files_that_decide_what_runs_cannot_be_saved_from_the_page(tmp_path):
+    """The agent asks before it writes one of these, in every mode; the page used to save them without a word."""
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    (tmp_path / ".axon").mkdir()
+    (tmp_path / "real.json").write_text("{}")
+    (tmp_path / ".mcp.json").symlink_to(tmp_path / "real.json")
+    (tmp_path / "shortcut").symlink_to(tmp_path / ".axon")
+    for name in (".git/hooks/pre-commit", ".axon/settings.json", ".zshrc", ".envrc", ".mcp.json", "shortcut/settings.json", ".vscode/tasks.json"):
+        with pytest.raises(dash_fs.DashError) as e:
+            _save(tmp_path, name, "echo hi\n", create=True)
+        assert e.value.status == 403 and "protected" in str(e.value), name
+    assert (tmp_path / "real.json").read_text() == "{}" and not list((tmp_path / ".axon").iterdir())
+    (tmp_path / ".axon" / "settings.json").write_text('{"hooks": {}}')
+    seen = dash_fs.read_file(tmp_path, [], ".axon/settings.json", as_text=True)
+    assert "hooks" in seen["text"] and not seen["editable"] and "your own editor" in seen["why_read_only"]
+
+
 def test_a_notebook_cannot_be_saved_as_broken_json(tmp_path):
     nb = tmp_path / "a.ipynb"
     nb.write_text(json.dumps({"cells": [], "nbformat": 4}))

@@ -2,7 +2,7 @@
 
 Metadata only goes out (name, type, bound server, dates, archived). A value comes in through ``set`` / ``rotate`` and is
 never returned, logged or echoed in an error. The routes run after the Host, cookie and Origin checks of the HTTP
-layer and are refused on the phone listener (``/api/vault`` is in dash_phone.BLOCKED_PREFIXES). Migration and the
+layer and are refused on the phone listener (dash_phone_rules.ROUTES). Migration and the
 backend choice stay in the terminal (/vault migrate, /vault backend).
 """
 from __future__ import annotations

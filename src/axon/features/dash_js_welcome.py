@@ -264,6 +264,7 @@ async function projLoad() {
   try { const d = await api('/api/project/recent'); PROJ.rows = d.projects; PROJ.can_switch = d.can_switch; PROJ.at = Date.now(); } catch (e) { /* the list stays as it was */ }
 }
 async function projectMenu(anchor) {
+  if (!phoneMay('control')) { toast('This phone works in the project that is open on the computer. Change it there.'); return; }
   await projLoad();
   let menu = null; const items = [{ head: 'Recent projects' }];
   const shown = PROJ.rows.slice(0, 8);

@@ -55,6 +55,7 @@ _PACKAGE = [
     rf"evals/{_NAME}\.jsonl",
     rf"features/agents/{_NAME}\.md",
     rf"features/i18n/{_NAME}\.json",
+    r"features/icons/icon-\d+\.png",
     rf"features/templates/{_NAME}/template\.json",
     rf"features/templates/{_NAME}/{_DIRS}{_NAME}\.tmpl",
     rf"marketplace/data/{_NAME}\.json",

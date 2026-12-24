@@ -137,7 +137,7 @@ function wbMenu(anchor, items, opts) {
   const away = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) close(); };
   const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); anchor.focus && anchor.focus(); } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const bs = [...menu.querySelectorAll('button:not([disabled])')]; const i = bs.indexOf(document.activeElement); if (bs.length) bs[(i + (e.key === 'ArrowDown' ? 1 : -1) + bs.length) % bs.length].focus(); } };
   for (const it of items) {
-    if (!it) continue;
+    if (!it || (it.need && !phoneMay(it.need))) continue;
     if (it === '-') { menu.append(h('hr')); continue; }
     if (it.head) { menu.append(h('div', { class: 'mh' }, it.head)); continue; }
     if (it.node) { menu.append(it.node); continue; }
@@ -190,23 +190,7 @@ async function wbMoreMenu(anchor) {
   if (nh || np) panels.push({ label: 'Hooks', hint: np ? (nh ? nh + ' · ' : '') + 'needs attention' : String(nh), run: () => wbOpen('hooks') });
   wbMenu(anchor, [...items, panels.length ? '-' : null, panels.length ? { head: 'Panels' } : null, ...panels], { alignRight: true });
 }
-function IS_LOOPBACK_WB() { return /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname); }
-// ----- phone access: a QR code that signs a phone on the same network into this same session -----
-async function phoneModal() {
-  const body = h('div', { class: 'phone-box' }, h('p', { class: 'muted' }, 'Preparing a code...'));
-  const m = mgModal('Open on your phone', body, [{ label: 'Close', fn: (close) => close() }]);
-  const draw = async (action) => {
-    let r; try { r = await api('/api/phone', { action }); } catch (e) { body.replaceChildren(h('p', { class: 'bad' }, e.message)); return; }
-    if (!r.active) { body.replaceChildren(h('p', null, 'Phone access is off. Signed-in phones were signed out.')); return; }
-    body.replaceChildren(
-      h('p', null, 'Scan this with your phone camera (same Wi-Fi as this computer). It opens this same chat: messages show live here, in the terminal and on the phone.'),
-      h('div', { class: 'phone-qr', html: r.svg, style: 'width:240px;max-width:100%;margin:12px auto;background:#fff;padding:6px;border-radius:8px' }),
-      h('p', { class: 'muted', style: 'word-break:break-all;user-select:all' }, r.link),
-      h('p', { class: 'muted' }, 'The link works once and expires in ' + Math.round(r.expires_in / 60) + ' minutes. Only devices on your own network can connect, and the raw terminal is not offered on the phone.'),
-      h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: () => draw('pair') }, 'New code'), h('button', { class: 'btn danger', type: 'button', onclick: () => draw('stop') }, 'Turn off phone access')));
-  };
-  draw('pair'); return m;
-}
+function IS_LOOPBACK_WB() { return !onPhone(); }
 function IS_MAC_WB() { return /Mac|iPhone|iPad/i.test(navigator.platform || ''); }
 // ----- the chat title and its menu -----
 function wbTitleSync() {
@@ -228,10 +212,10 @@ function wbTitleMenu(anchor) {
     { label: 'Export or share…', disabled: !(C.meta && C.meta.share !== false && sid), title: 'Markdown, web page, PDF or JSON, with secrets removed. A file on this computer; nothing is uploaded.', run: () => shareModal({ kind: 'session', id: sid }) },
     { label: 'Find in chat', hint: IS_MAC_WB() ? '⌘F' : 'Ctrl+F', run: () => cxFind(C) },
     { label: 'Bookmarks…', disabled: !sid, run: () => cxBookmarksMenu(C, anchor) },
-    { label: 'Compare models…', disabled: !sid, title: 'Ask two to four models the same question side by side. Read-only: nothing in your project changes.', run: () => cfCompareOpen(C) },
+    { label: 'Compare models…', need: 'control', disabled: !sid, title: 'Ask two to four models the same question side by side. Read-only: nothing in your project changes.', run: () => cfCompareOpen(C) },
     '-', { head: 'Trace detail' }, ...trace.map(([v, l]) => ({ label: l, on: state.trace === v, keep: true, run: () => { state.trace = v; lsSet('axon-trace2', v); document.querySelectorAll('.feed').forEach(f => { f.className = 'feed t-' + v; }); drawStatus(); document.querySelectorAll('.wbmenu .on').forEach(x => x.classList.remove('on')); } })),
-    '-', { label: 'Notification settings…', title: 'Choose when Axon tells you a turn finished or needs you', run: () => { location.hash = '#/settings/preferences'; } },
-    '-', { label: 'Delete this chat…', cls: 'danger', disabled: !sid, run: () => wbDelete(C) }]);
+    '-', { label: 'Notification settings…', need: 'control', title: 'Choose when Axon tells you a turn finished or needs you', run: () => { location.hash = '#/settings/preferences'; } },
+    '-', { label: 'Delete this chat…', need: 'control', cls: 'danger', disabled: !sid, run: () => wbDelete(C) }]);
 }
 async function wbRename(C) {
   const cur = (C.meta && C.meta.title) || '';

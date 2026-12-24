@@ -616,6 +616,8 @@ HOME_ENTRIES: dict[str, str] = {
     "pastes": "large pasted text from prompt history",
     "usage.jsonl": "every model call: tokens and cost", "logs": "axon and MCP logs",
     "cache": "regenerable scratch data", "state": "small remembered choices",
+    "phone-devices.json": "paired phones (owner-only)", "phone-devices.json.lock": "lets one Axon at a time change the paired phones (empty)",
+    "phone-tls.pem": "key and certificate of phone access (owner-only)",
     "bug-reports": "saved bug reports", "backup": "originals kept by migrations",
     "migrations": "migration markers", "projects": "per-project data",
     "run": "what the running chats are doing, and messages not sent yet (axon.db)",
@@ -646,7 +648,7 @@ SESSION_ENTRIES: dict[str, str] = {
 # Every file Axon keeps a key, token or sign-in in, relative to the home folder. This is the only such list: the path
 # checks, the search tools, the sandbox and the file modes all read it, so add a new secret file here and nowhere else.
 SECRET_HOME_FILES = (".env", "mcp-auth.json", "settings.local.json", "browser_token", "dashboard-secret.json",
-                     "vault.json", "vault.enc", "browser_profile.json", "plugins/secrets.json")
+                     "vault.json", "vault.enc", "browser_profile.json", "plugins/secrets.json", "phone-devices.json", "phone-tls.pem")
 SECRET_HOME_DIRS = ("vault-backup",)
 # Settings the agent may need to read or change. They count as secret only while a key is written in them.
 KEYED_HOME_FILES = ("settings.json", "config.toml", "mcp.json")

@@ -209,7 +209,7 @@ function quickForms(out) {
 // meanwhile: that is expected here, and must not turn the page into the signed-out screen.
 async function signOutElsewhere() {
   AUTH_LOST = true;
-  try { await api('/api/signout', {}); toast('Every other browser and all phones are signed out.'); } catch (e) { toast(e.message); }
+  try { const r = await api('/api/signout', {}); pageKeySet(r.key); toast('Every other browser and all phones are signed out.'); } catch (e) { toast(e.message); }
   finally { setTimeout(() => { AUTH_LOST = false; }, 2000); }
 }
 // Cmd/Ctrl+K palette
@@ -220,8 +220,8 @@ function openPalette() {
   const box = h('div', { class: 'palette' }, input, list); scrim.append(box); document.body.append(scrim);
   scrim.addEventListener('click', (e) => { if (e.target === scrim) scrim.remove(); });
   let items = [], sel = 0;
-  const pages = [...NAV.map(([id, label]) => ({ label: 'Go to ' + label, hint: '#/' + id, run: () => { location.hash = '#/' + id; } })),
-    ...NAV_PANELS.map(([id, label, , help]) => ({ label: 'Open ' + label, hint: help, run: () => { location.hash = '#/' + id; } })), ...(typeof projPaletteItems === 'function' ? projPaletteItems() : [])];
+  const pages = [...NAV.filter(navOpen).map(([id, label]) => ({ label: 'Go to ' + label, hint: '#/' + id, run: () => { location.hash = '#/' + id; } })),
+    ...NAV_PANELS.filter(navOpen).map(([id, label, , help]) => ({ label: 'Open ' + label, hint: help, run: () => { location.hash = '#/' + id; } })), ...(typeof projPaletteItems === 'function' ? projPaletteItems() : [])];
   pages.push({ label: 'Open Tasks', hint: 'scheduled and background tasks', run: () => wbOpen('tasks') });
   if (IS_LOOPBACK_WB()) pages.push({ label: 'Sign out everywhere', hint: 'every other browser and all phones; this browser stays signed in', run: signOutElsewhere });
   allCommands().then((c) => { items = [...pages, ...c.map(x => ({ label: x.name, hint: x.description, cmd: x }))]; draw(); }).catch(() => { items = pages; draw(); });
@@ -258,6 +258,7 @@ function openHash(hash, activate) {
     const clean = (hash || '').replace(/^#\/?/, '') || 'chat';
     const [name, ...restParts] = clean.split('/'); const rest = restParts.join('/');
     document.querySelector('.scrim')?.remove();
+    if (!phoneMay('control') && ['terminal', 'shell', 'commands', 'memory', 'extensions'].includes(name)) { toast(PHONE_ONLY_HERE); if (!UI.active) return viewChat(''); return; }
     if (name === 'chat') return viewChat(rest ? decodeURIComponent(rest) : '');
     if (name === 'files') { if (rest) return viewFile(rest); wbOpen('files'); if (!UI.active) return viewChat(''); return; }
     if (name === 'shell' || (name === 'terminal' && !rest)) { wbOpen('terminal'); if (!UI.active) return viewChat(''); return; }   // old links: the Terminal panel
@@ -283,6 +284,7 @@ function ownsKeys(t) { return !!(t && (t.tagName === 'INPUT' || t.tagName === 'T
 function activePane() { return (UI.active && UI.active.pane) || document; }
 // Shift+Tab cycles the permission mode and Ctrl+P opens the model picker, as in the terminal app.
 function cycleMode() {
+  if (!phoneMay('control')) return false;
   const sel = activePane().querySelector('select[aria-label="Permission mode"]');
   if (!sel) {   // the composer footer has a mode button instead of a select
     const C = UI.chat; if (!C || !C.foot || !UI.active || UI.active.route !== 'chat' || typeof WB_MODES === 'undefined') return false;
@@ -294,6 +296,7 @@ function cycleMode() {
   const i = opts.findIndex(o => o.value === sel.value); sel.value = opts[(i + 1) % opts.length].value; sel.dispatchEvent(new Event('change', { bubbles: true })); return true;
 }
 function openModelPicker() {
+  if (!phoneMay('control')) return false;
   const sel = activePane().querySelector('select[aria-label="Model"]');
   if (!sel) { const C = UI.chat; if (C && C.foot && UI.active && UI.active.route === 'chat') { C.foot.model.focus(); C.foot.model.click(); return true; } return false; }
   sel.focus(); try { if (sel.showPicker) sel.showPicker(); } catch (e) { /* needs a user gesture; focus is enough */ } return true;
@@ -308,7 +311,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p' && !document.querySelector('.scrim')) { if (openModelPicker()) e.preventDefault(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') { e.preventDefault(); wbToggle('terminal'); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') { e.preventDefault(); if (phoneMay('control')) wbToggle('terminal'); else toast(PHONE_ONLY_HERE); return; }
   if ((e.ctrlKey || e.metaKey) && e.key === '\\') { e.preventDefault(); wbToggle('files'); return; }
   if (e.key === 'Escape') { document.querySelector('.scrim')?.remove(); return; }
   const t = e.target, typing = ownsKeys(t);
@@ -324,12 +327,12 @@ const savedTrace = lsGet('axon-trace2'); if (['compact', 'normal', 'detailed', '
 try { applyStepsView(); } catch (e) { /* the steps view is a convenience */ }
 try { applyStepsView(); } catch (e) { /* the steps view is a convenience */ }
 Promise.all([api('/api/info'), api('/api/ws')]).then(async ([i, w]) => {
-  state.info = i; state.ws = w;
+  state.info = i; state.ws = w; phoneRights();
   try { const r = await fetch('/static/logo.svg', { credentials: 'same-origin' }); state.logo = await r.text(); } catch (e) { state.logo = ''; }
   ensureFrame();
   const here = location.hash;
   for (const hh of (UI.restore && UI.restore.tabs) || []) { if (hh && hh !== here && !/^#\/(commands|sessions|usage|memory|extensions|settings)$/.test(hh)) { try { openHash(hh, false); } catch (e) { /* stale tab */ } } }
   route();
   if (typeof welcomeBoot === 'function') welcomeBoot();
-}).catch((e) => { app.replaceChildren(h('main', null, errorBox(e.message + '. Open the dashboard using the URL printed in your terminal.'))); });
+}).catch((e) => { app.replaceChildren(h('main', null, errorBox(e.message + (onPhone() ? '' : ' Open the page with the link printed in your terminal.')), h('button', { class: 'btn', type: 'button', onclick: () => location.reload() }, 'Try again'))); });
 """

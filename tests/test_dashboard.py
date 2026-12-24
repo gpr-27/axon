@@ -36,6 +36,7 @@ class Client:
         conn.putheader("Host", host if host is not None else f"127.0.0.1:{self.srv.port}")
         if cookie and self.cookie:
             conn.putheader("Cookie", f"{dash.COOKIE_NAME}={self.cookie}")
+            conn.putheader(dash.KEY_HEADER, self.srv.signins.page_key())
         if origin == "same":
             origin = f"http://127.0.0.1:{self.srv.port}"
         if origin and method == "POST":
@@ -136,7 +137,7 @@ def test_token_exchange_cookie_and_redirect(server):
     assert cl.get("/", cookie=False)[0] == 401
     assert cl.get("/?t=wrong", cookie=False)[0] == 403
     st, h, _ = cl.get(f"/?t={server.token}", cookie=False)
-    assert st == 302 and h["location"] == "/" and "t=" not in h["location"]
+    assert st == 302 and h["location"] == "/#k=" + server.signins.page_key() and "t=" not in h["location"]
     sc = h["set-cookie"]
     assert "HttpOnly" in sc and "SameSite=Strict" in sc and server.token not in sc
     cl.cookie = re.search(rf"{dash.COOKIE_NAME}=([^;]+)", sc).group(1)  # type: ignore[union-attr]

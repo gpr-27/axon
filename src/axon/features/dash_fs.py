@@ -461,10 +461,13 @@ def read_file(ws: Path, extra: list[Path], raw: str, offset: int = 0, limit: int
             window[i] = ln[:line_cap]
             clipped += 1
     hidden = redacted or secret_name
+    guarded = _guarded(raw, p, ws)
     can_edit = (whole and st.st_size <= MAX_EDIT_BYTES and clipped == 0 and offset == 0
-                and (total is not None and len(window) == total) and not hidden and utf8_ok)
+                and (total is not None and len(window) == total) and not hidden and not guarded and utf8_ok)
     if hidden:
         why = _NO_EDIT_SECRET
+    elif guarded:
+        why = guarded
     elif not utf8_ok:
         why = "This file is not plain UTF-8 text, so editing it here could damage it."
     elif not can_edit:
@@ -476,9 +479,18 @@ def read_file(ws: Path, extra: list[Path], raw: str, offset: int = 0, limit: int
             "eol": "crlf" if whole and b"\r\n" in data[:200_000] else "lf"}
 
 
+def _guarded(raw: str, p: Path, ws: Path) -> str:
+    """Why the page may not save a file that decides what runs on this computer (hooks, settings, shell start-up files), or ""."""
+    from axon.permissions.paths import protected_write
+    hit = protected_write(raw, ws) or protected_write(p, ws)
+    return f"{hit} is protected, because it can decide what runs on this computer. Open it in your own editor to change it." if hit else ""
+
+
 def save_file(ws: Path, extra: list[Path], raw: str, content: str, expected_sha: str, create: bool = False,
               lines: int | None = None) -> dict[str, Any]:
     p = jail(ws, extra, raw)
+    if guarded := _guarded(raw, p, ws):
+        raise DashError(f"{guarded} The file was not changed.", 403)
     if len(content.encode("utf-8")) > MAX_EDIT_BYTES:
         raise DashError("file too large to save from the page (2 MB limit)", 413)
     existed = p.exists()

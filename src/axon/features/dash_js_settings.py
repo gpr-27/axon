@@ -3,9 +3,9 @@
 JS_SETTINGS = r"""
 // ---------- settings ----------
 async function viewSettings(rest) {
-  const tab = (rest || 'appearance').split('?')[0];
+  const tab = phoneMay('control') ? (rest || 'appearance').split('?')[0] : 'appearance';
   return shell('settings', async (pane) => {
-    const tabs = h('div', { class: 'tabs', role: 'tablist' }, ...[['appearance', 'Appearance'], ['providers', 'Providers'], ['preferences', 'Preferences'], ['vault', 'Vault'], ['details', 'Permissions and details']].map(([k, l]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), onclick: () => { location.hash = '#/settings/' + k; } }, l)));
+    const tabs = h('div', { class: 'tabs', role: 'tablist' }, ...[['appearance', 'Appearance'], ['providers', 'Providers'], ['preferences', 'Preferences'], ['vault', 'Vault'], ['details', 'Permissions and details']].filter(([k]) => k === 'appearance' || (phoneMay('control') && !(k === 'vault' && onPhone()))).map(([k, l]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), onclick: () => { location.hash = '#/settings/' + k; } }, l)));
     const body = h('div');
     pane.append(h('div', { class: 'head' }, h('div', null, h('h1', null, 'Settings'), h('div', { class: 'sub' }, 'How Axon looks, how it connects to a model, and how it behaves. Keys are saved on this computer and never shown again.'))), tabs, body);
     if (tab === 'appearance') return appearanceTab(body);

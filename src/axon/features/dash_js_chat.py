@@ -1025,7 +1025,7 @@ function approvalDone(C, ev, ts) {
   if (!row) { if (!ap) (cur ? hostOf(C) : C.feed).append(notice(ASK_ENDED[ev.by] || (ev.choice === 'deny' ? 'Denied ' : 'Allowed ') + ev.tool + ' (' + ev.choice + ')', ev.choice === 'deny' ? 'bad' : 'ok')); return; }
   row.classList.remove('hp'); row.axApproved = ts;
   const st = row.axStep; if (st) { st.waiting = Math.max(0, st.waiting - 1); if (!st.waiting) { st.hp = false; st.el.classList.remove('hp'); delete st.time.dataset.paused; if (ts != null && ap.ts != null) st.time.dataset.sub = String((+st.time.dataset.sub || 0) + Math.max(0, ts - ap.ts)); } }
-  permNote(row, ASK_ENDED[ev.by] || (CHOICE_NOTE[ev.choice] || 'You answered') + (ev.by === 'a phone' ? ' on a phone' : ''), ev.choice === 'deny');
+  permNote(row, ASK_ENDED[ev.by] || (CHOICE_NOTE[ev.choice] || 'You answered') + (String(ev.by || '').startsWith('a phone') ? ' on ' + ev.by : ''), ev.choice === 'deny');
   if (ev.choice === 'deny') { row.classList.add('denied'); setToolState(row, 'bad'); }
   else { setToolState(row, 'run'); if (ts != null) row.querySelector('.td').dataset.t0 = ts; }
 }

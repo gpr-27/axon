@@ -2,30 +2,38 @@
 
 The dashboard itself stays on loopback. ``/phone`` adds one more listening socket, bound to this machine's LAN
 address only, that serves the *same* server (one session, shown live in the terminal, the browser and the phone).
-It is guarded separately from loopback:
+docs/engineering/MOBILE_AND_REMOTE_ACCESS.md has the whole picture and the limits. In short:
 
-  * off until asked for, and closed again by ``/phone stop``;
-  * a pairing link/QR carries a one-time token that expires after ``PAIR_TTL`` seconds; scanning it signs that
-    phone in with its own cookie (never the loopback cookie, which is useless on the LAN listener and vice versa);
+  * off until asked for in each run, and closed again by ``/phone stop``; paired phones stay paired;
+  * HTTPS only, with a certificate made on this computer (dash_tls.py). A plain HTTP request gets one line of text;
+  * every phone has its own credential, which the computer can take back (dash_devices.py). A link or QR code carries a
+    one-time code, and the credential works only after somebody on the computer pressed Allow;
+  * what a phone may do is an allow-list, checked here on the computer (dash_phone_rules.py);
   * only private-network peers (home/office LAN, link-local, Tailscale/CGNAT) are accepted, and the ``Host`` header
-    must be this machine's own address, so a web page cannot reach it by DNS rebinding;
-  * the raw terminal (``/api/term``) and shell runner are not served on it; chat, files and commands are.
+    must be this machine's own address, so a web page cannot reach it by DNS rebinding.
 """
 from __future__ import annotations
 
-import hmac
+import contextlib
 import ipaddress
-import secrets
 import socket
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
-PAIR_TTL = 600.0
-IDLE_S = 7 * 86400.0             # phones that did not use the page for this long have to pair again
+from axon.features import dash_tls
+from axon.features.dash_devices import CODE_TTL as PAIR_TTL
+from axon.features.dash_devices import Device, DeviceStore, Pairing
+
 PREFERRED_PORT_OFFSET = 1
+COOKIE = "__Host-axon_phone"             # the prefix makes browsers refuse it without Secure, or from another host or path
+COOKIE_AGE_S = 180 * 86400               # how long a phone keeps it; the computer ends it after a week without use
+HANDSHAKE_S = 5.0                        # one phone gets this long, in its own thread, to agree on encryption
+WATCH_S = 0.3
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")     # Tailscale and carrier-grade NAT
-BLOCKED_PREFIXES = ("/api/term", "/api/shell", "/api/vault")
+_PLAIN = b"This address needs https://\n"
+_PLAIN_ANSWER = (b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: " + str(len(_PLAIN)).encode()
+                 + b"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + _PLAIN)
 
 
 def lan_address() -> str | None:
@@ -58,66 +66,66 @@ class PhoneAccess:
         self.active = False
         self.ip = ""
         self.port = 0
-        self.cookie = ""
-        self.devices = 0
-        self._token = ""
-        self._expires = 0.0
-        self._used = 0.0
-        self._key = ""
+        self.store = DeviceStore(server.signins)
+        self.pairing = Pairing(self.store)
+        self.cert: dash_tls.Certificate | None = None
+        self._ctx: Any = None
+        self._chosen = False                          # the address was given by hand, so a new LAN address does not replace it
         self._sock: socket.socket | None = None
-        self._thread: threading.Thread | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     # ── lifecycle ──
     def start(self, ip: str | None = None) -> str:
-        """Open the LAN listener (idempotent) and return its base URL."""
+        """Open the LAN listener and return its base URL. An open one stays, unless this computer's address changed."""
         with self._lock:
-            if self.active:
-                return self.url
-            ip = ip or lan_address()
-            if not ip:
+            want = ip or (self.ip if self.active and self._chosen else lan_address())
+            if not want:
                 raise OSError("no network address found: connect to Wi-Fi or a LAN first")
             try:
-                if not is_private_peer(ip):
-                    raise OSError(f"{ip} is not a private network address; phone access is for your own network")
-            except ValueError as e:
-                raise OSError(str(e)) from None
+                want = str(ipaddress.IPv4Address(want))
+            except ValueError:
+                raise OSError(f"{want[:60]} is not a network address such as 192.168.1.20") from None
+            if not is_private_peer(want):
+                raise OSError(f"{want} is not a private network address; phone access is for your own network")
+            cert = dash_tls.ensure(want)              # first: without a certificate nothing listens
+            ctx = dash_tls.server_context(cert)
+            if self.active and self.ip == want:
+                self.cert, self._ctx = cert, ctx      # a renewed certificate is used from the next connection on
+                return self.url
+            if self.active:
+                self.stop()
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 try:
-                    sock.bind((ip, int(self.server.port) + PREFERRED_PORT_OFFSET))
-                except OSError:
-                    sock.bind((ip, 0))
+                    sock.bind((want, int(self.server.port) + PREFERRED_PORT_OFFSET))
+                except (OSError, OverflowError):      # taken, or past the last port
+                    sock.bind((want, 0))
                 sock.listen(64)
             except OSError:
                 sock.close()
                 raise
             sock.settimeout(0.5)
-            self._sock, self.ip, self.port = sock, ip, sock.getsockname()[1]
-            self.cookie = secrets.token_urlsafe(32)
-            self._used = time.time()
-            self._key = self.server.signins.key()      # "sign out everywhere" changes it, also from another dashboard
-            self.devices = 0
+            self._sock, self.ip, self.port, self.cert, self._ctx = sock, want, sock.getsockname()[1], cert, ctx
+            self._chosen = ip is not None
             self.active = True
-            self._thread = threading.Thread(target=self._serve, args=(sock,), name="axon-phone", daemon=True)
-            self._thread.start()
+            threading.Thread(target=self._serve, args=(sock,), name="axon-phone", daemon=True).start()
+            threading.Thread(target=self._watch, args=(sock,), name="axon-phone-watch", daemon=True).start()
             return self.url
 
     def stop(self) -> bool:
+        """Close the listener and everything open on it. Phones stay paired: they can come back when it is opened again."""
         with self._lock:
             if not self.active:
                 return False
             self.active = False
-            self.cookie = ""        # every phone that was signed in is signed out
-            self._token = ""
+            self._ctx = None
             sock, self._sock = self._sock, None
+        self.pairing.clear()
         if sock is not None:
-            try:
+            with contextlib.suppress(OSError):
                 sock.close()
-            except OSError:
-                pass
-        self.server.conns.close(phones_only=True)      # what is open ends too: signed out means nothing more arrives
+        self.server.conns.close(phones_only=True)
         return True
 
     def _serve(self, sock: socket.socket) -> None:
@@ -132,54 +140,98 @@ class PhoneAccess:
                 conn.close()
                 continue
             try:
-                self.server.process_request(conn, addr)
-            except Exception:
-                try:
+                self.server.process_request(conn, addr)      # its own thread, which also does the handshake
+            except Exception:                                # no thread to be had: this phone tries again, the others go on
+                with contextlib.suppress(OSError):
                     conn.close()
-                except OSError:
-                    pass
+
+    def _watch(self, sock: socket.socket) -> None:
+        """Cut off phones that were revoked or signed out, also when another Axon or a terminal command did it."""
+        while self.active and self._sock is sock:
+            for did in self.server.conns.phones():
+                if self.store.get(did) is None:
+                    self.server.conns.close_phone(did)
+            time.sleep(WATCH_S)
+
+    def secure(self, sock: socket.socket, wrapped: Callable[[Any], None]) -> Any | None:
+        """The encrypted side of a new connection, or None when it did not get that far. Runs in the connection's own
+        thread, so a phone that stalls here holds up nobody. *wrapped* hears of the new socket before the handshake."""
+        ctx = self._ctx
+        if ctx is None:
+            return None
+        try:
+            end = time.monotonic() + HANDSHAKE_S
+            sock.settimeout(HANDSHAKE_S)
+            first = sock.recv(1, socket.MSG_PEEK)
+            if first and first != b"\x16":                   # not the start of TLS: most likely http:// typed by hand
+                sock.sendall(_PLAIN_ANSWER)
+                sock.shutdown(socket.SHUT_WR)
+                sock.settimeout(0.5)
+                left = 65536
+                while left > 0 and (got := sock.recv(4096)):   # read what was sent, or closing would take the answer with it
+                    left -= len(got)
+                return None
+            if not first:
+                return None
+            tls = ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        except OSError:
+            return None
+        wrapped(tls)
+        try:
+            tls.settimeout(max(0.1, end - time.monotonic()))
+            tls.do_handshake()                               # the timeout covers all of it, not each byte
+            tls.settimeout(None)
+            return tls
+        except (OSError, ValueError):                        # ValueError: closed from another thread meanwhile
+            with contextlib.suppress(OSError):
+                tls.close()
+            return None
 
     # ── addresses and pairing ──
     @property
     def url(self) -> str:
-        return f"http://{self.ip}:{self.port}" if self.active else ""
+        return f"https://{self.ip}:{self.port}" if self.active else ""
+
+    @property
+    def fingerprint(self) -> str:
+        return self.cert.fingerprint if self.cert is not None else ""
 
     def pairing_url(self) -> str:
-        """A fresh one-time sign-in link (the QR code). Older unused links stop working."""
-        self._token = secrets.token_urlsafe(24)
-        from axon.session.activity import add_secret
-        add_secret(self._token)             # masked wherever Axon writes text
-        self._expires = time.monotonic() + PAIR_TTL
-        return f"{self.url}/?t={self._token}"
+        """A fresh one-time link (the QR code); older unused ones stop working. The code is behind the #, which a browser
+        keeps to itself: it is in no request line, log or Referer header."""
+        return f"{self.url}/pair#{self.pairing.new_code()}"
 
-    def consume(self, token: str) -> bool:
-        with self._lock:
-            ok = bool(self._token) and time.monotonic() < self._expires and hmac.compare_digest(token.encode("utf-8", "replace"), self._token.encode())
-            if ok:
-                self._token = ""            # single use
-                self.cookie_ok("")          # an idle sign-in ends here, not with the new phone
-                self.cookie = self.cookie or secrets.token_urlsafe(32)
-                self._used, self._key = time.time(), self.server.signins.key()
-                self.devices += 1
-            return ok
+    @property
+    def _token(self) -> str:
+        """The unused code, which CommandRunner hides from command output."""
+        return self.pairing.code
+
+    # ── devices ──
+    def revoke(self, did: str) -> bool:
+        gone = self.store.revoke(did)
+        self.server.conns.close_phone(did)
+        return gone
+
+    def revoke_all(self) -> int:
+        self.pairing.clear()
+        n = self.store.revoke_all()
+        self.server.conns.close(phones_only=True)
+        return n
 
     # ── per-request checks ──
-    def serves(self, local_port: int) -> bool:
-        return self.active and local_port == self.port
-
     def host_ok(self, host: str, port: int | None) -> bool:
         return self.active and host == self.ip and (port is None or port == self.port)
 
     def origins(self) -> set[str]:
         return {self.url} if self.active else set()
 
-    def cookie_ok(self, value: str) -> bool:
-        if self.cookie and (time.time() - self._used > IDLE_S or self._key != self.server.signins.key()):
-            self.cookie = ""                # unused for too long, or signed out everywhere
-        ok = bool(self.cookie) and hmac.compare_digest(value.encode("utf-8", "replace"), self.cookie.encode())
-        if ok:
-            self._used = time.time()
-        return ok
+    def device(self, cookie: str) -> Device | None:
+        return self.store.check(cookie) if self.active else None
 
     def status(self) -> dict[str, Any]:
-        return {"active": self.active, "url": self.url, "devices": self.devices, "ip": self.ip, "port": self.port}
+        return {"active": self.active, "url": self.url, "ip": self.ip, "port": self.port, "fingerprint": self.fingerprint if self.active else "",
+                "code_open": bool(self.pairing.code), "devices": [d.view() for d in self.store.all()],
+                "online": self.server.conns.phones(), "waiting": [w.view() for w in self.pairing.waiting()]}
+
+
+__all__ = ["PhoneAccess", "PAIR_TTL", "COOKIE", "lan_address", "is_private_peer"]
