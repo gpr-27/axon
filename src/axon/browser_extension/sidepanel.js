@@ -317,17 +317,17 @@ async function showHistory() {
 }
 // Replays a chat saved by the bridge exactly as it ran: the same step trace, tool cards, screenshots and the
 // answer, with each finished turn folded under its "Worked for ..." row.
-async function fetchServerEvents(id) {
+async function fetchServerChat(id) {
   try {
     const r = await api('/browser/chats/' + encodeURIComponent(id));
     if (!r.ok) return null;
-    const ev = (await r.json()).events;
-    return Array.isArray(ev) && ev.length ? ev : null;
+    const chat = await r.json();
+    return Array.isArray(chat.events) && chat.events.length ? chat : null;
   } catch (e) { return null; }
 }
 // Draws a chat from its events exactly as it looked live: the same step trace, tool cards, screenshots and answer,
 // each finished turn folded under its "Worked for ..." row.
-async function replayEvents(events, id) {
+async function replayEvents(events, id, live) {
   if (!Array.isArray(events) || !events.length) return false;
   msgs.textContent = '';
   replaying = true;
@@ -359,6 +359,7 @@ async function replayEvents(events, id) {
         try { trace.onEvent(t, ev); } catch (e) { /* ignore */ }
       }
     }
+    if (live) return { userEl, trace };
     endTurn();
   } finally { replaying = false; }
   return true;
@@ -367,10 +368,13 @@ async function openChat(id) {
   let c = chats.find((x) => x.id === id);
   if (chatAbort) stopAll(false);          // also ends the turn in Axon, not only this view of it
   $('historyView').hidden = true;
-  let events = null, from = '';
-  try { const rec = await idb.get(id); if (rec && Array.isArray(rec.events) && rec.events.length) { events = rec.events; from = 'local'; } } catch (e) { /* no local copy */ }
-  if (!events) { events = await fetchServerEvents(id); from = events ? 'server' : ''; }
-  const ok = events ? await replayEvents(events, id) : false;
+  const server = await fetchServerChat(id);
+  const live = server && server.live;       // still running: only Axon's copy is complete
+  let events = null;
+  if (!live) { try { const rec = await idb.get(id); if (rec && Array.isArray(rec.events) && rec.events.length) events = rec.events; } catch (e) { /* no local copy */ } }
+  if (!events && server) events = server.events;
+  const drawn = events ? await replayEvents(events, id, live) : false;
+  const ok = !!drawn;
   if (!c) { c = { id, title: 'Chat', ts: Date.now(), msgs: [] }; chats.unshift(c); }
   curChat = c;
   rememberTabChat(id);
@@ -386,6 +390,19 @@ async function openChat(id) {
   }
   updateEmpty();
   scrollDown();
+  if (ok && live) resumeTurn(id, drawn, server).catch(() => {});
+}
+async function resumeTurn(chatId, drawn, server) {
+  const abort = new AbortController();
+  chatAbort = abort;
+  setBusy(true);
+  setWorking('Working');
+  const view = turnView(chatId, drawn.trace);
+  view.live = server.live;
+  for (const ask of server.asks || []) if (ask.type === 'approval_request') approvalCard(ask, chatId);
+  try { await followLive(chatId, view, abort.signal); }
+  catch (e) { if (e && e.name === 'AbortError') addStep('stopped'); }
+  finally { endOfTurn(drawn.userEl, view, abort); }
 }
 // After the panel is reopened, bring back the last chat (from disk) instead of an empty screen.
 let versionWarned = false;
@@ -689,6 +706,140 @@ function setWorking(label) {
   msgs.appendChild(workingEl); // always the last line
   scrollDown();
 }
+// ---------- a turn: draw its events as they arrive ----------
+// With a daemon, the turn goes on when this panel is closed: each event has a number, and a panel that comes back
+// follows from the last one it saw (`live`). Without a daemon the turn ends with the request.
+const approvalCards = new Map();      // approval id -> close its card
+function approvalCard(d, chatId) {
+  if (approvalCards.has(d.id)) return;
+  askCard({
+    label: 'Axon asks for approval', cancelValue: null, timeoutMs: 24 * 3600e3,
+    build: (card, finish) => {
+      approvalCards.set(d.id, finish);
+      card.appendChild(el('div', null, 'Axon wants to use ' + d.tool + '.'));
+      card.appendChild(el('div', 'muted small', String(d.input || '').slice(0, 600)));
+      const row = el('div', 'row');
+      for (const [choice, text] of [['once', 'Allow'], ['always', 'Allow for this chat'], ['deny', 'Deny']]) {
+        const btn = el('button', choice === 'once' ? null : 'ghost', text);
+        btn.addEventListener('click', () => finish(choice));
+        row.appendChild(btn);
+      }
+      card.appendChild(row);
+    },
+  }).then(async (choice) => {
+    approvalCards.delete(d.id);
+    if (!choice) return;              // answered elsewhere, or the turn was stopped
+    try {
+      const r = await api('/browser/approve', { method: 'POST', body: JSON.stringify({ chat_id: chatId, id: d.id, choice, args_hash: d.args_hash }) });
+      if (!r.ok) addStep(String((await r.json()).error || 'That answer did not count.'));
+    } catch (e) { addStep('Axon did not get your answer.'); }
+  });
+}
+function turnView(chatId, trace) {
+  if (trace) trace.scrollHint = scrollDown;
+  let bubble = null, buf = '', gotText = false, rec = null, lastResult = null, live = null, gap = false;
+  const handle = (type, data) => {
+    if (data && data.seq && live) live.after = data.seq;
+    if (type === 'axon_live') { live = { after: data.after, epoch: data.epoch }; return; }
+    if (type === 'axon_done') { live = null; return; }
+    if (type === 'axon_gap') { gap = true; live = null; return; }
+    if (type === 'axon_ping') return;
+    if (type === 'approval_request') { approvalCard(data, chatId); return; }
+    if (type === 'approval_resolved') { const close = approvalCards.get(data.id); if (close) close(null); return; }
+    if (data && typeof data === 'object') recEvent({ ...data, type: data.type || type });
+    if (type === 'axon_status') setWorking(data && data.text ? String(data.text) : 'Working');
+    else if (type === 'llm_call_start') setWorking('Thinking');
+    else if (type === 'tool_use') setWorking('Running ' + (data && data.name || 'tool'));
+    else if (type === 'text_delta') setWorking('Writing');
+    else if (type === 'tool_result') setWorking('Reading the result');
+    if (trace) {
+      try { trace.onEvent(type, data); } catch (e) { /* ignore render errors */ }
+    }
+    if (type === 'text_delta') {
+      const t = data && typeof data.text === 'string' ? data.text : '';
+      if (!t) return;
+      if (!rec) rec = recMsg('assistant', '');
+      buf += t; gotText = true;
+      if (rec) rec.text = buf.slice(0, 4000);
+      if (!trace) {
+        if (!bubble) { bubble = el('div', 'msg assistant'); msgs.appendChild(bubble); }
+        renderMd(bubble, buf);
+      }
+      scrollDown();
+    } else if (type === 'tool_use') {
+      rec = null; buf = ''; bubble = null;
+      recMsg('step', ('→ ' + (data && data.name || 'tool')).slice(0, 300));
+      if (!trace) addStep('→ ' + (data && data.name || 'tool') + ' ' + str(data && data.input));
+    } else if (type === 'result') {
+      lastResult = data;
+      if (data && data.is_error) {
+        const t = 'error: ' + str(data.error || data.result || data.text || data.stop_reason);
+        if (!trace) msgs.appendChild(el('div', 'step err', t));
+        recMsg('err', t);
+      } else if (!gotText && data && (data.result || data.text)) {
+        const fin = str(data.result || data.text);
+        if (!trace) { const bb = el('div', 'msg assistant'); renderMd(bb, fin); msgs.appendChild(bb); }
+        recMsg('assistant', fin);
+      }
+      if (trace) trace.finish();
+      try { for (const cb of window.AxonPanel.turnEnd.slice()) cb(data); } catch (e) { /* ignore */ }
+      endTurnOverlay();
+      scrollDown();
+    }
+  };
+  return { handle, get live() { return live; }, set live(v) { live = v; }, get gap() { return gap; }, get result() { return lastResult; } };
+}
+async function readEvents(r, view) {
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let pending = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    pending += dec.decode(value, { stream: true });
+    let idx;
+    while ((idx = pending.search(/\r?\n\r?\n/)) >= 0) {
+      const frame = pending.slice(0, idx);
+      pending = pending.slice(idx).replace(/^\r?\n\r?\n/, '');
+      let type = 'message', dataStr = '';
+      for (const line of frame.split(/\r?\n/)) {
+        if (line.startsWith('event:')) type = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataStr += (dataStr ? '\n' : '') + line.slice(5).replace(/^ /, '');
+      }
+      if (!dataStr) continue;
+      let data;
+      try { data = JSON.parse(dataStr); } catch (e) { data = { text: dataStr }; }
+      try { view.handle(type, data); } catch (e) { /* ignore render errors */ }
+    }
+  }
+}
+// Follow a daemon turn until it is over, coming back after a lost connection.
+async function followLive(chatId, view, signal) {
+  for (let tries = 0; view.live && tries < 5; tries++) {
+    try {
+      const { after, epoch } = view.live;
+      const r = await api('/browser/stream?chat_id=' + encodeURIComponent(chatId) + '&after=' + after + '&epoch=' + encodeURIComponent(epoch), { signal });
+      if (r.status === 409) break;                  // the turn is gone: Axon was restarted
+      if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+      setConn(true);
+      await readEvents(r, view);
+      if (view.live && view.live.after > after) tries = -1;
+    } catch (e) {
+      if (signal.aborted) throw e;
+      await sleep(1000);
+    }
+  }
+  if (view.live || view.gap) addStep('Part of this answer is not shown. Open the chat again from History to read it.');
+  for (const close of Array.from(approvalCards.values())) close(null);
+}
+function endOfTurn(userEl, view, abort) {
+  endTurnOverlay();
+  if (chatAbort === abort) chatAbort = null;
+  setBusy(false);
+  try { foldTurn(userEl, view.result); } catch (e) { /* ignore */ }
+  scrollDown();
+  saveChats().catch(() => {});
+}
 async function sendPrompt() {
   const ta = $('prompt');
   const typed = ta.value.trim();
@@ -726,7 +877,7 @@ async function sendPrompt() {
   try { const t = await activeTab(); if (t && t.id != null) startTurnOverlay(t.id); } catch (e) { /* ignore */ }
   setWorking('Starting');
   try { window.AxonPanel.clearFrames(); } catch (e) { /* ignore */ }
-  let bubble = null, buf = '', gotText = false, rec = null, lastResult = null;
+  const view = turnView(curChat.id, window.AxonTrace ? window.AxonTrace.create(msgs, { renderMarkdown: renderMd }) : null);
   try {
     const body = { prompt, new: isNew, observe: observeMode, chat_id: curChat.id, panel: panelId };
     if (boundTabId) body.tab_id = boundTabId;
@@ -741,84 +892,14 @@ async function sendPrompt() {
     });
     if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
     setConn(true);
-    const reader = r.body.getReader();
-    const dec = new TextDecoder();
-    let pending = '';
-    // Every event goes to the trace view (steps, tool cards, answer, footer) exactly as the terminal and the
-    // dashboard show a turn; the history only keeps the answer text and a one-line note per tool.
-    const trace = window.AxonTrace ? window.AxonTrace.create(msgs, { renderMarkdown: renderMd }) : null;
-    if (trace) trace.scrollHint = scrollDown;
-    const handle = (type, data) => {
-      if (data && typeof data === 'object') recEvent({ ...data, type: data.type || type });
-      if (type === 'axon_status') setWorking(data && data.text ? String(data.text) : 'Working');
-      else if (type === 'llm_call_start') setWorking('Thinking');
-      else if (type === 'tool_use') setWorking('Running ' + (data && data.name || 'tool'));
-      else if (type === 'text_delta') setWorking('Writing');
-      else if (type === 'tool_result') setWorking('Reading the result');
-      if (trace) {
-        try { trace.onEvent(type, data); } catch (e) { /* ignore render errors */ }
-      }
-      if (type === 'text_delta') {
-        const t = data && typeof data.text === 'string' ? data.text : '';
-        if (!t) return;
-        if (!rec) rec = recMsg('assistant', '');
-        buf += t; gotText = true;
-        if (rec) rec.text = buf.slice(0, 4000);
-        if (!trace) {
-          if (!bubble) { bubble = el('div', 'msg assistant'); msgs.appendChild(bubble); }
-          renderMd(bubble, buf);
-        }
-        scrollDown();
-      } else if (type === 'tool_use') {
-        rec = null; buf = ''; bubble = null;
-        recMsg('step', ('→ ' + (data && data.name || 'tool')).slice(0, 300));
-        if (!trace) addStep('→ ' + (data && data.name || 'tool') + ' ' + str(data && data.input));
-      } else if (type === 'result') {
-        lastResult = data;
-        if (data && data.is_error) {
-          const t = 'error: ' + str(data.error || data.result || data.text || data.stop_reason);
-          if (!trace) msgs.appendChild(el('div', 'step err', t));
-          recMsg('err', t);
-        } else if (!gotText && data && (data.result || data.text)) {
-          const fin = str(data.result || data.text);
-          if (!trace) { const bb = el('div', 'msg assistant'); renderMd(bb, fin); msgs.appendChild(bb); }
-          recMsg('assistant', fin);
-        }
-        if (trace) trace.finish();
-        try { for (const cb of window.AxonPanel.turnEnd.slice()) cb(data); } catch (e) { /* ignore */ }
-        endTurnOverlay();
-        scrollDown();
-      }
-    };
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      pending += dec.decode(value, { stream: true });
-      let idx;
-      while ((idx = pending.search(/\r?\n\r?\n/)) >= 0) {
-        const frame = pending.slice(0, idx);
-        pending = pending.slice(idx).replace(/^\r?\n\r?\n/, '');
-        let type = 'message', dataStr = '';
-        for (const line of frame.split(/\r?\n/)) {
-          if (line.startsWith('event:')) type = line.slice(6).trim();
-          else if (line.startsWith('data:')) dataStr += (dataStr ? '\n' : '') + line.slice(5).replace(/^ /, '');
-        }
-        if (!dataStr) continue;
-        let data;
-        try { data = JSON.parse(dataStr); } catch (e) { data = { text: dataStr }; }
-        try { handle(type, data); } catch (e) { /* ignore render errors */ }
-      }
-    }
+    try { await readEvents(r, view); }
+    catch (e) { if (!view.live || myAbort.signal.aborted) throw e; }      // a daemon turn can be followed again
+    await followLive(curChat.id, view, myAbort.signal);
   } catch (e) {
     if (e && e.name === 'AbortError') { addStep('stopped'); recMsg('step', 'stopped'); }
     else { const t = 'chat failed: ' + (e && e.message ? e.message : e); msgs.appendChild(el('div', 'step err', t)); recMsg('err', t); setConn(false); }
   } finally {
-    endTurnOverlay();
-    if (chatAbort === myAbort) chatAbort = null;
-    setBusy(false);
-    try { foldTurn(userEl, lastResult); } catch (e) { /* ignore */ }
-    scrollDown();
-    saveChats().catch(() => {});
+    endOfTurn(userEl, view, myAbort);
   }
 }
 $('send').addEventListener('click', () => { if (chatAbort) stopAll(false); else sendPrompt().catch(() => {}); });
@@ -926,10 +1007,13 @@ async function siteLevels() { const v = await store.get('siteLevels'); return v.
 // The level of a site: what the user chose for it, else 'ask' (one question, the answer is saved). The setting "New
 // sites" can give ordinary sites full control instead; banks, payments and similar sites ask in any case. Risky clicks,
 // uploads and purchases still always ask.
+const onceGrant = new Set();       // "This time": full control for the command that asked, never saved
 async function levelFor(origin) {
   const v = await store.get(['siteLevels', 'newSites']);
   const saved = v.siteLevels && typeof v.siteLevels === 'object' ? v.siteLevels : {};
-  if (own(saved, origin) && (own(RANK, saved[origin]) || saved[origin] === 'ask')) return saved[origin];
+  if (own(saved, origin) && own(RANK, saved[origin])) return saved[origin];
+  if (onceGrant.has(origin)) return 'full';
+  if (own(saved, origin) && saved[origin] === 'ask') return 'ask';
   return v.newSites === 'full' && !sensitiveUrl(origin) ? 'full' : 'ask';
 }
 async function mayRead(url) { const u = parseUrl(url); return !!u && RANK[await levelFor(u.origin)] >= RANK.read; }
@@ -1567,7 +1651,13 @@ async function ensureLevel(origin, action, needed, passive, ctx) {
             b.addEventListener('click', () => finish(l));
             row.appendChild(b);
           }
-          card.append(row, el('div', 'muted small', 'Asked once. You can change it at the top of this panel.'));
+          if (ctx) {
+            const b = el('button', 'ghost', 'This time');
+            b.title = 'Allow this one action. The next one asks again.';
+            b.addEventListener('click', () => finish('once'));
+            row.appendChild(b);
+          }
+          card.append(row, el('div', 'muted small', 'Your choice is remembered, except "This time". You can change it at the top of this panel.'));
         },
       }).finally(() => accessAsks.delete(origin));
       accessAsks.set(origin, ask);
@@ -1575,9 +1665,12 @@ async function ensureLevel(origin, action, needed, passive, ctx) {
     const answer = accessAsks.get(origin).answer;
     const choice = await withPerson(ctx, () => answer);
     if (!choice) throw new ActionError('the user did not allow access to ' + origin);
-    if ((await levelFor(origin)) !== choice) await saveLevel(origin, choice);
-    refreshSite().catch(() => {});
-    level = choice;
+    if (choice === 'once') onceGrant.add(origin);
+    else {
+      if ((await levelFor(origin)) !== choice) await saveLevel(origin, choice);
+      refreshSite().catch(() => {});
+    }
+    level = choice === 'once' ? 'full' : choice;
   }
   if (!(RANK[level] >= RANK[needed])) throw new ActionError(lvlMsg(origin, level, action, needed));
 }
@@ -2476,6 +2569,7 @@ async function runItem(item) {
   }
   if (ctx.tabId != null && !NO_OVERLAY.has(cmd.action) && turnTab == null) overlay(ctx.tabId, false).catch(() => {});
   current = null;
+  onceGrant.clear();
   if (ctx.warn.length) addWarnChip(ctx.warn);
   pushLog({
     t: t0, action: cmd.action, summary: summarize(cmd.action, p), origin: ctx.origin || '', ok: body.ok, err: bare(body.error), ms: Date.now() - t0,
