@@ -34,6 +34,12 @@ from axon.session.store import SessionStore
 from axon.session.ledger import Ledger
 
 @pytest.fixture(autouse=True)
+def strict_run_states(monkeypatch: pytest.MonkeyPatch) -> None:
+    from axon.agent.run_state import RunState
+    monkeypatch.setattr(RunState, "strict", True)
+
+
+@pytest.fixture(autouse=True)
 def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     """In-process calls of webbrowser.open*() do nothing and report that no browser opened."""
     import webbrowser
