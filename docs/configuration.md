@@ -118,13 +118,22 @@ it, never during normal chat.
 context and cost, data, and shell. On a terminal you can change any of them in place. Without a
 terminal, use `/settings <key> <value>`.
 
+## Permission mode at start
+
+With nothing set, the terminal starts in `bypass`: Axon runs commands and changes files without asking first.
+The terminal says so the first time it opens. To be asked, start with `axon --mode default`, or keep it with
+`mode = "default"` in `config.toml`. Shift+Tab changes the mode of the running session. The web page never starts a
+chat in `bypass`: unless another mode is saved, its chats start in "Asks first".
+
+The modes are `default`, `acceptEdits`, `plan`, `auto`, `dontAsk` and `bypass`.
+
 ## Example `config.toml`
 
 ```toml
 provider = "anthropic"
 model = "claude-sonnet-4-5"
 small_model = "claude-haiku-4-5"
-mode = "default"              # default | acceptEdits | plan | bypass
+mode = "default"              # asks before risky calls; without this line Axon starts in "bypass"
 trace_level = "compact"       # compact | normal | detailed | debug
 fallback_model = ["gpt-5", "deepseek-chat"]
 budget_session_usd = 5.0

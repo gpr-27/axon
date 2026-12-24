@@ -3,6 +3,7 @@ Axon top-level CLI: argument parsing, print mode, subcommands and the interactiv
 """
 from __future__ import annotations
 import argparse
+import contextlib
 import json
 import logging
 import os
@@ -1204,8 +1205,10 @@ def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None, plain: 
         prompt = expand_file_mentions(expand_agent_mentions(prompt, agent.settings.workspace), agent.settings.workspace,
                                       warn_secrets=_warn_secret_in_mention)
     t0 = time.time()
+    answer_only = fmt == "text" and renderer is None
     try:
-        result = _answer_subagents(agent, agent.run_turn(prompt, **_typed(typed_text)))
+        with contextlib.redirect_stdout(sys.stderr) if answer_only else contextlib.nullcontext():
+            result = _answer_subagents(agent, agent.run_turn(prompt, **_typed(typed_text)))
     except KeyboardInterrupt:
         if callable(getattr(getattr(agent, "subagents", None), "cancel_all", None)):
             agent.subagents.cancel_all()
@@ -1229,7 +1232,15 @@ def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None, plain: 
         if result.stop_reason in _FAILED_STOPS and result.final_text and not (shown and sys.stderr.isatty()):
             sys.stderr.write(f"\n{result.final_text}\n")
     else:
-        print(f"\n{result.final_text}\n")
+        if result.stop_reason in _FAILED_STOPS:       # stdout holds answers only: the error is said once, on stderr
+            if result.stop_reason == "declined":
+                why = "stopped: an action was declined"
+            else:
+                why = str(result.error or result.final_text or f"stopped: {result.stop_reason}")
+            sys.stderr.write(f"axon: {why}\n")
+        elif result.final_text:
+            sys.stdout.write(result.final_text if result.final_text.endswith("\n") else result.final_text + "\n")
+            sys.stdout.flush()
         _print_verification(result, sys.stderr)        # stderr: piped output stays the answer alone
     return 1 if result.stop_reason in _FAILED_STOPS else 0
 
@@ -1345,7 +1356,8 @@ def render_turn_footer(renderer: Any, agent: Any, res: Any, elapsed: float) -> b
         renderer.turn_footer(**kwargs)
         _print_verification(res)
         return False
-    error = "" if res.stop_reason == "declined" else str(res.error or res.final_text or "")
+    from axon.ui.render import footer_error
+    error = footer_error(res.stop_reason, res.error, res.final_text)
     if getattr(agent, "budget_pause", None) is not None:
         error = ""            # the paused-budget line was already shown once (BudgetEvent); not again under the footer
     try:
@@ -1377,6 +1389,12 @@ def _print_verification(res: Any, out: Any = None) -> None:
     text = line_text(getattr(res, "verification", None))
     if text:
         print(f"  {MUTED}{text}{RST}\n", file=out or sys.stdout)
+
+
+def _turn_seconds(agent: Any, fallback: float) -> float:
+    """The time the turn saved in its record, so a redraw prints the same figure."""
+    saved = getattr(agent, "_turn_seconds", None)
+    return saved if isinstance(saved, float) else fallback
 
 
 def show_suggestions(agent: Any, res: Any) -> str:
@@ -1423,7 +1441,7 @@ def _report_interrupted_turn(agent: Any, renderer: Any, elapsed: float) -> None:
     """Close a turn stopped by Esc like any stopped turn: the ✗ Interrupted line and the usage so far."""
     from axon.ui.theme import RST, TEAL
     try:
-        shown = render_turn_footer(renderer, agent, _interrupted_result(agent), elapsed)
+        shown = render_turn_footer(renderer, agent, _interrupted_result(agent), _turn_seconds(agent, elapsed))
     except Exception:
         shown = False
     if not shown:
@@ -1535,6 +1553,7 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
     if agent.__dict__.get("_turn_origin") == "agent":       # any other turn leaves the draft to the next prompt
         _carry_draft(listener)
     t0 = time.time()
+    agent._turn_seconds = None
     try:
         with listener:
             if _use_turn_thread(agent):
@@ -1558,11 +1577,11 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
         print(f"\n  {CYAN}⇢ Turn moved to the background ({tag}).{RST} {SLATE}Prompts you send now are queued until it "
               f"finishes; /tasks shows progress.{RST}\n")
         return
-    elapsed = time.time() - t0
+    elapsed = _turn_seconds(agent, time.time() - t0)
     tot_cost = float(agent.get_combined_cost())
     try:   # one tip row after the turn: the most useful next step if there is one, else a usage tip
         from axon.features.suggest import next_step_tip
-        renderer.pending_tip = next_step_tip(agent, res)
+        renderer.pending_tip = "" if res.stop_reason == "declined" else next_step_tip(agent, res)   # your No is no failure to fix
     except Exception:
         pass
     if not render_turn_footer(renderer, agent, res, elapsed) and res.stop_reason == "error" and res.final_text:
@@ -1579,11 +1598,56 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
             notify_event("turn_failed", f"{label} stopped ({getattr(res, 'stop_reason', '')})",   # the reason word only: never the model's text
                          settings=agent.settings, elapsed=elapsed)
         else:
-            notify_event("turn_complete", f"{label} finished ({elapsed:.1f}s · ${tot_cost:.4f})",
+            from axon.ui import render as _render
+            spent = f" · ${tot_cost:.4f}" if _render.USAGE_SUMMARY else ""
+            notify_event("turn_complete", f"{label} finished ({elapsed:.1f}s{spent})",
                          settings=agent.settings, elapsed=elapsed)
     except Exception:
         pass
     agent.notify(f"{label} finished", "turn_complete", desktop=False)   # hook only; desktop handled above
+
+
+def _say_goodbye(agent: Any, word: str = "Goodbye!") -> None:
+    """The last line of a session. The total cost is named only when ``usage_summary`` asks for it."""
+    from axon.ui import render
+    from axon.ui.theme import GOLD, RST, TEAL
+    cost = f" Total cost: {GOLD}${agent.get_combined_cost():.5f}" if render.USAGE_SUMMARY else ""
+    lead = "\n" * (len(word) - len(word.lstrip("\n")) + 1)
+    print(f"{lead}  {TEAL}{word.lstrip()}{cost}{RST}\n")
+
+
+_MODE_SAYS = {
+    "bypass": "Axon runs commands and changes files without asking first",
+    "default": "Axon asks before it changes files or runs commands",
+    "acceptEdits": "Axon edits files without asking and asks before other commands",
+    "plan": "Axon only reads and plans until you approve the plan",
+    "auto": "a safety check decides which calls run without asking",
+    "dontAsk": "Axon runs what your rules allow and refuses the rest",
+}
+
+
+def _first_run_mode_notice(agent: Any) -> None:
+    """Once, the first time the terminal opens: which permission mode it starts in and how to change it."""
+    from axon import storage
+    from axon.ui.theme import RST, SLATE, WHITE, term_width
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    marker = storage.axon_home() / "mode-notice-shown"
+    if marker.exists():
+        return
+    mode = agent.settings.mode
+    import textwrap
+    other = "bypass" if mode == "default" else "default"
+    text = (f"Permission mode: {mode}. {_MODE_SAYS.get(mode, '')}. Shift+Tab changes it for now; `axon --mode {other}` "
+            f"starts in another mode, and `mode = \"{other}\"` in {storage.axon_home() / 'config.toml'} keeps it.")
+    for i, row in enumerate(textwrap.wrap(text, max(30, term_width() - 4), break_on_hyphens=False)):
+        print(f"  {WHITE if i == 0 else SLATE}{row}{RST}")
+    print()
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError:
+        pass        # a read-only home: it is said again next time
 
 
 def report_background(agent: Any, renderer: Any) -> int:
@@ -1624,7 +1688,7 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
     It goes to the model as it is: no shell, command, memory or @file handling, each of which would skip the
     permission check that a tool call gets."""
     from axon.commands.builtin import dispatch_command
-    from axon.ui.theme import BOLD, CYAN, GOLD, MINT, RST, SLATE, TEAL, WHITE
+    from axon.ui.theme import BOLD, CYAN, GOLD, MINT, RST, SLATE, WHITE
 
     line = line.strip()
     if not line or line in _ESCAPE_FRAGMENTS:
@@ -1686,7 +1750,7 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
         cmd_res = dispatch_command(line, agent)
         if cmd_res is not None:
             if cmd_res.should_exit:
-                print(f"\n  {TEAL}Goodbye! Total cost: {GOLD}${agent.get_combined_cost():.5f}{RST}\n")
+                _say_goodbye(agent)
                 return False
             return True
 
@@ -1893,7 +1957,7 @@ def _serve_page_requests(agent: Any, renderer: Any, log: Any) -> bool:
 
 def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
     from axon.ui.input import read_input
-    from axon.ui.theme import GOLD, RST, SLATE, TEAL
+    from axon.ui.theme import RST, SLATE, TEAL
 
     if sys.stdin.isatty() and sys.stdout.isatty():
         sys.stdout.write("\033[2J\033[H\n")
@@ -1901,6 +1965,7 @@ def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
         if hasattr(agent, "suggestions"):
             agent.suggestions.live = True    # only a real terminal shows next-prompt ghost text
     _print_banner(agent, renderer)
+    _first_run_mode_notice(agent)
     from axon.ui import fullscreen
     if (screen := fullscreen.active()) is not None:      # --resume: the conversation belongs in the window's timeline
         screen.show_history(agent.conversation, path=_session_file(agent, agent.session.active_session_id))
@@ -1994,13 +2059,13 @@ def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
         except KeyboardInterrupt:
             now = time.time()
             if now - last_interrupt < 1.5:
-                print(f"\n  {TEAL}Goodbye! Total cost: {GOLD}${agent.get_combined_cost():.5f}{RST}\n")
+                _say_goodbye(agent)
                 return 0
             last_interrupt = now
             print(f"\n  {SLATE}Press Ctrl+C again to quit (or {_eof_hint()}, /exit){RST}\n")
             continue
         except EOFError:
-            print(f"\n\n  {TEAL}Session closed. Total cost: {GOLD}${agent.get_combined_cost():.5f}{RST}\n")
+            _say_goodbye(agent, "\nSession closed.")
             return 0
 
         line = (line or "").strip()
@@ -2169,6 +2234,19 @@ def _restore_sigterm(prev: Any) -> None:
     except (ValueError, OSError, TypeError):
         pass
 
+def _answer_only(args: argparse.Namespace, settings: Settings) -> bool:
+    """``-p`` into a pipe or a file: stdout gets the model's answer and nothing else (--verbose keeps the trace)."""
+    return args.output_format == "text" and not (args.verbose or settings.verbose) and not sys.stdout.isatty()
+
+
+def _on_stderr(ask: Callable[..., Any]) -> Callable[..., Any]:
+    """A permission prompt that never writes into a piped answer."""
+    def wrapped(*a: Any) -> Any:
+        with contextlib.redirect_stdout(sys.stderr):
+            return ask(*a)
+    return wrapped
+
+
 def main(argv: list[str] | None = None) -> int:
     _setup_console()
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -2287,7 +2365,7 @@ def main(argv: list[str] | None = None) -> int:
     on_event: Callable[[Any], None] | None
     if headless and fmt == "stream-json":
         on_event = _StreamJsonEmitter().on_event
-    elif headless and fmt == "json":
+    elif headless and (fmt == "json" or _answer_only(args, settings)):
         on_event = None
     else:
         from axon.ui import render as _render_mod
@@ -2312,10 +2390,12 @@ def main(argv: list[str] | None = None) -> int:
     if interactive:
         from axon.ui.approve import ask_approval
         on_approval = lambda tool, targs, dec: ask_approval(tool, targs, dec.reason)  # noqa: E731
+        if headless and _answer_only(args, settings):
+            on_approval = _on_stderr(on_approval)
 
     def announce(msg: str) -> None:
         if fmt == "text":
-            print(f"  {msg}")
+            print(f"  {msg}", file=sys.stderr if headless and _answer_only(args, settings) else sys.stdout)
 
     # Before build_agent, so MCP server startup (and everything else at boot) reaches --debug logs.
     debug_path = setup_debug_logging(args.debug, args.debug_file, "")

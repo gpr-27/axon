@@ -335,6 +335,14 @@ def is_failed(c: CardCall) -> bool:
     return c.name in _BASH_TOOLS and bash_exit_code(c.content) != 0
 
 
+_DECLINED_RESULT = "User declined this action."
+
+
+def _plain_decline(c: CardCall) -> bool:
+    """You answered No without a note: the card says so once, so the result text adds nothing."""
+    return c.is_error and str(c.content or "").strip() == _DECLINED_RESULT
+
+
 def result_summary(c: CardCall) -> str:
     """A short fact about the result for the run line ('15 dirs, 11 files', '42 lines'); '' for most tools."""
     if c.name in _BASH_TOOLS or c.name in _DIFF_TOOLS or c.is_error:
@@ -371,7 +379,7 @@ def run_text(c: CardCall, note: str = "") -> str:
     dot = f" {glyph('dot')} "
     if is_failed(c):
         blocked = (_decision.short_allowed(c.allowed) or "").startswith(("denied", "declined"))
-        bits = ["blocked" if blocked else "failed"]
+        bits = ["not run" if _plain_decline(c) else "blocked" if blocked else "failed"]
         code = bash_exit_code(c.content) if c.name in _BASH_TOOLS else 0
         if code:
             bits.append(f"exit {code}")
@@ -619,6 +627,8 @@ def card_rows(c: CardCall, width: int) -> list[str]:
     lead_w = gutter_w + name_w + 2
     text_w = max(12, width - lead_w - LABEL_W - LABEL_GAP)
     output = output_rows(_without_subagent_banner(c), text_w) if c.state == "done" else []    # the report, not its banner
+    if _plain_decline(c):
+        output = []
     note = ""
     if len(output) == 1 and strip_ansi(output[0]).strip() in _EMPTY_NOTES:
         note, output = strip_ansi(output[0]).strip().strip("()"), []       # said on the run line, not as an empty row
@@ -724,7 +734,7 @@ def _compact_tails(c: CardCall, fact: str) -> list[str]:
         return [f"{ERROR}stopped before it finished{RST}", f"{ERROR}stopped{RST}"]
     if is_failed(c):
         blocked = (_decision.short_allowed(c.allowed) or "").startswith(("denied", "declined"))
-        word = "blocked" if blocked else "failed"
+        word = "declined by you" if _plain_decline(c) else "blocked" if blocked else "failed"
         code = bash_exit_code(c.content) if c.name in _BASH_TOOLS else 0
         full = [word] + ([f"exit {code}"] if code else []) + ([secs] if secs else [])
         return [f"{ERROR}{dot.join(full)}{RST}", f"{ERROR}{dot.join([word] + ([secs] if secs else []))}{RST}", f"{ERROR}{word}{RST}"]
@@ -753,7 +763,7 @@ def compact_rows(c: CardCall, width: int) -> list[str]:
     fact, body = "", []
     if c.state == "done" and c.name in _DIFF_TOOLS and not failed:
         fact, body = _compact_diff(c, body_w)
-    elif c.state == "done":
+    elif c.state == "done" and not _plain_decline(c):
         body = output_rows(_without_subagent_banner(c), body_w)
         if len(body) == 1 and strip_ansi(body[0]).strip() in _EMPTY_NOTES and not failed:
             fact, body = strip_ansi(body[0]).strip().strip("()"), []

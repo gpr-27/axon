@@ -79,6 +79,35 @@ def _model_text(result: dict[str, Any]) -> str:
     return content if isinstance(content, str) else _text_of(content) or json.dumps(content, default=str)
 
 
+_PAGE_DATA = ("\n[Axon in Chrome observed", "\n[Active tab:")      # page data the side panel adds after the typed text
+
+
+def _internal(text: str) -> bool:
+    """Text Axon wrote into the conversation itself (a note mid-turn, a report, a follow-up): never the person's."""
+    from axon.agent.state import AGENT_NOTE, LEAD_NOTE, SCHEDULE_NOTE
+    from axon.context.messages import _SYNTHETIC, STEER_PREFIX
+    return text.startswith((STEER_PREFIX, AGENT_NOTE, LEAD_NOTE, SCHEDULE_NOTE, *_SYNTHETIC))
+
+
+def _typed_prompts(records: list[dict[str, Any]]) -> dict[int, str]:
+    """Index of a turn's own ``user_message`` -> what the person typed for it, from the turn's ``turn_end`` record.
+    The saved message may also hold reports and hook notes Axon put in front."""
+    out: dict[int, str] = {}
+    for end, r in enumerate(records):
+        data = r.get("data")
+        if r.get("type") != "turn_end" or not isinstance(data, dict) or not data.get("prompt"):
+            continue
+        prompt = str(data["prompt"]).strip()
+        for i in range(end - 1, -1, -1):
+            if records[i].get("type") == "turn_end":
+                break
+            d = records[i].get("data")
+            if records[i].get("type") == "user_message" and isinstance(d, dict) and prompt in _text_of(d.get("content")):
+                out[i] = prompt
+                break
+    return out
+
+
 def format_session_history(path: Path, registry: Any = None, width: int | None = None,
                            row_tags: list[Any] | None = None, tool_tags: dict[str, Any] | None = None,
                            show_thinking: bool = True, tag: str = "", trace_level: str = "normal") -> list[str]:
@@ -86,13 +115,16 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
     row for click-to-expand; ``tool_tags`` maps tool_use_id -> tag). *trace_level* picks the layout like
     the live view: compact draws the answers and one tidy row per call, normal the phased tool cards,
     detailed and debug the full explainer."""
+    from axon.agent.loop import INTERRUPTED_NOTE
     from axon.ui import tool_cards
     from axon.ui.theme import strip_ansi
     from axon.ui.input import format_user_prompt_banner
     from axon.ui.render import (
-        TRACE_LEVELS, Renderer, _clean, _fmt_bytes, _fmt_tokens, _one_line, _plural, context_gauge, exact_call_rows,
-        normalize_trace_level, step_usage, tool_result_rows_exact, turn_summary_rows,
+        TRACE_LEVELS, Renderer, _clean, _fmt_bytes, _fmt_tokens, _one_line, _plural, compact_footer_parts,
+        exact_call_rows, footer_error, footer_parts, footer_rows, normalize_trace_level, step_usage,
+        tool_result_rows_exact, turn_summary_rows,
     )
+    from axon.ui import render as _render_mod
     level = TRACE_LEVELS.index(normalize_trace_level(trace_level))
     phased, clean = level <= 1, level == 0
     _SHELL_CTX = Renderer._SHELL_CTX_RE
@@ -114,8 +146,12 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
     dot = glyph("dot")
     out: list[str] = []
     tags: list[Any] = []
-    state = {"open": False, "turn": 0, "step": 0, "cost": 0.0, "calls": 0, "tools": 0, "time": 0.0,
-             "answer": (0, ""), "steps": [], "context": (0, 0), "stopped": False, "after_header": False, "head": -1}
+    def fresh() -> dict[str, Any]:
+        """The per-turn figures."""
+        return {"step": 0, "cost": 0.0, "calls": 0, "tools": 0, "time": 0.0, "answer": (0, ""), "steps": [],
+                "context": (0, 0), "stop": "", "error": "", "denied": False, "text": False}
+
+    state: dict[str, Any] = {"open": False, "turn": 0, "after_header": False, "head": -1, **fresh()}
     reply: dict[str, Any] = {}     # the model reply whose tool calls are being drawn (for 'chosen by' / 'why')
 
     def add(row: str, tag: Any = None) -> None:
@@ -137,51 +173,45 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
         rows = wrap_ansi(text, avail) or [""]
         return [(lead if i == 0 else cont) + r for i, r in enumerate(rows)]
 
-    def done_row() -> str:
-        """'└ ✓ Done · 5.2s · 2 LLM calls · 1 tool call · 40k in · 1.2k out · $0.0012'
-        (the live footer's line; '✗ Stopped' for a turn that failed)."""
-        steps = state["steps"]
-        facts = [_plural(state["calls"], "LLM call"), _plural(state["tools"], "tool call"),
-                 f"{_fmt_tokens(sum(s['input'] for s in steps))} in",
-                 f"{_fmt_tokens(sum(s['output'] for s in steps))} out"]
-        if state["time"]:
-            facts.insert(0, f"{state['time']:.1f}s")      # time spent in the LLM calls
-        if state["cost"]:
-            facts.append(f"${state['cost']:.4f}")
-        if state["stopped"]:
-            head = f"{ERROR}{glyph('fail')} Stopped{RST}"
-        else:
-            head = f"{SUCCESS}{glyph('ok')} Done{RST}"
-        return f"{BORDER}{glyph('sq_bl')}{RST} {head} {MUTED}{dot} {f' {dot} '.join(facts)}{RST}"
-
-    def clean_done_row() -> str:
-        """'✓ Done · 3 tools · $0.0012': the compact summary, like the live one."""
-        facts = ([_plural(state["tools"], "tool")] if state["tools"] else []) + ([f"${state['cost']:.4f}"] if state["cost"] else [])
-        head = f"{ERROR}{glyph('fail')} Stopped{RST}" if state["stopped"] else f"{SUCCESS}{glyph('ok')} Done{RST}"
-        return f"  {head}" + (f" {MUTED}{dot} {f' {dot} '.join(facts)}{RST}" if facts else "")
-
-    def close_turn() -> None:
+    def close_turn(end: dict[str, Any] | None = None) -> None:
+        """The footer, from the stored outcome (``turn_end``) through the same function the live view uses; a
+        transcript without one is read from its other records."""
         if not state["open"]:
             return
+        end = end or {}
+        stop = str(end.get("stop_reason") or state["stop"])
+        error = footer_error(stop, "", end.get("note") or state["error"])
+
+        def figure(key: str, fallback: Any) -> Any:
+            return end[key] if end.get(key) is not None else fallback
+
+        steps = state["steps"]
+        elapsed = figure("duration_s", state["time"] or None)
+        tools = int(figure("tool_calls", state["tools"]))
+        parts: list[str] = []
+        if _render_mod.USAGE_SUMMARY:
+            session = float(figure("session_cost", state["cost"]))
+            parts = footer_parts(int(figure("iterations", state["calls"])), tools,
+                                 int(figure("input_tokens", sum(s["input"] for s in steps))),
+                                 int(figure("output_tokens", sum(s["output"] for s in steps))), session,
+                                 state["cost"] or None, (0, 0) if clean else state["context"])
+            if clean:
+                parts = compact_footer_parts(tools, state["cost"] or session)
         if clean:
             if out and strip_ansi(out[-1]).strip():
                 add("")
-            add(clean_done_row())
-            add("")
-            state.update(open=False, step=0, cost=0.0, calls=0, tools=0, time=0.0, answer=(0, ""), steps=[],
-                         context=(0, 0), stopped=False)
-            return
-        answer_step, answer_model = state["answer"]
-        if state["calls"] > 1 and answer_step and not state["stopped"]:
-            add(f"{rail}  {MUTED}{glyph('arrow')} {_decision.final_answer_text(answer_step, answer_model)}{RST}")
-        for row in turn_summary_rows(state["steps"], width - 4, stopped=state["stopped"]):
-            add(f"{rail}  {row}")
-        add_many(wrap_rows(done_row(), "", "    "))
-        if all(state["context"]):
-            add(f"    {context_gauge(*state['context'])}")      # the context gauge, once per turn
+        else:
+            answer_step, answer_model = state["answer"]
+            if state["calls"] > 1 and answer_step and stop not in _render_mod.STOP_LABELS:
+                add(f"{rail}  {MUTED}{glyph('arrow')} {_decision.final_answer_text(answer_step, answer_model)}{RST}")
+            for row in turn_summary_rows(steps, width - 4, stopped=stop in _render_mod.STOP_LABELS):
+                add(f"{rail}  {row}")
+        rows = footer_rows(stop, None if elapsed is None else float(elapsed), parts, railed=not clean,
+                           denied=state["denied"], error=error, kept=tools > 0 or state["text"])
+        add(rows[0])
+        add_many(f"    {r}" for r in rows[1:])
         add("")
-        state.update(open=False, step=0, cost=0.0, calls=0, tools=0, time=0.0, answer=(0, ""), steps=[],
-                     context=(0, 0), stopped=False)
+        state.update(open=False, **fresh())
 
     def open_turn(prompt: str) -> None:
         close_turn()
@@ -204,6 +234,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
         call_id = str(tu.get("id", ""))
         tag = (tool_tags or {}).get(call_id)
         state["tools"] += 1
+        state["denied"] |= str(permissions.get(str(tu.get("id", "")), {}).get("outcome", "")) == "deny"
         reply["call_no"] = reply.get("call_no", 0) + 1
         chosen = _decision.chosen_by_text(reply.get("model", ""), reply.get("provider", ""), state["step"],
                                           reply["call_no"], reply.get("uses", 0), reply.get("tool_count", 0),
@@ -267,6 +298,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
             call_id = str(tu.get("id", ""))
             inp = tu.get("input") if isinstance(tu.get("input"), dict) else {}
             state["tools"] += 1
+            state["denied"] |= str(permissions.get(call_id, {}).get("outcome", "")) == "deny"
             why, why_source = reply.get("why", {}).get(call_id, ("", ""))
             res = results.get(call_id)
             content = sanitize(_full_output(res)) if res is not None else ""
@@ -289,18 +321,32 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
         if not clean:
             add(f"{rail}  {tool_cards.step_results_text(len(uses), n_bytes, n_tokens, state['step'] + 1, width - 6)}")
 
-    for rec in records:
+    typed = _typed_prompts(records)
+    for index, rec in enumerate(records):
         t, data = rec.get("type"), rec.get("data")
         if t == "user_message" and isinstance(data, dict):
             text = _SHELL_CTX.sub("", _text_of(data.get("content"))).strip()
             heard, text = split_notices(text)
+            if index in typed:              # the turn's own message
+                text = _SHELL_CTX.sub("", typed[index]).strip()
+            elif _internal(text):           # a note Axon added: it starts no turn and is not shown as the person's
+                text = ""
+            for mark in _PAGE_DATA:
+                text = text.split(mark)[0].strip()
             if heard or text:
                 open_turn(text)
             for line in heard:      # Axon's notice: not something the person typed
                 add(f"{rail}  {INFO}{glyph('info')}{RST} {MUTED}{_one_line(line, 160)}{RST}")
+        elif t == "turn_end" and isinstance(data, dict):
+            close_turn(data)
+        elif t == "tool_results" and isinstance(data, list):
+            # An older transcript has no turn_end: a plain No that nothing followed ended the turn.
+            if any(str(r.get("content", "")) == "User declined this action." for r in data if isinstance(r, dict)):
+                state["stop"] = "declined"
         elif t == "assistant_turn" and isinstance(data, dict):
             if not state["open"]:
                 open_turn("")
+            state["stop"] = ""
             state["step"] += 1
             state["calls"] += 1
             model = str(data.get("model") or "")
@@ -361,7 +407,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
                 for secs in data.get("thinking_s") or []:
                     if isinstance(secs, (int, float)):
                         add(f"{rail}  {SUBTLE}{glyph('star')} thought for {secs:.1f}s{RST}")
-            text = str(data.get("text") or "").strip()
+            text = str(data.get("text") or "").replace(INTERRUPTED_NOTE, "").strip()      # Axon's note, not the answer
             if text and clean:
                 if out and strip_ansi(out[-1]).strip():
                     add("")
@@ -386,6 +432,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
                 if call.get("context_used") and call.get("context_window"):
                     state["context"] = (int(call["context_used"]), int(call["context_window"]))
             uses = [u for u in (data.get("tool_uses") or []) if isinstance(u, dict)]
+            state["text"] |= bool(text)
             if not uses and data.get("stop_reason") not in (None, "tool_use"):
                 state["answer"] = (state["step"], model)
             try:
@@ -445,7 +492,8 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
                 color = SUCCESS if status == "completed" else (ERROR if status == "error" else WARNING)
                 line = (f"{color}{glyph('arrow')}{RST} {BOLD}subagent {data.get('agent_type', '')}{RST} "
                         f"{TEXT}{_one_line(data.get('title') or data.get('prompt', ''), 80)}{RST} {MUTED}{status} {dot} "
-                        f"{float(data.get('elapsed_s') or 0):.1f}s {dot} ${float(data.get('cost') or 0):.4f} {dot} "
+                        f"{float(data.get('elapsed_s') or 0):.1f}s {dot} "
+                        + (f"${float(data.get('cost') or 0):.4f} {dot} " if _render_mod.USAGE_SUMMARY else "") +
                         f"{int(data.get('input_tokens') or 0) + int(data.get('output_tokens') or 0):,} tokens{RST}")
             elif t == "skill_run":
                 line = (f"{INFO}{glyph('arrow')}{RST} {BOLD}skill /{data.get('name', '')}{RST} "
@@ -470,9 +518,8 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
         elif t == "turn_failed" and isinstance(data, dict):
             if not state["open"]:
                 open_turn(str(data.get("prompt") or ""))
-            state["stopped"] = True
-            add_many(wrap_rows(f"{ERROR}{glyph('fail')} model call failed: {_one_line(data.get('error', ''), 300)}{RST}",
-                               f"{rail}  ", f"{rail}    "))
+            state["error"] = str(data.get("error") or "")
+            state["stop"] = "max_iterations" if state["error"].startswith("max_iterations=") else "error"
     close_turn()
     if row_tags is not None:
         row_tags[:] = tags

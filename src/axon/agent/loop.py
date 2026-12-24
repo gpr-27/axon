@@ -27,7 +27,7 @@ from axon.config import Settings
 from axon.errors import ProviderError, ToolError
 from axon.agent import evidence, filechanges
 from axon.agent.state import Conversation, FileState, StopSafeLock, TodoState, record_usage
-from axon.agent import large_input, suggest
+from axon.agent import large_input, suggest, turn_record
 from axon.agent import budget_pause
 from axon.agent.loop_guard import NOTE as LOOP_NOTE, STOP_AT, WARN_AT, LoopGuard
 from axon.tools import diagnostics
@@ -1820,7 +1820,7 @@ class Agent:
                 result.verification = verification
             try:
                 u = result.usage if result is not None else None
-                self.journal("turn_end", {
+                end = {
                     "turn": trace.turn,
                     "stop_reason": result.stop_reason if result is not None else (
                         "interrupted" if isinstance(turn_error, KeyboardInterrupt) or turn_error is None else "exception"),
@@ -1834,7 +1834,11 @@ class Agent:
                     "cost_usd": round(float(trace.cost or 0.0), 6),
                     "duration_s": round(time.time() - float(trace.started_at or time.time()), 3),
                     "answer": (result.final_text or "")[:500] if result is not None else "",
-                }, sync=True)
+                }
+                self.journal("turn_end", end, sync=True)
+                self._turn_seconds = end["duration_s"]
+                if not self.is_subagent:
+                    turn_record.save(self, end, user_input, result)
             except Exception:
                 pass
             if boost is not None:
