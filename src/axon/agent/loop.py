@@ -1079,6 +1079,8 @@ class Agent:
     def _background_sink(self, rec: BackgroundTurn) -> Callable[[Any], None]:
         def sink(event: Any) -> None:
             try:
+                if mirror := getattr(self, "background_mirror", None):   # a page still follows a turn sent to the background
+                    mirror(event)
                 if isinstance(event, ToolExecutionStart):
                     rec.add_log(f"{event.name} {json.dumps(event.input, default=str)[:120]}")
                 elif isinstance(event, ToolExecutionResult):

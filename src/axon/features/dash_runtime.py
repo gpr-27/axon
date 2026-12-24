@@ -763,6 +763,7 @@ class Runtime:
         self.agent.on_event = self._tee
         self.agent.on_held_event = self._publish      # a fan-out holds events back from the terminal, not from the page
         self.agent.on_held_replay = self._terminal_only
+        self.agent.background_mirror = self._publish  # Ctrl+B takes on_event; the page goes on following
         self.attached = True
         self.hear_notifications()
         self.hook_turns()
@@ -865,6 +866,7 @@ class Runtime:
         if self.attached:
             self.agent.on_held_event = None
             self.agent.on_held_replay = None
+            self.agent.background_mirror = None
         self.unhook_turns()
         self.attached = False
 
