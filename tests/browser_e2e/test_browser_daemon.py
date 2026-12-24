@@ -44,3 +44,36 @@ def test_this_time_allows_one_action_and_is_not_saved(world):
         panel.press("This time")
         assert not call.done().err and call.ok
     assert not world.ext("chrome.storage.local.get('siteLevels').then((v) => Object.keys(v.siteLevels || {}).length)")
+
+
+def test_a_daemon_turn_that_only_talks_is_asked_to_act_even_with_the_panel_closed(world, tmp_path):
+    import threading
+    from axon.runtime.daemon import DaemonServer
+    daemon = DaemonServer(0, tmp_path / "ws")
+    world.server.daemon = daemon
+    release = threading.Event()
+    turns = [AssistantTurn(blocks=[TextBlock(text="I will click it.")], stop_reason="end_turn"),
+             AssistantTurn(blocks=[ToolUseBlock(id="t1", name="BrowserTabs", input={})], stop_reason="tool_use"),
+             AssistantTurn(blocks=[TextBlock(text="done now")], stop_reason="end_turn")]
+    answer = world.model.stream
+
+    def slow(**kw):
+        release.wait(20)                                     # until the panel is closed
+        yield from answer(**kw)
+    world.model.stream = slow
+    world.model._turns = turns
+    try:
+        world.allow()
+        panel = world.panel(world.tab("/"))
+        panel.send("click Show more")
+        bh.wait_for(lambda: world.server.chats and next(iter(world.server.chats.values())).busy, 20, "the turn")
+        panel.close()
+        release.set()
+        bh.wait_for(lambda: len(world.model.requests) == 3, 30, "the second try")
+        assert "without using the browser tools" in str(world.model.requests[1]["messages"][-1])
+        chat_id = next(iter(world.server.chats))
+        assert [e["text"] for e in world.bb.ChatLog.read(chat_id) if e["type"] == "user"] == ["click Show more"]
+    finally:
+        release.set()
+        daemon.shutdown_runs()
+        daemon.server_close()

@@ -13,6 +13,7 @@ from typing import Any, Callable
 from axon.features import browser_bridge as bb
 
 PANEL = "the Chrome panel"
+NUDGED = "(Axon asked the model to use the browser tools)"      # not the person's words: not in the panel's chat
 _HIDDEN = frozenset({"user", "turn_start", "idle", "run_state", "input_state", "queued", "steer", "notify"})
 
 
@@ -36,7 +37,7 @@ def _record(rt: Any, log: Any) -> None:
 
     def sink(kind: str, d: dict[str, Any], seq: int) -> None:
         store(kind, d, seq)
-        if kind == "user":
+        if kind == "user" and d.get("text") != NUDGED:
             log.user(str(d.get("text") or ""))
         elif (out := panel_event(d)) is not None:
             log.add(out)

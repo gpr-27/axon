@@ -1991,7 +1991,7 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Stopped
             emit({"type": "axon_status", "text": "Starting the model"})
             if daemon:
-                self._daemon_turn(body, chat_id, panel, mode, prompt, typed, emit, turn)
+                self._daemon_turn(body, chat_id, panel, mode, prompt, typed, emit, turn, tab_id)
                 return
             session = self.server.chat_session(bool(body.get("new")), body.get("model"), body.get("effort"), chat_id or None, body.get("provider"))
             if panel:
@@ -2009,16 +2009,10 @@ class _Handler(BaseHTTPRequestHandler):
                 # Some models end a turn with no tool call and no text (or only a plan). Give them one firm nudge.
                 emit({"type": "axon_status", "text": "The model did nothing; asking it to act"})
                 gen.close()
-                page = ""
-                try:      # hand the model the page's fields so there is nothing left to discover
-                    page, _ = observe({"tab_id": tab_id} if tab_id is not None else None, shot=False, owner=panel or None)
-                except Exception:
-                    page = ""
+                again = _nudge(panel, tab_id)
                 if turn.stopped.is_set():
                     raise _Stopped
-                gen = session.query("You answered without using the browser tools. Do what I asked now by CALLING a "
-                                    "tool (BrowserFill / BrowserClick / BrowserAct / BrowserNavigate); do not write "
-                                    "your plan as text." + (("\n\nThe page's fields (use these refs):\n" + page) if page else ""))
+                gen = session.query(again)
                 _stream_turn(gen, emit, turn=turn)
         except _Stopped:
             try:
@@ -2045,7 +2039,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
     def _daemon_turn(self, body: dict[str, Any], chat_id: str, panel: str, mode: str, prompt: str, typed: str,
-                     emit: Any, turn: _Turn) -> None:
+                     emit: Any, turn: _Turn, tab_id: int | None) -> None:
         """Hand the message to the chat's daemon session and show its events. The turn does not end with this request."""
         from axon.features import browser_sessions
         rt = browser_sessions.runtime(self.server, chat_id, bool(body.get("new")), body.get("model"), body.get("effort"),
@@ -2060,12 +2054,42 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Stopped
         after = rt.hub.seq
         emit({"type": "axon_live", "after": after, "epoch": rt.hub.epoch})
-        # shortcut: no second try for a model that only talks (the in-request path has one); add it when the runtime can.
+        wants_action = bool(_ACTION_WORDS.search(prompt.split("[Axon in Chrome observed")[0]))
         rt.send(prompt, display=typed, steer=False, typed={"typed_text": typed, "origin": "browser"}, client=browser_sessions.PANEL)
-        try:
-            browser_sessions.follow(rt, after, emit)
-        except OSError:
-            pass                        # the panel went away: it follows again from the last number it saw
+        did: dict[str, Any] = {}
+
+        def write(ev: dict[str, Any]) -> None:
+            if not did.get("gone"):
+                try:
+                    emit(ev)
+                except OSError:
+                    did["gone"] = True      # the panel went away: it follows again from the last number it saw
+
+        def watch(ev: dict[str, Any]) -> None:
+            kind = ev.get("type")
+            if kind in ("tool_use", "tool_batch"):
+                did["tool"] = True
+            elif kind == "text_delta" and str(ev.get("text", "")).strip():
+                did["text"] = True
+            elif kind == "result" and (ev.get("is_error") or ev.get("stop_reason") == "interrupted"):
+                did["failed"] = True
+            if kind == "axon_done":
+                did["done"] = ev            # held back until we know whether the model is asked again
+            else:
+                write(ev)
+        browser_sessions.follow(rt, after, watch)      # to the end even without a panel: the second try still happens
+        acted = did.get("failed") or did.get("tool") or (did.get("text") and not wants_action)
+        end = time.monotonic() + 5
+        while rt.busy and time.monotonic() < end:        # "idle" is announced a moment before the turn loop lets go
+            time.sleep(0.02)
+        if not acted and not rt.hub.closed and not rt.busy:
+            write({"type": "axon_status", "text": "The model did nothing; asking it to act"})
+            again, after = _nudge(panel, tab_id), rt.hub.seq
+            rt.send(again, display=browser_sessions.NUDGED, steer=False, typed={"typed_text": "", "origin": "browser"},
+                    client=browser_sessions.PANEL)
+            browser_sessions.follow(rt, after, watch)
+        if "done" in did:
+            write(did["done"])
 
     def _follow(self, query: dict[str, str]) -> None:
         """``GET /browser/stream?chat_id=&after=&epoch=``: go on following a daemon turn from an event number."""
@@ -2160,6 +2184,17 @@ def _stream_turn(gen: Any, emit: Any, wants_action: bool = False, turn: _Turn | 
             wrote = True
         emit(ev)
     return used_tool or (wrote and not wants_action)
+
+
+def _nudge(panel: str, tab_id: int | None) -> str:
+    """What a model that only talked is told, with the page's fields so there is nothing left to discover."""
+    try:
+        page, _ = observe({"tab_id": tab_id} if tab_id is not None else None, shot=False, owner=panel or None)
+    except Exception:
+        page = ""
+    return ("You answered without using the browser tools. Do what I asked now by CALLING a tool (BrowserFill / "
+            "BrowserClick / BrowserAct / BrowserNavigate); do not write your plan as text."
+            + (("\n\nThe page's fields (use these refs):\n" + page) if page else ""))
 
 
 def _active_tab_line(owner: str | None = None, tab_id: int | None = None) -> str:
