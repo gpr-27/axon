@@ -6,6 +6,7 @@ import json
 import time
 
 from browser_harness import wait_for
+from fakes import scripted
 
 
 def _closed_panel(world, path="/"):
@@ -70,3 +71,16 @@ onclick="fetch('/pressed'); const t = Date.now(); while (Date.now() - t < 4000);
     assert "Unknown result" in call.done(30).err
     time.sleep(2)
     assert world.site.count("/pressed") == 1
+
+
+def test_axon_asks_about_a_delete_once_and_names_it(world):
+    world.allow("full")
+    panel = world.panel(world.tab("/"))
+    ref = world.refs(panel)("Delete account")
+    world.model._turns = scripted(("BrowserRead", {}), ("BrowserClick", {"ref": ref}), "done")
+    panel.send("delete my account")
+    card = panel.wait_card()
+    assert "BrowserClick" in card and "Delete account" in card and world.site.count("/deleted") == 0
+    panel.press("Allow")
+    wait_for(lambda: len(world.model.requests) == 3, 20, "the answer")   # no second card holds the click up
+    assert world.site.count("/deleted") == 1

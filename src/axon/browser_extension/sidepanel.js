@@ -700,6 +700,7 @@ function approvalCard(d, chatId) {
       approvalCards.set(d.id, finish);
       card.appendChild(el('div', null, 'Axon wants to use ' + d.tool + '.'));
       card.appendChild(el('div', 'muted small', String(d.input || '').slice(0, 600)));
+      if (d.reason) card.appendChild(el('div', 'muted small', String(d.reason).slice(0, 300)));
       const row = el('div', 'row');
       for (const [choice, text] of [['once', 'Allow'], ['always', 'Allow for this chat'], ['deny', 'Deny']]) {
         const btn = el('button', choice === 'once' ? null : 'ghost', text);

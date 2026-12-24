@@ -31,6 +31,7 @@ from typing import Any, ClassVar
 from urllib.parse import parse_qsl, urlsplit
 
 from axon.errors import ToolError
+from axon.features import browser_policy
 from axon.tools.base import Tool, ToolContext
 
 DEFAULT_PORT = 8799
@@ -466,7 +467,7 @@ class Bridge:
 
     # ── one command
     def call(self, action: str, params: dict[str, Any], timeout: float = CALL_TIMEOUT, limit: int = MAX_RESULT,
-             owner: str | None = None, session: Any = None) -> str:
+             owner: str | None = None, session: Any = None, approved: str = "") -> str:
         """Run one command in a panel and return its result. ``timeout`` is the action's own time: it stands still while
         the panel waits for the person. Raises :class:`ToolError` when it fails, is stopped, or gets no answer."""
         if owner:
@@ -480,6 +481,8 @@ class Bridge:
             raise ToolError("The Axon panel of this tab is closed. Ask the user to open Axon in that tab again.")
         cid = uuid.uuid4().hex
         cmd: dict[str, Any] = {"id": cid, "action": action, "params": params, "owner": owner}
+        if approved:       # not part of params: only the server says what the person allowed, never the model
+            cmd["approved"] = approved
         tab = re.fullmatch(r"tab(\d+)", owner or "")
         if params.get("tab_id") is not None or tab:
             cmd["tab"] = params["tab_id"] if params.get("tab_id") is not None else int(tab.group(1))      # type: ignore[union-attr]
@@ -779,6 +782,11 @@ def seal(text: str, whole: bool = False) -> str:
 def tool_call(ctx: Any, action: str, params: dict[str, Any], **kw: Any) -> str:
     """Run a command for a tool. What comes back is ready for the model, except for the answers that are page data as a
     whole: their tool shortens them first and then seals them."""
+    seen = getattr(getattr(getattr(ctx, "agent", None), "permissions", None), "seen", None)
+    if getattr(ctx, "approved", False) and seen is not None:      # the extension need not ask the same thing again
+        name = browser_policy.pressed(seen.risky, "BrowserClick" if action == "click" else "BrowserAct", {"action": action, **params})
+        if name:
+            kw["approved"] = name
     try:
         out = get_bridge().call(action, params, owner=owner_of(ctx), session=session_of(ctx), **kw)
     except ToolError as e:
@@ -2093,6 +2101,8 @@ def _panel_approver(agent: Any) -> Any:
         what = f"use {parts[1]}: {parts[2].replace('_', ' ')}" if len(parts) == 3 and parts[0] == "mcp" else f"use {tool}"
         lines = [f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)}"[:300]
                  for k, v in list((args or {}).items())[:8]]
+        if getattr(decision, "hard", False) and getattr(decision, "reason", ""):
+            lines.append(str(decision.reason)[:300])        # names what the call would press or send
         choices = ["Allow", "Allow for this chat", "Deny"]
         if getattr(decision, "hard", False):
             choices.remove("Allow for this chat")       # this one must be asked every time
