@@ -693,10 +693,15 @@ def _replace_elsewhere(ws: Path, scope: str, file: str, before: str | None, text
 
 
 def replace_body(ws: Path, mem: Memory, text: str, expected_sha: str | None = None) -> WriteResult:
+    from axon.agent.memory import _generate_clean_title
     derived = mem.description == derive_description(mem.body)
-    return write_memory(ws, mem.scope, name=mem.name, body=text,
+    name, extra = mem.name, mem.meta
+    if name == _generate_clean_title(mem.body):      # a title made from the old text would go on saying it in the index
+        name = _generate_clean_title(text)
+        extra = {**extra, "title": name} if "title" in extra else extra
+    return write_memory(ws, mem.scope, name=name, body=text,
                         description=derive_description(text) if derived else mem.description,
-                        type_=mem.type, file=mem.file, created=mem.created, extra=mem.meta, expected_sha=expected_sha)
+                        type_=mem.type, file=mem.file, created=mem.created, extra=extra, expected_sha=expected_sha)
 
 
 @_locked
