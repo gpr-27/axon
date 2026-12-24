@@ -584,3 +584,42 @@ def test_closed_tab_fails_waiting_commands_immediately_and_cancels_its_chat(serv
     with pytest.raises(urllib.error.HTTPError) as e:
         _req(server, "/browser/panel_closed", {"panel": "../x"})
     assert e.value.code == 400
+
+
+def test_a_stopped_bridge_answers_nothing_more_on_an_open_connection(server):
+    import http.client
+    c = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+    auth = {"Authorization": "Bearer " + server.token}
+    c.request("POST", "/browser/shutdown", json.dumps({"id": server.instance}), auth)
+    assert c.getresponse().read()
+    with pytest.raises((http.client.HTTPException, OSError)):
+        c.request("GET", "/browser/ping")
+        c.getresponse()
+
+
+def test_a_manual_stop_stays_until_the_person_reconnects(monkeypatch, tmp_path):
+    import io
+    import struct
+    started = []
+    monkeypatch.setattr(bb, "start_daemon", lambda *a, **k: started.append(1) or True)
+    monkeypatch.setattr(bb, "bridge_alive", lambda *a, **k: False)
+    monkeypatch.setattr(bb, "_replace_old_daemon", lambda port: True)
+
+    def ask(**msg):
+        raw = json.dumps({"cmd": "start", **msg}).encode()
+        out = io.BytesIO()
+        with monkeypatch.context() as m:
+            m.setattr(bb.sys, "stdin", type("S", (), {"buffer": io.BytesIO(struct.pack("<I", len(raw)) + raw)})())
+            m.setattr(bb.sys, "stdout", type("S", (), {"buffer": out})())
+            bb.native_main()
+        return json.loads(out.getvalue()[4:])
+
+    assert ask()["ok"] and started == [1]                          # after a crash or a reboot it starts by itself
+    assert bb.browser_main(["stop"]) == 0
+    assert ask()["stopped"] and ask(reconnect=False)["stopped"] and started == [1]
+    assert bb.host_bridge(port=1) is None                          # nor does the Axon daemon bring it back
+    assert ask(reconnect=True)["ok"] and ask()["ok"] and started == [1, 1, 1]
+    bb.browser_main(["stop"])
+    monkeypatch.setattr(bb, "own_token", lambda port: "x" * 24)
+    monkeypatch.setattr(bb, "_post", lambda *a, **k: {"code": "AAAA-BBBB"})
+    assert bb.browser_main(["pair"]) == 0 and not bb.stopped_file().exists()        # `axon browser ...` by hand

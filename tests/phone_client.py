@@ -24,10 +24,14 @@ class Phone:
         self.srv, self.ip, self.port = srv, srv.phone.ip, srv.phone.port
         self.cookie = self.key = self.id = ""
 
+    @property
+    def origin(self) -> str:
+        return f"https://[{self.ip}]:{self.port}" if ":" in self.ip else f"https://{self.ip}:{self.port}"
+
     def ask(self, method: str, path: str, body: Any = None, **head: str) -> tuple[int, dict[str, str], bytes]:
         """One request. A header given as "" is left out; ``cookie`` and ``key`` replace the phone's own."""
         cookie, key = head.pop("cookie", self.cookie), head.pop("key", self.key)
-        h = {"Origin": f"https://{self.ip}:{self.port}", "Cookie": f"{COOKIE}={cookie}" if cookie else "", "X-Axon-Key": key}
+        h = {"Origin": self.origin, "Cookie": f"{COOKIE}={cookie}" if cookie else "", "X-Axon-Key": key}
         if body is not None:
             h["Content-Type"] = "application/json"
         h.update({k.replace("_", "-"): v for k, v in head.items()})

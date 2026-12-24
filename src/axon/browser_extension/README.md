@@ -11,6 +11,8 @@ A Manifest V3 side panel that chats with your local Axon agent. The agent can li
 
 Without step 3, start `axon browser` yourself. The panel then asks for a code: run `axon browser pair` and type the code into the panel. A code works once, for 5 minutes. A paired panel stays paired when Axon restarts.
 
+`axon browser stop` stays stopped: an open panel does not start Axon again until you press Reconnect, open the panel afresh with the toolbar icon, or run `axon browser`. After a crash or a reboot it still starts by itself.
+
 ## Panel
 
 - Header: history (past chats, stored locally), new chat, and a `...` menu (Settings, Site permissions, Activity log, Export log).

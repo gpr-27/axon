@@ -23,8 +23,12 @@ function setConn(on, label) {
   $('dot').classList.toggle('on', on);
   $('dot').setAttribute('aria-label', on ? 'connected' : 'disconnected');
   $('connLabel').textContent = label || (on ? 'connected' : 'disconnected');
+  if (on) stopped = false;
+  $('reconnect').hidden = !stopped;
   if (on && !was) { loadModels().catch(() => {}); restoreLast().catch(() => {}); checkVersions().catch(() => {}); }
 }
+let stopped = false;          // `axon browser stop` was run: stay stopped until the person asks
+let askedReconnect = true;    // opening the panel (the toolbar icon) is asking
 function base() { return (cfg.url || DEFAULT_URL).replace(/\/+$/, ''); }
 let trusted = false;          // the program on Axon's port has proved that it is the Axon this panel is paired with
 function api(path, opts = {}) {
@@ -92,10 +96,12 @@ $('save').addEventListener('click', async () => {
   await store.set(o);
   await loadCfg();
   codeSkipped = false;
+  askedReconnect = true;
   $('settingsMsg').textContent = 'saved';
   toggleSettings(false);
   startPolling();
 });
+$('reconnect').addEventListener('click', () => { askedReconnect = true; stopped = false; hinted = false; startPolling(); });
 $('settingsClose').addEventListener('click', () => toggleSettings(false));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('settings').hidden) toggleSettings(false); });
 $('approval').addEventListener('change', () => setApproval($('approval').value, true));
@@ -1380,10 +1386,10 @@ window.addEventListener('pagehide', () => {
 
 // ---------- automatic connection (no token to paste) ----------
 const NATIVE_HOST = 'ai.axon.browser';
-function nativeAsk(cmd) {
+function nativeAsk(cmd, reconnect) {
   return new Promise((res) => {
     try {
-      chrome.runtime.sendNativeMessage(NATIVE_HOST, { cmd, port: Number((parseUrl(base()) || {}).port) || 80 }, (r) => {
+      chrome.runtime.sendNativeMessage(NATIVE_HOST, { cmd, reconnect: !!reconnect, port: Number((parseUrl(base()) || {}).port) || 80 }, (r) => {
         if (chrome.runtime.lastError) res({ ok: false, missing: true, error: String(chrome.runtime.lastError.message || 'native host missing') });
         else res(r || { ok: false, error: 'no answer' });
       });
@@ -1407,14 +1413,22 @@ async function pairWith(token) {
 function ensureConnected() {
   if (connecting) return connecting;
   connecting = (async () => {
+    const reconnect = askedReconnect;
+    askedReconnect = false;         // used up now, so that a later stop is not undone
     trusted = false;
-    setConn(false, 'connecting…');
+    setConn(false, stopped ? 'stopped' : 'connecting…');
     let p = await axonPing(base(), cfg.token);
     if (p.ours) { trusted = true; return true; }
-    const n = await nativeAsk('pair');              // starts Axon when it is not running
+    const n = await nativeAsk('pair', reconnect);   // starts Axon when it is not running, unless it was stopped by hand
     if (n.ok && n.token && await pairWith(n.token)) return true;
     p = await axonPing(base(), cfg.token);
     if (p.ours) { trusted = true; return true; }
+    stopped = !p.up && !!n.stopped;
+    if (stopped) {
+      setConn(false, 'stopped');
+      hint('Axon in Chrome was stopped. Press Reconnect to start it again, or run `axon browser` in a terminal.');
+      return false;
+    }
     if (!p.up) {
       setConn(false, 'Axon not running');
       hint('Axon is not running and could not be started from Chrome (' + (n.error || 'unknown') + '). ' +

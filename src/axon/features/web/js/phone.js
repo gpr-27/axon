@@ -43,7 +43,7 @@ async function phoneModal() {
   const pair = async () => {
     let r; try { r = await api('/api/phone', { action: 'pair' }); } catch (e) { top.replaceChildren(h('p', { class: 'bad' }, e.message), h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: pair }, 'Try again'))); refresh(); return; }
     top.replaceChildren(
-      h('p', null, 'Scan this with your phone camera (same Wi-Fi as this computer). It opens this same chat: messages show live here, in the terminal and on the phone.'),
+      h('p', null, 'Scan this with your phone camera (same Wi-Fi or hotspot as this computer). It opens this same chat: messages show live here, in the terminal and on the phone.'),
       h('div', { class: 'phone-qr', html: r.svg, style: 'width:240px;max-width:100%;margin:12px auto;background:#fff;padding:6px;border-radius:8px' }),
       h('p', { class: 'muted', style: 'word-break:break-all;user-select:all' }, r.link),
       h('p', { class: 'muted' }, 'The code works once and expires in ' + Math.round(r.expires_in / 60) + ' minutes. Then compare six digits here and press Allow.'),

@@ -167,6 +167,95 @@ def test_a_changed_address_moves_the_listener(srv, monkeypatch):
     assert moved == [1]
 
 
+# ── no usable IPv4: an IPv6-only hotspot ──
+
+class _Udp:
+    """The socket lan_address asks: IPv4 gets the 464XLAT placeholder, IPv6 gets *v6*."""
+    def __init__(self, family, v6):
+        self.ip = "192.0.0.2" if family == socket.AF_INET else v6
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def connect(self, target):
+        if not self.ip:
+            raise OSError("unreachable")
+
+    def getsockname(self):
+        return (self.ip, 1)
+
+
+IFCONFIG = """
+\tinet6 fe80::1%en0 prefixlen 64 secured scopeid 0xb
+\tinet6 2001:db8:1:2:aaaa::1 prefixlen 64 autoconf temporary
+\tinet6 2001:db8:1:2:cccc::1 prefixlen 64 clat46
+\tinet6 2001:db8:1:2:bbbb::1 prefixlen 64 autoconf secured
+\tinet6 2001:db8:9:9::1 prefixlen 64 autoconf secured
+"""
+
+
+def _network(monkeypatch, v6: str):
+    monkeypatch.setattr(dash_phone, "socket", SimpleNamespace(AF_INET=socket.AF_INET, AF_INET6=socket.AF_INET6,
+                                                              SOCK_DGRAM=socket.SOCK_DGRAM, socket=lambda family, kind: _Udp(family, v6)))
+    monkeypatch.setattr(dash_phone, "_interfaces", lambda: IFCONFIG)
+
+
+def test_an_ipv6_only_hotspot_uses_the_stable_ipv6_address(monkeypatch):
+    _network(monkeypatch, "2001:db8:1:2:aaaa::1")
+    assert dash_phone.lan_address() == "2001:db8:1:2:bbbb::1"
+
+
+def test_without_a_reachable_address_there_is_no_code(srv, monkeypatch, capsys):
+    from axon.features import dash_phone_cmd
+    _network(monkeypatch, "")
+    assert dash_phone.lan_address() is None
+    dash_phone_cmd.run(srv, lambda: srv, "")
+    out = capsys.readouterr().out
+    assert "ordinary Wi-Fi" in out and "/pair" not in out and not srv.phone.active and not srv.phone.pairing.code
+    with pytest.raises(OSError, match="ordinary Wi-Fi"):
+        srv.phone.start("192.0.0.2")
+
+
+def test_over_ipv6_only_the_same_link_gets_in(srv):
+    own = "2001:db8:1:2:bbbb::1"
+    assert dash_phone.allowed_peer(own, "2001:db8:1:2:1234::9") and dash_phone.allowed_peer(own, "::1")
+    for outsider in ("2001:db8:1:3::1", "2606:4700::1", "fe80::1%en0", "192.168.1.5", "::ffff:192.168.1.5", "junk"):
+        assert not dash_phone.allowed_peer(own, outsider), outsider
+
+    handled, closed = [], []                    # an outsider's connection is closed before anything looks at it
+    listener = SimpleNamespace()
+
+    def accept():
+        srv.phone._sock = None                  # one round only
+        return SimpleNamespace(close=lambda: closed.append(1)), ("2606:4700::1", 5, 0, 0)
+    listener.accept = accept
+    srv.phone.active, srv.phone.ip, srv.phone._sock = True, own, listener
+    srv.process_request = lambda *a: handled.append(a)
+    srv.phone._serve(listener)
+    srv.phone.active = False
+    assert closed == [1] and handled == []
+
+
+@pytest.mark.parametrize("ip", ["::1", "own"])
+def test_a_phone_pairs_over_ipv6(srv, ip):
+    if ip == "own":
+        ip = dash_phone.ipv6_address()
+        if not ip:
+            pytest.skip("this computer has no IPv6 address")
+    phone = Phone(srv, ip).pair()
+    assert srv.phone.url == f"https://[{ip}]:{phone.port}" and phone.ask("GET", "/api/info")[0] == 200
+    assert phone.ask("GET", "/pair", Host="[2001:db8::5]:1")[0] == 403
+    assert phone.ask("POST", "/api/chat/stop", {"session": "chat"}, Origin=f"https://[2001:db8::5]:{phone.port}")[0] == 403
+    ctx = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert(_served(phone)))       # the certificate names it
+    with ctx.wrap_socket(socket.create_connection((ip, phone.port), timeout=5), server_hostname=ip):
+        pass
+    from axon.features.qr import qr_terminal
+    assert qr_terminal(srv.phone.pairing_url())
+
+
 # ── the certificate ──
 
 def _served(phone: Phone) -> bytes:
