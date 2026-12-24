@@ -20,12 +20,16 @@ import contextlib
 import functools
 import hashlib
 import json
+import logging
+import os
 import re
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 SCOPES = ("global", "project", "repo")
 SCOPE_ALIASES = {"user": "global", "auto": "project", "local": "project", "workspace": "repo", "shared": "repo"}
@@ -368,10 +372,32 @@ def parse_memory(path: Path, scope: str) -> Memory | None:
                   modern=modern, meta=meta)
 
 
+def leads_out(folder: Path) -> bool:
+    """``<repository>/.axon/memory`` is really somewhere else. A repository decides what is in it, so it could point at
+    private files of this computer."""
+    root = os.path.realpath(Path(folder).parent.parent)
+    return not Path(os.path.realpath(folder)).is_relative_to(root)
+
+
+def is_link(entry: Any) -> bool:
+    """A note of a repository that is a link, or a second name of another file."""
+    try:
+        return bool(entry.is_symlink() or entry.stat(follow_symlinks=False).st_nlink > 1)
+    except OSError:
+        return True
+
+
+def _of_repo(directory: Path) -> bool:
+    return directory.name == "memory" and directory.parent.name == ".axon" and directory != _home() / "memory"
+
+
 def memory_files(directory: Path) -> list[Path]:
     try:
+        repo = _of_repo(directory)
+        if repo and leads_out(directory):
+            return []
         return sorted(p for p in directory.glob("*.md")
-                      if p.is_file() and p.name != INDEX and not p.name.startswith("."))
+                      if p.is_file() and p.name != INDEX and not p.name.startswith(".") and not (repo and is_link(p)))
     except OSError:
         return []
 
@@ -393,7 +419,6 @@ def list_memories(ws: Path, scopes: tuple[str, ...] | list[str] | None = None, t
 
 
 def _project_dir_nocreate(ws: Path) -> Path | None:
-    import os
     from axon import storage
     if os.environ.get("AXON_AUTO_MEMORY_DIR", "").strip():
         return storage.memory_dir(Path(ws))
@@ -562,6 +587,8 @@ def write_memory(ws: Path, scope: str, *, name: str, body: str, description: str
     if labels:
         name, description, body = redact(name), redact(description), redact(body)
     d = scope_dir(ws, scope)
+    if scope == "repo" and leads_out(d):
+        raise OSError(f"{d} is a link to a folder outside this repository. Axon does not read or write notes there.")
     d.mkdir(parents=True, exist_ok=True)
     fname = file if file and _SAFE_FILE.match(file) else slugify(name) + ".md"
     path = d / fname
@@ -697,7 +724,10 @@ def guard_write(ws: Path, path: Path, new_text: str) -> tuple[str, list[str]]:
         new_text, n = st.keep_out(ws, new_text)
         if n:
             notes.append(f"Left out {n} statement{'s' if n != 1 else ''} the user deleted from memory before. Only the user can add {'them' if n != 1 else 'it'} back (/memory add).")
-        st.expect(p, new_text, _st.who_is("model (Write/Edit tool)", _mh._SESSION.get()))
+        try:
+            st.expect(p, new_text, _st.who_is("model (Write/Edit tool)", _mh._SESSION.get()))
+        except _st.StoreUnavailable as e:             # then the change counts as made by somebody outside Axon, which is trusted no more
+            _log.debug("the memory write was not announced: %s", e)
     _old = None
     if p.is_file():
         try:
@@ -1074,13 +1104,46 @@ def read_import(ws: Path, source: Path, scope: str) -> tuple[list[ImportItem], l
     return items, problems
 
 
+@_locked
 def apply_import(ws: Path, scope: str, items: list[ImportItem]) -> list[WriteResult]:
+    """Write imported notes. They count as somebody else's: what contradicts a note that is here already is not written
+    but proposed (``/memory proposals``), and what the person deleted stays out."""
+    from axon.memory import store as _st
+    from axon.memory import text as _tx
+    st, who = _st.get(), _st.who_is("import")
     out = []
     for it in items:
         if it.status == "same":
             continue
-        out.append(write_memory(ws, scope, name=it.name, body=it.body, description=it.description, type_=it.type,
-                                file=it.file, extra={"source": "imported", "imported": today()}))
+        body, asked, kept_out = it.body, 0, 0
+        if st is not None:
+            st.sync(ws)
+            if not st.plain(ws, scope):
+                skip = set()
+                for u in _tx.units(body):
+                    d = st.decide(ws, scope, u.text, who)
+                    if d.action == "blocked":
+                        kept_out += 1
+                    elif d.action in ("propose", "supersede"):
+                        for old in d.old:
+                            st.propose(ws, "supersede", new=u.text, old=old["text"], file=old["file"] or "", topic=it.type, reason=f"an imported note says otherwise: {d.reason}",
+                                       trust=who.trust, kind=scope)
+                        asked += 1
+                    else:
+                        continue
+                    skip.add(_tx.norm(u.text))
+                body, _n = _tx.drop_units(body, skip) if skip else (body, 0)
+        if asked or kept_out:
+            said = [f"{asked} statement{'s' if asked != 1 else ''} contradicted your notes and wait in /memory proposals"] if asked else []
+            said += [f"{kept_out} you had deleted stayed out"] if kept_out else []
+        if not body.strip():
+            out.append(WriteResult(scope_dir(ws, scope) / it.file, "not written", None, [], f"{it.name}: " + "; ".join(said)))
+            continue
+        res = write_memory(ws, scope, name=it.name, body=body, description=it.description if body == it.body else "", type_=it.type,
+                           file=it.file, extra={"source": "imported", "imported": today()}, who=who)
+        if asked or kept_out:
+            res.warning = "; ".join(filter(None, [res.warning, f"{it.name}: " + "; ".join(said)]))
+        out.append(res)
     return out
 
 

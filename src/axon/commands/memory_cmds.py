@@ -431,7 +431,11 @@ def _import_cmd(agent: Any, rest: str) -> None:
         info("Nothing imported." + typed_only("  Re-run with --yes to confirm."))
         return
     results = mf.apply_import(ws, scope, todo)
-    ok(f"Imported {len(results)} memor{'y' if len(results) == 1 else 'ies'} into {_short(mf.scope_dir(ws, scope))}")
+    n = sum(1 for r in results if r.action != "not written")
+    ok(f"Imported {n} memor{'y' if n == 1 else 'ies'} into {_short(mf.scope_dir(ws, scope))}")
+    for r in results:
+        if r.warning:
+            info(r.warning)
     _reload(agent)
 
 

@@ -16,8 +16,9 @@ the system prompt tells it to; ``saved_notice`` reports those writes the same wa
 """
 from __future__ import annotations
 
+import contextvars
 import os
-import re
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -44,10 +45,6 @@ def extract_facts(text: str) -> list[Fact]:
     return extract.by_rules(text)
 
 
-def _key(s: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
-
-
 def _bullets(body: str) -> tuple[list[str], list[str]]:
     """(head lines that are not bullets, bullet texts)."""
     head: list[str] = []
@@ -66,15 +63,15 @@ def _bullets(body: str) -> tuple[list[str], list[str]]:
 
 def _merge(bullets: list[str], fact: str) -> tuple[list[str], bool]:
     """Add ``fact`` unless covered; replace a shorter version of the same statement. (new list, changed)"""
-    k = _key(fact)
+    from axon.memory import text as tx
+    new = tx.claim(fact)
     out = list(bullets)
     for i, b in enumerate(out):
-        kb = _key(b)
-        if kb == k or k in kb:
-            return out, False                   # already known
-        if kb and kb in k:
+        same = tx.same(new, tx.claim(b))
+        if same == "fuller":
             out[i] = fact                       # the new wording says more: update in place
-            return out, True
+        if same:
+            return out, same == "fuller"
     out.append(fact)
     return out[-MAX_BULLETS:], True
 
@@ -91,6 +88,8 @@ def save_facts(ws: Path, facts: list[Fact]) -> list[Fact]:
     session = mh._SESSION.get()
     with mh.writing_as("auto-capture", session), st.writing():
         st.sync(ws)
+        if any(f.scope != "session" for f in facts) and st.plain(ws, "project") and st.state(ws)["reading"]:
+            raise ms.StoreBusy("The notes are still being read in.")
         for f in facts:
             who = ms.Who("said", 1.0 if f.explicit else 0.7, "auto-capture", session, f.quote, forgets=False)
             if f.scope == "session":
@@ -107,6 +106,8 @@ def save_facts(ws: Path, facts: list[Fact]) -> list[Fact]:
                 saved.append(replace(f, replaced=d.old[0]["text"], asks=True))
             elif d.action in ("add", "fuller", "supersede"):
                 _store_fact(st, ws, f, d, who)
+                for old in d.old if d.action == "add" else ():               # both may be true: the person can say that the older one is not
+                    st.propose(ws, "retire", old=old["text"], file=old["file"] or "", reason=f"perhaps out of date since \"{f.text[:80]}\"", evidence=f.quote, trust=who.trust)
                 saved.append(replace(f, replaced=d.old[0]["text"] if d.action == "supersede" else ""))
     return saved
 
@@ -114,13 +115,17 @@ def save_facts(ws: Path, facts: list[Fact]) -> list[Fact]:
 def _store_fact(st: Any, ws: Path, f: Fact, d: Any, who: Any) -> None:
     from axon.memory import edit
     fname, title, typ = TOPICS[f.topic]
-    first, *rest = d.old or [None]
+    here = [o for o in d.old if not o["held"]] if d.action != "add" else []
+    first, *rest = here or [None]
     if first is not None:                                   # the new wording takes the old one's place
         edit.change(ws, "project", first["file"], replace={first["text"]: f.text}, who=who)
     else:
         edit.change(ws, "project", fname, add=[f.text], title=title, type_=typ, description=_describe(f.topic), who=who, heading=True)
     for old in rest:
         edit.change(ws, "project", old["file"], drop=[old["text"]], who=who, note=f"replaced by {fname}")
+    for old in d.old if d.action != "add" else ():
+        if old["held"]:                                    # no file says it any more
+            st.let_go(old, None, who, d.reason)
     if d.action == "supersede":
         st.link_superseded(ws, "project", [o["id"] for o in d.old], f.text, d.reason)
     _keep_short(st, ws, fname, title, typ, _describe(f.topic))
@@ -130,7 +135,7 @@ def _keep_short(st: Any, ws: Path, fname: str, title: str, typ: str, description
     """More than MAX_BULLETS lines: the least important, oldest ones move to ``<file>-older.md``. Nothing is lost."""
     from axon.memory import edit
     from axon.memory.store import Who
-    mine = [x for x in st.facts([st.note_scope(ws, "project")]) if x["file"] == fname]
+    mine = st.in_note(ws, "project", fname)
     if len(mine) <= MAX_BULLETS:
         return
     out = sorted(mine, key=lambda x: (x["pinned"], x["importance"], x["said_at"], x["id"]))[:len(mine) - MAX_BULLETS]
@@ -185,15 +190,41 @@ def enabled(settings: Any) -> bool:
     return bool(getattr(settings, "auto_memory", True)) and os.environ.get("AXON_DISABLE_AUTO_MEMORY", "") not in ("1", "true")
 
 
+PATIENCE_S = 0.12                       # saving and recalling each wait this long: a quarter second per message together
+
+
 def capture(ws: Path, text: str, settings: Any = None) -> list[Fact]:
-    """The whole step: extract, save, return what was saved. Never raises."""
+    """The whole step: extract, save, return what was saved. Never raises. When something else is writing to memory, the
+    facts are saved in the background as soon as it is free, and the person is told with a later message."""
+    from axon.memory import store as ms
+    facts: list[Fact] = []
     try:
         if settings is not None and not enabled(settings):
             return []
         facts = extract_facts(text)
-        return save_facts(Path(ws), facts) if facts else []
-    except Exception:
+        st = ms.get() if facts else None
+        if st is None:
+            return save_facts(Path(ws), facts) if facts else []
+        with st.db.within(PATIENCE_S):
+            return save_facts(Path(ws), facts)
+    except ms.StoreBusy:
+        threading.Thread(target=contextvars.copy_context().run, args=(_save_later, Path(ws), facts), name="axon-memory-later", daemon=True).start()
         return []
+    except Exception:                    # saving a remark is never worth failing the turn for
+        return []
+
+
+def _save_later(ws: Path, facts: list[Fact]) -> None:
+    from axon.memory import store as ms
+    st = ms.get()
+    if st is None:
+        return
+    try:
+        st.sync(ws, 60.0, whole=True)
+        if saved := save_facts(ws, facts):
+            st.notices.append(saved_notice(saved))
+    except OSError as e:
+        st.notices.append(f"not saved: {facts[0].text[:80]} ({e})")
 
 
 def saved_notice(facts: list[Fact]) -> str:

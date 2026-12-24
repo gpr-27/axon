@@ -38,11 +38,11 @@ function mgProposals(host) {
     let d; try { d = await api('/api/manage/memory/proposals'); } catch (e) { list.replaceChildren(h('p', { class: 'muted' }, e.message)); return; }
     const decide = (p, accept) => async () => { try { await api('/api/manage/memory/proposals/decide', { id: p.id, accept }); mgNotice(accept ? 'Changed.' : 'Rejected.'); } catch (e) { mgNotice(e.message, { error: true }); } load(); };
     list.replaceChildren(...(d.proposals.length ? d.proposals.map(p => h('div', { class: 'mg-hist-row', style: 'margin:6px 0' },
-      h('div', { style: 'overflow-wrap:anywhere' }, p.text, ' ', h('span', { class: 'muted' }, p.reason + (p.file ? ' · ' + p.file : '') + (p.dream ? ' · dream ' + p.dream : ' · you typed it'))),
+      h('div', { style: 'overflow-wrap:anywhere' }, p.text, ' ', h('span', { class: 'muted' }, p.reason + (p.file ? ' · ' + p.file : '') + (p.dream === 'file' ? ' · the file was changed' : p.dream ? ' · dream ' + p.dream : ' · you typed it'))),
       h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: decide(p, true) }, 'Accept'), h('button', { class: 'btn', type: 'button', onclick: decide(p, false) }, 'Reject'))))
       : [h('p', { class: 'muted' }, 'No changes are waiting.')]));
   }
-  host.append(h('h2', { style: 'margin-top:22px' }, 'Proposed changes'), h('p', { class: 'muted' }, 'Suggested by a dream, or typed by you and contradicting your own notes. Nothing changes until you accept it.'), list);
+  host.append(h('h2', { style: 'margin-top:22px' }, 'Proposed changes'), h('p', { class: 'muted' }, 'Suggested by a dream, typed by you and contradicting your own notes, or found in a note file that was changed outside Axon. Nothing changes until you accept it.'), list);
   load();
   return load;
 }

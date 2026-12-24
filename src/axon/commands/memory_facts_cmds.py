@@ -1,12 +1,13 @@
 """/memory proposals | accept | reject | pin | unpin | repo | forget --purge, and what the last messages were given."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from axon.commands.common import confirm, err, header, info, is_tty, ok, usage, ws_of
 from axon.ui.theme import DARK_SLATE, RST, SLATE, WHITE
 
-FACTS_USAGE = """/memory proposals              changes that wait for you (from a dream, or contradicting your own notes)
+FACTS_USAGE = """/memory proposals              changes that wait for you (from a dream or a changed file, or contradicting your own notes)
 /memory accept <n|all>        make a proposed change   /memory reject <n|all>   drop it
 /memory pin <text>            always give this fact to the model   /memory unpin <text>
 /memory repo [on|off]         give the model the notes this repository brings along
@@ -32,7 +33,7 @@ def handle_facts_command(agent: Any, sub: str, rest: str) -> bool:
         err(f"This needs the memory database: {ms.why_off()}")
         return True
     try:
-        st.sync(ws)
+        st.sync(ws, whole=purge)
         if purge:
             _purge(agent, st, ws, rest)
         elif sub == "repo":
@@ -64,6 +65,10 @@ def _pin(agent: Any, st: Any, ws: Any, rest: str, on: bool) -> None:
     ok(f"{'Pinned' if on else 'Unpinned'}: {tx.one_line(hits[0]['text'])[:120]}")
 
 
+def _from(batch: str) -> str:
+    return " · you typed it" if not batch else " · the file was changed" if batch == "file" else f" · dream {batch}"
+
+
 def _proposals(agent: Any, st: Any, ws: Any, sub: str, rest: str) -> None:
     from axon.memory import proposals as pr
     todo = st.proposals(ws)
@@ -71,7 +76,7 @@ def _proposals(agent: Any, st: Any, ws: Any, sub: str, rest: str) -> None:
         header("Memory proposals", f"{len(todo)} waiting; nothing changes until you accept it")
         for p in todo:
             print(f"    {WHITE}{p['id']}{RST} {pr.describe(p)}")
-            print(f"        {DARK_SLATE}{p['reason']} · {p['file'] or 'new note'}{' · dream ' + p['batch'] if p['batch'] else ' · you typed it'}{RST}")
+            print(f"        {DARK_SLATE}{p['reason']} · {p['file'] or 'new note'}{_from(p['batch'])}{RST}")
         if todo:
             print(f"\n    {SLATE}/memory accept <n|all> · /memory reject <n|all>{RST}\n")
         return
@@ -94,14 +99,17 @@ def _purge(agent: Any, st: Any, ws: Any, rest: str) -> None:
     yes = "--yes" in words or "-y" in words
     needle = " ".join(w for w in words if w not in ("--purge", "--yes", "-y"))
     facts = purge.matches(st, ws, needle)
-    lines = [h for h in hub.forget_matches(ws, needle) if h["key"] in hub.FILE_KEYS]
+    plain = {str(st.folder(ws, k).resolve()) for k in ("global", "project", "repo") if st.plain(ws, k)}
+    lines = [h for h in hub.forget_matches(ws, needle) if h["key"] in hub.FILE_KEYS or str(Path(h["path"]).resolve().parent) in plain]
+    for p in purge.unread(st, ws):
+        info(f"The notes in {p} are not in the memory database. They are searched as they are now; what they said before is not known.")
     if not facts and not lines:
-        info("Nothing in memory contains that.")
+        info("Nothing that was searched contains that.")
         return
     for f in facts[:12]:
         print(f"    {DARK_SLATE}{f['scope']:<8}{RST} {WHITE}{f['text'].splitlines()[0][:100]}{RST} {DARK_SLATE}{f['status']}{RST}")
     for h in lines[:12]:
-        print(f"    {DARK_SLATE}{hub.LABELS[h['key']]:<8}{RST} {WHITE}{h['line'][:100]}{RST}")
+        print(f"    {DARK_SLATE}{hub.LABELS.get(h['key'], h['key']):<8}{RST} {WHITE}{h['line'][:100]}{RST}")
     n = len(facts) + len(lines)
     if not yes and (not is_tty() or not confirm(f"Erase {'this' if n == 1 else f'these {n}'} for good, with every version, everything it replaced and every copy? This cannot be undone.", default=False)):
         info("Nothing erased." + ("" if is_tty() else " Add --yes to erase without a question."))
@@ -142,5 +150,7 @@ def print_state(ws: Any) -> None:
     print(f"    {SLATE}Memory database: {s['active']} facts, {s['superseded']} replaced, {s['open_proposals']} proposals waiting{RST}")
     for p in s["problems"]:
         print(f"    {WHITE}Not read in, used as plain files:{RST} {SLATE}{p}{RST}")
+    if s["reading"]:
+        print(f"    {SLATE}Still being read in: {', '.join(s['reading'])}. Until then these notes work as plain files.{RST}")
     for b in s["backups"][:3]:
         print(f"    {DARK_SLATE}Copy of the notes from before the database: {b}{RST}")

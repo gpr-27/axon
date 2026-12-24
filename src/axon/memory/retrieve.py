@@ -46,7 +46,7 @@ class Picked:
 
 def _rows(st: Store, table: str, query: str, ids: list[int], limit: int = 60) -> list[int]:
     try:
-        return [r[0] for r in st.db.all(f"""SELECT {table}.rowid FROM {table} JOIN facts f ON f.id={table}.rowid WHERE {table} MATCH ? AND f.status='active'
+        return [r[0] for r in st.db.all(f"""SELECT {table}.rowid FROM {table} JOIN facts f ON f.id={table}.rowid WHERE {table} MATCH ? AND f.status='active' AND f.held<>'waits'
             AND f.scope_id IN ({_marks(ids)}) AND (f.valid_until IS NULL OR f.valid_until > ?) ORDER BY bm25({table}, 1.0, 0.3), {table}.rowid LIMIT ?""",
                                         (query, *ids, time.time(), limit))]
     except StoreUnavailable:                                 # a query the index cannot parse finds nothing; words are quoted, so this is rare
@@ -95,7 +95,7 @@ def recall(st: Store, ws: Path, query: str, *, session: str = "", task: str = ""
     for one in lists:
         for rank, i in enumerate(one):
             rrf[i] = rrf.get(i, 0.0) + 1.0 / (RRF_K + rank + 1)
-    skip, rare = set(exclude), min(FEW, max(3, total // 10))      # one shared word is enough only when few facts have it
+    skip, rare = set(exclude) | set(st.out_of_sight(ws)), min(FEW, max(3, total // 10))      # one shared word is enough only when few facts have it
     hits: list[Hit] = []
     for i, s in rrf.items():
         got = has.get(i, set())

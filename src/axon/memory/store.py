@@ -4,6 +4,11 @@ A note's text on disk is the truth about *what* is remembered; the database is t
 sure it is, its earlier wordings, what replaced it, and what was deleted on purpose. Both change in one step
 (:meth:`Store.put`): an outbox row first, then the file and the rows together. Whatever stops half-way is finished by the
 next writer. A file somebody changed outside Axon is read in as it is (:meth:`Store.sync`) and never overwritten.
+
+Nobody can tell from a changed file whether a person or a program changed it. Such a change counts for less than what the
+person told Axon: it replaces and removes facts that came from files or a model, but a fact that is pinned or better trusted
+stays (``held='kept'``: active, its line is gone from the file), and a new line that contradicts one, or that was deleted on
+purpose, is not used yet (``held='waits'``: in the file, given to nobody). Both are proposals until the person decides.
 """
 from __future__ import annotations
 
@@ -15,16 +20,22 @@ import os
 import re
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
 from axon.memory import text as tx
 from axon.memory.db import Db, StoreBusy, StoreUnavailable
 
+if TYPE_CHECKING:
+    from axon.memory.importer import Import
+
 __all__ = ["Store", "Who", "Decision", "StoreBusy", "StoreUnavailable", "get", "why_off"]
 
 NOTE_SCOPES = ("global", "project", "repo")
+FROM_FILE = "file"                    # the batch of proposals that a changed file made
+RETRY_S = 60.0                        # before an unfinished change that failed is tried again
+EXPECT_S = 86400.0                    # how long an announced write of a file tool is waited for
 SIMILAR = 0.6                         # a reworded copy of a deleted statement shares this much of its words
 MASS_DELETE = 20                      # more notes than this gone at once is a moved folder, not a wish to forget
 LOG_DAYS = 30
@@ -47,6 +58,7 @@ class Who:
     quote: str = ""
     forgets: bool = True              # a statement this writer removes must not come back by itself
     said_at: float = 0.0              # when the words were said, if that was before now (an import, an old transcript)
+    approved: bool = False            # a person looked at this very change and said yes
 
     @property
     def automatic(self) -> bool:
@@ -61,7 +73,7 @@ def who_is(actor: str, session: str = "") -> Who:
     if a.startswith("model"):
         return Who("model", 0.5, actor, session, forgets=False)
     if a.startswith("dream"):
-        return Who("dream", 0.7, actor, session, forgets=False)          # a person accepted it; the text is a model's
+        return Who("dream", 0.7, actor, session, forgets=False, approved=True)          # a person accepted it; the text is a model's
     if a.startswith("import"):
         return Who("import", 0.4, actor, session, forgets=False)
     if a.startswith("the repository"):
@@ -90,7 +102,7 @@ class Note:
 def read_note(raw: str, file: str) -> Note:
     from axon.agent.memory import split_frontmatter
     from axon.features import memory_files as mf
-    meta, body = split_frontmatter(raw)
+    meta, body = split_frontmatter(raw.removeprefix("\ufeff"))      # some editors put a mark in front
     body = body.strip("\n")
     if body.startswith("# "):
         body = re.sub(r"\A#\s+.*?(?:\n+|$)", "", body, count=1)
@@ -107,6 +119,26 @@ def disk_text(path: Path) -> str | None:
         return path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return None
+
+
+def read_steady(path: Path) -> tuple[str, tuple[int, int]] | None:
+    """The text of a file and its time and size, all of one moment: an editor may save while this reads. None: it is gone,
+    or it kept changing."""
+    for _ in range(3):
+        try:
+            a = path.stat()
+            raw = disk_text(path)
+            b = path.stat()
+        except FileNotFoundError:
+            return None
+        if raw is not None and (a.st_mtime_ns, a.st_size, a.st_ino) == (b.st_mtime_ns, b.st_size, b.st_ino):
+            return raw, (a.st_mtime_ns, a.st_size)
+    return None
+
+
+def guarded(old: Any, who: Who) -> str:
+    """Why a note rewritten by ``who`` may not drop or change the fact ``old`` ('' when it may). A person may always."""
+    return "" if who.approved or who.origin == "user" else outranks(old, who)
 
 
 def outranks(old: Any, who: Who) -> str:
@@ -134,10 +166,12 @@ class Store:
     def __init__(self, path: Path) -> None:
         self.db = Db(path)
         self.home = Path(path).parent
-        self._expected: dict[str, tuple[str, Who]] = {}
         self._key = bytes.fromhex(self.db.meta("hmac_key"))
         self._replaying = False
         self._failed: dict[int, Any] = {}                 # folder that could not be read in -> how it looked then
+        self._stuck: dict[int, tuple[float, str]] = {}    # unfinished change that failed -> when to try again, why
+        self._importing: dict[int, "Import"] = {}
+        self.notices: list[str] = []                      # for the person, shown with the next message
         self.last_import: list[dict[str, Any]] = []
 
     # ── scopes ──────────────────────────────────────────────────────────────
@@ -145,6 +179,8 @@ class Store:
     def folder(ws: Path, kind: str) -> Path:
         from axon.features import memory_files as mf
         d = mf._project_dir_nocreate(Path(ws)) if kind == "project" else mf.scope_dir(Path(ws), kind)
+        if kind == "repo" and mf.leads_out(d):
+            return d.with_name("memory-leads-outside")      # not the scope of whatever it points at, which may be another project's
         return d if d is not None else Path(ws)
 
     def _folder_key(self, folder: Path) -> str:
@@ -181,9 +217,9 @@ class Store:
         return out
 
     def plain(self, ws: Path, kind: str) -> bool:
-        """This folder could not be read into the database: it works as plain files, as before."""
-        row = self.db.one("SELECT problem FROM scopes WHERE key=?", (self._folder_key(self.folder(ws, kind)),))
-        return bool(row and row["problem"])
+        """This folder could not be read into the database, or not yet: it works as plain files, as before."""
+        row = self.db.one("SELECT problem, imported FROM scopes WHERE key=?", (self._folder_key(self.folder(ws, kind)),))
+        return bool(row and (row["problem"] or row["imported"] is None))
 
     def repo_on(self, ws: Path) -> bool:
         """The notes a repository brings along may be given to the model (``/memory repo off`` says no)."""
@@ -233,14 +269,32 @@ class Store:
                 out.append(t)
         return out
 
+    def _buried_exactly(self, scope_ids: Iterable[int], texts: Iterable[str]) -> set[str]:
+        """Those of ``texts`` that were deleted on purpose, word for word."""
+        ids = list(scope_ids)
+        gone = {r[0] for r in self.db.all(f"SELECT exact_hmac FROM tombstones WHERE scope_id IN ({_marks(ids)})", ids)} if ids else set()
+        return {t for t in texts if self._mac(tx.norm(t)) in gone} if gone else set()
+
+    def out_of_sight(self, ws: Path) -> dict[int, str]:
+        """{fact id: text} of lines that are in the notes and must not be used: they wait for the person, or the repository
+        brought back what the person deleted."""
+        ids = self.visible(ws)
+        if not ids:
+            return {}
+        rows = self.db.all(f"SELECT id, text, origin, held FROM facts WHERE scope_id IN ({_marks(ids)}) AND status='active' AND (held='waits' OR origin='repo')", list(ids))
+        back = self._buried_exactly(ids, [r["text"] for r in rows if r["origin"] == "repo"])
+        return {r["id"]: r["text"] for r in rows if r["held"] == "waits" or (r["origin"] == "repo" and r["text"] in back)}
+
     def buried(self, ws: Path, text: str, kinds: Iterable[str] = NOTE_SCOPES) -> bool:
         return bool(self._graves(self.visible(ws, kinds=kinds), text))
 
     def bury_line(self, ws: Path, kind: str, text: str, reason: str = "forgotten") -> None:
         """For a line removed from an instruction file (AXON.md), which the store does not hold."""
         from axon.features import memory_history as mh
-        with self.db.writing():
+        with self.db.writing(), self.db.tx():
             self.bury(self.note_scope(ws, kind), text, reason, mh._ACTOR.get())
+            self.db.removed()
+            self.db.bump()
 
     def keep_out(self, ws: Path, body: str, allow: Iterable[str] = ()) -> tuple[str, int]:
         """``body`` without the statements that were deleted on purpose (for text an automatic writer produced), except
@@ -257,8 +311,26 @@ class Store:
         if not ids:
             return []
         return self.db.all(f"""SELECT f.*, d.file, d.title, d.type FROM facts f LEFT JOIN documents d ON d.id=f.doc_id
-            WHERE f.scope_id IN ({_marks(ids)}) AND f.status=? AND (f.valid_until IS NULL OR f.valid_until > ?) ORDER BY f.scope_id, d.file, f.position, f.id""",
+            WHERE f.scope_id IN ({_marks(ids)}) AND f.status=? AND f.held<>'waits' AND (f.valid_until IS NULL OR f.valid_until > ?) ORDER BY f.scope_id, d.file, f.position, f.id""",
                            [*ids, status, time.time()])
+
+    def near(self, scope_id: int, cl: tx.Claim) -> list[Any]:
+        """The active facts of a scope that could say the same as ``cl`` or contradict it: same text, same slot, or words in
+        common. Not all of them: with 10,000 facts, reading each one takes longer than a person should wait."""
+        if not self.db.fts:
+            return self.facts([scope_id])
+        from axon.memory import retrieve
+        found = {r[0] for r in self.db.all("SELECT id FROM facts WHERE scope_id=? AND norm=? UNION SELECT id FROM facts WHERE scope_id=? AND slot=? AND slot<>''",
+                                           (scope_id, cl.norm, scope_id, cl.slot))}
+        words = sorted(cl.key | cl.rejects | frozenset(cl.said), key=lambda w: (-len(w), w))[:retrieve.MAX_QUERY_WORDS]
+        found |= set(retrieve._rows(self, "facts_fts", retrieve._quoted(words), [scope_id], 200)) if words else set()
+        ids = list(found)
+        return self.db.all(f"""SELECT f.*, d.file, d.title, d.type FROM facts f LEFT JOIN documents d ON d.id=f.doc_id WHERE f.id IN ({_marks(ids)}) AND f.status='active'
+            AND f.held<>'waits' AND (f.valid_until IS NULL OR f.valid_until > ?) ORDER BY d.file, f.position, f.id""", [*ids, time.time()]) if ids else []
+
+    def in_note(self, ws: Path, kind: str, file: str) -> list[Any]:
+        return self.db.all("""SELECT f.*, d.file, d.title, d.type FROM facts f JOIN documents d ON d.id=f.doc_id WHERE d.scope_id=? AND d.file=? AND f.status='active' AND f.held=''
+            ORDER BY f.position, f.id""", (self.note_scope(ws, kind), file))
 
     # Everything that takes a fact's number also takes the scopes the caller may touch (:meth:`visible`): the numbers show
     # up in tool output and web pages, and one project must not reach another's facts with them.
@@ -289,7 +361,8 @@ class Store:
 
     # ── deciding ────────────────────────────────────────────────────────────
     def decide(self, ws: Path, kind: str, text: str, who: Who) -> Decision:
-        """The write policy: secret, deleted on purpose, already known, contradiction, then new."""
+        """The write policy: secret, deleted on purpose, already known, contradiction, then new. ``add`` with facts in
+        ``old``: both may be true, but the older ones could be out of date; the caller may ask."""
         from axon.features import memory_files as mf
         if mf.scan_secrets(text):
             return Decision("secret", reason="looks like a secret")
@@ -297,17 +370,19 @@ class Store:
             return Decision("blocked", reason="you deleted this before")
         new = tx.claim(text)
         clash: list[Any] = []
-        why = ""
-        for f in self.facts([self.note_scope(ws, kind)]):
+        why, maybe, why_maybe = "", [], ""
+        for f in self.near(self.note_scope(ws, kind), new):
             old = tx.claim(f["text"])
-            s = tx.same(new, old)
-            if s:
-                return Decision(s, [f])
+            if s := tx.same(new, old):
+                return Decision("known" if s == "fuller" and (outranks(f, who) or f["held"]) else s, [f])
             if r := tx.contradicts(new, old):
                 clash.append(f)
                 why = why or r
+            elif r := tx.may_replace(new, old):
+                maybe.append(f)
+                why_maybe = r
         if not clash:
-            return Decision("add")
+            return Decision("add", maybe, why_maybe)
         if any(outranks(f, who) for f in clash):
             return Decision("propose", clash, why)
         return Decision("supersede", clash, why)
@@ -316,9 +391,14 @@ class Store:
     @contextlib.contextmanager
     def writing(self, wait_s: float | None = None) -> Iterator[None]:
         with self.db.writing(wait_s) as first:
-            if first and not self._replaying and self.db.one("SELECT 1 FROM outbox LIMIT 1"):
+            if first and not self._replaying and self._due():
                 self._replay()
             yield
+
+    def _due(self) -> list[int]:
+        """Unfinished changes to finish now. One that failed waits a while, so that it does not hold up every other write."""
+        now = time.monotonic()
+        return [r["id"] for r in self.db.all("SELECT id FROM outbox ORDER BY id") if self._stuck.get(r["id"], (0.0, ""))[0] <= now]
 
     def put(self, ws: Path, kind: str, file: str, text: str | None, who: Who, action: str, apply: Callable[[], Any], note: str = "") -> Any:
         """Make ``text`` the content of a note (None: delete it). ``apply`` writes the file, its history and the index.
@@ -326,180 +406,330 @@ class Store:
         with self.writing():
             folder = self.folder(ws, kind)
             sid = self.note_scope(ws, kind)
+            for r in self.db.all("SELECT id FROM outbox WHERE scope_id=? AND file=?", (sid, file)):
+                raise OSError(f"An earlier change to {file} is not finished yet ({self._stuck.get(r['id'], (0.0, 'unknown reason'))[1]}). Nothing was changed.")
             self._sync_folder(ws, kind, sid, folder, only=file)
             if self.plain(ws, kind):
+                if text is not None and sid in self._importing:
+                    self.expect(folder / file, text, who)
                 return apply()
             with self.db.tx() as c:
                 job = c.execute("INSERT INTO outbox(scope_id, file, ws, base_sha, text, who, action, note, ts) VALUES(?,?,?,?,?,?,?,?,?)",
                                 (sid, file, str(ws), sha(disk_text(folder / file)), text, json.dumps(asdict(who)), action, note, time.time())).lastrowid
+            told = len(self.notices)
             try:
                 with self.db.tx() as c:
                     self._ingest(sid, file, text, who, moved=note.startswith("moved"))
                     res = apply()
-                    self._stamp(sid, file, folder / file)
+                    self._stamp_ours(sid, file, folder / file, text)
                     c.execute("DELETE FROM outbox WHERE id=?", (job,))
                     self.db.bump()
                 return res
             except BaseException:
+                del self.notices[told:]
                 with contextlib.suppress(StoreUnavailable), self.db.tx() as c:
                     c.execute("DELETE FROM outbox WHERE id=?", (job,))
                 raise
 
     def _replay(self) -> None:
-        """Finish what a process that died had started."""
-        from axon.features import memory_files as mf
-        from axon.features import memory_history as mh
+        """Finish what a process that died had started. One change that cannot be finished holds up only its own note."""
         self._replaying = True
         try:
-            for r in self.db.all("SELECT o.*, s.kind, s.root FROM outbox o JOIN scopes s ON s.id=o.scope_id ORDER BY o.id"):
-                path, ws = Path(r["root"]) / r["file"], Path(r["ws"])
-                now = disk_text(path)
-                who = Who(**json.loads(r["who"]))
-                if sha(now) in (r["base_sha"], sha(r["text"])):
-                    if sha(now) != r["base_sha"]:                     # the file was written, its history perhaps not
-                        logged = mh.versions(ws, mh.note_key(r["kind"], r["file"]))
-                        now = logged[-1].text if logged and logged[-1].action != "deleted" else None
-                    with self.db.tx() as c:
-                        self._ingest(r["scope_id"], r["file"], r["text"], who, moved=str(r["note"]).startswith("moved"))
-                        mf._finish_write(ws, r["kind"], path, now, r["text"], r["action"], r["note"], who)
-                        self._stamp(r["scope_id"], r["file"], path)
-                        c.execute("DELETE FROM outbox WHERE id=?", (r["id"],))
-                        self.db.bump()
-                else:                                                 # edited since: the edit stays, ours goes to the trash
-                    if r["text"]:
-                        mf._trash_text(ws, r["kind"], r["file"], r["text"])
-                    with self.db.tx() as c:
-                        c.execute("DELETE FROM outbox WHERE id=?", (r["id"],))
+            for i in self._due():
+                r = self.db.one("SELECT o.*, s.kind, s.root FROM outbox o JOIN scopes s ON s.id=o.scope_id WHERE o.id=?", (i,))
+                if r is None:
+                    continue
+                try:
+                    self._finish(r)
+                    self._stuck.pop(i, None)
+                except StoreUnavailable:
+                    raise
+                except (OSError, ValueError, TypeError) as e:
+                    if i not in self._stuck:
+                        self.notices.append(f"a change to {r['file']} is not finished yet and is tried again later: {e}")
+                    self._stuck[i] = (time.monotonic() + RETRY_S, str(e))
         finally:
             self._replaying = False
 
-    def expect(self, path: Path, text: str, who: Who) -> None:
-        """The file tools are about to write this memory file themselves: credit the change to them, not to a person."""
-        if len(self._expected) > 200:
-            self._expected.clear()
-        self._expected[os.path.realpath(path)] = (sha(text), who)
+    def _finish(self, r: Any) -> None:
+        from axon.features import memory_files as mf
+        from axon.features import memory_history as mh
+        path, ws = Path(r["root"]) / r["file"], Path(r["ws"])
+        now = disk_text(path)
+        who = Who(**json.loads(r["who"]))
+        if sha(now) in (r["base_sha"], sha(r["text"])):
+            if sha(now) != r["base_sha"]:                     # the file was written, its history perhaps not
+                logged = mh.versions(ws, mh.note_key(r["kind"], r["file"]))
+                now = logged[-1].text if logged and logged[-1].action != "deleted" else None
+            with self.db.tx() as c:
+                self._ingest(r["scope_id"], r["file"], r["text"], who, moved=str(r["note"]).startswith("moved"))
+                mf._finish_write(ws, r["kind"], path, now, r["text"], r["action"], r["note"], who)
+                self._stamp_ours(r["scope_id"], r["file"], path, r["text"])
+                c.execute("DELETE FROM outbox WHERE id=?", (r["id"],))
+                self.db.bump()
+        else:                                                 # edited since: the edit stays, ours goes to the trash
+            if r["text"]:
+                mf._trash_text(ws, r["kind"], r["file"], r["text"])
+            with self.db.tx() as c:
+                c.execute("DELETE FROM outbox WHERE id=?", (r["id"],))
 
     # ── files changed outside Axon ──────────────────────────────────────────
-    def sync(self, ws: Path, wait_s: float = 3.0) -> bool:
-        """Take in what changed in this workspace's memory folders. False when another process kept the lock."""
+    def expect(self, path: Path, text: str, who: Who) -> None:
+        """A file tool is about to write this memory file itself: whichever process reads the file in credits the change
+        to it, and not to a person."""
+        with self.db.tx() as c:
+            c.execute("DELETE FROM expected WHERE ts<?", (time.time() - EXPECT_S,))
+            c.execute("INSERT OR REPLACE INTO expected VALUES(?,?,?,?)", (os.path.realpath(path), sha(text), json.dumps(asdict(who)), time.time()))
+
+    def _writer(self, path: Path, raw: str, kind: str) -> Who:
+        """Who changed this file: the announced writer when the text is the announced one, else somebody outside Axon."""
+        p = os.path.realpath(path)
+        r = self.db.one("SELECT sha, who FROM expected WHERE path=?", (p,))
+        with self.db.tx() as c:
+            c.execute("DELETE FROM expected WHERE path=?", (p,))
+        if r is not None and r["sha"] == sha(raw):
+            return Who(**json.loads(r["who"]))
+        return who_is("the repository" if kind == "repo" else "outside edit")
+
+    def sync(self, ws: Path, wait_s: float = 3.0, *, whole: bool = False) -> bool:
+        """Take in what changed in this workspace's memory folders. False when another process kept the lock. A large folder
+        that was never read in is read in the background, unless ``whole``: then this waits for it."""
         stale = [k for k in NOTE_SCOPES if self._stale(ws, k)]
-        if not stale and not self.db.one("SELECT 1 FROM outbox LIMIT 1"):
-            return True
-        try:
-            with self.writing(wait_s):
-                for kind in stale:
-                    folder = self.folder(ws, kind)
-                    self._sync_folder(ws, kind, self.note_scope(ws, kind), folder)
-        except StoreBusy:
-            return False
+        if stale or self._due():
+            try:
+                with self.writing(wait_s):
+                    for kind in stale:
+                        folder = self.folder(ws, kind)
+                        self._sync_folder(ws, kind, self.note_scope(ws, kind), folder)
+            except StoreBusy:
+                return False
+        if whole:                                   # also an import that an earlier call started
+            for job in list(self._importing.values()):
+                job.join()
         return True
 
     @staticmethod
-    def _listing(folder: Path) -> dict[str, tuple[int, int]] | None:
-        from axon.features.memory_files import INDEX
+    def _listing(folder: Path, kind: str = "") -> dict[str, tuple[int, int]] | None:
+        from axon.features import memory_files as mf
         try:
+            if kind == "repo" and mf.leads_out(folder):
+                return None
             with os.scandir(folder) as it:
                 return {e.name: (e.stat().st_mtime_ns, e.stat().st_size) for e in it
-                        if e.name.endswith(".md") and e.name != INDEX and not e.name.startswith(".") and e.is_file()}
+                        if e.name.endswith(".md") and e.name != mf.INDEX and not e.name.startswith(".") and e.is_file()
+                        and not (kind == "repo" and mf.is_link(e))}
         except OSError:
             return None
 
     def _stale(self, ws: Path, kind: str) -> bool:
         folder = self.folder(ws, kind)
         row = self.db.one("SELECT id, imported FROM scopes WHERE key=?", (self._folder_key(folder),))
-        now = self._listing(folder)
+        now = self._listing(folder, kind)
         if row is None or row["imported"] is None:
-            return bool(now) and (row is None or self._failed.get(row["id"]) != now)
+            return bool(now) and (row is None or (row["id"] not in self._importing and self._failed.get(row["id"]) != now))
         return (now or {}) != {d["file"]: (d["mtime"], d["size"]) for d in self.db.all("SELECT file, mtime, size FROM documents WHERE scope_id=?", (row["id"],))}
 
     def _sync_folder(self, ws: Path, kind: str, sid: int, folder: Path, only: str = "") -> None:
-        now = self._listing(folder)
         row = self.db.one("SELECT imported FROM scopes WHERE id=?", (sid,))
         if row is not None and row["imported"] is None:
             from axon.memory import importer
-            if sid not in self._failed or self._failed[sid] != now:
-                if importer.first_use(self, ws, kind, sid, folder)["problem"]:
-                    self._failed[sid] = now
+            now = self._listing(folder, kind)
+            if sid not in self._importing and (sid not in self._failed or self._failed[sid] != now):
+                importer.begin(self, ws, kind, sid, folder, now)
             return
-        known = {d["file"]: (d["mtime"], d["size"]) for d in self.db.all("SELECT file, mtime, size FROM documents WHERE scope_id=?", (sid,))}
-        files = now or {}
-        changed = [f for f in files if files[f] != known.get(f) and (not only or f == only)]
-        gone = [f for f in known if f not in files and (not only or f == only)]
+        known = {d["file"]: (d["mtime"], d["size"]) for d in self.db.all("SELECT file, mtime, size FROM documents WHERE scope_id=?" + (" AND file=?" if only else ""), (sid, only) if only else (sid,))}
+        files = self._one(folder, only, kind) if only else self._listing(folder, kind) or {}
+        changed = [f for f in files if files[f] != known.get(f)]
+        gone = [f for f in known if f not in files]
         if not changed and not gone:
             return
-        mass = now is None or len(gone) > MASS_DELETE
+        away = len(gone) > MASS_DELETE or not folder.is_dir()                  # a moved folder is not a wish to forget
         with self.db.tx():
             for f in changed:
-                raw = disk_text(folder / f)
-                if raw is None:
-                    continue
-                want, who = self._expected.pop(os.path.realpath(folder / f), ("", None))
-                if who is None or want != sha(raw):
-                    who = who_is("the repository" if kind == "repo" else "outside edit")
-                self._ingest(sid, f, raw, who)
-                self._stamp(sid, f, folder / f)
+                got = read_steady(folder / f)
+                if got is None:
+                    continue                                 # somebody is writing it: the next look finds it finished
+                raw, stamp = got
+                self._ingest(sid, f, raw, self._writer(folder / f, raw, kind))
+                self._stamp(sid, f, stamp)
             for f in gone:
-                self._ingest(sid, f, None, who_is("the repository" if kind == "repo" or mass else "outside edit"))
+                self._ingest(sid, f, None, who_is("the repository") if kind == "repo" else replace(who_is("outside edit"), forgets=not away))
             self.db.bump()
 
-    def _stamp(self, sid: int, file: str, path: Path) -> None:
-        with contextlib.suppress(OSError), self.db.tx() as c:
-            st = path.stat()
-            c.execute("UPDATE documents SET mtime=?, size=? WHERE scope_id=? AND file=?", (st.st_mtime_ns, st.st_size, sid, file))
+    def _one(self, folder: Path, file: str, kind: str) -> dict[str, tuple[int, int]]:
+        from axon.features import memory_files as mf
+        p = folder / file
+        try:
+            if kind == "repo" and (mf.leads_out(folder) or mf.is_link(p)):
+                return {}
+            st = p.stat()
+            return {file: (st.st_mtime_ns, st.st_size)}
+        except OSError:
+            return {}
+
+    def _stamp(self, sid: int, file: str, stamp: tuple[int, int]) -> None:
+        with self.db.tx() as c:
+            c.execute("UPDATE documents SET mtime=?, size=? WHERE scope_id=? AND file=?", (*stamp, sid, file))
+
+    def _stamp_ours(self, sid: int, file: str, path: Path, text: str | None) -> None:
+        """The file as Axon just wrote it. If it is something else already, the next look reads that in."""
+        got = read_steady(path) if text is not None else None
+        if got is not None and got[0] == text:
+            self._stamp(sid, file, got[1])
 
     # ── text -> facts ───────────────────────────────────────────────────────
     def _ingest(self, sid: int, file: str, raw: str | None, who: Who, *, moved: bool = False) -> None:
         """Make the facts of one note match its text: same statement, same fact; a reworded one is a new version; one that
-        says otherwise replaces the old fact; one that is gone is retired."""
+        says otherwise replaces the old fact; one that is gone is retired. Where ``who`` may not do that (:func:`guarded`),
+        the old fact stays and the difference becomes a proposal."""
         from axon.features import memory_files as mf
         doc = self.db.one("SELECT * FROM documents WHERE scope_id=? AND file=?", (sid, file))
-        old = self.db.all("SELECT * FROM facts WHERE doc_id=? AND status='active' ORDER BY position, id", (doc["id"],)) if doc else []
+        if raw is not None and doc and doc["sha"] == sha(raw):
+            return
+        rows = self.db.all("SELECT * FROM facts WHERE doc_id=? AND status='active' ORDER BY position, id", (doc["id"],)) if doc else []
+        old, kept = [f for f in rows if f["held"] != "kept"], [f for f in rows if f["held"] == "kept"]
+        ask: list[tuple[str, Any, str, str]] = []                      # op, old fact, new text, why
         with self.db.tx() as c:
             if raw is None:
-                for f in old:
-                    self._retire(f, who, "moved" if moved else "deleted", bury=who.forgets and not moved)
+                for f in old if moved or who.origin != "user" else rows:
+                    if f["held"] == "waits":
+                        self._drop_waiting(f)
+                    elif not moved and guarded(f, who):
+                        self._keep(f)
+                        ask.append(("retire", f, "", "its note was deleted"))
+                    else:
+                        self._retire(f, who, "moved" if moved else "deleted", bury=who.forgets and not moved)
                 if doc:
                     c.execute("DELETE FROM documents WHERE id=?", (doc["id"],))
+                self._ask(sid, file, ask, who)
                 return
             note = read_note(raw, file)
-            if doc and doc["sha"] == sha(raw):
-                return
             c.execute("INSERT INTO documents(scope_id, file, title, type, sha) VALUES(?,?,?,?,?) ON CONFLICT(scope_id, file) DO UPDATE SET title=excluded.title, "
                       "type=excluded.type, sha=excluded.sha", (sid, file, note.title, note.type, sha(raw)))
             doc_id = self.db.one("SELECT id FROM documents WHERE scope_id=? AND file=?", (sid, file))["id"]      # type: ignore[index]
             topic = _TOPIC_FILES.get(file.replace("-older", "")) or TOPIC_OF_TYPE.get(note.type, "facts")
+            # also those whose whole file went: they have no place now, and this can be it
+            kept += self.db.all("SELECT * FROM facts WHERE scope_id=? AND status='active' AND held='kept' AND doc_id IS NULL", (sid,))
             by_norm: dict[str, list[Any]] = {}
-            for f in old:
+            for f in [*old, *kept]:
                 by_norm.setdefault(f["norm"], []).append(f)
             fresh: list[tuple[int, str]] = []
             parts = tx.units(note.body)
             for pos, u in enumerate(parts):
-                n = tx.norm(u.text) or u.text.strip()
-                same = by_norm.get(n)
+                same = by_norm.get(tx.norm(u.text) or u.text.strip())
                 if same:
                     f = same.pop(0)
-                    if f["position"] != pos or f["text"] != u.text:
-                        c.execute("UPDATE facts SET position=?, text=? WHERE id=?", (pos, u.text, f["id"]))
+                    if f["held"] == "kept":                           # its line is back: nothing to decide any more
+                        self._settle_about(f, "stale")
+                    if f["position"] != pos or f["text"] != u.text or f["held"] == "kept":
+                        c.execute("UPDATE facts SET doc_id=?, position=?, text=?, held=CASE held WHEN 'kept' THEN '' ELSE held END WHERE id=?", (doc_id, pos, u.text, f["id"]))
                 elif not mf.scan_secrets(u.text):
                     fresh.append((pos, u.text))
             left = [f for fs in by_norm.values() for f in fs]
+            for f in [f for f in left if f["held"] == "waits"]:       # was never used, and its line is gone again
+                self._drop_waiting(f)
+                left.remove(f)
+            lifts = who.origin == "user" or who.approved
+            back = set() if lifts else self._buried_exactly([sid], [t for _p, t in fresh])
             for pos, t in fresh:
                 cl = tx.claim(t)
-                was = next((f for f in left if tx.contradicts(cl, tx.claim(f["text"]))), None)      # the note's text is already rewritten
-                if was is not None:
-                    left.remove(was)
-                    new_id = self._add(sid, doc_id, pos, topic, t, who, note.title)
-                    self._supersede(was, new_id, who, tx.contradicts(cl, tx.claim(was["text"])))
+                if t in back:
+                    self._wait(self._add(sid, doc_id, pos, topic, t, who, note.title))
+                    if who.origin != "repo":                          # a repository brings its old notes back all the time: no question each time
+                        ask.append(("add", None, t, "you deleted this before, and the file says it again"))
                     continue
-                was = max(left, key=lambda f: tx.alike(cl.key, tx.key(f["text"])), default=None)
-                if was is not None and (tx.same(cl, tx.claim(was["text"])) or tx.alike(cl.key, tx.key(was["text"])) >= 0.5):
-                    left.remove(was)
-                    self._reword(was, pos, t, who, note.title)
-                else:
+                was = next((f for f in left if tx.contradicts(cl, tx.claim(f["text"]))), None)      # the note's text is already rewritten
+                why = tx.contradicts(cl, tx.claim(was["text"])) if was is not None else ""
+                if was is None:
+                    was = max(left, key=lambda f: tx.alike(cl.key, tx.key(f["text"])), default=None)
+                    if was is not None and not (tx.same(cl, tx.claim(was["text"])) or tx.alike(cl.key, tx.key(was["text"])) >= 0.5):
+                        was = None
+                if was is None and not lifts and not moved:           # it can also contradict what another note says
+                    was = next((f for f in self.near(sid, cl) if f["doc_id"] != doc_id and guarded(f, who) and tx.contradicts(cl, tx.claim(f["text"]))), None)
+                    if was is not None:
+                        self._wait(self._add(sid, doc_id, pos, topic, t, who, note.title))
+                        ask.append(("supersede", was, t, tx.contradicts(cl, tx.claim(was["text"]))))
+                        continue
+                if was is None:
                     self._add(sid, doc_id, pos, topic, t, who, note.title)
+                    continue
+                left.remove(was)
+                if not moved and guarded(was, who):
+                    self._keep(was)
+                    self._wait(self._add(sid, doc_id, pos, topic, t, who, note.title))
+                    ask.append(("supersede", was, t, why or "says it in other words"))
+                elif why or was["held"]:
+                    self._supersede(was, self._add(sid, doc_id, pos, topic, t, who, note.title), who, why or "reworded")
+                    self._settle_about(was, "stale")
+                else:
+                    self._reword(was, pos, t, who, note.title)
             rewritten = bool(fresh) and not any(u.bullet for u in parts)         # prose replaced by other prose is an edit
             for f in left:
-                self._retire(f, who, "removed", bury=who.forgets and not moved and not rewritten)
+                if f["held"] == "kept":
+                    if f["doc_id"] is not None and not self.db.one("SELECT 1 FROM proposals WHERE fact_id=? AND status='open'", (f["id"],)):
+                        ask.append(("retire", f, "", "its line was removed from the file"))
+                elif not moved and guarded(f, who):
+                    self._keep(f)
+                    ask.append(("retire", f, "", "its line was removed from the file"))
+                else:
+                    self._retire(f, who, "removed", bury=who.forgets and not moved and not rewritten)
+            self._ask(sid, file, ask, who)
+
+    # ── what a changed file may not decide alone ────────────────────────────
+    def _keep(self, f: Any) -> None:
+        with self.db.tx() as c:
+            c.execute("UPDATE facts SET held='kept' WHERE id=?", (f["id"],))
+
+    def _wait(self, fact_id: int) -> None:
+        with self.db.tx() as c:
+            c.execute("UPDATE facts SET held='waits', pinned=0 WHERE id=?", (fact_id,))
+
+    def _drop_waiting(self, f: Any) -> None:
+        with self.db.tx() as c:
+            c.execute("UPDATE proposals SET status='stale', decided=? WHERE scope_id=? AND batch=? AND status='open' AND new_text=?", (time.time(), f["scope_id"], FROM_FILE, f["text"]))
+            self._index(f["id"])
+            if int(f["version"]) > 1:                                 # it has a history from before it was deleted
+                c.execute("UPDATE facts SET status='retired', held='', doc_id=NULL, updated=? WHERE id=?", (time.time(), f["id"]))
+            else:
+                c.execute("DELETE FROM facts WHERE id=?", (f["id"],))
+
+    def _settle_about(self, f: Any, status: str) -> None:
+        with self.db.tx() as c:
+            c.execute("UPDATE proposals SET status=?, decided=? WHERE fact_id=? AND batch=? AND status='open'", (status, time.time(), f["id"], FROM_FILE))
+
+    def _ask(self, sid: int, file: str, ask: list[tuple[str, Any, str, str]], who: Who) -> None:
+        if not ask:
+            return
+        with self.db.tx() as c:
+            for op, f, new, why in ask:
+                if f is not None:
+                    self._settle_about(f, "stale")                    # about an earlier state of the file
+                c.execute("INSERT INTO proposals(scope_id, batch, op, file, old_text, new_text, reason, trust, fact_id, base_version, created) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                          (sid, FROM_FILE, op, file, f["text"] if f is not None else "", new, why, who.trust, f["id"] if f is not None else None,
+                           f["version"] if f is not None else None, time.time()))
+        first = tx.one_line(next((f["text"] for _o, f, _n, _w in ask if f is not None), ask[0][2]))[:80]
+        first = f"\"{first[:60]}\"" + (f" and {len(ask) - 1} more" if len(ask) > 1 else "")
+        self.notices.append(f"your note stays: {first}. {file} was changed and says otherwise: /memory proposals" if ask[0][1] is not None else
+                            f"still left out: {first}. You deleted it, {file} has it again: /memory proposals")
+
+    def confirm(self, scope_id: int, text: str, who: Who) -> Any | None:
+        """The person agrees to a line that waits in a note: from now on it is theirs. None: the line is not there any more."""
+        f = self.db.one("SELECT * FROM facts WHERE scope_id=? AND norm=? AND status='active' AND held='waits' LIMIT 1", (scope_id, tx.norm(text) or text.strip()))
+        if f is not None:
+            with self.db.tx() as c:
+                self.unbury([scope_id], f["text"])
+                c.execute("UPDATE facts SET held='', origin=?, trust=?, confidence=?, updated=? WHERE id=?", (who.origin, who.trust, who.trust, time.time(), f["id"]))
+        return f
+
+    def let_go(self, f: Any, by: int | None, who: Who, reason: str) -> None:
+        """Take a fact out whose line is not in any file any more: replaced by the fact ``by``, or deleted."""
+        with self.db.tx():
+            if by is None:
+                self._retire(f, who, reason, bury=who.forgets)
+            else:
+                self._supersede(f, by, who, reason)
+            self._settle_about(f, "stale")
+            self.db.bump()
 
     def _index(self, fact_id: int, text: str = "", context: str = "") -> None:
         with self.db.tx() as c:
@@ -512,13 +742,15 @@ class Store:
     def _add(self, sid: int, doc_id: int | None, pos: int, topic: str, text: str, who: Who, title: str = "", valid_until: float | None = None) -> int:
         cl, now = tx.claim(text), time.time()
         with self.db.tx() as c:
-            if not who.automatic:
+            if who.origin == "user" or who.approved or (who.origin == "said" and who.trust >= 1.0):
                 self.unbury([sid], text)
             back = self.db.one("SELECT * FROM facts WHERE scope_id=? AND norm=? AND status='retired' ORDER BY updated DESC LIMIT 1", (sid, cl.norm))
             if back is not None:                                    # restored, undone or moved between notes: the same fact, with its history
-                c.execute("UPDATE facts SET status='active', doc_id=?, position=?, topic=?, text=?, updated=?, version=version+1, reason='', "
-                          "said_at=MAX(said_at, ?), ended_at=NULL, trust=MAX(trust, ?), confidence=MAX(confidence, ?) WHERE id=?",
-                          (doc_id, pos, topic, text, now, who.said_at or 0, who.trust, who.trust, back["id"]))
+                less = who.trust < back["trust"]                    # but not with the trust of whoever wrote it before
+                c.execute("UPDATE facts SET status='active', held='', doc_id=?, position=?, topic=?, text=?, updated=?, version=version+1, reason='', "
+                          "said_at=MAX(said_at, ?), ended_at=NULL, trust=?, confidence=?, origin=?, pinned=? WHERE id=?",
+                          (doc_id, pos, topic, text, now, who.said_at or 0, who.trust, who.trust, who.origin if who.trust != back["trust"] else back["origin"],
+                           0 if less else back["pinned"], back["id"]))
                 fid, version = int(back["id"]), int(back["version"]) + 1
             else:
                 fid = int(c.execute("""INSERT INTO facts(scope_id, doc_id, position, kind, topic, slot, polarity, text, norm, status, origin, trust, confidence,
@@ -539,19 +771,19 @@ class Store:
                        importance_of(text, f["topic"]), kind_of(text, f["topic"]), f["id"]))
             c.execute("INSERT INTO fact_versions VALUES(?,?,?,?,?,?,?)", (f["id"], version, text, who.actor, who.session, "reworded", now))
             c.execute("INSERT INTO sources(fact_id, kind, session, quote, ts) VALUES(?,?,?,?,?)", (f["id"], who.origin, who.session, who.quote, now))
-            if not who.automatic:
+            if who.origin == "user" or who.approved:
                 self.unbury([f["scope_id"]], text)
         self._index(f["id"], text, title)
 
     def _supersede(self, f: Any, by: int, who: Who, reason: str) -> None:
         with self.db.tx() as c:
-            c.execute("UPDATE facts SET status='superseded', superseded_by=?, updated=?, ended_at=(SELECT said_at FROM facts WHERE id=?), reason=? WHERE id=?",
+            c.execute("UPDATE facts SET status='superseded', held='', superseded_by=?, updated=?, ended_at=(SELECT said_at FROM facts WHERE id=?), reason=? WHERE id=?",
                       (by, time.time(), by, reason, f["id"]))
         self._index(f["id"])
 
     def _retire(self, f: Any, who: Who, reason: str, *, bury: bool) -> None:
         with self.db.tx() as c:
-            c.execute("UPDATE facts SET status='retired', doc_id=NULL, updated=?, ended_at=?, reason=? WHERE id=?", (time.time(), time.time(), reason, f["id"]))
+            c.execute("UPDATE facts SET status='retired', held='', doc_id=NULL, updated=?, ended_at=?, reason=? WHERE id=?", (time.time(), time.time(), reason, f["id"]))
             c.execute("DELETE FROM retrieval_log WHERE fact_id=?", (f["id"],))                 # its reasons quote the fact's words
             twin = self.db.one("SELECT 1 FROM facts WHERE scope_id=? AND norm=? AND status='active' LIMIT 1", (f["scope_id"], f["norm"]))
             if bury and twin is None:
@@ -570,7 +802,7 @@ class Store:
                 c.execute("DELETE FROM retrieval_log WHERE fact_id=?", (i,))
                 c.execute("DELETE FROM proposals WHERE fact_id=? AND scope_id=?", (i, f["scope_id"]))
             for p in self.db.all("SELECT id, old_text, new_text FROM proposals WHERE scope_id=? AND status='open'", (f["scope_id"],)):
-                if f["norm"] and any(f["norm"] in tx.norm(t) for t in (p["old_text"], p["new_text"])):
+                if any(f["norm"] == tx.norm(t) for t in (p["old_text"], p["new_text"]) if t):
                     c.execute("DELETE FROM proposals WHERE id=?", (p["id"],))
 
     def link_superseded(self, ws: Path, kind: str, old_ids: Iterable[int], new_text: str, reason: str) -> None:
@@ -629,7 +861,8 @@ class Store:
         """Forget what was kept for one chat (or one task of it) only."""
         key = f"task:{session}:{task}" if task else f"session:{session}"
         with self.db.writing(), self.db.tx() as c:
-            rows = self.db.all("SELECT f.id FROM facts f JOIN scopes s ON s.id=f.scope_id WHERE s.key=? OR (?='' AND s.key LIKE ?)", (key, task, f"task:{session}:%"))
+            tasks = f"task:{session}:"
+            rows = self.db.all("SELECT f.id FROM facts f JOIN scopes s ON s.id=f.scope_id WHERE s.key=? OR (?='' AND substr(s.key, 1, ?)=?)", (key, task, len(tasks), tasks))
             for r in rows:
                 self._index(r["id"])
                 c.execute("DELETE FROM facts WHERE id=?", (r["id"],))
@@ -645,35 +878,41 @@ class Store:
                                (sid, batch, op, file, old, new))
             if have:
                 return int(have["id"])
-            was = next((f for f in self.facts([sid]) if f["norm"] == tx.norm(old) and (not file or op == "add" or f["file"] == file)), None) if old else None
+            was = self.db.one("SELECT f.id, f.version FROM facts f LEFT JOIN documents d ON d.id=f.doc_id WHERE f.scope_id=? AND f.norm=? AND f.status='active' AND f.held<>'waits' "
+                              "AND (?='' OR ?='add' OR d.file=?) ORDER BY f.id LIMIT 1", (sid, tx.norm(old) or old.strip(), file, op, file)) if old else None
             return int(c.execute("INSERT INTO proposals(scope_id, batch, op, file, old_text, new_text, topic, reason, evidence, trust, fact_id, base_version, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                  (sid, batch, op, file, old, new, topic, reason, evidence, trust, was["id"] if was else None, was["version"] if was else None, time.time())).lastrowid or 0)
 
-    def proposals(self, ws: Path, *, status: str = "open", batch: str | None = None, kind: str = "project") -> list[Any]:
-        sid = self.note_scope(ws, kind)
-        q = "SELECT * FROM proposals WHERE scope_id=?" + (" AND status=?" if status else "") + (" AND batch=?" if batch is not None else "") + " ORDER BY id"
-        return self.db.all(q, [sid, *([status] if status else []), *([batch] if batch is not None else [])])
+    def proposals(self, ws: Path, *, status: str = "open", batch: str | None = None) -> list[Any]:
+        """The proposals of every scope seen from here."""
+        ids = list(self.visible(ws))
+        q = f"SELECT * FROM proposals WHERE scope_id IN ({_marks(ids)})" + (" AND status=?" if status else "") + (" AND batch=?" if batch is not None else "") + " ORDER BY id"
+        return self.db.all(q, [*ids, *([status] if status else []), *([batch] if batch is not None else [])]) if ids else []
 
     def proposal(self, ws: Path, pid: int) -> Any | None:
-        return self.db.one("SELECT * FROM proposals WHERE id=? AND scope_id=?", (pid, self.note_scope(ws, "project")))
+        ids = list(self.visible(ws))
+        return self.db.one(f"SELECT * FROM proposals WHERE id=? AND scope_id IN ({_marks(ids)})", (pid, *ids)) if ids else None
 
     def current(self, p: Any) -> Any | None:
         """The fact a proposal is about, if it still is what it was when the proposal was made; else None: it is stale."""
         f = self.fact(p["fact_id"], [p["scope_id"]]) if p["fact_id"] else None
         return f if f is not None and f["status"] == "active" and f["version"] == p["base_version"] else None
 
-    def settle(self, ws: Path, pid: int, status: str, kind: str = "project") -> None:
+    def settle(self, ws: Path, pid: int, status: str) -> None:
+        ids = list(self.visible(ws))
         with self.db.tx() as c:
-            c.execute("UPDATE proposals SET status=?, decided=? WHERE id=? AND scope_id=?", (status, time.time(), pid, self.note_scope(ws, kind)))
+            c.execute(f"UPDATE proposals SET status=?, decided=? WHERE id=? AND scope_id IN ({_marks(ids)})", (status, time.time(), pid, *ids))
 
     # ── health ──────────────────────────────────────────────────────────────
     def state(self, ws: Path) -> dict[str, Any]:
         ids = self.visible(ws)
         n = {r["status"]: r["n"] for r in self.db.all(f"SELECT status, COUNT(*) n FROM facts WHERE scope_id IN ({_marks(ids)}) GROUP BY status", list(ids))} if ids else {}
         problems = [f"{r['root']}: {r['problem']}" for r in self.db.all("SELECT root, problem FROM scopes WHERE problem<>''")]
+        problems += [f"{Path(r['root']) / r['file']}: a change is not finished yet ({self._stuck.get(r['id'], (0.0, 'waiting'))[1]})"
+                     for r in self.db.all("SELECT o.id, o.file, s.root FROM outbox o JOIN scopes s ON s.id=o.scope_id")]
         return {"path": str(self.db.path), "active": n.get("active", 0), "superseded": n.get("superseded", 0), "retired": n.get("retired", 0),
                 "deleted_marks": len(self.db.all(f"SELECT 1 FROM tombstones WHERE scope_id IN ({_marks(ids)})", list(ids))) if ids else 0,
-                "open_proposals": len(self.proposals(ws)), "full_text": self.db.fts, "problems": problems,
+                "open_proposals": len(self.proposals(ws)), "reading": [str(j.folder) for j in list(self._importing.values())], "full_text": self.db.fts, "problems": problems,
                 "backups": sorted({r["backup"] for r in self.db.all("SELECT backup FROM scopes WHERE backup<>''")})}
 
 

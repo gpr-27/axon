@@ -68,14 +68,19 @@ def settle_contradictions(st: Store, ws: Path, scope: str, file: str, before: st
     if not new or len(new) > 3:
         return []
     out: list[str] = []
-    for f in st.facts([st.note_scope(ws, scope)]):
-        if f["file"] in (None, file):
-            continue
-        for t in new:
-            why = tx.contradicts(tx.claim(t), tx.claim(f["text"]))
-            if why:
-                change(ws, scope, f["file"], drop=[f["text"]], who=Who(who.origin, who.trust, who.actor, who.session, forgets=False), note=f"replaced by {file}")
-                st.link_superseded(ws, scope, [f["id"]], t, why)
-                out.append(tx.one_line(f["text"])[:100])
-                break
+    sid, seen = st.note_scope(ws, scope), set()
+    for t in new:
+        cl = tx.claim(t)
+        for f in st.near(sid, cl):
+            why = tx.contradicts(cl, tx.claim(f["text"])) if f["id"] not in seen and (f["file"] != file or f["held"]) else ""
+            if not why:
+                continue
+            seen.add(f["id"])
+            mine = Who(who.origin, who.trust, who.actor, who.session, forgets=False)
+            if f["held"]:                                               # no file says it any more
+                st.let_go(f, None, mine, why)
+            else:
+                change(ws, scope, f["file"], drop=[f["text"]], who=mine, note=f"replaced by {file}")
+            st.link_superseded(ws, scope, [f["id"]], t, why)
+            out.append(tx.one_line(f["text"])[:100])
     return out

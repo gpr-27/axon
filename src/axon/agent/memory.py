@@ -390,7 +390,8 @@ class MemoryLoader:
         self.loaded: list[InstructionFile] = []
         self.pending_rules: list[InstructionFile] = []   # path-scoped rules not yet triggered
         self._dirs_checked: set[str] = set()
-        self.core_ids: set[int] = set()                  # saved facts in the system prompt (axon.memory), and the state
+        self.core_ids: dict[int, int] = {}               # saved facts in the system prompt (axon.memory), and the state
+        self.memory_basis: Any = None                    # (axon.memory.chat.basis)
         self.memory_revision = 0                         # of the memory they were read from
 
     def _excluded(self, p: Path) -> bool:
@@ -444,11 +445,20 @@ class MemoryLoader:
                 for name in LOCAL_FILES:
                     self._take(d / name, "project")
         saved: list[InstructionFile] = []
+        try:
+            from axon.memory import chat
+            self.memory_basis = chat.basis(self.workspace)
+        except OSError:                      # _within_budget says so
+            self.memory_basis = None
         if include_user:
             # Global memory loads in every project (it is not tied to auto memory); the repo's own
             # .axon/memory index loads too, so what /memory shows is what the model gets.
+            from axon.features.memory_files import is_link, leads_out
             for scope, idx in (("global-memory", axon_home / "memory" / "MEMORY.md"),
                                ("repo-memory", self.workspace / ".axon" / "memory" / "MEMORY.md")):
+                if scope == "repo-memory" and idx.is_file() and (leads_out(idx.parent) or is_link(idx)):
+                    self.warnings.append(f"{idx} was not loaded: it is a link, and could show files from outside this repository.")
+                    continue
                 text = load_index_file(idx)
                 if text and not self._excluded(idx):
                     self.seen.add(_file_key(idx))
@@ -472,13 +482,14 @@ class MemoryLoader:
         return self.loaded[start:]
 
     def _within_budget(self, saved: list[InstructionFile]) -> list[InstructionFile]:
-        """Saved notes without secrets, as they are when they are few, else the most useful facts among them."""
+        """Saved notes without secrets, as they are when they are few, else the most useful facts among them. When the
+        database cannot be read, neither can ``/memory repo off``: then the repository's notes stay out."""
+        from axon.memory import chat
         try:
-            from axon.memory import chat
             nodes, self.core_ids, self.memory_revision = chat.core_nodes(self.workspace, [(n.scope, n.path, n.content) for n in saved])
         except OSError as e:                             # the database: the notes are still there
-            self.warnings.append(f"Saved notes were loaded without the memory database: {e}")
-            return saved
+            nodes, self.core_ids, self.memory_revision = chat.without_database([(n.scope, n.path, n.content) for n in saved]), {}, 0
+            self.warnings.append(f"Saved notes were loaded without the memory database, and without the notes of this repository: {e}")
         return [InstructionFile(path=p, scope=s, content=t) for s, p, t in nodes]
 
     def _note_unclaimed_memory(self, now: Path) -> None:

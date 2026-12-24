@@ -104,7 +104,7 @@ def test_a_crash_half_way_is_finished_by_the_next_writer(workspace: Path, where:
 
 
 def test_an_edit_made_after_the_crash_is_not_overwritten(workspace: Path) -> None:
-    add(workspace, "Port", "The api port is 7000.")
+    add(workspace, "Port", "The api port is 7000.", who=Who("said", 0.7, "auto-capture"))    # over the person's own words an edit asks
     code = CRASH.replace("name='Port', body", "name='Port', file='port.md', body").replace("mf._write_atomic = die", "mf._finish_write = die")
     run(code, str(workspace), "before the file").communicate(timeout=60)
     path = mf.scope_dir(workspace, "project") / "port.md"
@@ -129,8 +129,10 @@ def test_a_failed_write_leaves_file_and_database_as_they_were(workspace: Path) -
 # ─── the Markdown stays the copy a person edits ─────────────────────────────
 
 def test_an_edit_in_an_editor_is_taken_in_with_its_history(workspace: Path) -> None:
-    add(workspace, "Rules", "- Run ruff before every commit.\n- The api port is 8080.\n- Old line about the wiki.")
-    path = mf.scope_dir(workspace, "project") / "rules.md"
+    path = mf.scope_dir(workspace, "project") / "rules.md"               # what the person told Axon itself: test_memory_review.py
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("- Run ruff before every commit.\n- The api port is 8080.\n- Old line about the wiki.\n")
+    assert len(texts(workspace)) == 3
     old = fact(workspace, "The api port is 8080.")
     raw = path.read_text().replace("8080", "9090").replace("- Old line about the wiki.", "- Reviews need two people.")
     path.write_text(raw)
@@ -143,10 +145,11 @@ def test_an_edit_in_an_editor_is_taken_in_with_its_history(workspace: Path) -> N
 
 
 def test_a_deleted_file_retires_its_facts_and_a_moved_folder_forgets_nothing(workspace: Path) -> None:
-    add(workspace, "One", "The staging host is alpha.example.")
+    said = Who("said", 0.7, "auto-capture")
+    add(workspace, "One", "The staging host is alpha.example.", who=said)
     (mf.scope_dir(workspace, "project") / "one.md").unlink()
     assert texts(workspace) == [] and store().buried(workspace, "The staging host is alpha.example.")
-    add(workspace, "Two", "The billing host is beta.example.")
+    add(workspace, "Two", "The billing host is beta.example.", who=said)
     mf.scope_dir(workspace, "project").rename(workspace / "elsewhere")
     assert texts(workspace) == [] and not store().buried(workspace, "The billing host is beta.example.")
 

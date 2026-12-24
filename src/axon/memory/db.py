@@ -15,9 +15,9 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
-SCHEMA = 1
+SCHEMA = 2
 LOCK_WAIT_S = 20.0
 
 _TABLES = """
@@ -34,9 +34,10 @@ CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY, scope_id INTEGER NOT NU
   status TEXT NOT NULL CHECK(status IN('active','superseded','retired')), origin TEXT NOT NULL, trust REAL NOT NULL, confidence REAL NOT NULL,
   importance REAL NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0, valid_until REAL, created REAL NOT NULL, updated REAL NOT NULL,
   said_at REAL NOT NULL, ended_at REAL, last_used REAL, uses INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1, superseded_by INTEGER REFERENCES facts(id) ON DELETE SET NULL,
-  reason TEXT NOT NULL DEFAULT '');
+  reason TEXT NOT NULL DEFAULT '', held TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS facts_scope ON facts(scope_id, status);
 CREATE INDEX IF NOT EXISTS facts_doc ON facts(doc_id, status, position);
+CREATE INDEX IF NOT EXISTS facts_norm ON facts(scope_id, norm);
 CREATE INDEX IF NOT EXISTS facts_slot ON facts(scope_id, slot) WHERE slot <> '';
 CREATE TABLE IF NOT EXISTS fact_versions(fact_id INTEGER NOT NULL REFERENCES facts(id) ON DELETE CASCADE, version INTEGER NOT NULL, text TEXT NOT NULL,
   actor TEXT NOT NULL, session TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', ts REAL NOT NULL, PRIMARY KEY(fact_id, version));
@@ -55,11 +56,22 @@ CREATE TABLE IF NOT EXISTS retrieval_log(id INTEGER PRIMARY KEY, session TEXT NO
 CREATE INDEX IF NOT EXISTS log_session ON retrieval_log(session, turn);
 CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY, scope_id INTEGER NOT NULL REFERENCES scopes(id) ON DELETE CASCADE, file TEXT NOT NULL,
   ws TEXT NOT NULL, base_sha TEXT NOT NULL, text TEXT, who TEXT NOT NULL, action TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS expected(path TEXT PRIMARY KEY, sha TEXT NOT NULL, who TEXT NOT NULL, ts REAL NOT NULL);
 """
 
-# How an older database becomes the current one: {version it has: statements that bring it to the next version}. The tables
+def _compare_again(c: sqlite3.Connection) -> None:
+    """The form two statements are compared in changed: compute it anew for every fact."""
+    from axon.memory import text as tx
+    for fid, text in c.execute("SELECT id, text FROM facts").fetchall():
+        cl = tx.claim(text)
+        c.execute("UPDATE facts SET norm=?, slot=? WHERE id=?", (cl.norm or text.strip(), cl.slot, fid))
+
+
+# How an older database becomes the current one: {version it has: steps that bring it to the next version}. The tables
 # above always describe SCHEMA; whoever changes them raises SCHEMA and adds the step here.
-MIGRATIONS: dict[int, tuple[str, ...]] = {}
+MIGRATIONS: dict[int, tuple[str | Callable[[sqlite3.Connection], None], ...]] = {
+    1: ("ALTER TABLE facts ADD COLUMN held TEXT NOT NULL DEFAULT ''", _compare_again),
+}
 
 
 class StoreUnavailable(OSError):
@@ -76,10 +88,12 @@ class Db:
         self.wait = lock_wait_s
         self.pid = os.getpid()
         self._mutex = threading.RLock()
+        self._until = threading.local()
         self._depth = 0
         self._tx_depth = 0
         self.fts = self.trigram = False
         self._lock_conn: sqlite3.Connection | None = None
+        self._closed = False
         self.conn = self._connect(self.path)
         try:
             self._prepare()
@@ -143,8 +157,8 @@ class Db:
         for version in range(have, SCHEMA):
             if version not in MIGRATIONS:
                 raise StoreUnavailable(f"The memory database has version {version}, which this Axon cannot upgrade.")
-            for stmt in MIGRATIONS[version]:
-                c.execute(stmt)
+            for step in MIGRATIONS[version]:
+                c.execute(step) if isinstance(step, str) else step(c)
             c.execute("UPDATE meta SET value=? WHERE key='schema'", (str(version + 1),))
 
     def _make_fts(self, name: str, tokenizer: str) -> bool:
@@ -159,10 +173,38 @@ class Db:
 
     # ── locks and transactions ──────────────────────────────────────────────
     @contextlib.contextmanager
+    def within(self, seconds: float) -> Iterator[None]:
+        """In this block and thread, all waiting for other writers together takes at most ``seconds``; then
+        :class:`StoreBusy`. For work that a person waits for."""
+        before = getattr(self._until, "end", None)
+        end = time.monotonic() + seconds
+        self._until.end = end if before is None else min(before, end)
+        try:
+            yield
+        finally:
+            self._until.end = before
+
+    def _left(self, wait: float) -> float:
+        end = getattr(self._until, "end", None)
+        return wait if end is None else max(0.0, min(wait, end - time.monotonic()))
+
+    @contextlib.contextmanager
+    def _alone(self) -> Iterator[None]:
+        """This connection for this thread. Another thread of this process may be in the middle of a write."""
+        if getattr(self._until, "end", None) is None:
+            self._mutex.acquire()
+        elif not self._mutex.acquire(timeout=self._left(self.wait)):
+            raise StoreBusy("Axon is writing to memory. Try again in a moment.")
+        try:
+            yield
+        finally:
+            self._mutex.release()
+
+    @contextlib.contextmanager
     def writing(self, wait_s: float | None = None) -> Iterator[bool]:
         """Hold the write lock of this Axon home. Yields True for the outermost holder. Raises :class:`StoreBusy`
         when another process keeps it for longer than the wait."""
-        with self._mutex:
+        with self._alone():
             if self._depth == 0:
                 self._take(self.wait if wait_s is None else wait_s)
             self._depth += 1
@@ -175,9 +217,11 @@ class Db:
                         self._lock_conn.execute("ROLLBACK")
 
     def _take(self, wait: float) -> None:
+        if self._closed:
+            raise StoreUnavailable("This memory database was closed.")
         if self._lock_conn is None:
             self._lock_conn = self._connect(self.lock_path)
-        end = time.monotonic() + wait
+        end = time.monotonic() + self._left(wait)
         self._lock_conn.execute("PRAGMA busy_timeout=0")
         while True:                                      # short even steps: SQLite's own back-off starves a waiting writer
             try:
@@ -193,18 +237,19 @@ class Db:
     @contextlib.contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
         """One transaction. A nested one joins it."""
-        with self._mutex:
+        with self._alone():
             outer = self._tx_depth == 0
             try:
                 if outer:
-                    self.conn.execute("BEGIN IMMEDIATE")
+                    self._begin()
                 self._tx_depth += 1
                 try:
                     yield self.conn
                 except BaseException:
                     self._tx_depth -= 1
                     if outer:
-                        self.conn.execute("ROLLBACK")
+                        with contextlib.suppress(sqlite3.Error):        # a full disk has rolled back already
+                            self.conn.execute("ROLLBACK")
                     raise
                 self._tx_depth -= 1
                 if outer:
@@ -212,8 +257,20 @@ class Db:
             except sqlite3.Error as e:
                 raise StoreUnavailable(f"The memory database could not be written ({e}).") from e
 
+    def _begin(self) -> None:
+        """Only the wait to start is long: whoever writes the database holds it for one short transaction."""
+        self.conn.execute(f"PRAGMA busy_timeout={int(self._left(self.wait) * 1000)}")
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as e:
+            if "locked" in str(e) or "busy" in str(e):
+                raise StoreBusy("Another program is writing to the memory database. Try again in a moment.") from e
+            raise
+        finally:
+            self.conn.execute(f"PRAGMA busy_timeout={int(self.wait * 1000)}")
+
     def all(self, sql: str, args: Any = ()) -> list[sqlite3.Row]:
-        with self._mutex:
+        with self._alone():
             try:
                 return self.conn.execute(sql, args).fetchall()
             except sqlite3.Error as e:
@@ -234,6 +291,14 @@ class Db:
 
     def revision(self) -> int:
         return int(self.meta("revision", "0"))
+
+    def removals(self) -> int:
+        """How often something was erased or forgotten: a running chat reads its notes anew when this changed."""
+        return int(self.meta("removals", "0"))
+
+    def removed(self) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO meta VALUES('removals','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1")
 
     def bump(self) -> None:
         with self.tx() as c:
@@ -262,8 +327,11 @@ class Db:
                 self.conn.execute(f"PRAGMA busy_timeout={int(self.wait * 1000)}")
 
     def close(self) -> None:
-        for c in (self._lock_conn, self.conn):
-            if c is not None:
-                with contextlib.suppress(sqlite3.Error):
-                    c.close()
-        self._lock_conn = None
+        """Waits for the thread that is using the connection: closing it under a running statement ends the whole process.
+        Whoever uses it afterwards gets :class:`StoreUnavailable`."""
+        with self._mutex:
+            for c in (self._lock_conn, self.conn):
+                if c is not None:
+                    with contextlib.suppress(sqlite3.Error):
+                        c.close()
+            self._lock_conn, self._closed = None, True

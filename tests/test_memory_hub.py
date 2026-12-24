@@ -98,11 +98,14 @@ def test_capture_writes_topic_file_and_index_and_dedupes(workspace):
     assert (d / "conventions.md").read_text().count("\n- ") == 2
 
 
-def test_fuller_restatement_replaces_the_short_one(workspace):
-    am.capture(workspace, "Tests run with pytest.\nWe always use pytest")
-    am.capture(workspace, "We always use pytest with the -q flag and xdist")
+def test_only_a_restatement_that_adds_a_reason_replaces_the_short_one(workspace):
+    am.capture(workspace, "We always use pytest")
+    am.capture(workspace, "We always use pytest because unittest hides fixtures")
     body = (mf.scope_dir(workspace, "project") / "conventions.md").read_text()
-    assert body.count("pytest") == 1 and "xdist" in body
+    assert body.count("pytest") == 1 and "hides fixtures" in body
+    am.capture(workspace, "We always use pytest with the -q flag and xdist")        # another condition: both may be meant
+    body = (mf.scope_dir(workspace, "project") / "conventions.md").read_text()
+    assert "hides fixtures" in body and "xdist" in body
 
 
 def test_bullets_are_capped(workspace):

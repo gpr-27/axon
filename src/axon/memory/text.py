@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 # ─── Markdown -> statements ─────────────────────────────────────────────────
 
@@ -156,6 +156,8 @@ def key(text: str) -> frozenset[str]:
 
 def marks(text: str) -> tuple[frozenset[str], frozenset[str]]:
     """What a reworded copy of a statement is recognised by: its words, and those of them that are values."""
+    if len(text) > 10 * LOOKED_AT:
+        return frozenset([norm(text)]), frozenset()             # a document is only recognised as a whole
     w = said(text)
     own = frozenset(x for x in w if x not in _STOP) or frozenset(w)
     return own, frozenset(x for x in own if is_hard(x))
@@ -247,7 +249,8 @@ def claim(text: str) -> Claim:
     rejects = frozenset().union(*(key(m.group("no")) for rx in (_CONTRAST, _MOVED) for m in rx.finditer(_plain(short))))
     positive = _CONTRAST.sub(" ", _plain(short)).strip() if rejects else short
     slot, value, when = _slot(positive)
-    return Claim(t, norm(t), said(t), key(positive) or key(short), polarity(short), slot, frozenset(said(value)),
+    whole = norm(t)
+    return Claim(t, whole, said(t) if len(t) <= LOOKED_AT else (whole,), key(positive) or key(short), polarity(short), slot, frozenset(said(value)),
                  when if slot else _conditions(positive)[1], rejects)
 
 

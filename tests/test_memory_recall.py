@@ -251,7 +251,7 @@ def test_the_measured_quality_holds(workspace: Path, tmp_path: Path) -> None:
     """A floor under the numbers of tests/eval_memory/run.py, on its smallest set."""
     from tests.eval_memory import run
     r = run.retrieval(tmp_path, 300)
-    assert r["recalled"] >= 0.95 and r["off_topic_with_notes"] <= 1
+    assert r["at_8"] >= 0.95 and r["off_topic_with_notes"] <= 1
     assert r["start_tokens"] <= 900 and r["message_tokens_max"] <= retrieve.RECALL_TOKENS
     e = run.extraction()["held_out"]
     assert e["recall"] >= 0.8 and e["precision"] >= 0.95

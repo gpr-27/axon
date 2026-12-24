@@ -167,12 +167,13 @@ def _says_nothing(name: str, text: str) -> bool:
     return False
 
 
-def _live(folder: Path, w: _Wiper, rep: Report) -> None:
+def _live(folder: Path, w: _Wiper, rep: Report, links: bool = True) -> None:
     """The notes in use: the erased statements are gone from them already. Titles, descriptions and index lines may still
     be one. No note is removed and no other statement changed here: what is left is reported."""
-    for p in sorted(folder.glob("*.md")) if folder.is_dir() and not folder.is_symlink() else []:
+    for p in sorted(folder.glob("*.md")) if folder.is_dir() else []:
         try:
-            if p.is_symlink():
+            if p.is_symlink() or (not links and mf.is_link(p)):
+                rep.failed.append(f"{p} (a link: not changed)")
                 continue
             raw = p.read_text(encoding="utf-8")
             if p.name == mf.INDEX:
@@ -180,7 +181,7 @@ def _live(folder: Path, w: _Wiper, rep: Report) -> None:
             else:
                 head, sep, body = raw.partition("\n---\n") if raw.startswith("---\n") else ("", "", raw)
                 new = w.head(head) + sep + "\n".join((w._line(ln) or ln) if ln.startswith("# ") else ln for ln in body.split("\n"))
-            if w.mentions(new):
+            if w.mentions("\n".join(ln for ln in new.split("\n") if not mf.index_pointer(ln))):          # a pointer only repeats its note
                 rep.longer.append(p.name)
             if w.named_after(p.name):
                 rep.failed.append(f"{p} (its name still says it)")
@@ -268,7 +269,7 @@ def erase(st: Store, ws: Path, fact_ids: Iterable[int], also: Iterable[str] = ()
         if not w.rx:
             return rep
         for r in rows:                                                      # the live notes first, the ordinary way
-            if r["status"] == "active" and r["file"]:
+            if r["status"] == "active" and r["file"] and r["held"] != "kept":
                 edit.change(ws, scopes[r["scope_id"]], r["file"], drop=[r["text"]], note="erased")
         with st.db.tx() as c:
             for sid in {r["scope_id"] for r in rows} or ({st.note_scope(ws, "project")} if extra else set()):
@@ -287,6 +288,7 @@ def erase(st: Store, ws: Path, fact_ids: Iterable[int], also: Iterable[str] = ()
             for q in st.db.all("SELECT q.id, q.quote, f.scope_id FROM sources q JOIN facts f ON f.id=q.fact_id WHERE q.quote<>''"):
                 if q["scope_id"] in scopes and w.mentions(q["quote"]):                  # one message can be the source of several facts
                     c.execute("UPDATE sources SET quote='' WHERE id=?", (q["id"],))
+            st.db.removed()
             st.db.bump()
         rep.facts = len(ids)
         kinds = {scopes[r["scope_id"]] for r in rows} | ({"project", "global"} if extra else set())
@@ -299,8 +301,11 @@ def erase(st: Store, ws: Path, fact_ids: Iterable[int], also: Iterable[str] = ()
         folders = {k: st.folder(ws, k) for k in NOTE_SCOPES if k in kinds}
         for root in dict.fromkeys(roots):
             _sweep(root, w, rep, home)
-        for folder in folders.values():
-            _live(folder, w, rep)
+        for kind, folder in folders.items():
+            if kind == "repo" and mf.leads_out(folder):
+                rep.failed.append(f"{folder} (a link to somewhere outside this repository: not read and not changed)")
+            else:
+                _live(folder, w, rep, links=kind != "repo")
         for kind, folder in folders.items():                                # a description or a title may have quoted it
             st._sync_folder(ws, kind, st.note_scope(ws, kind), folder)
         with st.db.tx() as c:

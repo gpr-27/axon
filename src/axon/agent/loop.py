@@ -3327,8 +3327,8 @@ class Agent:
             return
         try:
             from axon.memory import chat
-            chat.refresh(self)
-            chat.attach(self, message, query)
+            for text in chat.give(self, message, query):
+                self._emit(MemoryLoadedEvent(path="", reason="saved", message=text))
         except Exception as e:                       # the turn goes on without saved notes
             _log.debug("saved notes were not added: %s", e)
 
