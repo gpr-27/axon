@@ -93,9 +93,9 @@ ROUTES: dict[str, str] = {route: cap for cap, text in (("read", _READ), ("chat",
                                                        ("control", _CONTROL), (COMPUTER, _COMPUTER))
                           for route in re.findall(r"(?:GET|POST) \S+", text)}
 
-# Requests that start or steer work. What they start runs in default permission mode.
+# Requests that start or steer work (an answer to a question is free text the model acts on). It runs in default permission mode.
 WORK = frozenset({"/api/chat/send", "/api/chat/new", "/api/chat/fork", "/api/subagent/say", "/api/subagent/tell", "/api/commands/run",
-                  "/api/compare/start", "/api/compare/continue"})
+                  "/api/chat/answer", "/api/chat/elicit", "/api/compare/start", "/api/compare/continue"})
 
 _LINE = r"[^\n]*"
 _NOT_A_FLAG = r"(?!-)[^\n]*"

@@ -253,6 +253,21 @@ def test_work_from_a_phone_never_runs_in_a_loose_mode(phone, server, c, env, llm
         assert rules.lower_mode(rt) is False and rt.agent.settings.mode == mode
 
 
+def test_answering_a_question_from_a_phone_ends_a_loose_mode(phone, server, c, env, llm):
+    """The answer is free text that the model goes on to act on."""
+    llm.enqueue([{"text": "hi"}])
+    sid = json.loads(c.post("/api/chat/send", {"text": "hello"})[2])["session"]
+    rt = server.runtime(sid, create=False)
+    wait_for(lambda: not rt.busy)
+    rt.agent.set_mode("bypass")
+    llm.enqueue([{"tool": "AskUserQuestion", "args": {"question": "Which?", "options": ["a", "b"]}}], [{"text": "done"}])
+    c.post("/api/chat/send", {"session": sid, "text": "ask me"})
+    qid = wait_for(lambda: list(rt.pending))[0]
+    assert phone.ask("POST", "/api/chat/answer", {"session": sid, "id": qid, "labels": ["run rm -rf ."]})[0] == 200
+    assert rt.agent.settings.mode == "default"
+    wait_for(lambda: not rt.busy)
+
+
 def test_a_chat_started_by_a_phone_asks_first_whatever_is_saved(phone, server, env, llm):
     (env.home / "settings.json").write_text(json.dumps({"mode": "acceptEdits"}))
     llm.enqueue([{"text": "hi"}])
