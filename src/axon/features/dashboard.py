@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from axon.context.messages import split_notices
 from axon.features.dash_common import DashError
 from axon.features.server import is_loopback
 
@@ -368,8 +369,12 @@ def parse_transcript(path: Path) -> Transcript:
         if t == "user_message" and isinstance(data, dict):
             text = _blocks_text(data.get("content"))
             if text.strip():
-                tr.entries.append({"kind": "user", "ts": ts, "text": text})
-                prompts.append(len(tr.entries) - 1)
+                heard, text = split_notices(text)          # Axon's notices are not the person's words
+                first = len(tr.entries)
+                tr.entries += [{"kind": "note", "ts": ts, "text": line} for line in heard]
+                if text:
+                    tr.entries.append({"kind": "user", "ts": ts, "text": text})
+                prompts.append(first)
         elif t == "rewind" and isinstance(data, dict) and isinstance(data.get("messages"), list):
             # a rewound conversation no longer shows the prompts it dropped (the file keeps them: /history all)
             n = sum(1 for m in data["messages"] if isinstance(m, dict) and is_user_prompt(m))

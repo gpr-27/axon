@@ -685,7 +685,12 @@ function applyEvent(C, ev) {
     case 'goal_check': goalCheckEvent(C, ev); break;      // dash_js_goal.py
     case 'advisor': break;   // the consult_advisor tool card already shows the question and the advice; its cost is in the turn's usage table
     case 'auto_permission': if (ev.outcome === 'allow' && ev.source !== 'classifier') break; hostOf(C).append(h('div', { class: 'steprow' }, h('b', null, 'Auto mode'), h('span', null, (ev.tool || '') + ': ' + (ev.outcome || '')), ev.reason ? h('span', null, ev.reason) : null)); break;
-    case 'steer': hostOf(C).append(notice(ev.shown === true ? "Included in the model's next step" : 'Your message was delivered to the running turn: ' + (ev.texts || []).join(' | '), 'ok')); break;
+    case 'steer': {
+      const auto = t => t.startsWith('[Background '), texts = ev.texts || [], mine = texts.filter(t => !auto(t));
+      texts.filter(auto).forEach(t => hostOf(C).append(notice(t.split(String.fromCharCode(10))[0].slice(1).replace(']', ''), 'ok')));
+      if (mine.length || !texts.length) hostOf(C).append(notice(ev.shown === true ? "Included in the model's next step" : 'Your message was delivered to the running turn: ' + mine.join(' | '), 'ok'));
+      break;
+    }
     case 'queued': if (C.replaying) break; C.feed.append(notice(ev.steer ? '› you: ' + ev.text.slice(0, 200) + (ev.state_text ? ' · ' + ev.state_text : '') : 'Queued for after the turn: ' + ev.text.slice(0, 200), 'ok')); if (C.st) { refreshState(C, true); } break;
     case 'memory_loaded': if (ev.reason === 'saved') { (C.cur ? hostOf(C) : C.feed).append(h('div', { class: 'steprow' }, h('b', null, 'Memory saved'), h('span', null, ev.message || ''))); break; } (C.cur ? hostOf(C) : C.feed).append(h('div', { class: 'steprow' }, h('b', null, 'Memory loaded'), h('span', null, relPath(ev.path)), h('span', null, ev.reason + (ev.trigger ? ' (' + ev.trigger + ')' : '')), ev.tokens ? h('span', null, tok(ev.tokens) + ' tokens') : null)); break;
     case 'hook': hookRow(C, ev); break;

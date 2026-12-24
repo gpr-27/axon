@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
+from axon.context.messages import split_notices
 from axon import storage
 from axon.storage import axon_home as _axon_home
 from axon.agent.state import Conversation, answer_open_calls
@@ -1314,6 +1315,9 @@ def iter_history(path: Path) -> Iterator[dict[str, Any]]:
             c = data.get("content")
             text = c if isinstance(c, str) else " ".join(
                 str(b.get("text", "")) for b in (c or []) if isinstance(b, dict) and b.get("type") == "text")
+            heard, rest = split_notices(text)
+            if heard:
+                role, text = ("user", rest) if rest else ("event", "; ".join(heard))
         elif t == "assistant_turn" and isinstance(data, dict):
             role = "assistant"
             text = str(data.get("text") or "")

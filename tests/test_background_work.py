@@ -350,3 +350,15 @@ def test_the_web_app_reads_a_finished_command_in_one_turn_nobody_typed(workspace
         assert threading.active_count() < 50
     finally:
         rt.close()
+
+
+def test_a_saved_notice_is_never_shown_back_as_the_persons_words(agent) -> None:
+    from axon.features.dashboard import parse_transcript
+    shell = shell_of(tool(agent, "Bash", command="echo ok", run_in_background=True))
+    until(lambda: notices(agent))
+    text = queued_turn_text(agent, agent.message_queue.pop_turn())
+    agent.session.append_user(text)
+    agent.session.append_user(text + "\n\nmy own words")
+    entries = parse_transcript(Path(agent.session.active_file)).entries
+    assert [e["text"] for e in entries if e["kind"] == "user"] == ["my own words"]
+    assert sum(e["text"].startswith(f"Background command {shell.id} ended") for e in entries if e["kind"] == "note") == 2

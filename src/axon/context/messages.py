@@ -26,6 +26,15 @@ _SYNTHETIC = ("[Your last reply was cut off by the output limit.", "[The context
               "[Stop hook feedback]", "[SubagentStop hook feedback]", "[Goal check")
 
 
+def split_notices(text: str) -> tuple[list[str], str]:
+    """For a saved message: (what Axon's notices in it were about, one line each; what else it says)."""
+    heads: list[str] = []
+    for block in _NOTICES.findall(text):
+        block = re.sub(r"<command-output>.*?</command-output>", "", block, flags=re.S)
+        heads += [ln.strip("[]") for ln in block.split("\n") if ln.startswith("[Background ")]
+    return heads, without_notices(text)
+
+
 def text_of(content: Any) -> str:
     """The text of a message or tool-result content (pictures are named, not described)."""
     if isinstance(content, str):
