@@ -68,6 +68,7 @@ class App:
         subprocess.run("git add -A && git commit -qm init", shell=True, cwd=self.ws, env=self.env.env, check=True)
         (self.env.axon_home / "mcp.json").write_text(json.dumps({"mcpServers": {"tracker": {
             "command": sys.executable, "args": [str(Path(__file__).with_name("ask_server.py"))]}}}), encoding="utf-8")
+        self.env.trust(self.ws)                  # new chats start in the default mode only in a trusted folder
         self.port, self.cookie, self.link = 0, "", ""
         self.proc: subprocess.Popen[bytes] | None = None
         self.start()
