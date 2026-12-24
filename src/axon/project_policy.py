@@ -37,7 +37,7 @@ tips_refresh_minutes tips_refresh_turns title_llm title_refresh_turns verify_com
 """
 # api_key and base_url: a trusted config.toml may carry both together (its own key for its own server); see Settings.load.
 _USER_FIELDS = """
-advisor_model api_key auto_model auto_tool_overrides base_url cleanup_period_days dangerously_skip_permissions
+advisor_model api_key ask_before_sending auto_model auto_tool_overrides base_url cleanup_period_days dangerously_skip_permissions
 disable_all_hooks embedding_backend embedding_base_url embedding_enabled embedding_key_env embedding_max_chunks
 embedding_model inference_geo notify_sinks settings_file spellcheck telemetry vim_insert_mode_remaps workspace
 """

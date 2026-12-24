@@ -642,13 +642,14 @@ class PermissionEngine:
         # In auto mode an allow rule broad enough to run any code is set aside, so the check sees those calls.
         decision = self._check(tool, args, "default" if mode == "auto" else mode, narrow_only=mode == "auto")
         if decision.outcome != "deny" and not decision.hard:
-            decision = self._after_outside_text(tool, args, decision)
+            decision = self._after_outside_text(tool, args, decision, mode)
         if mode == "dontAsk" and decision.outcome == "ask":
             return Decision("deny", f"dontAsk mode denies anything that would prompt. {decision.reason}", decision.rule)
         return decision
 
-    def _after_outside_text(self, tool: Any, args: dict[str, Any], decision: Decision) -> Decision:
-        """Once text from outside was read, sending data out or changing settings or memory asks in every mode."""
+    def _after_outside_text(self, tool: Any, args: dict[str, Any], decision: Decision, mode: str) -> Decision:
+        """Once text from outside was read, changing settings or memory asks in every mode, and so does sending data out,
+        except in bypass mode, where that question is off unless ``permissions.askBeforeSending`` turns it on."""
         args = args if isinstance(args, dict) else {}
         if hasattr(tool, "canonical_args"):
             args = tool.canonical_args(args)
@@ -656,6 +657,9 @@ class PermissionEngine:
         if hit is None:
             return decision
         why, rule_may_answer = hit
+        if (rule_may_answer and mode == "bypass" and not getattr(self, "bypass_disabled", False)
+                and not getattr(self.settings, "ask_before_sending", False)):
+            return decision
         rule = decision.rule or ""
         if (rule_may_answer and decision.outcome == "allow" and rule
                 and not (rule.startswith("Bash") and broad_allow_rule(parse_rule(rule)))):

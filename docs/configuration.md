@@ -159,6 +159,14 @@ A fuller, commented version is in [examples/config.toml](../examples/config.toml
 (`bypass` and `manual` are also understood). Keys that start with `_` are ignored, so you can use
 them as comments.
 
+## After text from outside
+
+Once Axon has read a file, command output, web page or MCP result, writing to settings, hooks, permission, memory or
+instruction files asks you in every mode. Sending data out (`git push`, `curl` with data, ssh, publishing, MCP tools that
+change things, and similar) asks you in every mode except `bypass`. To be asked in `bypass` too, put
+`{"permissions": {"askBeforeSending": true}}` in your own `~/.axon/settings.json`; a project cannot set it. Axon reads the
+command line to decide this: it cannot see what a script file, a git alias, a shell variable or a deploy tool will send.
+
 ## Permission rule syntax
 
 | Rule | Matches |
