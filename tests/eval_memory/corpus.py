@@ -23,6 +23,12 @@ TEMPLATES = [
     ("The {s} service retries a failed request {k} times", "how many times is a failed {s} request retried?"),
     ("The {s} client is generated from schemas/{s}.yaml, do not edit it by hand", "change the {s} client"),
 ]
+# More about each service than one message can carry (8 facts): what is left out matters then.
+MORE = [
+    "The {s} service writes its metrics to the board {s}-live", "The {s} service needs 2 GB of memory", "Backups of {s} are kept for {k} weeks",
+    "The {s} service sends its alerts to the channel ops-{s}", "The {s} service was rewritten in Go", "Feature flags of {s} start with {s}_",
+    "The {s} service talks to its neighbours over gRPC", "Releases of {s} are tagged {s}-v1, {s}-v2 and so on",
+]
 GENERAL = [
     "Use tabs, not spaces", "Never push to main without asking", "Always run ruff before a commit", "Answer in short sentences",
     "Keep the public API backwards compatible", "Every migration needs a down step", "All timestamps are stored in UTC",
@@ -49,6 +55,20 @@ def build(n: int = 300, seed: int = 7) -> tuple[list[str], list[tuple[str, set[i
         facts.append(TEMPLATES[t][0].format(**fill))
         i += 1
     return facts, rng.sample(pairs, min(100, len(pairs)))
+
+
+def crowded(seed: int = 11) -> tuple[list[str], list[tuple[str, str]]]:
+    """(facts, [(question, the fact that answers it)]): 18 facts about each of 12 services."""
+    rng = random.Random(seed)
+    facts, pairs = list(GENERAL), []
+    for i, s in enumerate(SERVICES[:12]):
+        fill = {"s": s, "o": OWNERS[i], "d": rng.choice(DBS), "c": rng.choice(CITIES), "n": 5000 + i, "k": rng.randint(2, 9)}
+        for text, question in TEMPLATES:
+            facts.append(text.format(**fill))
+            pairs.append((question.format(**fill), facts[-1]))
+        facts += [m.format(**fill) for m in MORE]
+    rng.shuffle(facts)
+    return facts, pairs
 
 
 # 60 questions in other words than the fact: what keyword search cannot be expected to find.

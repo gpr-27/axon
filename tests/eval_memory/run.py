@@ -4,6 +4,7 @@ Runs on whatever ``axon`` is on PYTHONPATH, so the same file measures an older v
 home; no model is called. The statements and questions were written for this project by its developers, not taken from users."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import statistics
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from eval_memory import corpus, statements  # noqa: E402
+from eval_memory import corpus, fresh, statements  # noqa: E402
 
 
 def toks(s: str) -> int:
@@ -52,8 +53,15 @@ def retrieval(root: Path, n: int) -> dict[str, Any]:
     ld = MemoryLoader(ws)
     ld.load_startup(include_managed=False)
     first = time.perf_counter() - t0
+    if has_store():
+        from axon.memory import store as _store
+        with contextlib.suppress(TypeError):                    # an older version reads everything in at once
+            _store.get().sync(ws, whole=True)
+        read_in = time.perf_counter() - t0
+        ld = MemoryLoader(ws)
+        ld.load_startup(include_managed=False)
     start = ld.render([x for x in ld.loaded if x.scope in ("auto", "global-memory", "repo-memory")])
-    out: dict[str, Any] = {"facts": n, "first_start_s": round(first, 2), "start_tokens": toks(start)}
+    out: dict[str, Any] = {"facts": n, "first_start_s": round(first, 2), "start_tokens": toks(start), **({"read_in_s": round(read_in, 2)} if has_store() else {})}
     found, eight, rr, extra, ms_ = 0, 0, 0.0, [], []
     if has_store():
         from axon.memory import chat, retrieve, store
@@ -61,6 +69,10 @@ def retrieval(root: Path, n: int) -> dict[str, Any]:
         t0 = time.perf_counter()
         MemoryLoader(ws).load_startup(include_managed=False)
         out["next_start_s"] = round(time.perf_counter() - t0, 3)
+        from axon.agent import auto_memory as am
+        t0 = time.perf_counter()
+        am.save_facts(ws, [am.Fact("The gizmo lives in rack seven of the hall", "facts")])
+        out["save_one_ms"] = round((time.perf_counter() - t0) * 1000)
     for q, want in queries:
         answers = {texts[i] for i in want}
         in_start = any(a in start for a in answers)
@@ -71,43 +83,70 @@ def retrieval(root: Path, n: int) -> dict[str, Any]:
             p = retrieve.recall(st, ws, q)
             ms_.append((time.perf_counter() - t0) * 1000)
             got = [h.fact["text"] for h in p.hits]
-            extra.append(toks(chat._block({i: retrieve.line(t) for i, t in enumerate(got)})) if got else 0)
+            extra.append(toks(chat._block({i: (1, retrieve.line(t)) for i, t in enumerate(got)})) if got else 0)
         rank = next((i for i, t in enumerate(got, 1) if t in answers), 0)
-        rr += 1 / rank if rank else 0
-        eight += bool(rank)
+        rr += 1 / rank if 0 < rank <= 8 else 0
+        eight += 0 < rank <= 8
         found += bool(rank or in_start)
     out |= {"questions": len(queries), "answer_in_prompt": round(found / len(queries), 3)}
     if has_store():
-        out |= {"recalled": round(eight / len(queries), 3), "mrr": round(rr / len(queries), 3), "message_tokens_mean": round(statistics.mean(extra)), "message_tokens_max": max(extra),
+        out |= {"at_8": round(eight / len(queries), 3), "mrr_at_8": round(rr / len(queries), 3), "message_tokens_mean": round(statistics.mean(extra)), "message_tokens_max": max(extra),
                 "recall_ms_p50": round(statistics.median(ms_), 1), "recall_ms_p95": round(sorted(ms_)[int(len(ms_) * .95) - 1], 1),
                 "off_topic_with_notes": sum(bool(retrieve.recall(st, ws, q).hits) for q in corpus.OFF_TOPIC), "off_topic": len(corpus.OFF_TOPIC)}
     return out
 
 
-def paraphrases(root: Path) -> dict[str, Any]:
-    """Questions in other words than the fact. Only the service's name is shared, and ten facts share that name."""
-    from axon.agent.memory import MemoryLoader
-    ws = root / "para"
-    ws.mkdir()
-    facts, _q = corpus.build(210)                              # every template for every service, once
-    fill(ws, facts)
-    ld = MemoryLoader(ws)
-    ld.load_startup(include_managed=False)
-    start = ld.render([x for x in ld.loaded if x.scope in ("auto", "global-memory", "repo-memory")])
-    marks = {0: "listens on port", 1: " owns the ", 2: "stores its data in", 4: "is hosted in", 6: "Logs of the"}
-    top1 = top8 = shown = 0
-    for q, ref in corpus.PARAPHRASES:
-        t, svc = ref.split("|")
-        want = next(f for f in facts if marks[int(t)] in f and f" {svc} " in f)
+def _ranks(ws: Path, start: str, questions: list[tuple[str, str]]) -> dict[str, Any]:
+    """Where the one fact that answers each question comes. ``at_8`` is a cut after eight; ``given`` is what the model gets
+    (up to twelve when several fit for the same words)."""
+    at: list[int] = []
+    shown = 0
+    for q, want in questions:
         got: list[str] = []
         if has_store():
             from axon.memory import retrieve, store
             got = [h.fact["text"] for h in retrieve.recall(store.get(), ws, q).hits]
-        top1 += got[:1] == [want]
-        top8 += want in got
+        at.append(got.index(want) + 1 if want in got else 0)
         shown += want in got or want in start
-    return {"questions": len(corpus.PARAPHRASES), "answer_in_prompt": round(shown / len(corpus.PARAPHRASES), 3),
-            "first": round(top1 / len(corpus.PARAPHRASES), 3), "recalled": round(top8 / len(corpus.PARAPHRASES), 3)}
+    n = len(questions)
+    return {"questions": n, "at_1": round(sum(r == 1 for r in at) / n, 3), "at_8": round(sum(0 < r <= 8 for r in at) / n, 3), "given": round(sum(r > 0 for r in at) / n, 3),
+            "mrr_at_8": round(sum(1 / r for r in at if 0 < r <= 8) / n, 3), "answer_in_prompt": round(shown / n, 3)}
+
+
+def _start(ws: Path) -> str:
+    from axon.agent.memory import MemoryLoader
+    ld = MemoryLoader(ws)
+    ld.load_startup(include_managed=False)
+    if has_store():
+        from axon.memory import store
+        with contextlib.suppress(TypeError):                    # an older version reads everything in at once
+            store.get().sync(ws, whole=True)
+        ld = MemoryLoader(ws)
+        ld.load_startup(include_managed=False)
+    return ld.render([x for x in ld.loaded if x.scope in ("auto", "global-memory", "repo-memory")])
+
+
+def paraphrases(root: Path, crowded: bool = False) -> dict[str, Any]:
+    """Questions in other words than the fact. Only the service's name is shared, and ten (or 18) facts share that name."""
+    ws = root / f"para{crowded}"
+    ws.mkdir()
+    facts = corpus.crowded()[0] if crowded else corpus.build(210)[0]
+    fill(ws, facts)
+    marks = {0: "listens on port", 1: " owns the ", 2: "stores its data in", 4: "is hosted in", 6: "Logs of the"}
+    questions = []
+    for q, ref in corpus.PARAPHRASES:
+        t, svc = ref.split("|")
+        questions.append((q, next(f for f in facts if marks[int(t)] in f and f" {svc} " in f)))
+    return _ranks(ws, _start(ws), questions)
+
+
+def crowded(root: Path) -> dict[str, Any]:
+    """18 facts about each thing asked for, in the fact's own words."""
+    ws = root / "crowd"
+    ws.mkdir()
+    facts, questions = corpus.crowded()
+    fill(ws, facts)
+    return _ranks(ws, _start(ws), questions)
 
 
 def body(ws: Path) -> str:
@@ -115,57 +154,54 @@ def body(ws: Path) -> str:
     return "\n".join(m.body for m in mf.list_memories(ws, ("project",)))
 
 
+def _two(root: Path, name: str, pairs: list[tuple[str, ...]]) -> dict[str, int]:
+    """Type one statement, then the other, each pair in a new project."""
+    from axon.agent import auto_memory as am
+    out = {"pairs": len(pairs), "newer_replaced_older": 0, "both_kept_and_asked": 0, "both_kept": 0, "newer_waits": 0, "newer_lost": 0}
+    for i, pair in enumerate(pairs):
+        old, new = pair[0], pair[1]
+        ws = root / f"{name}{i}"
+        ws.mkdir()
+        am.save_facts(ws, [am.Fact(old, "facts")])
+        am.save_facts(ws, [am.Fact(new, "facts")])
+        lines = {ln[2:] for ln in body(ws).splitlines() if ln.startswith("- ")}
+        asked = False
+        if has_store():
+            from axon.memory import store
+            asked = bool(store.get().proposals(ws))
+        kind = ("both_kept_and_asked" if asked else "both_kept") if {old, new} <= lines else "newer_replaced_older" if new in lines else "newer_waits" if asked else "newer_lost"
+        out[kind] += 1
+    return out
+
+
 def statements_kept(root: Path) -> dict[str, Any]:
     """Typed statements -> notes: replaced, both kept, brought back after a deletion."""
     from axon.agent import auto_memory as am
     from axon.features import memory_hub as hub
-
-    def fact(t: str) -> Any:
-        return am.Fact(t, "facts")
-    only_new = 0
-    for i, pair in enumerate(corpus.CONTRADICTIONS):
-        old, new = pair[0], pair[1]
-        ws = root / f"c{i}"
-        ws.mkdir()
-        am.save_facts(ws, [fact(old)])
-        am.save_facts(ws, [fact(new)])
-        b = body(ws)
-        only_new += new in b and old not in b
-    reversed_ = 0
-    for i, pair in enumerate(corpus.NEGATIONS):
-        ws = root / f"n{i}"
-        ws.mkdir()
-        am.save_facts(ws, [fact(pair[0])])
-        am.save_facts(ws, [fact(pair[1])])
-        b = body(ws)
-        reversed_ += pair[1] in b and pair[0] not in b
-    both = 0
-    for i, pair in enumerate(corpus.COMPATIBLE):
-        ws = root / f"k{i}"
-        ws.mkdir()
-        am.save_facts(ws, [fact(pair[0])])
-        am.save_facts(ws, [fact(pair[1])])
-        b = body(ws)
-        both += pair[0] in b and pair[1] in b
     back = 0
     sample = statements.DURABLE[:50]
     ws = root / "f"
     ws.mkdir()
     for t in sample:
-        am.save_facts(ws, [fact(t)])
+        am.save_facts(ws, [am.Fact(t, "facts")])
         hub.forget(ws, hub.forget_matches(ws, t))
-        am.save_facts(ws, [fact(t)])
+        am.save_facts(ws, [am.Fact(t, "facts")])
         back += t in body(ws)
-    return {"contradictions": len(corpus.CONTRADICTIONS), "only_the_new_one_kept": only_new, "negations": len(corpus.NEGATIONS), "only_the_later_one_kept": reversed_, "compatible_pairs": len(corpus.COMPATIBLE), "both_kept": both,
+    return {"contradictions": {"seen": _two(root, "c", corpus.CONTRADICTIONS), "held_out": _two(root, "hc", fresh.REPLACES)},
+            "opposites": {"seen": _two(root, "n", corpus.NEGATIONS), "held_out": _two(root, "hn", fresh.OPPOSITES)},
+            "both_true": {"seen": _two(root, "k", corpus.COMPATIBLE), "review": _two(root, "rk", fresh.REVIEW_BOTH_TRUE), "held_out": _two(root, "hk", fresh.BOTH_TRUE)},
             "deleted": len(sample), "learned_again": back}
 
 
 def extraction() -> dict[str, Any]:
+    """``tuning`` and ``review`` were read while the rules were written; the two held-out sets were not used for that."""
     from axon.agent.auto_memory import extract_facts
+    sets = {"tuning": (statements.DURABLE[0::2], statements.NOT_DURABLE[0::2]), "held_out": (statements.DURABLE[1::2], statements.NOT_DURABLE[1::2]),
+            "review": (fresh.REVIEW_DURABLE, fresh.REVIEW_PASSING), "held_out_2": (fresh.DURABLE, fresh.PASSING)}
     out = {}
-    for name, h in (("tuning", 0), ("held_out", 1)):
-        tp, fp = sum(bool(extract_facts(s)) for s in statements.DURABLE[h::2]), sum(bool(extract_facts(s)) for s in statements.NOT_DURABLE[h::2])
-        out[name] = {"recall": tp / 50, "false_saves": f"{fp}/50", "precision": round(tp / (tp + fp), 3)}
+    for name, (yes, no) in sets.items():
+        tp, fp = sum(bool(extract_facts(s)) for s in yes), sum(bool(extract_facts(s)) for s in no)
+        out[name] = {"recall": round(tp / len(yes), 3), "false_saves": f"{fp}/{len(no)}", "precision": round(tp / max(1, tp + fp), 3)}
     return out
 
 
@@ -191,7 +227,8 @@ def main() -> None:
             os.environ.pop(k, None)
         import axon
         res = {"axon": str(Path(axon.__file__).parent), "store": has_store(), "extraction": extraction(), "statements": statements_kept(root),
-               "two_writers": two_writers(root), "paraphrases": paraphrases(root), "retrieval": [retrieval(root, n) for n in sizes]}
+               "two_writers": two_writers(root), "paraphrases": paraphrases(root), "paraphrases_crowded": paraphrases(root, True), "crowded": crowded(root),
+               "load_average": os.getloadavg(), "retrieval": [retrieval(root, n) for n in sizes]}
     print(json.dumps(res, indent=1))
 
 
