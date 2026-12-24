@@ -54,6 +54,7 @@ def test_a_phone_pairs_chats_and_is_signed_out(app, browser, link):
     desk.js("[...document.querySelectorAll('button')].find(b => /Open on your phone/.test(b.innerText)).click()")
     desk.wait("!!document.querySelector('.phone-box .phone-digits')")
     assert desk.text(".phone-box .phone-digits").strip() == digits and "Test phone wants to pair" in desk.text(".phone-box")
+    assert "goes to this request" not in desk.text(".phone-box")          # only a press on Allow lets a phone in, no shortcut
     shot(desk, "desk-1-ask")
     desk.click(".phone-box .approve .btn", "Allow")
     # the phone goes on by itself

@@ -188,8 +188,8 @@ async function phoneModal() {
   let seen = '', known = null;
   const six = (s) => s.slice(0, 3) + ' ' + s.slice(3);
   const act = async (action, more) => { try { const r = await api('/api/phone', Object.assign({ action }, more)); seen = ''; draw(r); return r; } catch (e) { toast(e.message); refresh(); return null; } };
-  const drawAsk = (r) => {
-    ask.replaceChildren(...r.waiting.map(w => h('div', { class: 'approve', role: 'alertdialog', 'aria-label': 'A phone wants to pair' },
+  const drawAsk = (r) => {     // a group, not an alertdialog: the keys that answer a chat's requests must not let a phone in
+    ask.replaceChildren(...r.waiting.map(w => h('div', { class: 'approve', role: 'group', 'aria-label': 'A phone wants to pair' },
       h('h4', null, w.name + ' wants to pair'), h('p', null, 'From ' + w.address + '. Allow it only if the phone in your hand shows these digits:'),
       h('p', { class: 'phone-digits' }, six(w.digits)),
       h('div', { class: 'acts' }, h('button', { class: 'btn primary', type: 'button', onclick: async () => { if (await act('allow', { id: w.id })) toast(w.name + ' is allowed. It signs in by itself now.'); } }, 'Allow'),
