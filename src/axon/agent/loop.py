@@ -2695,7 +2695,7 @@ class Agent:
                                          "blocked", iterations, total_tool_calls, total_usage)
 
         budget = int(self.settings.turn_token_budget or 0)
-        over_budget = (ceiling > 0 and self.ledger.total() >= ceiling) or (
+        over_budget = (ceiling > 0 and budget_pause.session_spent(self) >= float(ceiling)) or (
             budget > 0 and (total_usage.input + total_usage.output) >= budget)
         # Subagents only: their report is all the delegating agent gets. The main agent keeps exactly
         # max_iterations calls (--max-turns N means N); the user sees its work and can say "continue".
@@ -2833,14 +2833,14 @@ class Agent:
             try:
                 from axon.features import cost_forecast as cf
                 st = cf.budget_status(self.settings.workspace)
-                period = [(k, st[k]["spent"], st[k]["limit"]) for k in cf.SCOPES if st.get(k)]
+                period = [(k, st[k]["spent"] + budget_pause.running_spend(self), st[k]["limit"]) for k in cf.SCOPES if st.get(k)]
             except Exception:
                 period = []
         if not turn_limit and not sess_limit and not period:
             return None
         projected = self._projected_request_cost(system_blocks, tool_schemas)
-        spent_turn = float(self._trace.cost) if self._trace is not None else 0.0
-        spent_sess = budget_pause.session_spent(self)      # a subagent's run counts toward the session cap
+        spent_turn = budget_pause.turn_spent(self)         # running subagents count toward every cap
+        spent_sess = budget_pause.session_spent(self)
         checks = [("turn", spent_turn, turn_limit), ("session", spent_sess, sess_limit), *period]
         for scope, spent, limit in checks:
             if not limit or spent + projected <= float(limit):

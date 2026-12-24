@@ -33,7 +33,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 from axon import interruptible
-from axon.agent import evidence
+from axon.agent import budget_pause, evidence
+from axon.agent.child_guard import ChildPermissions
 from axon.agent.state import Conversation, StopSafeLock, record_usage
 from axon.errors import ToolError
 from axon.providers.base import Usage
@@ -46,6 +47,7 @@ DEFAULT_SUBAGENT_ITERATIONS = 25
 DEFAULT_MAX_CONCURRENT = 20
 DESCRIPTION_TOKEN_WARNING = 15_000                # combined custom-agent descriptions: warn at startup above this
 ENTRY_FULL_LIMIT = 20_000                         # characters of a tool result kept for the expanded transcript
+_FINISHED_STOPS = ("end_turn", "stop_sequence")   # only these runs have their worktree applied
 STEP_LIMIT_PREFIX = "Stopped at the step limit"   # first body line of an exhausted result (the UI keys on it)
 REPORT_INLINE_LIMIT = 8_000                       # characters of a report the lead gets; a longer one is shortened, with its path
 REPORT_HEAD, REPORT_TAIL = 5_000, 2_000           # what the short form keeps
@@ -628,6 +630,8 @@ class SubagentTask:
     color: str = ""
     isolation: str = ""
     worktree_note: str = ""   # where its edits went when they were not merged back
+    worktree: tuple[str, str] | None = None     # (folder, branch) of its isolated copy
+    kept_worktree: Any = None                   # WorktreeInfo of a copy that still holds work, for a resumed run
     call_id: str = ""         # tool_use id of the Task call in the parent that started it (links the parent step to this run)
     closing: bool = False     # its last turn ended: a new message resumes it instead of waiting in its queue
     dismissed: bool = False   # cleared from the agent list with x (its transcript and report are kept)
@@ -1245,24 +1249,19 @@ def granted_mode(agent_def: AgentDefinition, workspace: Path | str) -> str | Non
 
 
 def _effective_mode(parent_mode: str, wanted: str | None) -> tuple[str, bool]:
-    """(permission mode, never_prompt) for a subagent, by the main conversation's mode:
+    """(permission mode, never_prompt) for a subagent. A definition's ``permissionMode`` can only lower what the main
+    conversation has, never raise it:
 
-    * bypass, acceptEdits or auto: the subagent runs in that mode and the definition's ``permissionMode`` is ignored;
-    * plan: the subagent stays in plan mode; ``dontAsk`` also means it never prompts (what would ask is denied);
-    * default or dontAsk: the definition's mode applies, except ``bypassPermissions`` (never granted by a definition)
-      and ``auto`` when auto mode is not available (Axon has no auto mode): those keep the main conversation's mode.
-    Unset always inherits the main conversation's mode. ``dontAsk`` denies whatever would prompt."""
+    * bypass, acceptEdits or auto: the subagent runs in that mode and ``permissionMode`` is ignored;
+    * plan: the subagent stays in plan mode;
+    * default: ``plan`` makes it read-only; ``acceptEdits`` and ``bypassPermissions`` change nothing;
+    * ``dontAsk`` (the definition's or the main conversation's) denies whatever would prompt.
+
+    :class:`ChildPermissions` also holds the subagent to the main conversation's mode if that changes while it runs."""
     if wanted is None or parent_mode in ("bypass", "acceptEdits", "auto"):
         return parent_mode, parent_mode == "dontAsk"
-    if parent_mode == "plan":
-        return "plan", wanted == "dontAsk"
-    if wanted == "dontAsk":
-        return parent_mode if parent_mode != "dontAsk" else "dontAsk", True
-    if wanted in ("acceptEdits", "plan"):
-        return wanted, False
-    if wanted in ("default", "manual"):
-        return "default", False
-    return parent_mode, parent_mode == "dontAsk"
+    mode = "plan" if wanted == "plan" else parent_mode
+    return mode, parent_mode == "dontAsk" or wanted == "dontAsk"
 
 
 def _match_tools(reg: Any, patterns: list[str], *, allowlist: bool = False) -> set[str]:
@@ -1621,7 +1620,8 @@ def _write_agent_meta(store: Any, parent_sess: str, task: Any, agent_type: str, 
                 "model": task.model, "modelParam": task.model_param, "effortParam": task.effort_param,
                 "budgetParam": task.budget_param, "background": task.background, "backgroundTools": bool(task.first_background),
                 "oneShot": task.one_shot, "report": Path(task.report_path).name if task.report_path else "",
-                "startedAt": round(task.start_time, 2)}
+                "startedAt": round(task.start_time, 2),
+                "worktree": task.worktree[0] if task.worktree else "", "branch": task.worktree[1] if task.worktree else ""}
         with _FILES_LOCK:
             atomic_write_text(path, json.dumps(redact(data), ensure_ascii=False) + "\n")
             atomic_write_text(path.parent / INDEX_NAME, _index_text(path.parent))
@@ -2011,18 +2011,44 @@ def run_subagent(
 
     worktree_info: WorktreeInfo | None = None
     sub_ws = parent.settings.workspace
+    not_isolated = ""
     if iso == "worktree" and not agent_def.readonly:
         try:
-            worktree_info = WorktreeManager.create_worktree(parent.settings.workspace, task.id)
+            earlier = getattr(task, "kept_worktree", None)      # a resumed run goes on where the last one stopped
+            worktree_info = (earlier if earlier is not None and earlier.worktree_path.exists()
+                             else WorktreeManager.create_worktree(parent.settings.workspace, task.id))
             if worktree_info:
-                sub_ws = worktree_info.worktree_path
-                task.add_log(f"Isolated git worktree: {sub_ws.name}")
+                sub_ws = worktree_info.workspace or worktree_info.worktree_path
+                task.add_log(f"Isolated git worktree: {worktree_info.worktree_path.name}")
                 if callable(hook):
-                    hook("WorktreeCreate", {"worktree_path": str(sub_ws), "agent_id": task.id})
-            else:
-                task.add_log("Worktree isolation unavailable (not a git repository with a commit): running in the workspace")
-        except Exception:
+                    hook("WorktreeCreate", {"worktree_path": str(worktree_info.worktree_path), "agent_id": task.id})
+        except Exception as e:  # noqa: BLE001 - said in the result below
+            log.debug("Worktree isolation failed: %s", e)
             worktree_info = None
+        if worktree_info is None:
+            not_isolated = ("Worktree isolation was not available (it needs a git repository with a commit): "
+                            "this subagent worked directly in your folder.")
+            task.add_log(not_isolated)
+    sub_agent: Any = None
+    recorded = False
+
+    def keep_work() -> str:
+        """For a run that did not finish: apply nothing, keep what it wrote, and say where."""
+        nonlocal worktree_info
+        if worktree_info is None:
+            return not_isolated
+        info, worktree_info = worktree_info, None
+        _stop_shells(sub_agent)
+        note = WorktreeManager.keep(info)
+        if note:
+            task.worktree_note, task.kept_worktree = note, info
+        elif WorktreeManager.cleanup(info) and callable(hook):
+            hook("WorktreeRemove", {"worktree_path": str(info.worktree_path), "agent_id": task.id})
+        return note
+
+    def noted(text: str, note: str) -> str:
+        return f"{text}\n\n[Worktree] {note}" if note else text
+
     mcp_bridge: Any = None
 
     try:
@@ -2056,7 +2082,8 @@ def run_subagent(
         sub_agent = Agent(
             provider=_make_provider(parent, model, sub_settings),
             tools=registry,
-            permissions=parent.permissions,
+            permissions=ChildPermissions(parent, copy=worktree_info.worktree_path if worktree_info else None, cwd=sub_ws,
+                                         extra=tuple(d for d in (agent_memory_dir(parent.settings.workspace, agent_def),) if d)),
             context=_subagent_context(parent, agent_def, sub_settings),
             checkpoints=_shared_checkpoints(parent, sub_ws),
             session=sub_store,
@@ -2073,6 +2100,7 @@ def run_subagent(
         if agent_def.omit_claude_md:
             sub_agent._memory_text = ""
         sub_agent.parent_agent = parent
+        budget_pause.add_child(parent, sub_agent)
         sub_agent.subagents = parent.subagents      # siblings can reach each other with SendMessage
         sub_agent.subagent_task = task
         task.evidence_of = (sub_agent, parent)     # its facts go to the lead with its report
@@ -2080,6 +2108,7 @@ def run_subagent(
             sub_agent.conversation = Conversation(list(resume.conversation.messages))
 
         parent.subagents.go_live(task, sub_agent)
+        task.worktree = (str(worktree_info.worktree_path), worktree_info.branch_name) if worktree_info else None
         _write_agent_meta(parent.session, parent_sess_id, task, agent_def.name)
         if resume is not None:
             sub_prompt = f"{prompt}\n\n(You have at most {max_iter} steps (model calls) for this message.)"
@@ -2158,12 +2187,14 @@ def run_subagent(
                 except Exception:
                     pass
             words = stopped_words(task.stopped_by)
+            recorded = True
+            kept_note = keep_work()
             left_off = _progress_section(task, "it was stopped")
             emit_parent("end", "cancelled", cost=stop_cost, usage=used, counted=used if spent_any else None, result_text=words,
-                        report=f"{words} before it finished.\n\n{left_off}".strip())
+                        report=noted(f"{words} before it finished.\n\n{left_off}".strip(), kept_note))
             parent.subagents.complete(task, "[Cancelled by user]", sub_agent.conversation, status="cancelled")
             parent.subagents.fail(task, words)
-            return _for_lead(task, f"[Subagent #{task.index} ({task.title}) failed: {words[0].lower()}{words[1:]} before it finished.]")
+            return _for_lead(task, noted(f"[Subagent #{task.index} ({task.title}) failed: {words[0].lower()}{words[1:]} before it finished.]", kept_note))
         final_text = "\n\n".join(r for r in [*earlier_reports, (result.final_text or "").strip()] if r)
         sub_usage = Usage(
             input=sum(int(getattr(u, "input", 0) or 0) for u in spent),
@@ -2174,19 +2205,28 @@ def run_subagent(
         )
         tokens_total = (sub_usage.input or 0) + (sub_usage.output or 0)
 
-        if worktree_info:
+        wt_note = not_isolated
+        if worktree_info and result.stop_reason not in _FINISHED_STOPS:
+            wt_note = keep_work()
+        elif worktree_info:
+            _stop_shells(sub_agent)
             merged_ok, merge_msg = WorktreeManager.merge_back(worktree_info)
             if merged_ok:
-                final_text += f"\n\n[Worktree] {merge_msg}" if "applied" in merge_msg.lower() else ""
-                WorktreeManager.cleanup(worktree_info)
-                if callable(hook):
-                    hook("WorktreeRemove", {"worktree_path": str(worktree_info.worktree_path), "agent_id": task.id})
+                wt_note = merge_msg if merge_msg != "No changes made in worktree" else ""
+                if WorktreeManager.cleanup(worktree_info):
+                    task.kept_worktree = None
+                    if callable(hook):
+                        hook("WorktreeRemove", {"worktree_path": str(worktree_info.worktree_path), "agent_id": task.id})
+                else:
+                    wt_note += f" The worktree is kept at {worktree_info.worktree_path} (branch {worktree_info.branch_name})."
+                    task.worktree_note, task.kept_worktree = wt_note, worktree_info
             else:
-                # Its edits could not be applied to the workspace: keep the worktree so nothing is lost.
-                task.worktree_note = (f"{merge_msg.strip()} The changes are kept in {worktree_info.worktree_path} "
-                                      f"(branch {worktree_info.branch_name}).")
-                final_text += f"\n\n[Worktree] {task.worktree_note}"
+                # Nothing was applied: the worktree stays, so nothing is lost.
+                wt_note = (f"{merge_msg.strip()} The changes are kept in {worktree_info.worktree_path} "
+                           f"(branch {worktree_info.branch_name}).")
+                task.worktree_note, task.kept_worktree = wt_note, worktree_info
             worktree_info = None
+        final_text = noted(final_text, wt_note) if final_text or wt_note else final_text
 
         # One aggregated record in the parent ledger for the whole subagent run.
         agg = Usage(
@@ -2202,6 +2242,8 @@ def run_subagent(
                 sub_cost = float(record_usage(parent.ledger, model, agg, source=agent_def.name) or 0)
             except Exception:
                 pass
+        recorded = True
+        budget_pause.remove_child(parent, sub_agent)
         try:     # webhooks and open pages hear that a subagent ended (names and a number only, never its report)
             from axon.features import notify as _notify
             _word = {"error": "failed", "interrupted": "was stopped"}.get(result.stop_reason, "finished")
@@ -2215,7 +2257,7 @@ def run_subagent(
                 partial = (result.final_text or "").strip() if not str(result.final_text or "").startswith("Provider error") else ""
                 reason = (f"it was cut off by an API error and did not finish its task: {reason}" if partial
                           else f"Agent terminated early due to an API error: {reason}")
-            failure = scan_report(_failure_report(task, reason))
+            failure = noted(scan_report(_failure_report(task, reason)), wt_note)
             emit_parent("end", "error", cost=sub_cost, usage=agg, counted=sub_usage, iterations=result.iterations, result_text=reason,
                         report=f"{failure}\n\n{partial}".strip() if result.stop_reason == "error" else failure)
             parent.subagents.complete(task, reason, sub_agent.conversation, status="error")
@@ -2238,24 +2280,55 @@ def run_subagent(
         parent.subagents.complete(task, final_text, sub_agent.conversation, status="completed")
         return _for_lead(task, f"{header}:\n{scan_report(final_text)}")
     except ToolError as e:
-        emit_parent("end", "error", result_text=str(e))
+        note = keep_work()
+        emit_parent("end", "error", result_text=noted(str(e), note))
         parent.subagents.fail(task, str(e))
+        if note and note != not_isolated:
+            raise ToolError(noted(str(e), note)) from e
         raise
     except Exception as e:
-        emit_parent("end", "error", result_text=f"{type(e).__name__}: {e}")
+        note = keep_work()
+        emit_parent("end", "error", result_text=noted(f"{type(e).__name__}: {e}", note))
         parent.subagents.fail(task, str(e))
-        return _for_lead(task, scan_report(f"[Subagent #{task.index} ({task.title}) failed: {type(e).__name__}: {e}]"))
+        return _for_lead(task, noted(scan_report(f"[Subagent #{task.index} ({task.title}) failed: {type(e).__name__}: {e}]"), note))
     finally:
-        if worktree_info:
+        if worktree_info:                       # something escaped above (a second stop, say): keep the work all the same
             try:
-                WorktreeManager.cleanup(worktree_info)
-            except Exception:
-                pass
+                keep_work()
+            except Exception as e:  # noqa: BLE001 - the worktree is still on disk
+                log.warning("The worktree %s was left in place: %s", task.worktree, e)
+        if sub_agent is not None:
+            if not recorded:                    # its calls were billed even though the run broke off
+                try:
+                    led = sub_agent.ledger
+                    used = Usage(input=led.total_input_tokens, output=led.total_output_tokens, cache_read=led.total_cache_read_tokens,
+                                 cache_write=led.total_cache_write_tokens, reasoning=led.total_reasoning_tokens)
+                    if (used.input or used.output) and parent.subagents.holds(task):
+                        record_usage(parent.ledger, model, used, source=agent_def.name)
+                except Exception:  # noqa: BLE001
+                    log.debug("Subagent usage could not be recorded", exc_info=True)
+            budget_pause.remove_child(parent, sub_agent)
         if mcp_bridge is not None:
             try:
                 mcp_bridge.disconnect_all()
             except Exception:
                 pass
+
+
+def _stop_shells(sub_agent: Any) -> None:
+    """Stop the background commands an isolated subagent left running: they would write into a copy that is being
+    applied or kept."""
+    if sub_agent is None:
+        return
+    try:
+        from axon import storage
+        from axon.tools.shell import BACKGROUND
+        folder = storage.outputs_dir(Path(sub_agent.settings.workspace), sub_agent.session.active_session_id)
+        for shell in BACKGROUND.all():
+            if shell.log_path is not None and shell.log_path.parent == folder and shell.proc.poll() is None:
+                BACKGROUND.kill(shell.id)
+    except Exception:  # noqa: BLE001
+        log.warning("A subagent's background commands could not be stopped", exc_info=True)
 
 
 def subagent_append_prompt() -> str:
@@ -2877,6 +2950,9 @@ def _restore_saved_runs(agent: Any, parent_sess: str) -> None:
         task.max_steps, task.model = int(d.get("maxSteps") or task.max_steps), str(d.get("model") or "")
         task.model_param, task.effort_param = str(d.get("modelParam") or ""), str(d.get("effortParam") or "")
         task.budget_param = int(d.get("budgetParam") or 0)
+        if d.get("worktree") and Path(str(d["worktree"])).is_dir():
+            task.worktree = (str(d["worktree"]), str(d.get("branch") or ""))
+            task.worktree_note = f"Its copy is still there, with any changes it did not apply: {task.worktree[0]} (branch {task.worktree[1]})."
         task.agent_type = str(d.get("agentType") or task.agent_type)
         task.background, task.one_shot = bool(d.get("background")), bool(d.get("oneShot"))
         task.first_background = bool(d.get("backgroundTools"))
