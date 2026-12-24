@@ -10,7 +10,8 @@ from tests.test_core_helpers import make_agent
 
 
 def _tool_turns(n: int) -> list[AssistantTurn]:
-    return [AssistantTurn(blocks=[ToolUseBlock(id=f"c{i}", name="Ls", input={"path": "."})], stop_reason="tool_use")
+    # A different call each time: the same call with the same result is stopped by the loop guard, not by the step limit.
+    return [AssistantTurn(blocks=[ToolUseBlock(id=f"c{i}", name="Ls", input={"path": "." + "/." * i})], stop_reason="tool_use")
             for i in range(n)]
 
 
