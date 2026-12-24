@@ -419,6 +419,16 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any], client: str = 
         if rt is None:
             raise DashError("no such session", 404)
         return {"ok": rt.remove_queued(_int(body.get("id"), -1, -1, 10**9))}
+    if route.startswith("/api/chat/queue/"):        # edit, up, down, now, send, clear
+        rt = srv.runtime(_s(body, "session", 300), create=False)
+        if rt is None:
+            raise DashError("no such session", 404)
+        op = route.rsplit("/", 1)[1]
+        from axon.agent.queue_ops import OPS
+        if op not in OPS:
+            raise DashError("no such queue action", 404)
+        item = None if body.get("id") is None else _int(body.get("id"), -1, -1, 10**9)
+        return rt.queue_op(op, item, str(body.get("text") or "")[:100_000])
     if route.startswith("/api/cmdcard/"):
         from axon.features import dash_cmdcards
         return dash_cmdcards.post(srv, route, body)

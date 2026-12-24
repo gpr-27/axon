@@ -53,6 +53,7 @@ POST /api/share/preview  GET /api/share/file
 """
 _CHAT = """
 POST /api/chat/send  POST /api/chat/new  POST /api/chat/stop  POST /api/chat/fork  POST /api/chat/queue/remove  POST /api/live/switch
+POST /api/chat/queue/edit  POST /api/chat/queue/up  POST /api/chat/queue/down  POST /api/chat/queue/now  POST /api/chat/queue/send  POST /api/chat/queue/clear
 POST /api/attach  POST /api/attach/text  POST /api/attach/paths  POST /api/attach/folder
 POST /api/subagent/say  POST /api/subagent/tell  POST /api/subagent/stop
 POST /api/commands/run  POST /api/cmdcard/confirm  POST /api/cancel

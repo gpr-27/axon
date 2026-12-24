@@ -622,7 +622,7 @@ def _run_queued_shell(agent: Any, cmd: str) -> None:
 
 
 @command("queue", category=CAT, description="Queue prompts to run after the current turn", aliases=("q",),
-         usage="/queue                show queue\n/queue <prompt>       add\n/queue drop <id>      remove\n/queue run            run the next item now\n/queue clear")
+         usage="/queue                show queue\n/queue <prompt>       add\n/queue drop <id>      remove\n/queue edit <id> <text>  change it\n/queue up <id> | down <id>  reorder\n/queue now <id>       stop the running turn and send it\n/queue send           send what was held after a restart\n/queue run            run the next item now\n/queue clear")
 def handle_queue(agent: Any, arg: str) -> CommandResult:
     from axon.ui.render import render_queue_box
     if getattr(agent, "message_queue", None) is None:
@@ -635,20 +635,10 @@ def handle_queue(agent: Any, arg: str) -> CommandResult:
         return CommandResult(handled=True)
     sub, _, rest = a.partition(" ")
     sub_l = sub.lower()
-    if sub_l in ("drop", "rm", "remove", "delete") and not rest.strip():
-        usage("/queue drop <id>")      # not a prompt of its own: it would queue the word "drop"
-        return CommandResult(handled=True)
-    if sub_l in ("drop", "rm", "remove", "delete") and rest.strip().lstrip("#").isdecimal():
-        item_id = int(rest.strip().lstrip("#"))
-        if q.remove(item_id):
-            ok(f"Removed #{item_id}")
-        else:
-            err(f"No queued message #{item_id}")
-        return CommandResult(handled=True)
-    if sub_l in ("clear", "empty", "reset") and not rest:
-        n = len(q)
-        q.clear()
-        ok(f"Cleared {n} queued message(s)")
+    from axon.agent import queue_ops
+    answer = queue_ops.command(agent, a)
+    if answer is not None:
+        (ok if answer[0] else err)(answer[1])
         return CommandResult(handled=True)
     if sub_l in ("pop", "next", "run") and not rest:
         nxt = q.pop()

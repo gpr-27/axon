@@ -476,12 +476,14 @@ def render_doctor_box(content: str, max_width: int = 88) -> str:
 
 def render_queue_box(queue: Any, max_width: int = 88) -> str:
     """Pending message queue with ids and removal hints."""
-    items = getattr(queue, "items", [])
+    items = queue.yours() if hasattr(queue, "yours") else getattr(queue, "items", [])
     if not items:
         return f"  {MUTED}Message queue is empty.{_typed_only(' Use /q <prompt> to add prompts.')}{RST}"
     rows = []
     for idx, it in enumerate(items, 1):
-        if idx == 1:
+        if getattr(it, "held", False):
+            rows.append(f"{MUTED}#{it.id} held{RST}  {TEXT}{it.text}{RST}")
+        elif idx == 1:
             rows.append(f"{PRIMARY}{BOLD}#{it.id} next{RST}  {TEXT}{BOLD}{it.text}{RST}")
         else:
             rows.append(f"{MUTED}#{it.id}{RST}       {TEXT}{it.text}{RST}")

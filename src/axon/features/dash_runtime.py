@@ -751,6 +751,36 @@ class Runtime:
             self._input_ended(iid, S.INPUT_REMOVED)
         return True
 
+    def queue_op(self, op: str, item: int | None = None, text: str = "") -> dict[str, Any]:
+        """Edit, drop, reorder, send-now or release the person's waiting messages (``agent.queue_ops.OPS``)."""
+        from axon.agent import queue_ops
+        queue = self.agent.message_queue
+        if op == "drop" and item is not None:
+            done = self.remove_queued(item)
+            return {"ok": done, "message": f"Removed #{item}" if done else f"No queued message #{item} to remove."}
+        if op == "clear":
+            for it in queue.yours():
+                self.remove_queued(it.id)
+            return {"ok": True, "message": "Queue cleared"}
+        if op == "now":
+            if item is None or not queue.first(item):
+                return {"ok": False, "message": f"No queued message #{item} to send."}
+            done, said = True, f"Sending #{item} now"
+            if self.busy:
+                self.cancel()               # the turn loop takes the first waiting message next
+        else:
+            done, said = queue_ops.apply(self.agent, op, item, text)
+        if done and op == "edit" and item is not None and (iid := self._queued.get(item)):
+            with contextlib.suppress(StoreError):
+                self.core.store.edit_input(self.session_id, iid, text.strip())
+        if done and op in ("now", "send") and not self.external:
+            with self.lock:                  # nothing runs that would take it: start a turn
+                start = not self.busy
+                self.turn_active = self.turn_active or start
+            if start:
+                threading.Thread(target=self._turn_loop, args=(None, None), name="axon-dash-turn", daemon=True).start()
+        return {"ok": done, "message": said}
+
     def runs_call_to(self, server: str) -> float:
         """Since when a call of this chat to an MCP server runs (0: none does)."""
         return max((t for s, t in list(self.server_calls.values()) if s == server), default=0.0)
@@ -983,8 +1013,11 @@ class Runtime:
         except Exception:
             pass
         queue: list[dict[str, Any]] = []
+        queue_auto = 0               # subagents' and Axon's own messages are counted, never listed as the person's
         try:
-            queue = [{"id": i.id, "text": i.text[:400], "steer": bool(getattr(i, "steer", False))} for i in a.message_queue.items]
+            queue = [{"id": i.id, "text": i.text[:400], "steer": bool(getattr(i, "steer", False)),
+                      "held": bool(getattr(i, "held", False)), "origin": getattr(i, "origin", "user")} for i in a.message_queue.yours()]
+            queue_auto = len(a.message_queue) - len(queue)
         except Exception:
             pass
         try:
@@ -1006,7 +1039,7 @@ class Runtime:
             asks = self.asks_state()
         return {"key": self.key, "session": self.session_id, "busy": self.busy, "external": self.external,
                 "mode": s.mode, "model": s.model, "effort": getattr(s, "effort", ""), "workspace": str(self.workspace),
-                "queue": queue, "todos": todos, "context": self.context, "cost": cost, "seq": seq, "epoch": self.hub.epoch,
+                "queue": queue, "queue_auto": queue_auto, "todos": todos, "context": self.context, "cost": cost, "seq": seq, "epoch": self.hub.epoch,
                 **asks, "background": bg,
                 "thinking": bool(getattr(s, "thinking", False)), "last": self.last_result,
                 "sandbox": bool(getattr(s, "sandbox_enabled", False)),
@@ -1249,7 +1282,7 @@ class Runtime:
         if row["run_id"] is None:
             from axon.agent.loop import STEER_STATE_TEXT
             from axon.ui.in_flight import push_queued
-            item = push_queued(agent.message_queue, line, steer=steer)
+            item = push_queued(agent.message_queue, line, steer=steer, stored=True)     # the runtime store keeps it
             if typed.get("origin") == "user":
                 item.typed_text = typed.get("typed_text")     # read when the queue is drained after the turn
             try:
