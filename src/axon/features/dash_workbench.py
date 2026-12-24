@@ -252,7 +252,7 @@ def file_diff(ws: Path, mode: str, ref: str, rel: str, code: str) -> dict[str, A
 
 
 def stage_action(ws: Path, body: dict[str, Any]) -> dict[str, Any]:
-    action, rel, code = str(body.get("action") or ""), str(body.get("path") or ""), str(body.get("code") or "")
+    action, rel = str(body.get("action") or ""), str(body.get("path") or "")
     if action == "stage":
         ok, msg = worktree_view.stage(ws, rel)
     elif action == "unstage":
@@ -260,7 +260,7 @@ def stage_action(ws: Path, body: dict[str, Any]) -> dict[str, Any]:
     elif action == "discard":
         if body.get("confirm") is not True:
             raise DashError("Discarding changes needs your confirmation.", 400)
-        ok, msg = worktree_view.discard(ws, rel, code)
+        ok, msg = worktree_view.discard(ws, rel, _discardable(ws, rel))
     else:
         raise DashError("unknown action", 400)
     if not ok:
@@ -268,6 +268,18 @@ def stage_action(ws: Path, body: dict[str, Any]) -> dict[str, Any]:
     dash_fs.git_info(ws, fresh=True)
     worktree_view._COUNT_CACHE.clear()
     return {"ok": True, "message": msg}
+
+
+def _discardable(ws: Path, rel: str) -> str:
+    """Git's status code for one changed file that may be thrown away. Never a folder, and never a protected file:
+    the sender does not get to say what is untracked, which decides what is deleted."""
+    from axon.permissions.paths import protected_write
+    if hit := protected_write(rel, ws):
+        raise DashError(f"{hit} is protected, because it can decide what runs on this computer. Undo it in your own editor.", 403)
+    entry = next((f for f in worktree_view.changes(ws, "working")["files"] if f["path"] == rel), None)
+    if entry is None or (ws / rel).is_dir():
+        raise DashError("Only a changed file in the list can be discarded.", 409)
+    return str(entry["code"])
 
 
 # ─── worktrees (reuses agent.worktree for creating) ─────────────────────────

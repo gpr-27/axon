@@ -22,6 +22,7 @@ from urllib.parse import unquote
 
 from axon.features.dash_common import DashError
 from axon.features.dash_devices import CAPS, Device
+from axon.features.dash_runtime import ARG_CAP
 
 COMPUTER = "computer"                    # never from a phone, whatever it was given
 
@@ -112,8 +113,6 @@ COMMANDS: dict[str, str] = {
 # Never from a phone: they decide who may use Axon, what it may do without asking, and which keys it has.
 COMPUTER_COMMANDS = frozenset({"phone", "vault", "open", "mode", "permissions", "trust", "login", "logout", "keys", "sandbox"})
 
-EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
-
 
 # ─── routes ─────────────────────────────────────────────────────────────────
 
@@ -190,6 +189,8 @@ def gate_post(srv: Any, device: Device, route: str, body: dict[str, Any]) -> Non
         check_text(srv, device, str(body.get("text") or ""))
     if route in ("/api/commands/run", "/api/cmdcard/confirm"):
         check_command(device, str(body.get("line") or ""))
+        if not _has_control(device):
+            _inside_project(srv, str(body.get("line") or ""))      # what a command asks the model is read like a message
     if route == "/api/chat/approval":
         _check_answer(srv, device, body)
     if route.endswith("/reply"):
@@ -242,9 +243,9 @@ def check_text(srv: Any, device: Device, text: str) -> None:
     start = re.sub(r"^[│┃•|\s]+", "", full)                    # the command reader ignores these in front
     if start.startswith("/"):
         check_command(device, start)
-        return
     if _has_control(device):
         return
+    # No return for a command-like line: chat_send may still send it to the model as text, files and all.
     if start.startswith("!"):
         raise DashError("A message from this phone can't start with !, which runs a shell command. Ask Axon to run it instead.", 403)
     if re.fullmatch(r"__[A-Z_]+__", start) or (start.startswith("#") and "\n" not in start and len(start) > 1):
@@ -317,22 +318,33 @@ def _check_answer(srv: Any, device: Device, body: dict[str, Any]) -> None:
 
 
 def protected_target(srv: Any, ask: dict[str, Any]) -> str:
-    """The protected file or folder a waiting tool call would write to, or ""."""
-    from axon.permissions.paths import protected_write
+    """The protected file or folder a waiting tool call would write to, or "". What cannot be read in full counts as one."""
+    from axon.permissions.paths import clean_path_arg, protected_write
+    from axon.permissions.rules import EDIT_TOOLS, bash_file_targets, patch_paths
     tool, args = str(ask.get("tool") or ""), ask.get("args") or {}
+    unreadable = "a file that can't be shown in full"
+    paths: list[str] = []
     if tool in EDIT_TOOLS:
-        paths = [str(args.get(k) or "") for k in ("file_path", "notebook_path", "path") if args.get(k)]
-        if not paths or any(len(p) >= 600 for p in paths):       # the request keeps 600 characters of a path: the rest is unknown
-            return "a file that can't be shown in full"
-    elif tool == "Bash":
-        from axon.permissions.rules import bash_file_targets
+        # the request keeps 600 characters of a path and ARG_CAP of a patch: the rest is unknown
+        paths = [str(args[k]) for k in ("file_path", "notebook_path", "path") if args.get(k)]
+        if any(len(p) >= 600 for p in paths):
+            return unreadable
+        patch = str(args.get("patch") or args.get("diff") or "")
+        if patch:
+            if len(patch) >= ARG_CAP:
+                return unreadable
+            paths += patch_paths(patch, keep_prefixed=True)
+        if not paths:
+            return unreadable
+    elif args.get("command"):            # Bash, Monitor and whatever else runs a line
+        command = str(args["command"])
+        if len(command) >= ARG_CAP:
+            return "something that can't be shown in full"
         try:
-            paths = bash_file_targets(str(args.get("command") or ""))[1]
+            paths = bash_file_targets(command)[1]
         except Exception:                # a line that cannot be read: the person sees it in full and decides
             paths = []
-    else:
-        paths = []
-    return next((hit for p in paths if (hit := protected_write(p, srv.workspace))), "")
+    return next((hit for p in paths if (hit := protected_write(clean_path_arg(p) or p, srv.workspace))), "")
 
 
 # ─── permission mode ────────────────────────────────────────────────────────

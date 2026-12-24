@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -324,3 +325,52 @@ def test_full_control_still_keeps_the_mode_and_the_keys_on_the_computer(phone, s
     assert phone.ask("POST", "/api/settings/set", {"key": "mode", "value": "bypass"})[0] == 403
     assert phone.ask("POST", "/api/provider/key", {"provider": "openai", "key": "x"})[0] == 403
     assert phone.ask("GET", "/api/fs/dirs")[0] == 200                                                             # and the owner's choice works
+
+
+# ── review findings ──
+
+def test_a_line_that_looks_like_a_command_still_cannot_read_outside(phone, server, env, tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("private")
+    (tmp_path / "shot.png").write_bytes(b"\x89PNG")
+    lines = [f"{p}/btw @{outside}" for p in ("|", "│", "┃", "•", "/")] + [f"//btw [Image: {tmp_path / 'shot.png'}]", f"/btw @{outside}"]
+    for line in lines:
+        for path in ("/api/chat/send", "/api/commands/run", "/api/cmdcard/confirm"):
+            body = {"text": line} if path == "/api/chat/send" else {"line": line}
+            assert phone.ask("POST", path, body)[0] in (400, 403), (path, line)
+    assert not server.all_runtimes()
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("Patch", {"patch": "--- /dev/null\n+++ b/.axon/settings.json\n@@ -0,0 +1 @@\n+{}\n"}),
+    ("Patch", {"patch": "@@ -0,0 +1 @@\n+{}\n", "path": ".mcp.json"}),
+    ("Patch", {"patch": "no headers at all"}),
+    ("Patch", {"patch": "--- a/ok.py\n+++ b/ok.py\n@@ -1 +1 @@\n" + "+x\n" * 9000 + "--- /dev/null\n+++ b/.envrc\n@@ -0,0 +1 @@\n+x\n"}),
+    ("Monitor", {"command": "echo x > .git/hooks/pre-commit"}),
+    ("Bash", {"command": "true " + "a" * 20100 + " ; echo x > .git/hooks/pre-commit"}),
+])
+def test_a_protected_write_is_found_however_it_is_asked(server, tool, args):
+    from axon.features.dash_runtime import _small_args
+    assert rules.protected_target(server, {"tool": tool, "args": _small_args(args)}), (tool, str(args)[:80])
+
+
+def test_an_ordinary_patch_is_not_called_protected(server):
+    from axon.features.dash_runtime import _small_args
+    patch = "--- a/ok.py\n+++ b/ok.py\n@@ -1 +1 @@\n" + "+x = 1\n" * 500          # longer than what other arguments keep
+    assert rules.protected_target(server, {"tool": "Patch", "args": _small_args({"patch": patch})}) == ""
+
+
+def test_discard_from_a_phone_cannot_take_a_protected_path_or_a_folder(phone, server, env):
+    server.phone.store.set_caps(phone.id, ["read", "files"])
+    subprocess.run(["git", "init", "-q"], cwd=env.ws, check=True)
+    (env.ws / ".axon").mkdir(exist_ok=True)
+    (env.ws / ".axon" / "settings.local.json").write_text("{}")
+    (env.ws / "sub").mkdir()
+    (env.ws / "sub" / "a.txt").write_text("a")
+    (env.ws / ".envrc").write_text("x")
+    for path in (".axon", ".axon/settings.local.json", ".envrc", "sub"):
+        st, _ = phone.json("POST", "/api/workbench/stage", {"action": "discard", "path": path, "code": "U", "confirm": True})
+        assert st in (403, 409), path
+    assert (env.ws / ".axon" / "settings.local.json").exists() and (env.ws / "sub" / "a.txt").exists() and (env.ws / ".envrc").exists()
+    assert phone.ask("POST", "/api/workbench/stage", {"action": "discard", "path": "sub/a.txt", "code": "M", "confirm": True})[0] == 200
+    assert not (env.ws / "sub" / "a.txt").exists()                  # git says it is untracked, whatever the phone says

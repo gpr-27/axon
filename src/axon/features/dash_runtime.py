@@ -1497,10 +1497,13 @@ def _works_behind(agent: Any) -> bool:
         return False
 
 
+ARG_CAP = 20000      # what a waiting request keeps of a plan, command or patch; dash_phone_rules refuses one that reaches it
+
+
 def _small_args(args: dict[str, Any]) -> dict[str, Any]:
     out = {}
     for k, v in (args or {}).items():
-        out[str(k)] = v if isinstance(v, (int, float, bool)) or v is None else str(v)[:(20000 if k in ("plan", "command") else 600)]
+        out[str(k)] = v if isinstance(v, (int, float, bool)) or v is None else str(v)[:(ARG_CAP if k in ("plan", "command", "patch", "diff") else 600)]
     return out
 
 
