@@ -1103,9 +1103,10 @@ def run_print_mode(agent: Any, prompt: str, fmt: str, renderer: Any = None, type
         return _print_error(fmt, "no prompt given (pass it as an argument or pipe it on stdin)", 2, "no_prompt")
     if prompt.startswith(("/", "#")):
         from axon.commands.builtin import dispatch_command
+        turns = _write_command_turns(agent) if fmt == "text" and renderer is None else []
         res = dispatch_command(prompt, agent)
         if res is not None:
-            code = 0 if getattr(res, "success", True) else 1
+            code = max([0 if getattr(res, "success", True) else 1, *turns])
             try:
                 return _drain_print_queue(agent, fmt, renderer, code)
             finally:
@@ -1248,7 +1249,16 @@ def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None, plain: 
         shown = render_turn_footer(renderer, agent, result, elapsed)
         if result.stop_reason in _FAILED_STOPS and result.final_text and not (shown and sys.stderr.isatty()):
             sys.stderr.write(f"\n{result.final_text}\n")
-    elif result.stop_reason in _FAILED_STOPS:       # stdout holds answers only: the error is said once, on stderr
+    else:
+        return _write_result(result)
+    if fmt not in ("json", "stream-json") and renderer is None:
+        _print_verification(result, sys.stderr)        # stderr: piped output stays the answer alone
+    return 1 if result.stop_reason in _FAILED_STOPS else 0
+
+
+def _write_result(result: Any) -> int:
+    """An answer-only turn: the answer on stdout, a failure and the verification on stderr."""
+    if result.stop_reason in _FAILED_STOPS:       # stdout holds answers only: the error is said once, on stderr
         if result.stop_reason == "declined":
             why = "stopped: an action was declined"
         else:
@@ -1256,9 +1266,28 @@ def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None, plain: 
         sys.stderr.write(f"axon: {why}\n")
     elif result.final_text:
         _write_answer(result.final_text)
-    if fmt not in ("json", "stream-json") and renderer is None:
-        _print_verification(result, sys.stderr)        # stderr: piped output stays the answer alone
+    _print_verification(result, sys.stderr)
     return 1 if result.stop_reason in _FAILED_STOPS else 0
+
+
+def _write_command_turns(agent: Any) -> list[int]:
+    """``-p`` answer-only: a slash command that runs its own turn has no renderer to show it, so write that answer
+    like any other. Returns the exit codes of those turns."""
+    run = agent.run_turn
+    codes: list[int] = []
+
+    def run_turn(*a: Any, **k: Any) -> Any:
+        agent.run_turn = run                      # the turns that read subagent reports are part of this one
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                result = _answer_subagents(agent, run(*a, **k))
+        finally:
+            agent.run_turn = run_turn
+        codes.append(_write_result(result))
+        return result
+
+    agent.run_turn = run_turn
+    return codes
 
 
 # ─── REPL ──────────────────────────────────────────────────────────────────
