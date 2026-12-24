@@ -300,6 +300,7 @@ class World:
                 except CDPError as e:
                     if "No target" not in str(e):        # a side panel closes together with its tab
                         raise
+        self.ext("STALL_MS = 20000; if (globalThis.realRunIn) runIn = globalThis.realRunIn; 1")     # what a test changed
         self.ext("Promise.all([chrome.storage.local.clear(), chrome.storage.session.clear()]).then(() => chrome.storage.local.set("
                  + json.dumps({"serverUrl": self.server.url, "token": self.server.token, "showShots": False}) + ")).then(() => 1)")
 

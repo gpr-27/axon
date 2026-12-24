@@ -199,6 +199,7 @@ class Seen:
         self.external = False          # a web page, browser or MCP server
         self.local = False             # a repository file or command output
         self.urls: set[str] = set()    # addresses that were given, not composed by the model
+        self.risky: dict[str, str] = {}    # ref -> name of the delete/buy/send buttons of pages that were read
         self.restored = False
 
     @property
@@ -227,6 +228,9 @@ def mark(agent: Any, tool_name: str, args: dict[str, Any], text: str, server: st
         return text
     if seen is not None:
         seen.note(kind[0], text)
+        if tool_name.startswith("Browser"):
+            from axon.features.browser_policy import risky_rows
+            seen.risky.update(risky_rows(text))
     return wrap(text, kind[1])
 
 
@@ -314,6 +318,11 @@ def guard(seen: Seen, tool: Any, args: dict[str, Any], workspace: Path) -> tuple
             if why:
                 return f"this {why}", False
         return None
+    if name.startswith("Browser"):
+        from axon.features.browser_policy import risk
+        why = risk(seen, name, args)
+        if why:
+            return why, False
     if name in ("WebFetch", "BrowserNavigate"):
         why = _composed_url(seen, str(args.get("url", "")))
         return (f"this {why}", True) if why else None

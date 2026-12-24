@@ -446,7 +446,7 @@ def test_a_page_that_stops_answering_does_not_hold_axon_up(world):
     world.allow("full")
     p = world.panel(world.tab("/hang"))
     ref = world.refs(p)("Block")
-    p.eval("STALL_MS = 2500; 1")
+    world.ext("STALL_MS = 2500; 1")
     c = world.call("click", {"ref": ref}, p).done()
     assert "does not answer" in c.err and "message box" in c.err and "may have happened" in c.err and c.seconds < 8
 
@@ -502,7 +502,7 @@ def test_a_page_that_is_left_while_the_answer_is_made_does_not_hang(world, delay
     world.allow("full")
     p = world.panel(world.tab("/a"))
     ref = world.refs(p)("Later")
-    p.eval("STALL_MS = 4000; 1")
+    world.ext("STALL_MS = 4000; 1")
     c = world.call("click", {"ref": ref}, p).done()
     assert c.ok and c.seconds < 8, (c.seconds, c.err)
 
@@ -514,7 +514,7 @@ def test_a_left_page_that_never_answers_is_not_waited_for(world):
     p = world.panel(world.tab("/a"))
     ref = world.refs(p)("Forward")
     # What Chrome does under load to a page it froze after it was left: the question to it is never answered.
-    p.eval("STALL_MS = 4000; const real = runIn; runIn = (t, f, a, ...rest) => a === 'changes' ? new Promise(() => {}) : real(t, f, a, ...rest); 1")
+    world.ext("STALL_MS = 4000; globalThis.realRunIn = runIn; const real = runIn; runIn = (t, f, a, ...rest) => a === 'changes' ? new Promise(() => {}) : real(t, f, a, ...rest); 1")
     out = _tool(bb.BrowserClickTool, {"ref": ref}, p)
     assert "Title of B" in out
 

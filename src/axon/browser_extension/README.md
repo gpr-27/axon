@@ -1,6 +1,6 @@
 # Axon in Chrome
 
-A Manifest V3 side panel that chats with your local Axon agent. The agent can list tabs, read pages (all frames, open shadow roots), fill forms, click, type, scroll, take screenshots and extract tables, through commands the panel executes in your tabs. Works in Chromium-based browsers (Chrome, Edge, Brave, Arc).
+A Manifest V3 side panel that chats with your local Axon agent. The agent can list tabs, read pages (all frames, open shadow roots), fill forms, click, type, scroll, take screenshots and extract tables, through commands the extension's service worker executes in your tabs. Works in Chromium-based browsers (Chrome, Edge, Brave, Arc).
 
 ## Install
 
@@ -64,7 +64,7 @@ only you change the level, in the selector. **This time** allows that one action
 
 The token is given only by the launcher (native messaging: Chrome lets no other extension or program use it) or for a pairing code, never because of an `Origin` header. Before the panel sends its token, the server has to prove that it knows it (`GET /browser/ping?nonce=`). The token is kept in `~/.axon/browser_token` (readable by you only).
 
-Bearer-token JSON endpoints on the server: `GET /browser/health`, `GET /browser/models`, `POST /browser/poll` (long-poll, 204 = nothing; the body names the panel, the page and the commands it holds), `POST /browser/progress` (`waiting` for the user, `running`, `acting`; the answer says whether the command is still alive), `POST /browser/result`, `POST /browser/cancel`, `POST /browser/panel_closed`, `POST /browser/chat` (SSE, optional `model` and `effort`). Actions: `tabs`, `navigate`, `read`, `fill`, `click`, `click_at`, `type`, `key`, `scroll`, `hover`, `drag`, `wait`, `extract`, `upload`, `screenshot`, `undo`, `highlight_clear`, `history`. Refs are `eN_mark` in the top frame and `fF.eN_mark` in frame F. The mark is random for every document, so a ref from an earlier page, or from before a reload, is refused as `stale ref`; so is one whose element now shows another name or another row.
+Bearer-token JSON endpoints on the server: `GET /browser/health`, `GET /browser/models`, `POST /browser/poll` (long-poll, 204 = nothing; the body names the tabs' panels, the worker and the commands it holds), `POST /browser/progress` (`waiting` for the user, `running`, `acting`; the answer says whether the command is still alive), `POST /browser/result`, `POST /browser/cancel`, `POST /browser/panel_closed`, `POST /browser/chat` (SSE, optional `model` and `effort`). Actions: `tabs`, `navigate`, `read`, `fill`, `click`, `click_at`, `type`, `key`, `scroll`, `hover`, `drag`, `wait`, `extract`, `upload`, `screenshot`, `undo`, `highlight_clear`, `history`. Refs are `eN_mark` in the top frame and `fF.eN_mark` in frame F. The mark is random for every document, so a ref from an earlier page, or from before a reload, is refused as `stale ref`; so is one whose element now shows another name or another row.
 
 ## Shortcuts, schedules, recording, replay (v0.4.0)
 
@@ -108,8 +108,10 @@ stored conversation and is pruned the same way.
   model change until you press Stop. Opening the same chat in two tabs: the second one is told to wait.
 - Each chat keeps its own panel owner and its own "look after acting" mode (no global state shared between tabs).
 - With the daemon (`axon daemon start`), a panel chat is a daemon session: closing or reopening the panel does not stop
-  its turn, the reopened panel follows it from where it was, and the page or a phone can answer its approvals. Page
-  actions still need the panel: one that finds it closed for 20 seconds fails.
+  its turn, the reopened panel follows it from where it was, and the page or a phone can answer its approvals.
+- Page actions run in the extension's service worker, so they work with the panel closed. A question about one (a
+  delete, an upload, a new site) waits until you open the panel of that tab; Chrome shows a notification. Unanswered,
+  it counts as No. Screenshot cards are only kept while the panel is open.
 - Closing a tab cancels its running turn and fails what was waiting on it at once; **Stop** cancels the turn on the
   server immediately.
 - An Axon may **read** other tabs (compare, summarise) but only **change** its own tab and tabs it opened.

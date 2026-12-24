@@ -1,5 +1,5 @@
 // Axon in Chrome service worker. Keep it restart-safe: all listeners are registered at top level and all state lives in storage.
-importScripts('bridge.js');
+importScripts('bridge.js', 'sw/policy.js', 'sw/executor.js', 'sw/connection.js');
 const FILL_PROMPT = 'Fill every field on this page using my saved details and stop before submitting.';
 const TASK_PREFIX = 'axon-task:';
 const NOTE_ID = 'axon-run';
@@ -165,10 +165,11 @@ try {
 
 try {
   chrome.notifications.onClicked.addListener((id) => {
+    const waiting = id.startsWith('axon-wait:') ? Number(id.slice(10)) : 0;
+    if (waiting) { enableTab(waiting); chrome.sidePanel.open({ tabId: waiting }).catch(() => {}); return; }
     if (id !== NOTE_ID) return;
     try { chrome.notifications.clear(id); } catch (e) { /* ignore */ }
     // Called inside the click handler so the side panel is allowed to open.
-    if (lastTabId != null) { chrome.sidePanel.open({ tabId: lastTabId }).catch(() => {}); return; }
     chrome.tabs.query({ active: true, lastFocusedWindow: true }).then((t) => { if (t[0]) { enableTab(t[0].id); return chrome.sidePanel.open({ tabId: t[0].id }); } }).catch(() => {});
   });
 } catch (e) { /* ignore */ }
@@ -194,8 +195,6 @@ async function claimRun(id, url, start) {
 }
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (m && m.type === 'axon-schedule-sync') syncAlarms();
-  // Chrome slows the timers of a page in the background down, not the ones here.
-  if (m && m.type === 'axon-wait' && sender.id === chrome.runtime.id) { setTimeout(() => reply(true), Math.min(Number(m.ms) || 0, 5000)); return true; }
   if (m && m.type === 'axon-claim-run' && sender.id === chrome.runtime.id && String(sender.url).startsWith(chrome.runtime.getURL(''))) {
     claims = claims.then(() => claimRun(String(m.id), sender.url, m.start)).then(reply, () => reply(false));
     return true;

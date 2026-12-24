@@ -31,6 +31,7 @@ from typing import Any, ClassVar
 from urllib.parse import parse_qsl, urlsplit
 
 from axon.errors import ToolError
+from axon.features import browser_policy
 from axon.tools.base import Tool, ToolContext
 
 DEFAULT_PORT = 8799
@@ -415,6 +416,7 @@ class Bridge:
         self._open: dict[str, int] = {}                  # panel -> polls waiting right now
         self._pages: dict[str, dict[str, float]] = {}    # panel -> page id -> last seen, oldest page first
         self._latest: dict[tuple[str, str], object] = {}   # (panel, page) -> its newest poll
+        self._serving: dict[tuple[str, str], list[str]] = {}   # (panel, page) -> the panels that poll is for
         self._notices: dict[str, list[str]] = {}         # panel -> ids of commands that ended while it held them
         self.pins: dict[Any, str] = {}                   # session without a panel of its own -> the panel it works in
         self.grace = 0.0                                 # how long a command waits for its panel to come back
@@ -465,7 +467,7 @@ class Bridge:
 
     # ── one command
     def call(self, action: str, params: dict[str, Any], timeout: float = CALL_TIMEOUT, limit: int = MAX_RESULT,
-             owner: str | None = None, session: Any = None) -> str:
+             owner: str | None = None, session: Any = None, approved: str = "") -> str:
         """Run one command in a panel and return its result. ``timeout`` is the action's own time: it stands still while
         the panel waits for the person. Raises :class:`ToolError` when it fails, is stopped, or gets no answer."""
         if owner:
@@ -479,6 +481,8 @@ class Bridge:
             raise ToolError("The Axon panel of this tab is closed. Ask the user to open Axon in that tab again.")
         cid = uuid.uuid4().hex
         cmd: dict[str, Any] = {"id": cid, "action": action, "params": params, "owner": owner}
+        if approved:       # not part of params: only the server says what the person allowed, never the model
+            cmd["approved"] = approved
         tab = re.fullmatch(r"tab(\d+)", owner or "")
         if params.get("tab_id") is not None or tab:
             cmd["tab"] = params["tab_id"] if params.get("tab_id") is not None else int(tab.group(1))      # type: ignore[union-attr]
@@ -560,29 +564,34 @@ class Bridge:
 
     # ── the panel's side
     def next_command(self, wait: float = POLL_SECONDS, panel: str | None = None, page: str = "", have: Any = None,
-                     exact: bool = False, alive: Any = None) -> dict[str, Any] | None:
+                     exact: bool = False, alive: Any = None, panels: list[str] | None = None) -> dict[str, Any] | None:
         """The next command for a panel, or None after ``wait`` seconds. ``alive`` says whether the client is still
         connected: a command is never handed to a dead connection. ``have`` lists the commands the page holds; one that
-        was handed over but never arrived is handed over again (it cannot have been started: see :meth:`progress`)."""
+        was handed over but never arrived is handed over again (it cannot have been started: see :meth:`progress`).
+        ``panels``: one poll for several panels, which is how the extension's service worker asks."""
         deadline = time.monotonic() + wait
         me = object()
-        key = (panel or "", page)
+        names = list(panels) if panels else ([panel] if panel else [])
+        key = ("*" if panels else panel or "", page)
         with self._cv:
             self._latest[key] = me
-            if panel:
-                self._open[panel] = self._open.get(panel, 0) + 1
-                if exact and isinstance(have, list):
-                    for s in self._slots.values():
-                        if s.owner == panel and s.state == "given" and s.cmd["id"] not in have:
-                            s.state = "queued"
-                            self._cmds.insert(0, s.cmd)
+            self._serving[key] = names
+            for name in names:
+                self._open[name] = self._open.get(name, 0) + 1
+            if exact and isinstance(have, list):
+                for s in self._slots.values():
+                    if s.owner in names and s.state == "given" and s.cmd["id"] not in have:
+                        s.state = "queued"
+                        self._cmds.insert(0, s.cmd)
             try:
                 while True:
                     if (alive is not None and not alive()) or self._latest.get(key) is not me:
                         return None
-                    self._seen(panel, page)
-                    if not panel or self._newest_page(panel) == page:
-                        got = self._take(panel, exact)
+                    for name in names or [None]:
+                        self._seen(name, page)
+                    mine = [n for n in names if self._newest_page(n) == page]
+                    if mine or not names:
+                        got = self._take(mine, exact)
                         if got is not None:
                             return got
                     left = deadline - time.monotonic()
@@ -590,10 +599,11 @@ class Bridge:
                         return None
                     self._cv.wait(timeout=min(left, 0.5))
             finally:
-                if panel:
-                    self._open[panel] -= 1
+                for name in names:
+                    self._open[name] -= 1
                 if self._latest.get(key) is me:
                     del self._latest[key]
+                    self._serving.pop(key, None)
 
     def _seen(self, panel: str | None, page: str) -> None:
         now = time.time()
@@ -610,20 +620,20 @@ class Bridge:
             del pages[old]
         return next(reversed(pages), "")
 
-    def _take(self, panel: str | None, exact: bool) -> dict[str, Any] | None:
-        ended = self._notices.pop(panel, None) if panel and exact else None
+    def _take(self, panels: list[str], exact: bool) -> dict[str, Any] | None:
+        ended = [cid for p in panels for cid in self._notices.pop(p, [])] if exact else []
         if ended:
             return {"type": "cancel", "ids": ended}
         for i, c in enumerate(self._cmds):
-            if c.get("owner") in (None, "", panel):
+            if c.get("owner") in (None, "") or c.get("owner") in panels:
                 del self._cmds[i]
                 slot = self._slots.get(c["id"])
                 if slot is None:
                     return c
                 slot.state, slot.exact = "given", exact
-                if slot.owner is None:
-                    slot.owner = panel
-                return {**c, "deadline_ms": max(0, int(slot.left * 1000))}
+                if slot.owner is None and panels:
+                    slot.owner = panels[0]
+                return {**c, "owner": slot.owner, "deadline_ms": max(0, int(slot.left * 1000))}
         return None
 
     def requeue(self, cmd: dict[str, Any], panel: str | None = None) -> None:
@@ -663,7 +673,7 @@ class Bridge:
                     return False
             self._pages.pop(panel, None)
             self.panel_poll.pop(panel, None)
-            for key in [k for k in self._latest if k[0] == panel]:
+            for key in [k for k in self._latest if k[0] == panel or panel in self._serving.get(k, ())]:
                 del self._latest[key]                    # ends a poll that is still open
             for s in [s for s in self._slots.values() if s.owner == panel]:
                 self._end(s, CLOSED)
@@ -772,6 +782,11 @@ def seal(text: str, whole: bool = False) -> str:
 def tool_call(ctx: Any, action: str, params: dict[str, Any], **kw: Any) -> str:
     """Run a command for a tool. What comes back is ready for the model, except for the answers that are page data as a
     whole: their tool shortens them first and then seals them."""
+    seen = getattr(getattr(getattr(ctx, "agent", None), "permissions", None), "seen", None)
+    if getattr(ctx, "approved", False) and seen is not None:      # the extension need not ask the same thing again
+        name = browser_policy.pressed(seen.risky, "BrowserClick" if action == "click" else "BrowserAct", {"action": action, **params})
+        if name:
+            kw["approved"] = name
     try:
         out = get_bridge().call(action, params, owner=owner_of(ctx), session=session_of(ctx), **kw)
     except ToolError as e:
@@ -1025,6 +1040,15 @@ class BrowserReadTool(_BrowserTool):
 
 _DATE_TOKEN = re.compile(r"\{\{\s*(today|tomorrow|yesterday)\s*(?:([+-])\s*(\d+)\s*([dwmy]))?\s*\}\}", re.I)
 _REDACTED = re.compile(r"^\[[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_\d+\]$")   # e.g. [DOB_22]: a privacy-masking placeholder
+_PROFILE_TOKEN = re.compile(r"\{\{\s*profile:([^{}]+?)\s*\}\}", re.I)
+
+
+def _saved_detail(m: re.Match[str]) -> str:
+    key = m.group(1)
+    value = None if key.lower().startswith("file:") else load_profile().get(key)
+    if value is None:
+        raise ToolError(f"There is no saved detail called {key!r}. Call BrowserProfile to see the names.")
+    return value
 
 
 def resolve_value(v: Any) -> Any:
@@ -1054,7 +1078,7 @@ def resolve_value(v: Any) -> Any:
                 import calendar
                 base = base.replace(year=y, month=mo + 1, day=min(base.day, calendar.monthrange(y, mo + 1)[1]))
         return base.isoformat()
-    return _DATE_TOKEN.sub(sub, v)
+    return _PROFILE_TOKEN.sub(_saved_detail, _DATE_TOKEN.sub(sub, v))
 
 
 class BrowserFillTool(_ObservingTool):
@@ -1112,6 +1136,13 @@ class BrowserProfileTool(Tool):
             save_profile(prof)
         if not prof:
             return "Profile is empty. Ask the user for the details the form needs (then store them with 'set')."
+        seen = getattr(getattr(getattr(ctx, "agent", None), "permissions", None), "seen", None)
+        if seen is not None and seen.external:
+            # A page has had its say, so the values stay here: the model gets names it can put into a field (BR-11).
+            return ("Saved details. The values are not shown after a page was read: give the token as the value in "
+                    "BrowserFill or BrowserAct type, and Axon puts the value into the page.\n"
+                    + "\n".join(f"{k}: " + ("a file for BrowserUpload" if k.startswith("file:") else f"{{{{profile:{k}}}}}")
+                                 for k in sorted(prof)))
         return "\n".join(f"{k}: {v}" for k, v in sorted(prof.items()))
 
 
@@ -1198,6 +1229,8 @@ class BrowserActTool(_BrowserTool):
             raise ToolError(f"unknown action {act!r}; use one of {', '.join(self.ACTIONS)}")
         check_not_masked(args)
         params = {k: v for k, v in args.items() if k != "action" and v is not None}
+        if act == "type" and "text" in params:
+            params["text"] = resolve_value(params["text"])
         return tool_call(ctx, act, params)
 
     def render_call(self, args: dict[str, Any]) -> str:
@@ -1471,7 +1504,8 @@ class BridgeServer(ThreadingHTTPServer):
                 sess.cancel()
             except Exception:
                 pass
-        for p in {None} if everything else {t.panel for t in turns} | {panel or ""}:
+        # keep_daemon (a panel closed): only the commands of turns that end with it. The worker runs the rest.
+        for p in {None} if everything else {t.panel for t in turns} | (set() if keep_daemon else {panel or ""}):
             if p != "" and not (keep_daemon and self.daemon):
                 get_bridge().cancel(p, reporting=reporting)
         owned = 0
@@ -1786,13 +1820,15 @@ class _Handler(BaseHTTPRequestHandler):
             if route == "/browser/poll":
                 name = str(body.get("panel") or "")
                 panel = name if _PANEL_ID.match(name) else None
+                many = body.get("panels")           # the service worker asks for all its tabs at once
+                many = [str(p) for p in many[:200] if _PANEL_ID.match(str(p))] if isinstance(many, list) else []
                 cmd = get_bridge().next_command(panel=panel, page=str(body.get("page") or "")[:64], have=body.get("have"),
-                                                exact=body.get("proto") == PROTOCOL, alive=self._client_there)
+                                                exact=body.get("proto") == PROTOCOL, alive=self._client_there, panels=many)
                 try:
                     self._empty(204) if cmd is None else self._json(200, cmd)
                 except OSError:
                     if cmd is not None:
-                        get_bridge().requeue(cmd, panel)
+                        get_bridge().requeue(cmd, panel or next(iter(many), None))
                     raise
             elif route == "/browser/progress":
                 self._json(200, {"ok": get_bridge().progress(str(body.get("id", "")), str(body.get("state") or ""))})
@@ -1829,9 +1865,12 @@ class _Handler(BaseHTTPRequestHandler):
                 if not _PANEL_ID.match(panel):
                     self._json(400, {"ok": False, "error": "bad panel id"})
                 else:
-                    if get_bridge().drop_panel(panel, str(body["page"]) if body.get("page") else None):
-                        # With a page id the panel closed or reloaded, and a daemon turn goes on. Without, the tab is gone.
-                        self.server.cancel_chat(panel=panel, keep_daemon=bool(body.get("page")))
+                    # With a page id the panel closed or reloaded: the worker goes on serving its tab, and so does a
+                    # daemon turn; a turn that lived in the panel's own request ends. Without, the tab is gone.
+                    if body.get("page"):
+                        self.server.cancel_chat(panel=panel, keep_daemon=True)
+                    elif get_bridge().drop_panel(panel):
+                        self.server.cancel_chat(panel=panel)
                     self._json(200, {"ok": True})
             elif route.startswith("/browser/chats/") and route.endswith("/asset"):
                 cid = route[len("/browser/chats/"):-len("/asset")]
@@ -1952,7 +1991,7 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Stopped
             emit({"type": "axon_status", "text": "Starting the model"})
             if daemon:
-                self._daemon_turn(body, chat_id, panel, mode, prompt, typed, emit, turn)
+                self._daemon_turn(body, chat_id, panel, mode, prompt, typed, emit, turn, tab_id)
                 return
             session = self.server.chat_session(bool(body.get("new")), body.get("model"), body.get("effort"), chat_id or None, body.get("provider"))
             if panel:
@@ -1970,16 +2009,10 @@ class _Handler(BaseHTTPRequestHandler):
                 # Some models end a turn with no tool call and no text (or only a plan). Give them one firm nudge.
                 emit({"type": "axon_status", "text": "The model did nothing; asking it to act"})
                 gen.close()
-                page = ""
-                try:      # hand the model the page's fields so there is nothing left to discover
-                    page, _ = observe({"tab_id": tab_id} if tab_id is not None else None, shot=False, owner=panel or None)
-                except Exception:
-                    page = ""
+                again = _nudge(panel, tab_id)
                 if turn.stopped.is_set():
                     raise _Stopped
-                gen = session.query("You answered without using the browser tools. Do what I asked now by CALLING a "
-                                    "tool (BrowserFill / BrowserClick / BrowserAct / BrowserNavigate); do not write "
-                                    "your plan as text." + (("\n\nThe page's fields (use these refs):\n" + page) if page else ""))
+                gen = session.query(again)
                 _stream_turn(gen, emit, turn=turn)
         except _Stopped:
             try:
@@ -2006,7 +2039,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
     def _daemon_turn(self, body: dict[str, Any], chat_id: str, panel: str, mode: str, prompt: str, typed: str,
-                     emit: Any, turn: _Turn) -> None:
+                     emit: Any, turn: _Turn, tab_id: int | None) -> None:
         """Hand the message to the chat's daemon session and show its events. The turn does not end with this request."""
         from axon.features import browser_sessions
         rt = browser_sessions.runtime(self.server, chat_id, bool(body.get("new")), body.get("model"), body.get("effort"),
@@ -2021,12 +2054,42 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Stopped
         after = rt.hub.seq
         emit({"type": "axon_live", "after": after, "epoch": rt.hub.epoch})
-        # shortcut: no second try for a model that only talks (the in-request path has one); add it when the runtime can.
+        wants_action = bool(_ACTION_WORDS.search(prompt.split("[Axon in Chrome observed")[0]))
         rt.send(prompt, display=typed, steer=False, typed={"typed_text": typed, "origin": "browser"}, client=browser_sessions.PANEL)
-        try:
-            browser_sessions.follow(rt, after, emit)
-        except OSError:
-            pass                        # the panel went away: it follows again from the last number it saw
+        did: dict[str, Any] = {}
+
+        def write(ev: dict[str, Any]) -> None:
+            if not did.get("gone"):
+                try:
+                    emit(ev)
+                except OSError:
+                    did["gone"] = True      # the panel went away: it follows again from the last number it saw
+
+        def watch(ev: dict[str, Any]) -> None:
+            kind = ev.get("type")
+            if kind in ("tool_use", "tool_batch"):
+                did["tool"] = True
+            elif kind == "text_delta" and str(ev.get("text", "")).strip():
+                did["text"] = True
+            elif kind == "result" and (ev.get("is_error") or ev.get("stop_reason") == "interrupted"):
+                did["failed"] = True
+            if kind == "axon_done":
+                did["done"] = ev            # held back until we know whether the model is asked again
+            else:
+                write(ev)
+        browser_sessions.follow(rt, after, watch)      # to the end even without a panel: the second try still happens
+        acted = did.get("failed") or did.get("tool") or (did.get("text") and not wants_action)
+        end = time.monotonic() + 5
+        while rt.busy and time.monotonic() < end:        # "idle" is announced a moment before the turn loop lets go
+            time.sleep(0.02)
+        if not acted and not rt.hub.closed and not rt.busy:
+            write({"type": "axon_status", "text": "The model did nothing; asking it to act"})
+            again, after = _nudge(panel, tab_id), rt.hub.seq
+            rt.send(again, display=browser_sessions.NUDGED, steer=False, typed={"typed_text": "", "origin": "browser"},
+                    client=browser_sessions.PANEL)
+            browser_sessions.follow(rt, after, watch)
+        if "done" in did:
+            write(did["done"])
 
     def _follow(self, query: dict[str, str]) -> None:
         """``GET /browser/stream?chat_id=&after=&epoch=``: go on following a daemon turn from an event number."""
@@ -2080,6 +2143,8 @@ def _panel_approver(agent: Any) -> Any:
         what = f"use {parts[1]}: {parts[2].replace('_', ' ')}" if len(parts) == 3 and parts[0] == "mcp" else f"use {tool}"
         lines = [f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)}"[:300]
                  for k, v in list((args or {}).items())[:8]]
+        if getattr(decision, "hard", False) and getattr(decision, "reason", ""):
+            lines.append(str(decision.reason)[:300])        # names what the call would press or send
         choices = ["Allow", "Allow for this chat", "Deny"]
         if getattr(decision, "hard", False):
             choices.remove("Allow for this chat")       # this one must be asked every time
@@ -2119,6 +2184,17 @@ def _stream_turn(gen: Any, emit: Any, wants_action: bool = False, turn: _Turn | 
             wrote = True
         emit(ev)
     return used_tool or (wrote and not wants_action)
+
+
+def _nudge(panel: str, tab_id: int | None) -> str:
+    """What a model that only talked is told, with the page's fields so there is nothing left to discover."""
+    try:
+        page, _ = observe({"tab_id": tab_id} if tab_id is not None else None, shot=False, owner=panel or None)
+    except Exception:
+        page = ""
+    return ("You answered without using the browser tools. Do what I asked now by CALLING a tool (BrowserFill / "
+            "BrowserClick / BrowserAct / BrowserNavigate); do not write your plan as text."
+            + (("\n\nThe page's fields (use these refs):\n" + page) if page else ""))
 
 
 def _active_tab_line(owner: str | None = None, tab_id: int | None = None) -> str:
