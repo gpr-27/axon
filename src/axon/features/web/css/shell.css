@@ -1,7 +1,12 @@
 
 /* Frame: chat list | conversation | one panel. Under 760px one of them fills the screen. */
-.ide{--rail:264px}
-.ide-body>.side-nav.ax-side{display:flex;flex-direction:column;align-items:stretch;gap:8px;min-height:0;min-width:0;padding:0 8px 8px;overflow:hidden;background:var(--canvas);border-right:1px solid var(--line)}
+.ide{--rail:264px;grid-template-columns:var(--rail) minmax(0,1fr)}
+/* the chat list has the full height; the header sits over the conversation only */
+.ide>.ax-side{grid-column:1;grid-row:1/-1}
+.ide>:is(.top,.ide-body,.statusbar){grid-column:2}
+.ide>:is(.ide-body,.statusbar){--rail:0px}
+.side-nav.ax-side>.ws-chip{flex:none;max-width:100%}
+.ide>.side-nav.ax-side{order:0;border-top:0;display:flex;flex-direction:column;align-items:stretch;gap:8px;min-height:0;min-width:0;padding:0 8px 8px;overflow:hidden;background:var(--canvas);border-right:1px solid var(--line)}
 .ax-side a,.ax-side a .lbl{text-decoration:none}
 .ide .side-nav.ax-side a{display:flex;flex:none;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px;min-height:var(--ax-hit,32px);padding:4px 8px;border-radius:8px;color:var(--ink);font-size:14px}
 .ide .side-nav.ax-side a::after{content:none}
@@ -31,19 +36,19 @@
 .ax-queue .held .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 @media (max-width:1100px) and (min-width:760px){.ide{--rail:220px}}
-@media (min-width:760px) and (max-width:900px){.ide .ide-body>.side-nav.ax-side{order:0}.ide .ide-body{grid-template-columns:var(--rail) minmax(0,1fr)}}
 @media (max-width:759px){
  .ide .ide-body{display:flex;flex-direction:column;grid-template-columns:none}
  .ide .ide-body>.center{flex:1;min-height:0}
- .ide .ide-body>.side-nav.ax-side{display:none}
- body.ax-chats .ide .ide-body>.side-nav.ax-side{display:flex;flex:1;border:0;background:var(--page)}
- body.ax-chats .ide .ide-body>.center,body.ax-chats .ide>.top{display:none}
- body.ax-chats .ide{grid-template-rows:minmax(0,1fr) auto}
+ .ide{grid-template-columns:minmax(0,1fr)}
+ .ide>:is(.top,.ide-body,.statusbar){grid-column:1}
+ .ide>.side-nav.ax-side{display:none;grid-row:auto}
+ body.ax-chats .ide>.side-nav.ax-side{display:flex;border:0;background:var(--page)}
+ body.ax-chats .ide>:is(.top,.ide-body,.statusbar){display:none}
+ body.ax-chats .ide{grid-template-rows:minmax(0,1fr)}
  .ax-side{--ax-hit:44px}
  .ax-chat b{font-size:16px}
  .ide>.top{display:grid;grid-template-columns:auto minmax(0,1fr) auto;height:auto;gap:0 4px;padding:env(safe-area-inset-top) 4px 0}
  .top .tbi.ax-back{display:grid;place-items:center;grid-column:1;font-size:24px;text-decoration:none;color:var(--ink)}
- .top .ws-chip{display:none}
  .top .ctitle{grid-column:2;grid-row:1;justify-self:start;max-width:100%}
  .ide .top .ctitle .ct-t{display:inline-block;max-width:60vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .top .tbicons{display:contents}
