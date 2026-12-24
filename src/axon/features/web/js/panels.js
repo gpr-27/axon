@@ -17,7 +17,7 @@ function pnMount(P, key, every, read, draw) {
     if (err && seen) return;                                   // offline: the panel stays as it was
     seen = now;
     const open = [...P.body.querySelectorAll('details[open]')].map(x => x.dataset.k), y = P.body.scrollTop;
-    P.body.replaceChildren(...(err ? [errorBox(err)] : [].concat(draw(sid, d, () => show(true)))));
+    P.body.replaceChildren(...(err ? [errorBox(err)] : [].concat(draw(sid, d, () => show(true))).filter(Boolean)));
     P.body.querySelectorAll('details').forEach(x => { if (open.includes(x.dataset.k)) x.open = true; });
     P.body.scrollTop = y;
   };
