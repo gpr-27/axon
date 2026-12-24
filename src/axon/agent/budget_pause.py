@@ -9,12 +9,14 @@ ran are in the history as results, so nothing runs twice.
 from __future__ import annotations
 
 import math
+import threading
 import time
 from decimal import Decimal
 from typing import Any
 
 RESUME_PROMPT = "continue (the spend limit was raised; pick up where you left off using the tool results above)"
 SUGGESTED_RAISE = 5
+_LOCK = threading.Lock()
 
 # the settings that cap a scope
 SESSION_SETTINGS = ("session_cost_ceiling", "budget_session_usd")
@@ -28,21 +30,60 @@ def _num(v: Any) -> float:
         return 0.0
 
 
-def session_spent(agent: Any) -> float:
-    """Spend of the whole session: this agent's ledger plus its parents' (a subagent has its own ledger that is
-    folded into the parent's only when the run ends, so it adds its running cost to what the parent has spent)."""
-    total = 0.0
+def _root(agent: Any) -> Any:
     seen: set[int] = set()
+    while getattr(agent, "parent_agent", None) is not None and id(agent) not in seen:
+        seen.add(id(agent))
+        agent = agent.parent_agent
+    return agent
+
+
+def _total(agent: Any) -> float:
+    ledger = getattr(agent, "ledger", None)
+    try:
+        return float(ledger.total()) if ledger is not None else 0.0
+    except Exception:
+        return 0.0
+
+
+def add_child(parent: Any, child: Any) -> None:
+    """Count *child*'s spend with the session while it runs: its ledger joins the parent's only when it ends."""
+    root = _root(parent)
+    with _LOCK:
+        root.__dict__.setdefault("_running_children", {})[id(child)] = child
+
+
+def remove_child(parent: Any, child: Any) -> None:
+    """Call after its spend is in the parent's ledger: counting it twice for a moment is safer than not at all."""
+    with _LOCK:
+        _root(parent).__dict__.get("_running_children", {}).pop(id(child), None)
+
+
+def running_spend(agent: Any) -> float:
+    """What the subagents running right now have spent."""
+    with _LOCK:
+        children = list(_root(agent).__dict__.get("_running_children", {}).values())
+    return sum(_total(c) for c in children)
+
+
+def turn_spent(agent: Any) -> float:
+    """Spend of the current turn, running subagents included (a subagent's own turn is part of the lead's)."""
+    root = _root(agent)
+    return float(getattr(getattr(root, "_trace", None), "cost", 0.0) or 0.0) + running_spend(root)
+
+
+def session_spent(agent: Any) -> float:
+    """Spend of the whole session: the lead's ledger plus every running subagent's (and, for an agent that is not
+    registered as running, its own and its parents')."""
+    with _LOCK:
+        counted = dict(_root(agent).__dict__.get("_running_children", {}))
     cur = agent
-    while cur is not None and id(cur) not in seen:
-        seen.add(id(cur))
-        ledger = getattr(cur, "ledger", None)
-        try:
-            total += float(ledger.total()) if ledger is not None else 0.0
-        except Exception:
-            pass
+    while cur is not None and id(cur) not in counted:
+        counted[id(cur)] = cur
         cur = getattr(cur, "parent_agent", None)
-    return total
+    root = _root(agent)
+    counted[id(root)] = root
+    return sum(_total(a) for a in counted.values())
 
 
 def session_limit(settings: Any) -> float:
