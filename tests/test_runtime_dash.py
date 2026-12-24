@@ -18,7 +18,7 @@ from axon.features import dash_runtime as dr  # noqa: E402
 from axon.features.dash_common import DashError  # noqa: E402
 from axon.features.dash_runtime import AlreadySettled, EventLog, Runtime  # noqa: E402
 from axon.runtime import states as S  # noqa: E402
-from axon.runtime.api import RuntimeCore  # noqa: E402
+from axon.runtime.api import RuntimeCore, _owner  # noqa: E402
 from axon.runtime.asking import asking  # noqa: E402
 from axon.runtime.store import Store, StoreError  # noqa: E402
 from test_dash_ask_once import Decision, _events, _open  # noqa: E402
@@ -203,6 +203,28 @@ def test_stop_before_the_turn_begins_keeps_the_message(tmp_path, c, env, llm, se
     assert [r["state"] for r in server.core.store.rows("SELECT state FROM runs")] == [S.CANCELLED]
     (left,) = server.core.store.waiting_inputs(rt.session_id)
     assert left["text"] == "not yet"
+
+
+def test_numbers_go_on_from_the_record_whoever_looks_first(tmp_path):
+    from test_dash_event_numbers import Agent
+    log = EventLog(tmp_path / "s1")
+    for _ in range(5):
+        log.append("note", {"message": "old"})
+    rt = Runtime("", Agent(tmp_path), tmp_path)
+    rt.event_log()                                                  # a page asks for the record before anything happens
+    assert rt.hub.emit("note", {}) == 6
+
+
+def test_a_chat_whose_program_died_later_is_cleaned_up_when_it_is_opened(tmp_path):
+    from test_dash_event_numbers import Agent
+    core = RuntimeCore(Store(clean=EventLog._clean))
+    core.store.add_boot("gone", {**_owner("terminal"), "pid": 2 ** 22 + 12345})
+    core.store.add_session("s1", str(tmp_path), str(tmp_path / "s1" / "session.jsonl"))
+    run = core.store.add_run("s1", boot="gone", client="terminal")
+    core.store.move_run(run, S.RUNNING, event=(None, "turn_start", {}))
+    rt = Runtime("", Agent(tmp_path), tmp_path, core=core)
+    said = rt.snapshot()["events"]
+    assert core.store.run(run)["state"] == S.INTERRUPTED and [e["type"] for e in said] == ["interrupted"]
 
 
 # ── many chats in one process ──

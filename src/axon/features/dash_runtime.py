@@ -583,6 +583,7 @@ class Runtime:
         self.core = core or RuntimeCore(Store(clean=EventLog._clean))      # without a server: the same tables, in memory
         self.run_id: str | None = None    # the run that goes on, and what of it is still to begin: (run, its text)
         self._next_run: tuple[str | None, str] | None = None
+        self._numbered: EventLog | None = None           # the record that the live numbers go on from
         self._stopped: set[str] = set()   # runs that Stop was pressed for
         self._queued: dict[int, str] = {}                # queue item -> the stored message it came from
         self._rules_made = 0              # answers that made a rule, which may cover other requests
@@ -638,6 +639,8 @@ class Runtime:
                 folder = Path(self.agent.session._file(sid)).parent
             except Exception:
                 return None
+            with contextlib.suppress(StoreError):        # whoever ran this chat before may have died since this server started
+                self.core.recover(EventLog, only=sid)
             self._log, self._log_sid = EventLog(folder), sid
             self._log.on_write = lambda rec, first: self.core.store.add_event(
                 sid, (rec["seq"], rec["type"], {**rec["data"], "ts": rec["ts"]}), self.run_id, first, clean=False)
@@ -645,9 +648,9 @@ class Runtime:
 
     def _number_from_log(self) -> None:
         """The live numbers go on from the record of the session the agent is in now."""
-        before = self._log
         log = self.event_log()
-        if log is not None and log is not before:
+        if log is not None and log is not self._numbered:
+            self._numbered = log
             self.hub.start_at(log.seq)                   # also when the database cannot be used
             self.hub.start_at(self.core.store.add_session(self._log_sid, str(self.workspace), str(self.agent.session._file(self._log_sid)), log.seq))
 
