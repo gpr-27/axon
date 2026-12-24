@@ -479,3 +479,31 @@ def test_a_theme_change_reaches_the_colour_tables():
         assert ui_input._MODE_LABELS["bypass"][0] == "bypass permissions on"
     finally:
         theme.set_theme(before)
+
+
+def test_a_message_added_mid_turn_is_not_shown_as_tool_output(tmp_path):
+    from axon.agent.loop import STEER_PREFIX
+    from axon.ui.history_view import format_session_history
+    store = SessionStore(tmp_path, session_dir=tmp_path / "sessions")
+    sid = store.open(None)
+    store.append("user_message", {"role": "user", "content": "say hello"})
+    store.append("assistant_turn", {"stop_reason": "tool_use", "text": "", "model": "m",
+                                    "tool_uses": [{"id": "t1", "name": "Bash", "input": {"command": "echo hello"}}]})
+    for text in ("also this", "and that"):
+        store.append("steer_message", {"text": text, "iteration": 1})
+    store.append("tool_results", [{"tool_use_id": "t1", "is_error": False,
+                                   "content": f"hello\n\n{STEER_PREFIX} also this\n{STEER_PREFIX} and that"}])
+    out = strip_ansi("\n".join(format_session_history(store._file(sid), width=90)))
+    assert STEER_PREFIX[:12] not in out and "(5 B" in out
+    assert out.count("also this") == out.count("and that") == 1
+
+
+def test_a_command_menu_shows_the_whole_description(monkeypatch):
+    from types import SimpleNamespace
+
+    from axon.commands import usage_menu
+    seen = []
+    monkeypatch.setattr(usage_menu, "choose_value", lambda *_a, subtitle="", **_k: seen.append(subtitle))
+    cmd = registry.COMMANDS["fullscreen"]
+    usage_menu.run_usage_menu(SimpleNamespace(), cmd)
+    assert seen == [cmd.description]

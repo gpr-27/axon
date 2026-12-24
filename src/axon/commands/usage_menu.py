@@ -376,7 +376,7 @@ def run_usage_menu(agent: Any, command: Any) -> Any:
     options = [(c.label, c, c.hint[:60]) for c in choices]
     if action_text:
         options.append(("Cancel", None, ""))
-    subtitle = action_text or command.description[:60]
+    subtitle = action_text or command.description
     while True:
         choice = choose_value(f"/{command.name}", options, subtitle=subtitle)
         if choice is None:

@@ -79,6 +79,15 @@ def _model_text(result: dict[str, Any]) -> str:
     return unwrap(content if isinstance(content, str) else _text_of(content) or json.dumps(content, default=str))
 
 
+def _without_added(content: str, added: list[str]) -> str:
+    """The tool result without the messages typed while it ran, which the loop joins to it: they have their own row."""
+    from axon.context.messages import STEER_PREFIX
+    for text in added:
+        for gap in ("\n\n", "\n"):
+            content = content.replace(f"{gap}{STEER_PREFIX} {text}", "", 1)
+    return content
+
+
 _PAGE_DATA = ("\n[Axon in Chrome observed", "\n[Active tab:")      # page data the side panel adds after the typed text
 
 
@@ -133,10 +142,13 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
     records = _records(path)
     results: dict[str, dict[str, Any]] = {}
     permissions: dict[str, dict[str, Any]] = {}     # tool_use_id -> its permission decision
+    added = [str(r["data"].get("text", "")) for r in records if r.get("type") == "steer_message" and isinstance(r.get("data"), dict)]
     for r in records:
         if r.get("type") == "tool_results" and isinstance(r.get("data"), list):
             for res in r["data"]:
                 if isinstance(res, dict) and res.get("tool_use_id"):
+                    if isinstance(res.get("content"), str):
+                        res["content"] = _without_added(res["content"], added)
                     results[str(res["tool_use_id"])] = res
         elif r.get("type") == "permission" and isinstance(r.get("data"), dict) and r["data"].get("tool_use_id"):
             permissions[str(r["data"]["tool_use_id"])] = r["data"]
