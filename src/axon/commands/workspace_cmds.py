@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from axon.agent.state import serving_client
 from axon.commands.common import (
     confirm, err, header, hint, info, is_tty, kv, ok, update_settings, update_settings_file, usage, ws_of,
     typed_hint,
@@ -276,6 +277,7 @@ class LoopJob:
     rescheduled: bool = False
     fallback_used: bool = False
     reason: str = ""
+    remote: bool = field(default_factory=serving_client)   # set up by a web or phone client
 
     @property
     def active(self) -> bool:
@@ -328,6 +330,7 @@ def _tick(agent: Any, job: LoopJob, now: float | None = None) -> bool:
     if _pending(q, job.queued_ids):
         return False  # the REPL has not picked up the previous run yet: never stack runs
     item = q.push(_fire_text(agent, job), plain=job.plain)
+    item.remote = item.remote or job.remote
     job.queued_ids = [item.id]
     job.runs += 1
     job.rescheduled = False
@@ -488,7 +491,7 @@ def save_cron_jobs(agent: Any) -> None:
     if path is None:
         return
     rows = [{"id": j.uid, "cron": j.cron.text, "prompt": j.prompt, "recurring": j.recurring, "expires_at": j.expires_at,
-             "at": j.nominal_at, "plain": j.plain, "default_prompt": j.default_prompt, "max_runs": j.max_runs, "runs": j.runs,
+             "at": j.nominal_at, "plain": j.plain, "default_prompt": j.default_prompt, "remote": j.remote, "max_runs": j.max_runs, "runs": j.runs,
              "interval_s": j.interval_s} for j in active_jobs(agent) if j.cron is not None]
     try:
         if not rows and not path.exists():
@@ -536,7 +539,7 @@ def restore_cron_jobs(agent: Any, session_id: str | None = None, clock: Callable
             break
         job = LoopJob(id=_new_id(agent), prompt=prompt, interval_s=interval, next_at=math.inf, uid=uid, cron=spec, runs=runs,
                       max_runs=max_runs, recurring=recurring, expires_at=expires, plain=row.get("plain") is not False,
-                      default_prompt=row.get("default_prompt") is True)
+                      default_prompt=row.get("default_prompt") is True, remote=row.get("remote") is True)
         following = _cron_run_after(job, now)
         if following is None:
             continue

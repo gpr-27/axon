@@ -45,6 +45,13 @@ def proof(key: str, nonce: str, port: int) -> str:
     return hmac.new(key.encode(), f"axon-daemon:{nonce}:{port}".encode(), hashlib.sha256).hexdigest()
 
 
+def seal_mark(key: str, nonce: str) -> str:
+    """Which passphrase this process encrypts with, sayable only to someone who has the sign-in key. Empty: none."""
+    from axon.session.crypto import passphrase
+    secret = passphrase()
+    return hmac.new(key.encode(), f"axon-daemon-seal:{nonce}:{secret}".encode(), hashlib.sha256).hexdigest() if secret else ""
+
+
 def lock() -> int | None:
     """The descriptor that holds the daemon's lock, or None when a daemon holds it already."""
     run_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -86,7 +93,7 @@ class _Handler(dash._Handler):
             return self._err(404, "not found")
         nonce = parse_qs(u.query).get("nonce", [""])[-1][:128]
         key = self.server.signins.key()
-        self._private({"proof": proof(key, nonce, self.server.port), "boot_id": self.server.core.boot_id,
+        self._private({"proof": proof(key, nonce, self.server.port), "seal": seal_mark(key, nonce), "boot_id": self.server.core.boot_id,
                        "pid": os.getpid(), "version": axon.__version__, "protocol": PROTOCOL})
 
     def do_POST(self) -> None:  # noqa: N802
@@ -213,15 +220,21 @@ def serve(port: int, workspace: Path, chrome: bool) -> int:
 def start(port: int = 0, workspace: Path | None = None, chrome: bool = True, wait: float = 20.0) -> Any:
     """A client of the running daemon, starting one if there is none. Raises DaemonError."""
     from axon.runtime.client import DaemonError, connect
+    def usable(found: Any) -> Any:
+        if not found.same_passphrase:                     # it would save this chat in plain text, or under another key
+            raise DaemonError("The running daemon was not started with your AXON_SESSION_PASSPHRASE, so nothing was sent to it. "
+                              "Run `axon daemon stop` and try again.")
+        return found
+
     client = connect()
     if client is not None:
         if client.version == axon.__version__:
-            return client
+            return usable(client)
         try:                                              # an older one: replaced when it has nothing to do
             client.post("/daemon/shutdown", {})
             _wait_unlocked()
         except DaemonError:
-            return client
+            return usable(client)
     run_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
     kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL}
     if os.name == "nt":
@@ -236,7 +249,7 @@ def start(port: int = 0, workspace: Path | None = None, chrome: bool = True, wai
     while time.monotonic() < end:
         client = connect()
         if client is not None:
-            return client
+            return usable(client)
         if proc.poll() not in (None, 0):                   # 0: another starter was faster; wait for that one
             break
         time.sleep(0.1)

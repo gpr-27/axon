@@ -23,6 +23,7 @@ from urllib.parse import unquote
 from axon.features.dash_common import DashError
 from axon.features.dash_devices import CAPS, Device
 from axon.features.dash_runtime import ARG_CAP
+from axon.runtime.store import StoreError
 
 COMPUTER = "computer"                    # never from a phone, whatever it was given
 
@@ -82,6 +83,7 @@ POST /api/manage/budget  POST /api/manage/memory/save  POST /api/manage/memory/u
 POST /api/manage/memory/scope  POST /api/manage/memory/scope/add  POST /api/manage/memory/scope/delete  POST /api/manage/memory/auto
 POST /api/manage/memory/restore  POST /api/manage/memory/redact  POST /api/manage/memory/dream/start
 POST /api/manage/memory/dream/cancel  POST /api/manage/memory/dream/apply
+GET /api/manage/memory/proposals  POST /api/manage/memory/proposals/decide  POST /api/manage/memory/erase
 POST /api/library/prompt_save  POST /api/library/prompt_delete  POST /api/library/starters_restore  POST /api/library/prompts_import
 POST /api/tasks/add  POST /api/tasks/update  POST /api/tasks/pause  POST /api/tasks/delete  POST /api/tasks/run  POST /api/tasks/stop
 POST /api/project/recent/remove  POST /api/share/gist
@@ -97,7 +99,8 @@ ROUTES: dict[str, str] = {route: cap for cap, text in (("read", _READ), ("chat",
 
 # Requests that start or steer work (an answer to a question is free text the model acts on). It runs in default permission mode.
 WORK = frozenset({"/api/chat/send", "/api/chat/new", "/api/chat/fork", "/api/subagent/say", "/api/subagent/tell", "/api/commands/run",
-                  "/api/chat/answer", "/api/chat/elicit", "/api/compare/start", "/api/compare/continue"})
+                  "/api/chat/answer", "/api/chat/elicit", "/api/compare/start", "/api/compare/continue",
+                  "/api/chat/queue/edit", "/api/chat/queue/now", "/api/chat/queue/send"})
 
 _LINE = r"[^\n]*"
 _NOT_A_FLAG = r"(?!-)[^\n]*"
@@ -186,8 +189,15 @@ def gate_post(srv: Any, device: Device, route: str, body: dict[str, Any]) -> Non
     """Checked with the body, before the route runs. :func:`check_route` has already passed."""
     if route == "/api/settings/set" and body.get("key") == "mode":
         raise DashError("The permission mode is changed on the computer, not from a phone.", 403)
-    if route in ("/api/chat/send", "/api/subagent/say", "/api/subagent/tell"):
+    if route in ("/api/chat/send", "/api/chat/queue/edit", "/api/subagent/say", "/api/subagent/tell"):
         check_text(srv, device, str(body.get("text") or ""))
+    if route == "/api/chat/send" and body.get("input"):        # a resent message: what runs is the stored text
+        try:
+            rows = srv.core.store.rows("SELECT text FROM inputs WHERE id = ?", (str(body["input"]),))
+        except StoreError:
+            raise DashError("Axon could not read this message, so it was not sent. Try again.", 503) from None
+        for row in rows:
+            check_text(srv, device, str(row["text"]))
     if route in ("/api/commands/run", "/api/cmdcard/confirm"):
         check_command(device, str(body.get("line") or ""))
         if not _has_control(device):

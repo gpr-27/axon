@@ -3,13 +3,14 @@ State management: Conversation, FileState, TodoState.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import hashlib
 import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from axon.errors import StaleFileError
 from axon.providers.base import AssistantTurn, TextBlock, ToolResultBlock, ToolUseBlock
 
@@ -581,6 +582,24 @@ class QueuedMessage:
     quiet: bool = False   # read with the next turn, but no reason to start one (the person stopped that agent)
     held: bool = False    # left over from before a restart: shown, and sent only when the person says so
     stored: bool = False  # kept by the runtime's own input store, so the queue file does not keep it too
+    remote: bool = False  # written or changed by a web or phone client: a message, never a terminal command or shell line
+
+
+_CLIENT = threading.local()
+
+
+def serving_client() -> bool:
+    return bool(getattr(_CLIENT, "on", False))
+
+
+@contextlib.contextmanager
+def from_client() -> Iterator[None]:
+    """While this runs, what the calling thread queues or edits was written by a web or phone client."""
+    was, _CLIENT.on = serving_client(), True
+    try:
+        yield
+    finally:
+        _CLIENT.on = was
 
 
 # Put above everything an agent sent. It is the only wording that introduces agent text to a model, so a report can
@@ -658,23 +677,35 @@ class MessageQueue:
             path = self._path() if self._path else None
             if path is None:
                 return
+            if self._unreadable(path):
+                return                                        # written under a passphrase that is not set now: left alone
             with self._lock:
-                keep = [{"text": it.text, "typed": getattr(it, "typed_text", None)}
+                keep = [{"text": it.text, "typed": getattr(it, "typed_text", None), "remote": it.remote}
                         for it in [*(t for t, _ in self._taken), *self.items] if it.origin == "user" and not it.stored]
                 if keep:
+                    from axon.session.crypto import seal
                     from axon.session.store import atomic_write_text
-                    atomic_write_text(path, json.dumps(keep, ensure_ascii=False))
+                    atomic_write_text(path, seal(json.dumps(keep, ensure_ascii=False)))
                     self._saved = path
                 elif self._saved == path or path.exists():
                     path.unlink(missing_ok=True)
         except OSError as e:
             _journal_queue("save_failed", error=str(e))       # the queue in memory still holds everything
 
+    @staticmethod
+    def _unreadable(path: Any) -> bool:
+        from axon.session.crypto import unseal
+        try:
+            return unseal(path.read_text(encoding="utf-8")) is None
+        except (OSError, UnicodeError):
+            return False
+
     def restore(self) -> int:
         """Bring back, held, what a resumed session's queue file still has. Returns how many came back."""
         try:
             path = self._path() if self._path else None
-            rows = json.loads(path.read_text(encoding="utf-8")) if path is not None else []
+            from axon.session.crypto import unseal
+            rows = json.loads(unseal(path.read_text(encoding="utf-8")) or "[]") if path is not None else []
         except (OSError, ValueError):
             return 0
         with self._lock:
@@ -688,7 +719,7 @@ class MessageQueue:
                     have.remove(text)
                     continue
                 self._counter += 1
-                item = QueuedMessage(id=self._counter, text=text, held=True)
+                item = QueuedMessage(id=self._counter, text=text, held=True, remote=row.get("remote") is True)
                 if isinstance(row.get("typed"), str):
                     item.typed_text = row["typed"]
                 self.items.append(item)
@@ -726,6 +757,7 @@ class MessageQueue:
             if item is None or not text.strip():
                 return False
             item.text = text.strip()
+            item.remote = item.remote or serving_client()
             if getattr(item, "typed_text", None) is not None:
                 item.typed_text = item.text
         self._save()
@@ -775,7 +807,8 @@ class MessageQueue:
         with self._lock:
             self._counter += 1
             item = QueuedMessage(id=self._counter, text=text.strip(), steer=bool(steer), plain=bool(plain) or origin != "user",
-                                 origin=origin, sender=sender, quiet=quiet, stored=stored)
+                                 origin=origin, sender=sender, quiet=quiet, stored=stored,
+                                 remote=serving_client())
             self.items.append(item)
         self._save()
         _journal_queue("push", id=item.id, text=item.text, steer=item.steer, origin=origin, pending=len(self.items))

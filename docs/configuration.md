@@ -118,6 +118,20 @@ it, never during normal chat.
 context and cost, data, and shell. On a terminal you can change any of them in place. Without a
 terminal, use `/settings <key> <value>`.
 
+## Encrypting saved chats (`AXON_SESSION_PASSPHRASE`)
+
+Set the variable to encrypt chat text under `~/.axon` as it is written. Losing the passphrase loses that text.
+
+Encrypted: session transcripts, prompt history, the activity journal, the daemon's record of running chats and the web page's
+event log, pasted text, queued messages (`queue.json`) and per-turn traces (`trace.jsonl`).
+
+Not encrypted: tool and shell outputs (`outputs/`), file snapshots for `/rewind` (`checkpoints/`), images and attached files,
+todo lists, exports, debug logs, plans, project memory, the library copies, usage and cost records, and file and folder names.
+The terminal screen copy (`screen.log`) is not written at all while the variable is set. Files written before you set it stay
+as they were.
+
+`axon --daemon` refuses a running daemon that was started with another passphrase setting: run `axon daemon stop` first.
+
 ## Permission mode at start
 
 With nothing set, the terminal starts in `bypass`: Axon runs commands and changes files without asking first.

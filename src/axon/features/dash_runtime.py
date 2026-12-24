@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterator
 
 from axon.session.crypto import seal, unseal
 from axon import storage
-from axon.agent.state import StopSafeLock
+from axon.agent.state import StopSafeLock, from_client
 from axon.features.dash_ansi import ansi_to_html, strip_ansi
 from axon.features.dash_common import DashError
 from axon.runtime import states as S
@@ -777,7 +777,8 @@ class Runtime:
             if self.busy:
                 self.cancel()               # the turn loop takes the first waiting message next
         else:
-            done, said = queue_ops.apply(self.agent, op, item, text)
+            with from_client():
+                done, said = queue_ops.apply(self.agent, op, item, text)
         if done and op == "edit" and item is not None and (iid := self._queued.get(item)):
             with contextlib.suppress(StoreError):
                 self.core.store.edit_input(self.session_id, iid, text.strip())
@@ -1292,7 +1293,8 @@ class Runtime:
         if row["run_id"] is None:
             from axon.agent.loop import STEER_STATE_TEXT
             from axon.ui.in_flight import push_queued
-            item = push_queued(agent.message_queue, line, steer=steer, stored=True)     # the runtime store keeps it
+            with from_client():                               # every send that comes here is from the page or a phone
+                item = push_queued(agent.message_queue, line, steer=steer, stored=True)     # the runtime store keeps it
             if typed.get("origin") == "user":
                 item.typed_text = typed.get("typed_text")     # read when the queue is drained after the turn
             try:
@@ -1792,12 +1794,13 @@ class CommandRunner:
             try:
                 from axon.commands.registry import dispatch_command
                 try:
-                    if card_said_yes:
-                        from axon.ui.menus import confirmed_by_the_user
-                        with confirmed_by_the_user():
+                    with from_client():                      # /q, /loop: what it queues never becomes a terminal command
+                        if card_said_yes:
+                            from axon.ui.menus import confirmed_by_the_user
+                            with confirmed_by_the_user():
+                                res = dispatch_command(line, agent)
+                        else:
                             res = dispatch_command(line, agent)
-                    else:
-                        res = dispatch_command(line, agent)
                 except KeyboardInterrupt:
                     res, message = None, "Stopped."
                     ok = False

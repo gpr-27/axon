@@ -1704,7 +1704,7 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
     It goes to the model as it is: no shell, command, memory or @file handling, each of which would skip the
     permission check that a tool call gets."""
     from axon.commands.builtin import dispatch_command
-    from axon.ui.theme import BOLD, CYAN, GOLD, MINT, RST, SLATE, WHITE
+    from axon.ui.theme import CYAN, RST, SLATE, WHITE
 
     line = line.strip()
     if not line or line in _ESCAPE_FRAGMENTS:
@@ -1770,6 +1770,13 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
                 return False
             return True
 
+    return _run_line(agent, renderer, line, from_queue, typed_text)
+
+
+def _run_line(agent: Any, renderer: Any, line: str, from_queue: bool, typed_text: str | None) -> bool:
+    """Send *line* to the model as a message: no shell, command or memory handling."""
+    from axon.ui.theme import CYAN, GOLD, MINT, RST, SLATE, WHITE, BOLD
+
     # Split ";;" follow-ups off the typed text first: a mentioned file's content may contain ";;" itself.
     follow_ups: list[str] = []
     if not from_queue and ";;" in line and not line.startswith("/"):
@@ -1833,7 +1840,9 @@ def drain_queue(agent: Any, renderer: Any) -> bool:
         before_queued_run(agent, nxt.id)
         try:
             words = getattr(nxt, "typed_text", None)            # set only when a person typed the queued line
-            if not process_line(agent, renderer, nxt.text, from_queue=True, plain=getattr(nxt, "plain", False),
+            if nxt.remote:                                      # from the web page or a phone: a message, whatever it starts with
+                _run_line(agent, renderer, nxt.text.strip(), True, words)
+            elif not process_line(agent, renderer, nxt.text, from_queue=True, plain=getattr(nxt, "plain", False),
                                 **({"typed_text": words} if words else {})):
                 return False
         except KeyboardInterrupt:
@@ -1852,7 +1861,9 @@ def _start_screen_log(agent: Any) -> Any:
     try:
         from axon.storage import session_file
         from axon.ui.screen_log import ScreenLog, click_expand_enabled
-        keep_file = bool(getattr(agent.settings, "screen_log", True))
+        from axon.session.crypto import passphrase
+        # the screen copy cannot be encrypted as it is written, so a passphrase turns it off
+        keep_file = bool(getattr(agent.settings, "screen_log", True)) and not passphrase()
         if not keep_file and not click_expand_enabled(agent.settings):
             return None
         sid = str(getattr(agent.session, "active_session_id", "") or "session")

@@ -73,7 +73,14 @@ def _programs(cmd: str, depth: int = 0) -> list[tuple[str, list[str], bool]]:
         name, args = words[0].replace("\\", "/").rsplit("/", 1)[-1], words[1:]
         found.append((name, args, fed))
         if depth < 3:
-            if _SHELL.fullmatch(name):
+            if name == "find":
+                for i, a in enumerate(args):
+                    if a in ("-exec", "-execdir", "-ok", "-okdir"):
+                        run = args[i + 1:]
+                        run = run[:next((j for j, w in enumerate(run) if w in (";", "+")), len(run))]
+                        inner = _programs(shlex.join(run), depth + 1)
+                        found += [(n, v, f or "{}" in run) for n, v, f in inner]     # {} is a file of the person's
+            elif _SHELL.fullmatch(name):
                 at = next((i for i, a in enumerate(args) if a.startswith("-") and a.endswith("c")), None)
                 if at is not None and at + 1 < len(args):
                     found += _programs(args[at + 1], depth + 1)
@@ -94,7 +101,7 @@ def _local_url(url: str) -> bool:
 def _git_sends(args: list[str]) -> bool:
     i = 0
     while i < len(args) and args[i].startswith("-"):
-        i += 2 if args[i] in ("-C", "-c") else 1
+        i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source") else 1
     if i >= len(args):
         return False
     verb, rest = args[i], args[i + 1:]
@@ -115,7 +122,7 @@ def _fetch_sends(name: str, args: list[str], fed: bool) -> bool:
         if a.startswith("--"):
             flag, _, inline = a.partition("=")
             if flag.startswith(("--data", "--form", "--post", "--body", "--upload", "--user", "--password")) \
-                    and flag != "--user-agent" or flag in ("--json", "--config", "--cookie", "--netrc", "--netrc-file"):
+                    and flag != "--user-agent" or flag.startswith("--expand-") or flag in ("--url-query", "--variable", "--json", "--config", "--cookie", "--netrc", "--netrc-file"):
                 return True
             if flag in ("--request", "--method") and (inline or value).upper() in ("POST", "PUT", "PATCH", "DELETE"):
                 return True
@@ -133,7 +140,15 @@ def _fetch_sends(name: str, args: list[str], fed: bool) -> bool:
         or any(re.search(r"[$`]", a) and ("/" in a or "." in a) for a in args)
 
 
+# A command whose name is only known when it runs: ``$(echo curl) ...``, ``$CURL ...``.
+_COMPUTED = re.compile(r"(?:^|[;&|\n])\s*(?:\$\([^()]*\)|`[^`]*`|\$\{?\w+\}?)[ \t]+([^;&|\n]*)")
+
+
 def _sends(cmd: str, programs: list[tuple[str, list[str], bool]]) -> bool:
+    for m in _COMPUTED.finditer(cmd):
+        args = m.group(1).split()
+        if any("@" in a or "://" in a for a in args) and _fetch_sends("curl", args, False):
+            return True
     for name, args, fed in programs:
         words = [a for a in args if not a.startswith("-")]
         if name == "git" and _git_sends(args):

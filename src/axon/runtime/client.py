@@ -25,8 +25,18 @@ class DaemonError(Exception):
 
 
 class Client:
-    def __init__(self, port: int, version: str = "") -> None:
-        self.port, self.version = port, version
+    def __init__(self, port: int, version: str = "", same_passphrase: bool = True) -> None:
+        self.port, self.version, self.same_passphrase = port, version, same_passphrase
+
+    def _open(self, timeout: float) -> http.client.HTTPConnection:
+        """A new connection whose server has just proved itself on it. The port of a daemon that is gone may belong to
+        anybody, so cookie and page key go over this connection or none."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        if _hello(conn, self.port) is None:
+            conn.close()
+            raise DaemonError("The daemon does not answer.")
+        conn.auto_open = 0                        # never reconnect without the proof
+        return conn
 
     def _headers(self) -> dict[str, str]:
         """This computer's own page, as far as the server is concerned: made from the sign-in key in AXON_HOME."""
@@ -36,7 +46,7 @@ class Client:
                 "Content-Type": "application/json"}
 
     def request(self, method: str, path: str, body: Any = None, timeout: float = 60.0) -> dict[str, Any]:
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        conn = self._open(timeout)
         try:
             conn.request(method, path, None if body is None else json.dumps(body).encode(), self._headers())
             r = conn.getresponse()
@@ -58,7 +68,7 @@ class Client:
     def stream(self, session: str, since: int, epoch: str) -> Iterator[tuple[str, int, dict[str, Any]]]:
         """``("event", number, data)`` for each event after *since*, ``("gap", 0, {})`` when they cannot be given any more.
         Ends when the connection does."""
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)   # the server sends a keepalive every 10 s
+        conn = self._open(30)                                                   # the server sends a keepalive every 10 s
         try:
             conn.request("GET", f"/api/events?session={quote(session)}&since={since}&epoch={quote(epoch)}", headers=self._headers())
             r = conn.getresponse()
@@ -80,27 +90,41 @@ class Client:
             conn.close()
 
 
-def connect() -> Client | None:
-    """The running daemon, once it has proved that it is one of this AXON_HOME. Nothing secret is sent before that."""
+def _hello(conn: http.client.HTTPConnection, port: int) -> dict[str, Any] | None:
+    """What the server on *conn* says about itself, if it proves that it is a daemon of this AXON_HOME."""
     from axon.features.dashboard import SignIns
     from axon.runtime import daemon
-    try:
-        port = int(json.loads(daemon.info_file().read_text(encoding="utf-8"))["port"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
     nonce = secrets.token_hex(16)
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
     try:
         conn.request("GET", f"/daemon/hello?nonce={nonce}")
         hello = json.loads(conn.getresponse().read())
         said = str(hello.get("proof") or "")
     except (OSError, ValueError, AttributeError, http.client.HTTPException):
         return None
+    key = SignIns().key()
+    if said != daemon.proof(key, nonce, port):
+        return None
+    # without a passphrase here, nothing that this client expects to be encrypted is at stake
+    mine = daemon.seal_mark(key, nonce)
+    hello["same_passphrase"] = not mine or hello.get("seal") == mine
+    return hello
+
+
+def connect() -> Client | None:
+    """The running daemon, once it has proved that it is one of this AXON_HOME. Nothing secret is sent before that."""
+    from axon.runtime import daemon
+    try:
+        port = int(json.loads(daemon.info_file().read_text(encoding="utf-8"))["port"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        hello = _hello(conn, port)
     finally:
         conn.close()
-    if said != daemon.proof(SignIns().key(), nonce, port):
+    if hello is None:
         return None
-    return Client(port, str(hello.get("version") or ""))
+    return Client(port, str(hello.get("version") or ""), hello["same_passphrase"])
 
 
 # ─── the attached terminal ───
@@ -235,6 +259,11 @@ class Terminal:
                     return
                 time.sleep(1.0)
                 fresh = connect()
+                if fresh is not None and not fresh.same_passphrase:
+                    self.say("The daemon was restarted with another AXON_SESSION_PASSPHRASE. Nothing more is sent to it.")
+                    self.failed, self.closed = True, True
+                    self.idle.set()
+                    return
                 if fresh is not None:                      # the daemon restarted: open the chat again there
                     self.client = fresh
                     if e.status == 404:                    # it is a new daemon, or it let this chat go: open it again
