@@ -353,6 +353,7 @@ REWIND_MODES: list[tuple[str, str]] = [
     ("conversation", "Restore conversation only"),
     ("code", "Restore code only"),
     ("summarize_from_here", "Summarize from here (compress later messages, keep code)"),
+    ("summarize_up_to_here", "Summarize up to here (compress earlier messages, keep this prompt and later)"),
 ]
 
 
@@ -454,7 +455,7 @@ def _code_conflicts(cp: Any, ts: float) -> list[str]:
 
 def apply_rewind(agent: Any, index: int, mode: str, force: bool = False) -> dict[str, Any]:
     """Rewind to before prompt ``index`` (1-based). Modes: code_and_conversation | conversation | code |
-    summarize_from_here. Returns {"reverted": [...], "removed": n, "prompt": text, "summary": str|None}."""
+    summarize_from_here | summarize_up_to_here. Returns {"reverted": [...], "removed": n, "prompt": text, "summary": str|None}."""
     if mode not in {m for m, _ in REWIND_MODES}:
         raise ValueError(f"unknown rewind mode {mode!r}")
     points = rewind_points(agent)
@@ -463,6 +464,8 @@ def apply_rewind(agent: Any, index: int, mode: str, force: bool = False) -> dict
         raise ValueError(f"no prompt #{index} (have {len(points)})")
     out: dict[str, Any] = {"reverted": [], "removed": 0, "prompt": pt.prompt, "summary": None}
     msgs = list(agent.conversation.messages)
+    if mode == "summarize_up_to_here":
+        return _summarize_up_to(agent, pt, out)
     cp = getattr(agent, "checkpoints", None) if mode in ("code", "code_and_conversation") else None
     restore_code = cp is not None and bool(pt.ts) and hasattr(cp, "rewind_to")
     if restore_code:
@@ -518,8 +521,26 @@ def apply_rewind(agent: Any, index: int, mode: str, force: bool = False) -> dict
     return out
 
 
+def _summarize_up_to(agent: Any, pt: RewindPoint, out: dict[str, Any]) -> dict[str, Any]:
+    """Compact exactly the messages before prompt ``pt``: the same checkpoint, record and put-back as /compact."""
+    from axon.context.messages import lead
+    msgs = agent.conversation.messages
+    if pt.message_index <= lead(msgs):
+        raise ValueError(f"there is nothing before prompt #{pt.index} to summarize")
+    if not agent.compact(trigger="manual", cut=pt.message_index):
+        raise ValueError(f"Nothing was changed: summarizing before prompt #{pt.index} would free nothing, "
+                         "or a PreCompact hook blocked it.")
+    out.update(removed=pt.message_index, left=len(agent.conversation.messages),
+               summary=str(agent.conversation.messages[0].get("content")))
+    return out
+
+
 def _print_rewind_result(res: dict[str, Any], mode: str, index: int) -> None:
     label = dict(REWIND_MODES)[mode]
+    if mode == "summarize_up_to_here":
+        print(f"\n  {TEAL}✓ Summarized the messages before prompt #{index}{RST} {SLATE}· it and later turns are unchanged · "
+              f"the full messages stay in the transcript{RST}\n")
+        return
     print(f"\n  {TEAL}✓ {label}{RST} {SLATE}(to before prompt #{index}){RST}")
     for r in res["reverted"]:
         print(f"    {ROSE if r.startswith(('Failed', 'Skipped')) else SLATE}• {r}{RST}")
@@ -546,7 +567,7 @@ def _print_points(points: list[RewindPoint]) -> None:
         when = datetime.fromtimestamp(p.ts).strftime("%H:%M:%S") if p.ts else "--:--:--"
         files = f"{p.files_changed} file(s)" if p.files_changed else "no edits"
         print(f"    {CYAN}{p.index:>3}{RST}  {SLATE}{when}{RST}  {WHITE}{' '.join(p.prompt.split())[:60]}{RST}  {DARK_SLATE}{files}{RST}")
-    typed_hint("    /rewind to <n> [code_and_conversation|conversation|code|summarize_from_here]")
+    typed_hint("    /rewind to <n> [code_and_conversation|conversation|code|summarize_from_here|summarize_up_to_here]")
     print()
 
 
@@ -574,7 +595,8 @@ def _rewind_menu(agent: Any, points: list[RewindPoint]) -> CommandResult:
 
 
 REWIND_USAGE = """/rewind                     pick a prompt, then restore code and/or conversation (menu)
-/rewind to <n> [mode] [--overwrite]   modes: code_and_conversation (default), conversation, code, summarize_from_here
+/rewind to <n> [mode] [--overwrite]   modes: code_and_conversation (default), conversation, code, summarize_from_here,
+                                      summarize_up_to_here
 /rewind points              list prompts you can rewind to
 /rewind list                the file checkpoints: time, prompt, files, +/- lines
 /rewind show <n>            what checkpoint n changed

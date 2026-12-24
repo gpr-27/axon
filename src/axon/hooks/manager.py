@@ -99,7 +99,11 @@ EVENTS: tuple[str, ...] = (
     "FileChanged",
     "Elicitation",
     "ElicitationResult",
+    "Interrupt",             # you stopped a turn (Esc / Ctrl+C / Stop)
+    "PreSkillShellCommand",  # before a `!` command of a skill or custom command runs
 )
+# Accepted so that settings written for Claude Code load unchanged, but nothing fires them.
+NEVER_FIRES: dict[str, str] = {"TeammateIdle": "Axon has no agent teams"}
 
 # Legacy / lowercase spellings accepted in config files.
 _EVENT_ALIASES: dict[str, str] = {
@@ -135,6 +139,7 @@ _MATCH_FIELD: dict[str, str] = {
     "FileChanged": "file_name",
     "Elicitation": "mcp_server_name",
     "ElicitationResult": "mcp_server_name",
+    "PreSkillShellCommand": "skill_name",
 }
 _TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied")
 HOOK_TYPES = ("command", "http", "mcp_tool", "prompt", "agent")
@@ -143,7 +148,7 @@ HOOK_TYPES = ("command", "http", "mcp_tool", "prompt", "agent")
 CAN_BLOCK: frozenset[str] = frozenset({
     "PreToolUse", "UserPromptSubmit", "UserPromptExpansion", "Stop", "SubagentStop", "TeammateIdle",
     "TaskCreated", "TaskCompleted", "ConfigChange", "PostToolBatch", "PreCompact", "PreModelSwitch",
-    "Elicitation", "ElicitationResult", "WorktreeCreate", "WorktreeRemove",
+    "Elicitation", "ElicitationResult", "WorktreeCreate", "WorktreeRemove", "PreSkillShellCommand",
 })
 # Exit 2 / a JSON block only feeds stderr or the reason back to the model: the action already ran.
 _FEEDBACK_EVENTS: frozenset[str] = frozenset({"PostToolUse", "PostToolUseFailure"})
@@ -152,7 +157,7 @@ _DISCARD_ALL: frozenset[str] = frozenset({"Setup", "InstructionsLoaded", "StopFa
 _IGNORE_CONTINUE: frozenset[str] = frozenset({
     "Notification", "PreCompact", "PostCompact", "MessageDisplay", "Elicitation", "ElicitationResult",
     "ConfigChange", "WorktreeCreate", "WorktreeRemove", "DirectoryAdded", "CwdChanged", "FileChanged",
-    "TaskCreated", "SubagentStart", "PermissionRequest", "PermissionDenied",
+    "TaskCreated", "SubagentStart", "PermissionRequest", "PermissionDenied", "Interrupt",
 })
 _IGNORE_SYSTEM_MESSAGE: frozenset[str] = frozenset({
     "Notification", "PreCompact", "PostCompact", "MessageDisplay", "Elicitation", "ElicitationResult",
@@ -659,6 +664,34 @@ def fire(event: str, payload: dict[str, Any] | None = None) -> "HookResult | Non
         return None
 
 
+def user_interrupted(agent: Any, error: BaseException | None, result: Any) -> None:
+    """Run the Interrupt hooks once when the person stopped a turn of the main agent."""
+    if getattr(agent, "is_subagent", False):
+        return
+    if not (isinstance(error, KeyboardInterrupt) or getattr(result, "stop_reason", "") == "interrupted"):
+        return
+    try:
+        agent._hook("Interrupt", {"last_assistant_message": str(getattr(result, "final_text", "") or "")[:4000]})
+    except BaseException as e:  # noqa: BLE001 - a second Esc ends the hook, not the clean-up of the turn
+        _log.debug("Interrupt hooks did not finish: %s", type(e).__name__)
+
+
+def skill_shell_refusal(command: str, skill_name: str) -> str:
+    """Why a PreSkillShellCommand hook refuses *command* ("": it may run). Hooks that cannot be evaluated refuse it."""
+    mgr = active_manager()
+    try:
+        if mgr is None or not mgr.has("PreSkillShellCommand"):
+            return ""
+        res = mgr.run("PreSkillShellCommand", {"command": command, "skill_name": skill_name})
+    except Exception as e:  # noqa: BLE001
+        return f"the PreSkillShellCommand hooks could not be evaluated: {type(e).__name__}: {e}"
+    for warning in res.warnings:
+        _log.warning("PreSkillShellCommand hook: %s", warning)
+    if res.blocked or res.stop or res.permission_decision == "deny":
+        return res.message or res.permission_reason or res.stop_reason or "blocked by a PreSkillShellCommand hook"
+    return ""
+
+
 def config_change(path: Path | str, kind: str = "settings") -> None:
     """Fire ConfigChange before Axon writes a settings / MCP file. A hook that blocks (exit 2) stops the
     write: ValueError. ``source`` is user_settings | project_settings | local_settings | mcp_config."""
@@ -853,6 +886,8 @@ class HookManager:
     def _add_from(self, section: dict[str, Any], source: str, out: list[HookCommand]) -> None:
         for raw_event, event_cfg in section.items():
             event = normalize_event(raw_event)
+            if event in NEVER_FIRES:
+                self.load_errors.append(f"{event} hooks never fire: {NEVER_FIRES[event]} ({source})")
             for matcher, items in _iter_groups(event_cfg):
                 for h in items:
                     hook = self._parse_handler(event, matcher, h, source)

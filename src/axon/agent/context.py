@@ -21,8 +21,9 @@ from typing import Any
 from axon.agent.state import Conversation, estimate_content_tokens, is_tool_result_message, is_turn_start
 from axon.config import Settings
 from axon.context import checkpoint as cp
+from axon.context import skills_used
 from axon.context.excerpt import excerpt
-from axon.context.messages import ACK_TEXT, compaction_block, exchange_cuts, lead, prompt_starts, text_of, total_tokens
+from axon.context.messages import ACK_TEXT, compaction_block, exchange_cuts, exchanges, lead, prompt_starts, text_of, total_tokens
 from axon.waitmarks import waiting
 
 DEFAULT_CONTEXT_WINDOW = 128_000
@@ -370,14 +371,15 @@ class ContextManager:
             half = 3000
             return txt[:half] + "\n\n[... truncated by Axon context compaction ...]\n\n" + txt[-half:]
 
+        keep = self._kept_results(conv)
         for m in conv.messages:
             content = m.get("content")
             if m.get("role") == "tool" and isinstance(content, str) and len(content) > TRIM_THRESHOLD_CHARS:
-                if result_id(m) not in self.pins:
+                if result_id(m) not in keep:
                     m["content"] = trim(content)
             elif isinstance(content, list):
                 for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_result" and result_id(m, block) not in self.pins:
+                    if isinstance(block, dict) and block.get("type") == "tool_result" and result_id(m, block) not in keep:
                         inner = block.get("content", "")
                         if isinstance(inner, str) and len(inner) > TRIM_THRESHOLD_CHARS:
                             block["content"] = trim(inner)
@@ -385,16 +387,21 @@ class ContextManager:
     def _evict_stale_results(self, conv: Conversation) -> None:
         """Clear tool outputs older than the last 4 messages (pairing is preserved)."""
         cutoff = max(0, len(conv.messages) - 4)
+        keep = self._kept_results(conv)
         for idx in range(cutoff):
             m = conv.messages[idx]
             content = m.get("content")
             if m.get("role") == "tool":
-                if result_id(m) not in self.pins:
+                if result_id(m) not in keep:
                     m["content"] = STALE_PLACEHOLDER
             elif isinstance(content, list):
                 for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_result" and result_id(m, block) not in self.pins:
+                    if isinstance(block, dict) and block.get("type") == "tool_result" and result_id(m, block) not in keep:
                         block["content"] = STALE_PLACEHOLDER
+
+    def _kept_results(self, conv: Conversation) -> set[str]:
+        """Results the cheap rungs leave whole: pinned ones, and skill instructions (a compaction attaches those again)."""
+        return set(self.pins) | {ex.id for ex in exchanges(conv.messages) if ex.name == "Skill"}
 
     # ── rung 3 ──────────────────────────────────────────────────────
     def keep_turns(self, override: int | None = None) -> int:
@@ -522,7 +529,9 @@ class ContextManager:
         budget = int(3.7 * min(12_000, self.threshold() // 4, int(replaced_tokens * 0.4)))
         if replaced_tokens < SMALL_CHAT_TOKENS:
             ckpt = {**ckpt, "transcript": ""}             # the path alone would outweigh a chat this small
-        return cp.render(ckpt, budget, prompt_follows=prompt_follows)
+        # Skills have their own budget, and never one so large that attaching them again undoes the compaction.
+        attached = skills_used.block(ckpt.get("skills"), self._bound(), min(self.threshold() // 6, replaced_tokens // 2))
+        return cp.render(ckpt, budget, prompt_follows=prompt_follows, skills=attached)
 
     def server_facts(self, conv: Conversation) -> str:
         """The checkpoint for the system prompt while the history starts with the API's own summary (that message must stay as
