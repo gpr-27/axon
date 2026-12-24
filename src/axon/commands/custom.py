@@ -324,6 +324,7 @@ def render_custom_command(agent: Any, cmd: CustomCommand, arguments: str) -> str
         cmd.body, arguments, names=cmd.arguments, variables=command_variables(agent, cmd), user_config=user_config,
         cwd=ws, allow_shell=make_shell_gate(agent, command_allowed_tools(agent, cmd)), shell=cmd.shell or None,
         shell_disabled=get_bool_setting(ws, "disableSkillShellExecution", False),
+        skill_name=cmd.name,
     )
     return expand_file_includes(body, ws)
 
@@ -340,7 +341,8 @@ def _effort_value(effort: str) -> str:
 
 
 def run_with_overrides(agent: Any, prompt: str, *, model: str | None = None, allowed_tools: list[str] | None = None,
-                       disallowed_tools: list[str] | None = None, effort: str | None = None) -> Any:
+                       disallowed_tools: list[str] | None = None, effort: str | None = None,
+                       skills: list[dict[str, str]] | None = None) -> Any:
     """Run one agent turn with temporary allow / deny rules, model and effort."""
     added: list[tuple[str, str]] = []
     perms = getattr(agent, "permissions", None)
@@ -374,6 +376,8 @@ def run_with_overrides(agent: Any, prompt: str, *, model: str | None = None, all
             except Exception:
                 old_effort = None
     try:
+        if skills:
+            agent._turn_skills = skills
         return agent.run_turn(prompt)
     finally:
         # Put back only the overridden fields: the turn may have changed other settings (a mode switch from

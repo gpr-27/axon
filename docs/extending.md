@@ -289,7 +289,7 @@ and `httpHookAllowedEnvVars` restrict HTTP hooks.
 **Events.** Fired by Axon: `SessionStart`, `UserPromptSubmit`, `UserPromptExpansion` (custom commands),
 `PreToolUse`, `PermissionRequest`, `PermissionDenied`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`,
 `Notification`, `SubagentStart`, `SubagentStop`, `TaskCreated`, `TaskCompleted`, `Stop`, `StopFailure`,
-`InstructionsLoaded`, `CwdChanged`, `DirectoryAdded`, `WorktreeCreate` (`--worktree`), `PreCompact`,
+`InstructionsLoaded`, `CwdChanged`, `DirectoryAdded`, `WorktreeCreate`, `WorktreeRemove`, `MessageDisplay`, `PreCompact`,
 `PostCompact`, `PreModelSwitch`, `PostModelSwitch` (`/model`) and `SessionEnd`. These also fire:
 
 | Event | When it fires |
@@ -299,10 +299,12 @@ and `httpHookAllowedEnvVars` restrict HTTP hooks.
 | `ConfigChange` | before Axon writes a settings or MCP file (`enabledPlugins`, skill overrides, `/mcp add` ...). `source` is `user_settings`, `project_settings`, `local_settings` or `mcp_config`. Exit 2 blocks the write. Edits you make by hand in an editor are not seen. |
 | `Elicitation` / `ElicitationResult` | around an MCP server's request for input (interactive sessions only). `Elicitation` may answer by itself (`action`, `content`) or block, which declines without a dialog; `ElicitationResult` sees the answer and may change it. |
 
-`WorktreeRemove`, `MessageDisplay` and `TeammateIdle` are accepted in configuration (Claude Code settings
-load unchanged) and the manager interprets their output (`displayContent`, `watchPaths`), but Axon has no
-agent teams and the terminal renderer does not call the hook, so they never fire. `/hooks events` lists all
-events, which ones take a matcher and which can block.
+| `Interrupt` | once when you stop a turn (Esc, Ctrl+C or Stop); `last_assistant_message` holds what was written so far. It cannot block. Not fired for subagents or for a message you add while a turn runs. |
+| `PreSkillShellCommand` (matcher: `skill_name`) | before each `!` command of a skill or custom command runs (`command`, `skill_name`; a custom command has an empty name), ahead of the permission check. Exit 2 or `permissionDecision: "deny"` stops the command, and the skill is not sent. If the hooks cannot be evaluated, the command does not run. |
+
+`TeammateIdle` is accepted so that Claude Code settings load unchanged, but Axon has no agent teams, so it never
+fires: `/hooks` and `/doctor` say so when one is configured. `/hooks events` lists all events, which ones take a
+matcher and which can block.
 
 **Matcher.** `*`, empty or omitted matches everything. A value made only of letters, digits, `_`, `-`,
 spaces, `,` and `|` is an exact string or a list (`Edit|Write`, `Edit, Write`); anything else is an

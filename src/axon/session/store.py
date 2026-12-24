@@ -650,8 +650,8 @@ class SessionStore:
         while another live process holds the session (see :meth:`take_over`)."""
         self._write_record(self.active_file, record_type, data)
 
-    def append_user(self, text: str) -> None:
-        self.append("user_message", {"role": "user", "content": text})
+    def append_user(self, text: str, skills: list[dict[str, str]] | None = None) -> None:
+        self.append("user_message", {"role": "user", "content": text, **({"axon_skills": skills} if skills else {})})
 
     def append_turn(self, turn: AssistantTurn, model: str | None = None, cost: float | None = None,
                     duration_s: float | None = None, call: dict[str, Any] | None = None,
@@ -820,7 +820,8 @@ class SessionStore:
                     prev_type = t
                 if t == "user_message" and isinstance(data, dict):
                     prompt_start = len(messages)
-                    messages.append({"role": data.get("role", "user"), "content": data.get("content", "")})
+                    messages.append({"role": data.get("role", "user"), "content": data.get("content", ""),
+                                     **({"axon_skills": data["axon_skills"]} if data.get("axon_skills") else {})})
                 elif t == "assistant_turn" and isinstance(data, dict):
                     native = data.get("native")
                     if isinstance(native, dict) and native.get("role"):
