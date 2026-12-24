@@ -62,7 +62,11 @@ def test_a_phone_pairs_chats_and_is_signed_out(app, browser, link):
     assert p.js("location.pathname") == "/" and "#k=" not in p.js("location.href") and fits(p)
     assert p.js("document.documentElement.classList.contains('no-control')")
     p.wait("!document.querySelector('.pane.on .composer textarea').placeholder.includes('shell')")
-    assert not p.js("document.querySelector('.tbicons [data-wb=terminal]').getClientRects().length")
+    p.js("document.querySelector('.tbicons [aria-label=\"More\"]').click()")
+    p.wait("!!document.querySelector('.wbmenu')")
+    menu = p.text(".wbmenu")                                              # nothing that would need the computer's say
+    assert "Progress" in menu and "Terminal" not in menu and "Browser (preview" not in menu
+    p.key("Escape")
     p.js(f"location.hash = '#/chat/{sid}'")
     p.wait(f"document.querySelector('.pane.on') && !!{BOX}")
     send(p, "hello from the phone")
