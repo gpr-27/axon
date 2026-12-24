@@ -2210,6 +2210,28 @@ def browser_main(argv: list[str]) -> int:
     return 0
 
 
+def host_bridge(port: int = DEFAULT_PORT) -> BridgeServer | None:
+    """Serve Axon in Chrome from a thread of this process (the daemon), so `axon browser stop` and the panel find it.
+    None when a bridge already answers on *port*. ``shutdown()`` on the result ends it."""
+    if bridge_alive(port):
+        return None
+    import axon
+    server = make_server("127.0.0.1", port, os.environ.get("AXON_BROWSER_TOKEN", "").strip() or None)
+    _write_private(daemon_file(), json.dumps({"pid": os.getpid(), "port": server.server_address[1], "id": server.instance,
+                                              "version": getattr(axon, "__version__", "")}))
+
+    def run() -> None:
+        try:
+            server.serve_forever(poll_interval=0.5)
+        finally:
+            server.cancel_chat(everything=True)
+            server.server_close()
+            if _daemon_info().get("id") == server.instance:
+                daemon_file().unlink(missing_ok=True)
+    threading.Thread(target=run, name="axon-browser-bridge", daemon=True).start()
+    return server
+
+
 def _code_line(server: BridgeServer) -> str:
     """How to connect the panel when Chrome has no launcher; '' when it has one and connects by itself."""
     if native_host_installed():
