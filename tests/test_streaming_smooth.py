@@ -88,6 +88,7 @@ global.performance = { now: () => NOW };
 global.requestAnimationFrame = f => { RAFS.push(f); return RAFS.length; };
 global.cancelAnimationFrame = id => { RAFS[id - 1] = null; };
 global.document = { hidden: false };
+global.ResizeObserver = class { observe() {} };
 global.window = { matchMedia: q => ({ matches: !!global.REDUCED }) };
 function frame(ms = 16.7) { NOW += ms; const q = RAFS; RAFS = []; q.forEach(f => f && f(NOW)); }
 let sticks = 0; function stick() { sticks++; }

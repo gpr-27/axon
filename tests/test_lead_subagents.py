@@ -35,7 +35,7 @@ def _text(messages: Any) -> str:
 
 class Crew(FakeProvider):
     """One provider for the lead and every subagent. A subagent whose prompt holds ``hold:<name>`` keeps calling Ls
-    until its gate opens; then it says what it was told meanwhile."""
+    until its gate opens (never the same call twice in a row: Axon ends such a loop); then it says what it was told meanwhile."""
 
     def __init__(self, lead: list[Any] | None = None) -> None:
         super().__init__([])
@@ -58,7 +58,8 @@ class Crew(FakeProvider):
             else:
                 self._n += 1
                 time.sleep(0.03)
-                turn = AssistantTurn(blocks=[ToolUseBlock(id=f"ls_{name}_{self._n}", name="Ls", input={"path": "."})],
+                turn = AssistantTurn(blocks=[ToolUseBlock(id=f"ls_{name}_{self._n}", name="Ls",
+                                                           input={"path": "/".join("." * (self._n % 50 + 1))})],
                                      stop_reason="tool_use", usage=Usage(input=100, output=50))
         else:
             self.requests.append({"messages": list(kw["messages"])})

@@ -178,7 +178,10 @@ class ToolExecution:
         else:
             failed = ""                      # steps of one plan (see Tool.steps): after one that failed the rest would act on the wrong page
             for idx, tu in enumerate(tool_uses):
-                step = getattr(self.registry.get(tu.name), "steps", False) is True
+                try:
+                    step = getattr(self.registry.get(tu.name), "steps", False) is True
+                except Exception:            # an unknown tool: its own answer says so, the other calls still run
+                    step = False
                 if step and failed:
                     results[idx] = self._error_result(tu, f"Not run, so nothing was done: {failed} before it in this turn failed. Look at that answer first.")
                     continue
