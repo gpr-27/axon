@@ -1179,9 +1179,11 @@ class Runtime:
     def approver(self, tool: str, args: dict[str, Any], decision: Any) -> str:
         import json
         shown, total = _cap(json.dumps(args, ensure_ascii=False, default=str), 6000)
-        return str(self._wait_for("approval", {"tool": tool, "input": shown, "truncated": total > 6000,
-                                               "reason": str(getattr(decision, "reason", "") or ""),
-                                               "args": _small_args(args)}, "deny", (tool, args)))
+        hard = bool(getattr(decision, "hard", False))     # an ask that must come back every time
+        choice = str(self._wait_for("approval", {"tool": tool, "input": shown, "truncated": total > 6000, "hard": hard,
+                                                 "reason": str(getattr(decision, "reason", "") or ""),
+                                                 "args": _small_args(args)}, "deny", (tool, args)))
+        return "once" if hard and choice in ("always", "rule") else choice
 
     def answer(self, aid: str, choice: str, by: str = THIS_COMPUTER, args_hash: str | None = None) -> None:
         if choice not in APPROVAL_CHOICES:

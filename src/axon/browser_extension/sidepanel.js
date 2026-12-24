@@ -702,7 +702,7 @@ function approvalCard(d, chatId) {
       card.appendChild(el('div', 'muted small', String(d.input || '').slice(0, 600)));
       if (d.reason) card.appendChild(el('div', 'muted small', String(d.reason).slice(0, 300)));
       const row = el('div', 'row');
-      for (const [choice, text] of [['once', 'Allow'], ['always', 'Allow for this chat'], ['deny', 'Deny']]) {
+      for (const [choice, text] of [['once', 'Allow'], ['always', 'Allow for this chat'], ['deny', 'Deny']].filter(([c]) => !(d.hard && c === 'always'))) {
         const btn = el('button', choice === 'once' ? null : 'ghost', text);
         btn.addEventListener('click', () => finish(choice));
         row.appendChild(btn);

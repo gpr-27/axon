@@ -1053,8 +1053,8 @@ function buildApproval(C, ev, row) {
   const decide = (choice) => answerAsk(C, card, '/api/chat/approval', { id: ev.id, choice, args_hash: ev.args_hash });
   card.append(h('div', { class: 'acts' },
     h('button', { class: 'btn primary', onclick: () => decide('once') }, ev.tool === 'ExitPlanMode' ? 'Approve plan' : 'Allow once'),
-    ev.tool === 'ExitPlanMode' || onPhone() ? null : h('button', { class: 'btn', title: 'Allow this tool for the rest of this session', onclick: () => decide('always') }, 'Always this session'),
-    ev.tool === 'ExitPlanMode' || onPhone() ? null : h('button', { class: 'btn', title: 'Saves this allow rule in the project file .axon/settings.local.json, so matching calls run without asking: ' + narrowRule(ev.tool, a), onclick: () => decide('rule') }, 'Always allow ' + narrowRule(ev.tool, a)),
+    ev.hard || ev.tool === 'ExitPlanMode' || onPhone() ? null : h('button', { class: 'btn', title: 'Allow this tool for the rest of this session', onclick: () => decide('always') }, 'Always this session'),
+    ev.hard || ev.tool === 'ExitPlanMode' || onPhone() ? null : h('button', { class: 'btn', title: 'Saves this allow rule in the project file .axon/settings.local.json, so matching calls run without asking: ' + narrowRule(ev.tool, a), onclick: () => decide('rule') }, 'Always allow ' + narrowRule(ev.tool, a)),
     h('button', { class: 'btn danger', onclick: () => decide('deny') }, 'Deny')));
   C.dock.append(card); decorate(card);
 }
