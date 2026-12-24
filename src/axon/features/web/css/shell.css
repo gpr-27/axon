@@ -45,6 +45,7 @@
  .top .tbi.ax-back{display:grid;place-items:center;grid-column:1;font-size:24px;text-decoration:none;color:var(--ink)}
  .top .ws-chip{display:none}
  .top .ctitle{grid-column:2;grid-row:1;justify-self:start;max-width:100%}
+ .ide .top .ctitle .ct-t{display:inline-block;max-width:60vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .top .tbicons{display:contents}
  .top .tbicons>.tbi{grid-column:3;grid-row:1}
  .top .ax-tabs{grid-column:1/-1;grid-row:2;gap:0}
@@ -55,4 +56,9 @@
  .ax-dock .acts .btn{flex:1}
  html.kb-open .ax-dock{max-height:92px}
 }
+.side-nav.ax-side>.search{flex:none;width:100%}
+.ax-queue .held{flex-wrap:wrap}
+.ax-queue .held input{flex:1;min-width:0}
+.ide .mxa{flex-wrap:wrap}
+.ide .mxa>*{white-space:nowrap}
 #tabstrip{display:none}                /* the chat list and the view tabs replace the old page tabs */

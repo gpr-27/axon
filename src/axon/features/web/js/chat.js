@@ -488,16 +488,33 @@ async function sendChat(C, body) {
 // Messages that wait behind the running turn. The server sends at most 400 characters of each: Edit and Undo need the whole text.
 function drawQueue(C) {
   const box = C.queueEl; if (!box) return;
-  const list = (C.st && C.st.queue) || [];
+  const list = (C.st && C.st.queue) || [], auto = (C.st && C.st.queue_auto) || 0;
+  if (C.qedit && !list.some(q => q.id === C.qedit)) C.qedit = 0;
+  if (C.qedit && box.querySelector('input')) return;           // a re-read must not throw away what is being typed
   const full = (q) => (C.qtext && C.qtext[q.id]) || (q.text.length < 400 ? q.text : '');
-  const take = async (q) => { try { const r = await api('/api/chat/queue/remove', { session: C.sid, id: q.id }); if (r && r.ok === false) { toast('Axon has already started it'); return false; } return true; } catch (e) { toast(e.message); return false; } };
-  const btn = (label, run) => h('button', { class: 'mini', type: 'button', onclick: async () => { await run(); refreshState(C, true); } }, label);
+  const call = async (op, body) => {
+    try { const r = await api('/api/chat/queue/' + op, Object.assign({ session: C.sid }, body)); if (r && r.ok === false) { toast(r.message || 'Axon has already started it'); return false; } return true; }
+    catch (e) { toast(e.message); return false; }
+    finally { refreshState(C, true); }
+  };
+  const btn = (label, run, extra) => h('button', Object.assign({ class: 'mini', type: 'button', onclick: run }, extra || {}), label);
+  const row = (q, i) => {
+    if (C.qedit === q.id) {
+      const input = h('input', { type: 'text', class: 'search', value: full(q), 'aria-label': 'Edit the waiting message' });
+      return h('form', { class: 'held', onsubmit: async (e) => { e.preventDefault(); const text = input.value.trim(); if (!text) return; C.qedit = 0; input.remove(); if (await call('edit', { id: q.id, text })) (C.qtext = C.qtext || {})[q.id] = text; } },
+        input, h('button', { class: 'mini', type: 'submit' }, 'Save'), btn('Cancel', () => { C.qedit = 0; drawQueue(C); }));
+    }
+    return h('div', { class: 'held' }, h('span', { class: 't', title: q.text }, q.held ? 'Held: ' + q.text : q.text),
+      q.held ? btn('Send', () => call('send', { id: q.id })) : btn('Interrupt now', () => call('now', { id: q.id })),
+      full(q) ? btn('Edit', () => { C.qedit = q.id; drawQueue(C); box.querySelector('input')?.focus(); }) : null,
+      i > 0 ? btn('\u2191', () => call('up', { id: q.id }), { 'aria-label': 'Move earlier' }) : null,
+      i < list.length - 1 ? btn('\u2193', () => call('down', { id: q.id }), { 'aria-label': 'Move later' }) : null,
+      btn('Remove', async () => { const text = full(q); if (await call('remove', { id: q.id })) { C.undo = text; drawQueue(C); } }));
+  };
   const gone = C.undo;
-  box.replaceChildren(...list.map(q => h('div', { class: 'held' }, h('span', { class: 't', title: q.text }, q.text),
-    full(q) ? btn('Edit', async () => { if (await take(q)) { C.ta.value = [full(q), C.ta.value].filter(Boolean).join('\n'); C.ta.dispatchEvent(new Event('input')); C.ta.focus(); } }) : null,
-    btn('Remove', async () => { const text = full(q); if (await take(q)) C.undo = text; }),
-    btn('Interrupt now', () => stopTurn(C, { keep: q.id })))),
-    ...(gone ? [h('div', { class: 'held' }, h('span', { class: 't' }, 'Removed: ' + gone), btn('Undo', async () => { C.undo = ''; try { await sendChat(C, { session: C.sid, text: gone }); } catch (e) { toast(e.message); } }))] : []));
+  box.replaceChildren(...list.map(row),
+    ...(auto > 0 ? [h('div', { class: 'held muted' }, axPlural(auto, 'message') + ' from Axon and its agents also wait.')] : []),
+    ...(gone ? [h('div', { class: 'held' }, h('span', { class: 't' }, 'Removed: ' + gone), btn('Undo', async () => { C.undo = ''; try { await sendChat(C, { session: C.sid, text: gone }); } catch (e) { toast(e.message); } refreshState(C, true); }))] : []));
 }
 // Messages that Axon had not started when it stopped. The person sends or removes them; nothing runs by itself.
 function setUnsent(C, list) {
@@ -1150,6 +1167,7 @@ async function finishTurn(C, ev, ts, how) {
   if (C.stopping) { C.stopping = false; drawHead(C); }
   if (C.st) { C.st.busy = false; drawHeadStatus(C); }   // the composer goes back to Send at once; the state read below confirms it
   refreshState(C, true); refreshSubs(C); setTimeout(() => { if (!C.closed) refreshState(C, true); }, 900);
+  AX.t = 0; axChats();
   GIT_CACHE.t = 0; if (typeof treeReload === 'function' && TREE.cache['']) treeReload();
   // The turn is already drawn by the same code that draws a stored one: keep it, and only move the stored position forward.
   if (ev && C.sid) await tailHistory(C, true);

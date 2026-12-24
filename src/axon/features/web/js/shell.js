@@ -14,7 +14,7 @@ function axSide(logo) {
 async function axChats() {
   if (!AX.list || Date.now() - AX.t < 2000) return;
   AX.t = Date.now();
-  try { AX.rows = (await api('/api/sessions')).sessions; } catch (e) { return; }   // offline: the list stays as it was
+  try { AX.rows = (await api('/api/sessions?fresh=1')).sessions; } catch (e) { return; }   // offline: the list stays as it was
   axDrawChats();
 }
 function axState(id) {
