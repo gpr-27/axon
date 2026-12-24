@@ -11,7 +11,12 @@ const [bin, ext, tmp] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const profile = path.join(tmp, 'profile');
-fs.mkdirSync(profile, { recursive: true });
+// Files go to the temporary folder too, never to the Downloads folder of the account.
+fs.mkdirSync(path.join(profile, 'Default'), { recursive: true });
+fs.writeFileSync(path.join(profile, 'Default', 'Preferences'), JSON.stringify({
+  download: { default_directory: path.join(tmp, 'downloads'), prompt_for_download: false }, savefile: { default_directory: path.join(tmp, 'downloads') },
+}));
+fs.mkdirSync(path.join(tmp, 'downloads'), { recursive: true });
 
 const chrome = spawn(bin, [
   '--user-data-dir=' + profile, '--remote-debugging-port=0', '--headless=new', '--no-first-run', '--no-default-browser-check',
@@ -26,17 +31,18 @@ async function shut(code) {
   if (closing) return;
   closing = true;
   try { await Promise.race([send('Browser.close'), sleep(3000)]); } catch (e) { /* already gone */ }
-  await sleep(200);
+  for (let i = 0; i < 80 && chrome.exitCode === null; i++) await sleep(100);      // killed too early it leaves its helpers behind
   if (chrome.exitCode === null) chrome.kill('SIGKILL');
   process.exit(code);
 }
 chrome.on('exit', () => { if (!closing) { out({ fatal: 'Chrome ended: ' + err.slice(-600) }); process.exit(1); } });
 
 const portFile = path.join(profile, 'DevToolsActivePort');
-for (let i = 0; i < 600 && !fs.existsSync(portFile); i++) await sleep(100);
-if (!fs.existsSync(portFile)) { out({ fatal: 'Chrome did not open its DevTools port. ' + err.slice(-600) }); await shut(1); }
-await sleep(100);
-const [port, wsPath] = fs.readFileSync(portFile, 'utf8').split('\n');
+// On a busy computer the file can be there before its text is: wait for both lines.
+const ports = () => { try { return /^(\d+)\n(\S+)/.exec(fs.readFileSync(portFile, 'utf8')); } catch (e) { return null; } };
+for (let i = 0; i < 600 && !ports(); i++) await sleep(100);
+if (!ports()) { out({ fatal: 'Chrome did not open its DevTools port. ' + err.slice(-600) }); await shut(1); }
+const [, port, wsPath] = ports();
 const ws = new WebSocket('ws://127.0.0.1:' + port + wsPath);
 await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('no DevTools connection')); });
 let seq = 0;
