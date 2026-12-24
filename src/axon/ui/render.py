@@ -1024,6 +1024,80 @@ def turn_summary_rows(steps: list[dict[str, Any]], width: int, stopped: bool = F
     return rows
 
 
+STOP_LABELS = {"error": "Failed", "exception": "Failed", "interrupted": "Interrupted", "blocked": "Blocked",
+               "declined": "Declined", "budget_exceeded": "Stopped (budget)", "token_budget": "Stopped (token budget)",
+               "max_iterations": "Stopped (iteration limit)", "loop": "Stopped (repeating itself)"}
+
+
+def footer_error(stop_reason: str, error: Any, final_text: Any) -> str:
+    """What a stopped turn still has to say under its footer. '' after your own No or Esc (the label says it);
+    an answer already on screen is not printed again, only Axon's note after it."""
+    if stop_reason not in STOP_LABELS or stop_reason in ("declined", "interrupted"):
+        return ""
+    if error:
+        return str(error)
+    text = str(final_text or "")
+    at = text.rfind("\n\n[")
+    return text[at + 2:] if at >= 0 else text
+
+
+def footer_parts(llm_calls: int, tool_count: int, in_t: int, out_t: int, cost: Any, turn_cost: float | None = None,
+                 context: tuple[int, int] = (0, 0)) -> list[str]:
+    """The figures after 'Done in 4.8s' when ``usage_summary`` is on."""
+    if turn_cost is not None and abs(turn_cost - float(cost or 0)) > 1e-9:
+        money = f"{WARNING}${turn_cost:.4f}{RST} {MUTED}(session ${float(cost or 0):.2f}){RST}"
+    else:
+        money = f"{WARNING}${float(cost or 0):.4f}{RST}"
+    parts = [f"{MUTED}{_plural(llm_calls, 'LLM call')}{RST}", f"{MUTED}{_plural(tool_count, 'tool call')}{RST}",
+             f"{MUTED}{_fmt_tokens(in_t)} in{RST}", f"{MUTED}{_fmt_tokens(out_t)} out{RST}", money]
+    if context[0] and context[1]:
+        parts.append(context_gauge(*context))      # the context gauge, once per turn
+    return parts
+
+
+def compact_footer_parts(tool_count: int, spent: Any) -> list[str]:
+    """The compact summary after 'Done in 4.4s': how many tools, what it cost, where the detail is."""
+    parts = [f"{MUTED}{_plural(tool_count, 'tool')}{RST}"] if tool_count else []
+    if float(spent or 0):
+        parts.append(f"{MUTED}${float(spent):.4f}{RST}")
+    try:
+        if tool_count and sys.stdout.isatty():
+            parts.append(f"{SUBTLE}ctrl+o details{RST}")
+    except Exception:
+        pass
+    return parts
+
+
+def footer_rows(stop_reason: str, elapsed: float | None, parts: list[str], *, railed: bool = True,
+                denied: bool = False, error: str = "", kept: bool = False) -> list[str]:
+    """The rows that close a turn, the same for the live view and every redraw: how it ended, then why and what to
+    do next. A turn with a denied call gets no tick."""
+    lead = f"{BORDER}{glyph('sq_bl')}{RST} " if railed else "  "
+    sep = f" {SUBTLE}{glyph('dot')}{RST} " if parts else ""
+    took = "" if elapsed is None else f"{elapsed:.1f}s"
+    if stop_reason in STOP_LABELS:
+        lead += f"{ERROR}{glyph('fail')} {STOP_LABELS[stop_reason]}{RST}" + (f" {MUTED}after {took}{RST}" if took else "") + sep
+    else:
+        mark = f"{MUTED}{glyph('dot')}" if denied else f"{SUCCESS}{glyph('ok')}"
+        lead += f"{mark} Done{RST}" + (f" {MUTED}in {took}{RST}" if took else "") + sep
+    dot = f" {SUBTLE}{glyph('dot')}{RST} "
+    rows = _join_wrapped(lead, parts, dot, max(20, layout_width(5))) if parts else [lead]
+    detail = _clean(error).strip() if stop_reason in STOP_LABELS else ""   # provider bodies, model text: no raw escapes
+    if detail:
+        err_rows = wrap_ansi(" ".join(detail.split()), max(20, term_width() - 6))
+        if len(err_rows) > 6:
+            err_rows = err_rows[:6] + ["…"]
+        rows += [f"{ERROR}{r}{RST}" for r in err_rows]
+    if stop_reason in ("error", "exception", "interrupted"):
+        if kept:
+            rows.append(f"{MUTED}Work done so far is kept {glyph('dot')} type {BOLD}continue{RST}{MUTED} to resume{RST}")
+        else:
+            rows.append(f"{MUTED}Nothing was done yet {glyph('dot')} {BOLD}/retry{RST}{MUTED} sends your message again{RST}")
+    if stop_reason == "declined":
+        rows.append(f"{MUTED}Tell Axon what to do instead{RST}")
+    return rows
+
+
 TRACE_LEVELS = ("compact", "normal", "detailed", "debug")
 DEFAULT_TRACE_LEVEL = "normal"
 
@@ -2507,6 +2581,7 @@ class Renderer:
         self._current_permission_mode = "bypass"
         self._out_chars = 0
         self._turn_text = False                    # the model wrote response text this turn
+        self._turn_denied = False                  # a call was refused this turn: no tick on the footer
         self.last_context: tuple[int, int] = (0, 0)   # (tokens in context, window) of the last LLM call
         self._step_context: tuple[int, int] = (0, 0)
         self._pending_exact: dict[str, list[str]] = {}   # tool id -> its 'exact call' rows, not printed yet
@@ -2613,6 +2688,13 @@ class Renderer:
 
     def _gap(self) -> None:
         self._out(self._gap_text())
+
+    def _new_miss(self, cause: str) -> bool:
+        """A provider without caching reports the same thing on every call: that is said once."""
+        if "reported no cache usage" not in cause:
+            return True
+        said, self._said_no_cache = getattr(self, "_said_no_cache", False), True
+        return not said
 
     @property
     def _railed(self) -> bool:
@@ -2827,6 +2909,7 @@ class Renderer:
         self._t_step = None
         self._turn_open = True
         self._turn_text = False
+        self._turn_denied = False
         self._turn_cost = 0.0
         self._turn_cost_known = False
         self._turn_steps = []
@@ -2967,8 +3050,9 @@ class Renderer:
         if context:
             self._turn_context = context
         if self.level < 2:
-            if miss_cause and self.level == 1:     # the table has the cached share; why it missed is said here
-                mark = "info" if "first request" in miss_cause else "warn"     # a cold start is expected, not a problem
+            if miss_cause and self.level == 1 and self._new_miss(miss_cause):   # why it missed is said here
+                expected = "first request" in miss_cause or "reported no cache usage" in miss_cause
+                mark = "info" if expected else "warn"     # a cold start or a provider without caching is not a problem
                 self._line(f"{MUTED}{glyph(mark)} cache miss: {miss_cause}{RST}", "  ")
             return       # compact / normal: no cost line mid-turn; the end-of-turn table has it
         show_stop = stop if (self.level >= 2 or stop not in ("end_turn", "tool_use", "")) else ""
@@ -2979,7 +3063,7 @@ class Renderer:
         if gauge and display_width(stats + sep + gauge) > term_width() - 1 - display_width(self._rail("    ")):
             gauge = context_gauge(*context, compact=True)
         self._line(stats + (sep + gauge if gauge else ""), "  ", atomic=True)
-        if miss_cause and self.level >= 2:
+        if miss_cause and self.level >= 2 and self._new_miss(miss_cause):
             self._line(f"{MUTED}{glyph('warn')} cache miss: {miss_cause}{RST}", "    ")
         if self.level >= 2:
             split = _cost_split(self._step_model, usage)
@@ -3705,10 +3789,6 @@ class Renderer:
                                    (str(_get(e, "cache_miss_cause", "cache_miss", default="") or "")
                                     + str(_get(e, "cache_miss_detail", default="") or "")),
                                    (used, window) if used and window else None)
-            if str(_get(e, "outcome", default="ok")) == "error" and self.level >= 0:
-                self._line(f"{ERROR}{glyph('fail')} model call failed: {_one_line(_get(e, 'error', default='unknown error'), 160)}{RST}", "  ")
-            elif str(_get(e, "outcome", default="ok")) == "interrupted":
-                self._line(f"{WARNING}{glyph('warn')} interrupted{RST}", "  ")
             self._step_tool_uses = int(_get(e, "tool_use_count", default=0) or 0)
             if str(_get(e, "stop_reason", default="")) != "tool_use":
                 self.spinner.stop()
@@ -3729,6 +3809,8 @@ class Renderer:
             reason = str(_get(e, "reason", default=""))
             approval = _get(e, "approval", default=None)
             call_id = str(_get(e, "id", default=""))
+            if outcome == "deny":
+                self._turn_denied = True
             text = tool_allowed_row(outcome, source, reason, approval)
             allowed_text = _decision.allowed_because(outcome, source, reason, approval)
             self._allowed_info[call_id] = allowed_text
@@ -3776,11 +3858,11 @@ class Renderer:
             if bool(_get(e, "spilled", default=False)):
                 self._line(f"{INFO}{glyph('info')} large input: {lines:,} lines, ~{_fmt_tokens(full)} tokens{RST} {MUTED}{dot} sending the start and end "
                            f"(~{_fmt_tokens(sent)}); the model reads the rest as needed"
-                           + (f" {dot} ~${cost_full:.2f} {glyph('arrow')} ~${cost_sent:.2f} input" if cost_full else "") + RST, "  ")
+                           + (f" {dot} ~${cost_full:.2f} {glyph('arrow')} ~${cost_sent:.2f} input" if cost_full and USAGE_SUMMARY else "") + RST, "  ")
                 self._line(f"{MUTED}full text saved: {_get(e, 'path', default='')}{RST}", "  ")
             else:
                 self._line(f"{INFO}{glyph('info')} large input: {lines:,} lines, ~{_fmt_tokens(full)} tokens{RST}"
-                           + (f" {MUTED}{dot} ~${cost_full:.2f} per request{RST}" if cost_full else ""), "  ")
+                           + (f" {MUTED}{dot} ~${cost_full:.2f} per request{RST}" if cost_full and USAGE_SUMMARY else ""), "  ")
         elif kind == "CompactionEvent":
             self._finish_stream()
             if bool(_get(e, "blocked_by_hook", default=False)):
@@ -3795,7 +3877,7 @@ class Renderer:
                 tb, ta = int(_get(e, "tokens_before", default=0) or 0), int(_get(e, "tokens_after", default=0) or 0)
                 cost = float(_get(e, "cost", default=0.0) or 0.0)
                 self._line(f"{INFO}{glyph('info')} compacted:{RST} {MUTED}{_fmt_tokens(tb)} {glyph('arrow')} {_fmt_tokens(ta)}"
-                           + (f" {dot} ${cost:.4f}" if cost else "") + RST, "  ")
+                           + (f" {dot} ${cost:.4f}" if cost and USAGE_SUMMARY else "") + RST, "  ")
                 return
             tb, ta = int(_get(e, "tokens_before", default=0) or 0), int(_get(e, "tokens_after", default=0) or 0)
             mb, ma = int(_get(e, "messages_before", default=0) or 0), int(_get(e, "messages_after", default=0) or 0)
@@ -3803,7 +3885,7 @@ class Renderer:
             model = _get(e, "model", default="")
             self._line(f"{INFO}{glyph('info')} context compacted ({_get(e, 'trigger', default='auto')}){RST} {MUTED}"
                        f"{_fmt_tokens(tb)} {glyph('arrow')} {_fmt_tokens(ta)} tokens {dot} {mb} {glyph('arrow')} {ma} messages"
-                       + (f" {dot} {model}" if model else "") + (f" {dot} ${cost:.4f}" if cost else "")
+                       + (f" {dot} {model}" if model else "") + (f" {dot} ${cost:.4f}" if cost and USAGE_SUMMARY else "")
                        + (f" {dot} no model summary, facts kept by Axon" if _get(e, "fallback", default=False) else "") + RST, "  ")
         elif kind == "SubagentEvent":
             if self._md is not None and self._sub_in_background(_get(e, "task_id", default="")):
@@ -3854,7 +3936,7 @@ class Renderer:
             dur = _get(e, "duration_s", default=None)
             if dur:
                 facts.append(f"{float(dur):.1f}s")
-            if float(_get(e, "cost", default=0) or 0):
+            if USAGE_SUMMARY and float(_get(e, "cost", default=0) or 0):
                 facts.append(f"${float(_get(e, 'cost', default=0) or 0):.4f}")
             agent = _one_line(_get(e, "agent_type", default=""), 40)
             num = _subagent_number(_get(e, "task_id", default=""))
@@ -4034,17 +4116,13 @@ class Renderer:
         return f"{_fmt_tokens(tokens)} tok {glyph('down')}" if tokens and self.level >= 1 else ""
 
     # ── footer ────────────────────────────────────────────────────────────
-    _STOP_LABELS = {"error": "Failed", "interrupted": "Interrupted", "blocked": "Blocked", "declined": "Declined",
-                    "budget_exceeded": "Stopped (budget)", "token_budget": "Stopped (token budget)",
-                    "max_iterations": "Stopped (iteration limit)", "loop": "Stopped (repeating itself)"}
-
     def turn_footer(self, tool_count: int, usage: Any, cost: float, elapsed: float, llm_calls: int = 1,
                     stop_reason: str = "", error: str = "") -> None:
         """Close the turn: '└ ✓ Done in 4.8s · 3 LLM calls · 3 tool calls · 18k in · 1k out · $0.0094'.
 
         A failed stop (``stop_reason`` error/interrupted/blocked/budget_exceeded/token_budget/
         max_iterations) shows '✗ <reason>' instead of '✓ Done', followed by ``error``."""
-        failed = stop_reason in self._STOP_LABELS
+        failed = stop_reason in STOP_LABELS
         with self._lock:
             self._finish_stream()
             self._close_step_stats()
@@ -4065,57 +4143,26 @@ class Renderer:
             self._answer_step = (0, "")
             in_t = int(getattr(usage, "input", 0) or 0)
             out_t = int(getattr(usage, "output", 0) or 0)
-            dot = f" {SUBTLE}{glyph('dot')}{RST} "
-            if self._turn_cost_known and abs(self._turn_cost - float(cost or 0)) > 1e-9:
-                money = f"{WARNING}${self._turn_cost:.4f}{RST} {MUTED}(session ${float(cost or 0):.2f}){RST}"
-            else:
-                money = f"{WARNING}${float(cost or 0):.4f}{RST}"
-            parts = [
-                f"{MUTED}{_plural(llm_calls, 'LLM call')}{RST}",
-                f"{MUTED}{_plural(tool_count, 'tool call')}{RST}",
-                f"{MUTED}{_fmt_tokens(in_t)} in{RST}",
-                f"{MUTED}{_fmt_tokens(out_t)} out{RST}",
-                money,
-            ]
-            if railed and self._turn_context[0] and self._turn_context[1]:
-                parts.append(context_gauge(*self._turn_context))      # the context gauge, once per turn
+            turn_cost = self._turn_cost if self._turn_cost_known else None
+            parts = footer_parts(llm_calls, tool_count, in_t, out_t, cost, turn_cost,
+                                 self._turn_context if railed else (0, 0))
             self._turn_steps = []
             if not USAGE_SUMMARY:
                 parts = []          # no token, cost or call-count math unless the user turned the summary on
-            shown = parts if self.level >= 1 else self._compact_footer_parts(tool_count, cost)
-            if not USAGE_SUMMARY:
-                shown = []
-            lead = f"{BORDER}{glyph('sq_bl')}{RST} " if railed else "  "
-            sep = f" {SUBTLE}{glyph('dot')}{RST} " if shown else ""
-            if failed:
-                label = self._STOP_LABELS.get(stop_reason, "Failed")
-                lead += f"{ERROR}{glyph('fail')} {label}{RST} {MUTED}after {elapsed:.1f}s{RST}{sep}"
-            else:
-                lead += f"{SUCCESS}{glyph('ok')} Done{RST} {MUTED}in {elapsed:.1f}s{RST}{sep}"
-            rows = _join_wrapped(lead, shown, dot, max(20, layout_width(5))) if shown else [lead]
+            shown = parts if self.level >= 1 or not parts else compact_footer_parts(tool_count, turn_cost if turn_cost is not None else cost)
+            rows = footer_rows(stop_reason, elapsed, shown, railed=railed, denied=self._turn_denied, error=error,
+                               kept=tool_count > 0 or bool(self._turn_text))
+            self._turn_denied = False
             _tag_rows(self._t_turn.uid if self._t_turn is not None else None)
             if self._t_turn is not None:
                 self._t_turn.status = "error" if failed else "ok"
                 self._t_turn.duration = elapsed
-                self._t_turn.summary = _plain(f"{self._STOP_LABELS.get(stop_reason, 'Failed') if failed else 'Done'} in {elapsed:.1f}s · "
+                self._t_turn.summary = _plain(f"{STOP_LABELS.get(stop_reason, 'Failed') if failed else 'Done'} in {elapsed:.1f}s · "
                                               + " · ".join(_plain(x) for x in parts)
-                                              if parts else _plain(f"{self._STOP_LABELS.get(stop_reason, 'Failed') if failed else 'Done'} in {elapsed:.1f}s")
+                                              if parts else _plain(f"{STOP_LABELS.get(stop_reason, 'Failed') if failed else 'Done'} in {elapsed:.1f}s")
                                               ) + (f" · {error}" if failed and error else "")
                 self._t_turn = None
             text = ("" if railed else self._gap_text()) + "\n    ".join(rows) + "\n"
-            detail = _clean(error).strip()      # provider error bodies and model text: no raw escapes
-            if failed and detail:
-                err_rows = wrap_ansi(" ".join(detail.split()), max(20, term_width() - 6))
-                if len(err_rows) > 6:
-                    err_rows = err_rows[:6] + ["…"]
-                text += "".join(f"    {ERROR}{r}{RST}\n" for r in err_rows)
-            if failed and stop_reason in ("error", "interrupted"):
-                if tool_count > 0 or self._turn_text:
-                    text += f"    {MUTED}Work done so far is kept {glyph('dot')} type {BOLD}continue{RST}{MUTED} to resume{RST}\n"
-                else:
-                    text += f"    {MUTED}Nothing was done yet {glyph('dot')} {BOLD}/retry{RST}{MUTED} sends your message again{RST}\n"
-            if stop_reason == "declined":
-                text += f"    {MUTED}Stopped at your answer {glyph('dot')} tell Axon what to do instead{RST}\n"
             tip = self._footer_tip()
             if tip:
                 tip_rows = wrap_ansi(f"{INFO}{glyph('info')} Tip:{RST} {MUTED}{tip}{RST}", max(20, layout_width(4)))
@@ -4124,19 +4171,6 @@ class Renderer:
             self._turn_open = False
             self._out(text + "\n")
             _tag_rows(None)
-
-    def _compact_footer_parts(self, tool_count: int, cost: Any) -> list[str]:
-        """The compact summary after 'Done in 4.4s': how many tools, what it cost, where the detail is."""
-        parts = [f"{MUTED}{_plural(tool_count, 'tool')}{RST}"] if tool_count else []
-        spent = self._turn_cost if self._turn_cost_known else float(cost or 0)     # the status line has the session's
-        if spent:
-            parts.append(f"{MUTED}${spent:.4f}{RST}")
-        try:
-            if tool_count and sys.stdout.isatty():
-                parts.append(f"{SUBTLE}ctrl+o details{RST}")
-        except Exception:
-            pass
-        return parts
 
     def _note_unfinished_step(self) -> None:
         """A step that never reported its usage (interrupted or failed mid-call) still gets a table row."""
@@ -4382,7 +4416,7 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
             out.append(f"{v}  {MUTED}{kind}: {_one_line(d.get('reason') or d.get('message') or d.get('outcome') or '', 120)}{RST}")
     final = str(_get(turn_trace, "final_text", default="") or "")
     stop = str(_get(turn_trace, "stop_reason", default="") or "")
-    stopped = stop in Renderer._STOP_LABELS
+    stopped = stop in STOP_LABELS
     if final:
         out.append(f"{BORDER}{glyph('t_right')}{glyph('h')}{RST} {BOLD}Answer{RST}")
         out += format_markdown(final, max_width=_width(110)).splitlines()
@@ -4395,7 +4429,7 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
     if dur is None:
         st, en = _get(turn_trace, "started_at", default=0) or 0, _get(turn_trace, "ended_at", default=0) or 0
         dur = max(0.0, float(en) - float(st)) if en else None
-    status = (f"{ERROR}{glyph('fail')} {Renderer._STOP_LABELS[stop]}{RST}" if stopped
+    status = (f"{ERROR}{glyph('fail')} {STOP_LABELS[stop]}{RST}" if stopped
               else f"{SUCCESS}{glyph('ok')} Done{RST}")
     gauge = context_gauge(*context) if context[0] and context[1] else ""
     out.append(f"{BORDER}{glyph('sq_bl')}{RST} {status} {MUTED}{dot} "
