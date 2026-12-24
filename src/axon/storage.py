@@ -485,9 +485,12 @@ def append_line(path: Path, line: str, *, fsync: bool = True) -> None:
                 pass
 
 
-def append_jsonl(path: Path, record: dict[str, Any]) -> None:
+def append_jsonl(path: Path, record: dict[str, Any], sealed: bool = False) -> None:
     """Thread-safe, crash-tolerant JSONL append (one fsync'd line per record)."""
     line = json.dumps(record, ensure_ascii=False, default=str)
+    if sealed:
+        from axon.session.crypto import seal
+        line = seal(line)
     with _LOCK:
         ensure_dir(path.parent)
         try:
@@ -506,6 +509,9 @@ def read_jsonl(path: Path, limit: int | None = None) -> list[dict[str, Any]]:
                 if not raw:
                     continue
                 try:
+                    if raw.startswith("ENC:"):
+                        from axon.session.crypto import unseal
+                        raw = unseal(raw) or ""
                     rec = json.loads(raw)
                 except ValueError:
                     continue
@@ -565,7 +571,8 @@ def store_paste(text: str) -> str:
         try:
             fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                f.write(text)
+                from axon.session.crypto import seal
+                f.write(seal(text))
         except OSError:
             pass
     return paste_id
@@ -577,7 +584,8 @@ def load_paste(paste_id: str) -> str | None:
         return None
     for folder in (axon_home() / "pastes", axon_home() / "cache" / "pastes"):   # cache/: where older versions kept them
         try:
-            return (folder / f"{paste_id}.txt").read_text(encoding="utf-8")
+            from axon.session.crypto import unseal
+            return unseal((folder / f"{paste_id}.txt").read_text(encoding="utf-8"))
         except OSError:
             continue
     return None
@@ -594,7 +602,7 @@ def record_history(workspace: Path, text: str, session_id: str = "", pastes: dic
                               "session": session_id, "display": text}
     if pastes:
         record["pastes"] = {str(n): store_paste(content) for n, content in pastes.items()}
-    append_jsonl(user_file("history.jsonl"), record)
+    append_jsonl(user_file("history.jsonl"), record, sealed=True)
 
 
 # ---------------------------------------------------------------------------------------------

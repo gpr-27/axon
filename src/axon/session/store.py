@@ -112,13 +112,9 @@ def _append_line(path: Path, line: str) -> None:
     _retry(lambda: append_line(path, line, fsync=True))
 
 
-def _encode_line(entry: dict[str, Any]) -> str:
-    line = json.dumps(entry, ensure_ascii=False, default=str)
-    passphrase = os.environ.get("AXON_SESSION_PASSPHRASE", "")
-    if passphrase:
-        from axon.session.crypto import encrypt_session_record
-        line = encrypt_session_record(line, passphrase)
-    return line
+def _encode_line(path: Path, entry: dict[str, Any]) -> str:
+    from axon.session.crypto import transcript_line
+    return transcript_line(path, json.dumps(entry, ensure_ascii=False, default=str))
 
 
 def _unlink(path: Path) -> bool:
@@ -178,26 +174,14 @@ def _norm_ws(p: str | Path) -> str:
 
 def iter_records(path: Path, passphrase: str | None = None) -> Iterator[dict[str, Any]]:
     """Yield decoded records from a transcript, skipping blank/corrupt/undecryptable lines."""
-    if passphrase is None:
-        passphrase = os.environ.get("AXON_SESSION_PASSPHRASE", "")
-    try:
-        f = open(path, "r", encoding="utf-8", errors="replace")
-    except OSError:
-        return
-    with f:
-        for raw in f:
-            line = raw.strip()
-            if not line:
-                continue
-            if line.startswith("ENC:v1:"):
-                from axon.session.crypto import decrypt_session_record
-                line = decrypt_session_record(line, passphrase)
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(entry, dict):
-                yield entry
+    from axon.session.crypto import read_lines
+    for line in read_lines(path, passphrase):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            yield entry
 
 
 def close_open_calls(transcript: Path, notes: dict[str, str]) -> bool:
@@ -222,7 +206,7 @@ def close_open_calls(transcript: Path, notes: dict[str, str]) -> bool:
         if calls:
             results = [{"tool_use_id": i, "content": early[i].get("content", ""), "is_error": bool(early[i].get("is_error"))} if i in early else
                        {"tool_use_id": i, "content": notes.get(i, INTERRUPTED_RESULT), "is_error": True} for i in calls]
-            _append_line(transcript, _encode_line({"type": "tool_results", "timestamp": time.time(), "data": results}))
+            _append_line(transcript, _encode_line(transcript, {"type": "tool_results", "timestamp": time.time(), "data": results}))
     return True
 
 
@@ -620,9 +604,6 @@ class SessionStore:
         self.conflict = None
 
     # ── writing ──
-    def _encode(self, entry: dict[str, Any]) -> str:
-        return _encode_line(entry)
-
     def _write_record(self, target: Path, record_type: str, data: Any) -> None:
         storage.make_dirs(target.parent)
         if record_type in _LABEL_TYPES:
@@ -637,13 +618,13 @@ class SessionStore:
         if not target.exists() or target.stat().st_size == 0:
             meta = {"type": "session_meta", "timestamp": time.time(),
                     "data": {"workspace": str(self.workspace), "version": 1}}
-            _append_line(target, self._encode(meta))
+            _append_line(target, _encode_line(target, meta))
         entry = {
             "type": record_type,
             "timestamp": time.time(),
             "data": data if isinstance(data, (dict, list, str, int, float, bool)) or data is None else str(data),
         }
-        _append_line(target, self._encode(entry))
+        _append_line(target, _encode_line(target, entry))
 
     def append(self, record_type: str, data: Any) -> None:
         """Append one JSON line + fsync for crash durability (ADR-007). Raises SessionBusyError, and writes nothing,
@@ -789,6 +770,8 @@ class SessionStore:
         target = self._file(session_id)
         if not target.exists():
             raise FileNotFoundError(f"Session transcript not found: {target}")
+        from axon.session.crypto import require_passphrase
+        require_passphrase(target)                 # a wrong passphrase must not read as an empty chat
         messages: list[dict[str, Any]] = []
         prompt_start = 0          # len(messages) before the latest user_message record
         prev_type = ""

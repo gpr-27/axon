@@ -24,6 +24,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from axon.session.crypto import seal, unseal
 from axon import storage
 from axon.agent.state import StopSafeLock
 from axon.features.dash_ansi import ansi_to_html, strip_ansi
@@ -276,6 +277,13 @@ class EventLog:
         return 0
 
     def _lines_back(self, size: int | None = None) -> Iterator[bytes]:
+        for raw in self._raw_back(size):
+            if not raw.startswith(b"ENC:"):
+                yield raw
+            elif (text := unseal(raw.decode("ascii", "replace").strip())) is not None:
+                yield text.encode("utf-8", "replace")
+
+    def _raw_back(self, size: int | None = None) -> Iterator[bytes]:
         """The lines of the record, last one first, without reading the whole file."""
         try:
             with open(self.path, "rb") as f:
@@ -308,7 +316,7 @@ class EventLog:
             with open(self.path, "rb") as f:
                 for line in f:
                     try:
-                        return float(json.loads(line)["ts"])
+                        return float(json.loads(unseal(line.decode("utf-8", "replace").strip()) or "")["ts"])
                     except (ValueError, TypeError, KeyError):
                         continue
         except OSError:
@@ -369,7 +377,7 @@ class EventLog:
                     self.blobs.mkdir(parents=True, exist_ok=True)
                     target = self.blobs / f"{sha}.txt"
                     if not target.exists():
-                        target.write_text(v, encoding="utf-8")
+                        target.write_text(seal(v), encoding="utf-8")
                     out[k] = {"$blob": sha, "len": len(v), "head": v[:1500]}
                     continue
                 except OSError:
@@ -382,7 +390,7 @@ class EventLog:
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
             with open(self.path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+                f.write(seal(json.dumps(rec, ensure_ascii=False, default=str)) + "\n")
         except OSError:
             pass
         if self.on_write is not None:
@@ -483,7 +491,7 @@ class EventLog:
             with open(self.path, encoding="utf-8", errors="replace") as f:
                 for line in f:
                     try:
-                        rec = json.loads(line)
+                        rec = json.loads(unseal(line.strip()) or "")
                     except ValueError:
                         continue
                     if int(rec.get("seq", 0)) > after:
@@ -499,7 +507,7 @@ class EventLog:
         if not _re.fullmatch(r"[0-9a-f]{20}", sha or ""):
             raise DashError("invalid blob id", 400)
         try:
-            text = (self.blobs / f"{sha}.txt").read_text(encoding="utf-8", errors="replace")
+            text = unseal((self.blobs / f"{sha}.txt").read_text(encoding="utf-8", errors="replace")) or ""
         except OSError:
             raise DashError("blob not found", 404) from None
         chunk = text[offset:offset + limit]

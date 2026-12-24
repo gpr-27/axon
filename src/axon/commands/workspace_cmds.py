@@ -157,7 +157,8 @@ def change_workspace(agent: Any, new_ws: Path) -> str:
             new_store.open(sid)
             if old_file is not None and Path(old_file).exists() and not new_store.active_file.exists():
                 new_store.active_file.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(old_file, new_store.active_file)
+                from axon.session.crypto import rebind
+                rebind(Path(old_file), new_store.active_file)
             agent.session = new_store
             sess.release()               # this process no longer writes the copy in the old project
         except Exception:

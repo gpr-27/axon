@@ -21,6 +21,7 @@ from typing import Any
 from axon import storage
 from axon.agent.state import StopSafeLock
 from axon.errors import AxonError
+from axon.session.crypto import plain_value, seal
 from axon.runtime import states as S
 
 BUSY_S = 10.0
@@ -111,7 +112,7 @@ class Store:
             if isinstance(self.path, Path):
                 self._private()
             self._db: sqlite3.Connection | None = sqlite3.connect(self.path, timeout=BUSY_S, isolation_level=None, check_same_thread=False)
-            self._db.row_factory = sqlite3.Row
+            self._db.row_factory = lambda cur, row: sqlite3.Row(cur, tuple(plain_value(v) for v in row))
             self._wal()
             self._migrate(migrations)
         except sqlite3.Error as e:
@@ -245,7 +246,7 @@ class Store:
         body = {k: v for k, v in data.items() if k not in ("type", "ts", "seq")}
         text = json.dumps(self.clean(body) if clean else body, ensure_ascii=False, default=str)
         db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                   (sid, seq, first or seq, run_id, kind, float(data.get("ts") or time.time()), text))
+                   (sid, seq, first or seq, run_id, kind, float(data.get("ts") or time.time()), seal(text)))
         db.execute("UPDATE sessions SET last_seq = max(last_seq, ?), updated = ? WHERE id = ?", (seq, time.time(), sid))
         size = self._unwatched[sid] = self._unwatched.get(sid, 0) + len(text)
         if size >= _TRIM_EVERY_BYTES:
@@ -277,6 +278,8 @@ class Store:
         out, used = [], 0
         for r in self.rows("SELECT seq, run_id, type, ts, json FROM events WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?",
                            (sid, after, limit)):
+            if r["json"].startswith("ENC:"):
+                return [], True                     # written under another passphrase: a snapshot is exact
             used += len(r["json"])
             if out and used > max_bytes:
                 break
@@ -330,7 +333,7 @@ class Store:
                     return dict(old), False
             iid, rid, now = new_id(), new_id() if run else None, time.time()
             db.execute("INSERT INTO inputs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
-                       (iid, sid, key, text_hash, kind, text, shown[:2000], json.dumps(typed or {}), int(steer), S.INPUT_QUEUED, client,
+                       (iid, sid, key, text_hash, kind, seal(text), seal(shown[:2000]), seal(json.dumps(typed or {})), int(steer), S.INPUT_QUEUED, client,
                         boot, rid, now))
             if rid:
                 db.execute("INSERT INTO runs (id, session_id, input_id, state, client, boot_id, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -351,7 +354,8 @@ class Store:
             db.execute("DELETE FROM inputs WHERE id = ?", (input_id,))
 
     def waiting_inputs(self, sid: str) -> list[dict[str, Any]]:
-        return self.rows("SELECT * FROM inputs WHERE session_id = ? AND state = ? AND kind = 'message' ORDER BY created, rowid", (sid, S.INPUT_QUEUED))
+        rows = self.rows("SELECT * FROM inputs WHERE session_id = ? AND state = ? AND kind = 'message' ORDER BY created, rowid", (sid, S.INPUT_QUEUED))
+        return [r for r in rows if not r["text"].startswith("ENC:v")]      # locked ones stay stored until the passphrase is back
 
     def claim_input(self, sid: str, input_id: str, *, boot: str, client: str, run: bool, event: Event | None = None) -> dict[str, Any] | None:
         """The person sends on a message that a crash left behind. None when somebody was faster."""
@@ -439,7 +443,7 @@ class Store:
                     expires: float, event: Event) -> None:
         with self.tx() as db:
             db.execute("INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, NULL)",
-                       (aid, sid, run_id, kind, tool, json.dumps(self.clean(payload), ensure_ascii=False, default=str), args_hash,
+                       (aid, sid, run_id, kind, tool, seal(json.dumps(self.clean(payload), ensure_ascii=False, default=str)), args_hash,
                         S.PENDING, boot, time.time(), expires))
             if self._is(db, run_id, S.RUNNING):
                 self._move(db, run_id, S.WAITING)
@@ -449,8 +453,9 @@ class Store:
         return self.row("SELECT * FROM approvals WHERE id = ?", (aid,))
 
     def pending_requests(self, sid: str = "") -> list[dict[str, Any]]:
-        return self.rows("SELECT * FROM approvals WHERE state = ?" + (" AND session_id = ?" if sid else "") + " ORDER BY created, rowid",
+        rows = self.rows("SELECT * FROM approvals WHERE state = ?" + (" AND session_id = ?" if sid else "") + " ORDER BY created, rowid",
                          (S.PENDING, *([sid] if sid else [])))
+        return [r for r in rows if not r["payload"].startswith("ENC:v")]
 
     def settle_request(self, aid: str, state: str, *, choice: str, by: str, answer: Any = None, args_hash: str | None = None,
                        event: Event | None = None) -> None:
@@ -459,7 +464,7 @@ class Store:
             now = time.time()
             won = db.execute("UPDATE approvals SET state = ?, choice = ?, answer = ?, answered_by = ?, answered = ? "
                              "WHERE id = ? AND state = ? AND args_hash = coalesce(?, args_hash) AND (? != ? OR expires > ?)",
-                             (state, choice, json.dumps(self.clean(answer), default=str), by, now, aid, S.PENDING, args_hash,
+                             (state, choice, seal(json.dumps(self.clean(answer), default=str)), by, now, aid, S.PENDING, args_hash,
                               state, S.SELECTED, now)).rowcount == 1
             row = db.execute("SELECT * FROM approvals WHERE id = ?", (aid,)).fetchone()
             if row is None:

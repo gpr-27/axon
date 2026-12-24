@@ -7,6 +7,7 @@ Two locks, both SQLite's own, so a process that dies releases them:
 * :meth:`Db.tx` is one ``BEGIN IMMEDIATE`` transaction on the database itself.
 """
 from __future__ import annotations
+from axon.session.crypto import plain_value
 
 import contextlib
 import os
@@ -109,7 +110,7 @@ class Db:
                 with contextlib.suppress(FileExistsError):
                     os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
             c = sqlite3.connect(str(path), timeout=self.wait, isolation_level=None, check_same_thread=False)
-            c.row_factory = sqlite3.Row
+            c.row_factory = lambda cur, row: sqlite3.Row(cur, tuple(plain_value(v) for v in row))
             return c
         except (OSError, sqlite3.Error) as e:
             raise StoreUnavailable(f"The memory database {path} cannot be opened ({e}).") from e
