@@ -271,18 +271,17 @@ function axStepEnd(cur, st, ev) {
 // The per-call numbers are not drawn between steps any more: the turn's one usage summary (turnUsage) carries them.
 function axStats(st) { /* intentionally empty */ }
 function axTurnUsage(cur) {
-  if (!COST_ON) return null;
   const rows = (cur.stepData || []).filter(x => x); if (!rows.length) return null;
   const N = (v) => Number(v || 0).toLocaleString();
-  const cache = rows.some(r => r.cread); const tbl = h('table', { class: 'tusage-t' }, h('thead', null, h('tr', null, ...['Step', 'Model', 'In', 'Out', cache ? 'Cached' : null, 'Time', 'Cost'].filter(Boolean).map((x, i) => h('th', { class: i > 1 ? 'r' : '' }, x)))));
+  const cache = rows.some(r => r.cread); const tbl = h('table', { class: 'tusage-t' }, h('thead', null, h('tr', null, ...['Step', 'Model', 'In', 'Out', cache ? 'Cached' : null, 'Time', COST_ON ? 'Cost' : null].filter(Boolean).map((x, i) => h('th', { class: i > 1 ? 'r' : '' }, x)))));
   const tb = h('tbody'); let ti = 0, to = 0, tc = 0, td = 0, cost = 0;
   for (const r of rows) {
     ti += r.tin || 0; to += r.tout || 0; tc += r.cread || 0; td += r.dur || 0; cost += r.cost || 0;
-    tb.append(h('tr', null, h('td', null, String(r.n)), h('td', { class: 'mdl' }, r.model || ''), h('td', { class: 'r' }, N(r.tin)), h('td', { class: 'r' }, N(r.tout)), cache ? h('td', { class: 'r' }, r.cread ? N(r.cread) : '') : null, h('td', { class: 'r' }, axDur(r.dur)), h('td', { class: 'r' }, r.cost ? usd(r.cost) : '')));
+    tb.append(h('tr', null, h('td', null, String(r.n)), h('td', { class: 'mdl' }, r.model || ''), h('td', { class: 'r' }, N(r.tin)), h('td', { class: 'r' }, N(r.tout)), cache ? h('td', { class: 'r' }, r.cread ? N(r.cread) : '') : null, h('td', { class: 'r' }, axDur(r.dur)), COST_ON ? h('td', { class: 'r' }, r.cost ? usd(r.cost) : '') : null));
   }
-  if (rows.length > 1) tb.append(h('tr', { class: 'tot' }, h('td', null, 'Total'), h('td'), h('td', { class: 'r' }, N(ti)), h('td', { class: 'r' }, N(to)), cache ? h('td', { class: 'r' }, tc ? N(tc) : '') : null, h('td', { class: 'r' }, axDur(td)), h('td', { class: 'r' }, cost ? usd(cost) : '')));
+  if (rows.length > 1) tb.append(h('tr', { class: 'tot' }, h('td', null, 'Total'), h('td'), h('td', { class: 'r' }, N(ti)), h('td', { class: 'r' }, N(to)), cache ? h('td', { class: 'r' }, tc ? N(tc) : '') : null, h('td', { class: 'r' }, axDur(td)), COST_ON ? h('td', { class: 'r' }, cost ? usd(cost) : '') : null));
   tbl.append(tb);
-  return h('div', { class: 'tusage' }, h('div', { class: 'tusage-h' }, 'Usage'), h('div', { class: 'tusage-s' }, rows.length > 1 ? tbl : tbl), );
+  return h('details', { class: 'tusage' }, h('summary', { class: 'tusage-h' }, 'Tokens'), h('div', { class: 'tusage-s' }, tbl));
 }
 
 // ----- notifications (opt in in Settings, only while the tab is hidden; the choices and the sending live in dash_js_tasks) -----

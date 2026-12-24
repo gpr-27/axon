@@ -257,7 +257,9 @@ function openHash(hash, activate) {
     const [name, ...restParts] = clean.split('/'); const rest = restParts.join('/');
     document.querySelector('.scrim')?.remove();
     if (!phoneMay('control') && ['terminal', 'shell', 'commands', 'memory', 'extensions'].includes(name)) { toast(PHONE_ONLY_HERE); if (!UI.active) return viewChat(''); return; }
-    if (name === 'chat') return viewChat(rest ? decodeURIComponent(rest) : '');
+    document.body.classList.toggle('ax-chats', name === 'chats'); axChats();
+    if (name === 'chats') { if (!UI.active) return viewChat(''); return; }
+    if (name === 'chat') return axOpenChat(restParts.map(decodeURIComponent));
     if (name === 'files') { if (rest) return viewFile(rest); wbOpen('files'); if (!UI.active) return viewChat(''); return; }
     if (name === 'shell' || (name === 'terminal' && !rest)) { wbOpen('terminal'); if (!UI.active) return viewChat(''); return; }   // old links: the Terminal panel
     if (name === 'terminal') return viewTerminal(rest);
@@ -311,7 +313,11 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') { e.preventDefault(); if (phoneMay('control')) wbToggle('terminal'); else toast(PHONE_ONLY_HERE); return; }
   if ((e.ctrlKey || e.metaKey) && e.key === '\\') { e.preventDefault(); wbToggle('files'); return; }
-  if (e.key === 'Escape') { document.querySelector('.scrim')?.remove(); return; }
+  if (e.key === 'Escape') {
+    const C = UI.chat, open = document.querySelector('.scrim,.wbmenu,.tab-pop,[role=dialog]');
+    if (!open && !e.defaultPrevented && UI.active && UI.active.route === 'chat' && C && C.st && C.st.busy && (e.target === C.ta || !ownsKeys(e.target))) { e.preventDefault(); stopTurn(C); }
+    document.querySelector('.scrim')?.remove(); return;
+  }
   const t = e.target, typing = ownsKeys(t);
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === '/') { e.preventDefault(); const s = document.getElementById('search') || document.querySelector('.composer textarea'); if (s) s.focus(); else { location.hash = '#/sessions'; setTimeout(() => document.getElementById('search')?.focus(), 400); } return; }

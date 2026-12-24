@@ -1,0 +1,58 @@
+
+/* Frame: chat list | conversation | one panel. Under 760px one of them fills the screen. */
+.ide{--rail:264px}
+.ide-body>.side-nav.ax-side{display:flex;flex-direction:column;align-items:stretch;gap:8px;min-height:0;min-width:0;padding:0 8px 8px;overflow:hidden;background:var(--canvas);border-right:1px solid var(--line)}
+.ax-side a,.ax-side a .lbl{text-decoration:none}
+.ide .side-nav.ax-side a{display:flex;flex:none;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px;min-height:var(--ax-hit,32px);padding:4px 8px;border-radius:8px;color:var(--ink);font-size:14px}
+.ide .side-nav.ax-side a::after{content:none}
+.ide .side-nav.ax-side a:hover{background:var(--raised2)}
+.ide .side-nav.ax-side a[aria-current=page]{background:var(--page);font-weight:600}
+.ax-brand{display:flex;align-items:center;gap:8px;min-height:48px;padding:0 4px}
+.ax-brand svg{height:22px;width:auto}
+.ax-brand .btn{margin-left:auto}
+.ax-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:1px}
+.ide .side-nav.ax-side a.ax-chat{flex-direction:column;align-items:stretch;gap:0}
+.ax-chat b{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ax-chat small{font-size:13px;color:var(--ink2)}
+.ax-chat small.wait{color:var(--warn);font-weight:600}
+.ax-chat small.run{color:var(--primary);font-weight:600}
+.ax-foot{display:flex;flex-wrap:wrap;gap:0 2px;border-top:1px solid var(--line);padding-top:6px}
+.ide .side-nav.ax-side .ax-foot a{font-size:13px;color:var(--ink2)}
+.ax-tabs{display:flex;gap:2px}
+.ax-tabs a{display:flex;align-items:center;min-height:32px;padding:0 10px;border-radius:8px;color:var(--ink2);text-decoration:none;font-weight:500;white-space:nowrap}
+.ax-tabs a:hover{background:var(--raised)}
+.ax-tabs a[aria-current=page]{background:var(--raised2);color:var(--ink);font-weight:600}
+.ax-tabs a.ax-narrow,.top .tbi.ax-back{display:none}
+/* what needs an answer sits above the message box and is always on screen */
+.ax-dock,.ax-queue{width:100%;max-width:var(--measure,720px);margin:0 auto}
+.ax-dock{max-height:34vh;max-height:34dvh;overflow:auto;overscroll-behavior:contain}
+.ax-dock:empty,.ax-queue:empty{display:none}
+.ax-queue .held{display:flex;align-items:center;gap:8px;padding:2px 4px}
+.ax-queue .held .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+@media (max-width:1100px) and (min-width:760px){.ide{--rail:220px}}
+@media (min-width:760px) and (max-width:900px){.ide .ide-body>.side-nav.ax-side{order:0}.ide .ide-body{grid-template-columns:var(--rail) minmax(0,1fr)}}
+@media (max-width:759px){
+ .ide .ide-body{display:flex;flex-direction:column;grid-template-columns:none}
+ .ide .ide-body>.center{flex:1;min-height:0}
+ .ide .ide-body>.side-nav.ax-side{display:none}
+ body.ax-chats .ide .ide-body>.side-nav.ax-side{display:flex;flex:1;border:0;background:var(--page)}
+ body.ax-chats .ide .ide-body>.center,body.ax-chats .ide>.top{display:none}
+ body.ax-chats .ide{grid-template-rows:minmax(0,1fr) auto}
+ .ax-side{--ax-hit:44px}
+ .ax-chat b{font-size:16px}
+ .ide>.top{display:grid;grid-template-columns:auto minmax(0,1fr) auto;height:auto;gap:0 4px;padding:env(safe-area-inset-top) 4px 0}
+ .top .tbi.ax-back{display:grid;place-items:center;grid-column:1;font-size:24px;text-decoration:none;color:var(--ink)}
+ .top .ws-chip{display:none}
+ .top .ctitle{grid-column:2;grid-row:1;justify-self:start;max-width:100%}
+ .top .tbicons{display:contents}
+ .top .tbicons>.tbi{grid-column:3;grid-row:1}
+ .top .ax-tabs{grid-column:1/-1;grid-row:2;gap:0}
+ .ax-tabs a{flex:1;justify-content:center;min-height:44px;border-radius:0;border-bottom:3px solid transparent}
+ .ax-tabs a.ax-narrow{display:flex}
+ .ax-tabs a[aria-current=page]{background:none;border-color:var(--primary)}
+ html.kb-open .ax-tabs{display:none}
+ .ax-dock .acts .btn{flex:1}
+ html.kb-open .ax-dock{max-height:92px}
+}
+#tabstrip{display:none}                /* the chat list and the view tabs replace the old page tabs */

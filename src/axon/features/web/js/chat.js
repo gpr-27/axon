@@ -118,6 +118,7 @@ async function viewChat(sid) {
     followWire(C, feed);
     const head = h('div', { class: 'chat-head' });
     C.head = head;
+    C.dock = h('div', { class: 'ax-dock' }); C.queueEl = h('div', { class: 'ax-queue' });
     const composerEl = buildComposer(C);
     main.append(h('div', { class: 'chat' }, h('div', { class: 'chat-main' }, feed, composerEl)));
     await loadHistory(C);
@@ -303,7 +304,7 @@ async function refreshState(C, quiet) {
     setUnsent(C, st.unsent);
     if (st.none) { C.runtime = false; C.st = null; syncAsks(C, { asks: [], seq: Infinity }); settleSpinners(C, false); return; }
     if (C.epoch && st.epoch && st.epoch !== C.epoch) { resync(C); return; }      // another server process (or a reopened chat) counts anew
-    C.epoch = st.epoch || C.epoch; C.st = st; const first = !C.runtime;
+    C.epoch = st.epoch || C.epoch; C.st = st; const first = !C.runtime; drawQueue(C);
     C.runtime = true;
     settleSpinners(C, !!st.busy);
     // A browser keeps about six connections per site, and every open stream takes one: with a handful of chat tabs open,
@@ -367,7 +368,7 @@ function drawHeadStatus(C) {
   }
   if (st.busy && !C.offline) {
     const quiet = C.lastEv ? Date.now() - C.lastEv : 0;
-    const ask = C.feed && C.feed.querySelector('.approve');
+    const ask = C.dock && C.dock.querySelector('.approve');
     if (ask) {
       el.append(h('button', { class: 'pill wait-pill need', type: 'button', title: 'The turn is paused until you answer', onclick: () => ask.scrollIntoView({ block: 'center', behavior: 'smooth' }) }, 'Waiting for your answer \u2193'));
     } else if (quiet > 12000) {
@@ -484,6 +485,20 @@ async function sendChat(C, body) {
     }
   }
 }
+// Messages that wait behind the running turn. The server sends at most 400 characters of each: Edit and Undo need the whole text.
+function drawQueue(C) {
+  const box = C.queueEl; if (!box) return;
+  const list = (C.st && C.st.queue) || [];
+  const full = (q) => (C.qtext && C.qtext[q.id]) || (q.text.length < 400 ? q.text : '');
+  const take = async (q) => { try { const r = await api('/api/chat/queue/remove', { session: C.sid, id: q.id }); if (r && r.ok === false) { toast('Axon has already started it'); return false; } return true; } catch (e) { toast(e.message); return false; } };
+  const btn = (label, run) => h('button', { class: 'mini', type: 'button', onclick: async () => { await run(); refreshState(C, true); } }, label);
+  const gone = C.undo;
+  box.replaceChildren(...list.map(q => h('div', { class: 'held' }, h('span', { class: 't', title: q.text }, q.text),
+    full(q) ? btn('Edit', async () => { if (await take(q)) { C.ta.value = [full(q), C.ta.value].filter(Boolean).join('\n'); C.ta.dispatchEvent(new Event('input')); C.ta.focus(); } }) : null,
+    btn('Remove', async () => { const text = full(q); if (await take(q)) C.undo = text; }),
+    btn('Interrupt now', () => stopTurn(C, { keep: q.id })))),
+    ...(gone ? [h('div', { class: 'held' }, h('span', { class: 't' }, 'Removed: ' + gone), btn('Undo', async () => { C.undo = ''; try { await sendChat(C, { session: C.sid, text: gone }); } catch (e) { toast(e.message); } }))] : []));
+}
 // Messages that Axon had not started when it stopped. The person sends or removes them; nothing runs by itself.
 function setUnsent(C, list) {
   list = list || [];
@@ -529,7 +544,7 @@ function tickAll(C) {
 function headMeta(cur, done) {
   const m = cur.meta; m.replaceChildren(); const bits = [];
   if (!done) { if (cur.stepText) bits.push(cur.stepText); }
-  else { if (cur.nTools) bits.push(axPlural(cur.nTools, 'tool')); if (cur.endNote) bits.push(cur.endNote); }
+  else { if (cur.nTools) bits.push(axPlural(cur.nTools, 'tool call')); if (cur.endNote) bits.push(cur.endNote); }
   bits.forEach((b, i) => m.append(h('span', { class: 'mi' }, b)));
   if (cur.nFail) m.append(h('span', { class: 'mi bad' }, cur.nFail + ' failed'));
 }
@@ -961,7 +976,7 @@ function narrowRule(tool, a) {
 }
 // Requests that wait for an answer: a permission, a question, an MCP server's form. C.aps knows every one this page has drawn.
 const ASK_ID = { approval_request: 'ap-', question_request: 'q-', elicit_request: 'el-' };
-function askCard(C, ev) { return C.feed && C.feed.querySelector('#' + (ASK_ID[ev.type] || 'ap-') + CSS.escape(ev.id)); }
+function askCard(C, ev) { return C.dock && C.dock.querySelector('#' + (ASK_ID[ev.type] || 'ap-') + CSS.escape(ev.id)); }
 function askSeen(C, ev, ts) { (C.aps = C.aps || {})[ev.id] = { row: null, ev, ts }; }
 // What waits is what the server says waits. A card for anything else goes away, and a request without a card gets one.
 // The state may be older than the newest event: a card that came after it (a higher number) is left alone.
@@ -1004,21 +1019,27 @@ function approvalCard(C, ev, ts) {
   cur.waitStart = ts != null ? ts : 0; cur.title.textContent = 'Waiting for you';
   if (!C.replaying) buildApproval(C, ev, row);
 }
+// The command or the change itself, not the raw JSON of the call.
+function askWhat(tool, a) {
+  if (a.command) return String(a.command);
+  if (a.old_string != null || a.new_string != null) return a.file_path + '\n' + String(a.old_string || '').split('\n').map(l => '- ' + l).join('\n') + '\n' + String(a.new_string || '').split('\n').map(l => '+ ' + l).join('\n');
+  if (a.file_path && a.content != null) return a.file_path + '\n' + String(a.content);
+  return '';
+}
 function buildApproval(C, ev, row) {
   const a = ev.args || {};
   const body = [];
   if (ev.tool === 'ExitPlanMode' && a.plan) { const pm = h('div', { class: 'md' }); pm.append(pagedPre(String(a.plan), 'out')); body.push(h('div', { class: 'lbl' }, 'Plan'), pm); }
-  else body.push(pagedPre(ev.input, 'out'));
+  else body.push(pagedPre(askWhat(ev.tool, a) || ev.input, 'out'));
   const card = h('div', { class: 'approve', id: 'ap-' + ev.id, role: 'alertdialog', 'aria-label': 'Permission needed' },
     h('h4', null, 'Axon wants to use ', h('code', null, ev.tool)), h('div', { class: 'why' }, (EXPLAIN[ev.tool] || 'This tool is not covered by your current permission rules.') + (ev.reason ? ' ' + ev.reason : '')), ...body);
   const decide = (choice) => answerAsk(C, card, '/api/chat/approval', { id: ev.id, choice, args_hash: ev.args_hash });
   card.append(h('div', { class: 'acts' },
     h('button', { class: 'btn primary', onclick: () => decide('once') }, ev.tool === 'ExitPlanMode' ? 'Approve plan' : 'Allow once'),
-    ev.tool === 'ExitPlanMode' ? null : h('button', { class: 'btn', title: 'Allow this tool for the rest of this session', onclick: () => decide('always') }, 'Always this session'),
-    ev.tool === 'ExitPlanMode' ? null : h('button', { class: 'btn', title: 'Saves this allow rule in the project file .axon/settings.local.json, so matching calls run without asking: ' + narrowRule(ev.tool, a), onclick: () => decide('rule') }, 'Always allow ' + narrowRule(ev.tool, a)),
+    ev.tool === 'ExitPlanMode' || onPhone() ? null : h('button', { class: 'btn', title: 'Allow this tool for the rest of this session', onclick: () => decide('always') }, 'Always this session'),
+    ev.tool === 'ExitPlanMode' || onPhone() ? null : h('button', { class: 'btn', title: 'Saves this allow rule in the project file .axon/settings.local.json, so matching calls run without asking: ' + narrowRule(ev.tool, a), onclick: () => decide('rule') }, 'Always allow ' + narrowRule(ev.tool, a)),
     h('button', { class: 'btn danger', onclick: () => decide('deny') }, 'Deny')));
-  if (row) row.after(card); else hostOf(C).append(card);
-  decorate(card); card.scrollIntoView({ block: 'nearest' });
+  C.dock.append(card); decorate(card);
 }
 function approvalDone(C, ev, ts) {
   const cur = C.cur; const ap = C.aps && C.aps[ev.id]; const row = ap && ap.row;
@@ -1059,7 +1080,7 @@ function elicitCard(C, ev) {
     h('div', { class: 'acts' },
       h('button', { class: 'btn primary', onclick: () => { try { send('accept', ev.fields && ev.fields.length ? read() : undefined); } catch (e) { toast(e.message); } } }, ev.mode === 'url' ? 'I opened it' : 'Submit'),
       h('button', { class: 'btn', onclick: () => send('decline') }, 'Decline'), h('button', { class: 'btn', onclick: () => send('cancel') }, 'Cancel')));
-  hostOf(C).append(card);
+  C.dock.append(card);
 }
 function questionCard(C, ev) {
   const cur = ensureTurn(C); const picked = new Set();
@@ -1071,7 +1092,7 @@ function questionCard(C, ev) {
   own.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); answer(); } });
   const card = h('div', { class: 'approve question', id: 'q-' + ev.id, role: 'alertdialog', 'aria-label': 'Axon has a question' }, h('h4', null, (ev.header ? ev.header + ': ' : '') + ev.question), ...opts, own,
     h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: answer }, 'Answer'), h('button', { class: 'btn', onclick: () => send(null) }, 'Skip')));
-  hostOf(C).append(card);
+  C.dock.append(card);
 }
 
 function subagentEvent(C, ev) {
@@ -1111,7 +1132,7 @@ async function finishTurn(C, ev, ts, how) {
     cur.art.querySelectorAll('[data-t0]').forEach(e => { e.removeAttribute('data-t0'); e.textContent = ''; });
     cur.art.querySelectorAll('.step .mk.run, .step .mk.wait, .tool .mk.run, .tool .mk.wait').forEach(m => setMk(m, 'stop'));
     cur.art.querySelectorAll('.fib i.run, .fib i.wait').forEach(i => { i.className = 'stop'; });
-    cur.art.querySelectorAll('.approve').forEach(a => a.remove());
+    cur.art.querySelectorAll('.approve').forEach(a => a.remove()); C.dock?.replaceChildren();
     cur.art.querySelectorAll('.hp').forEach(a => a.classList.remove('hp'));
     cur.art.querySelectorAll('.pgroup .ptitle').forEach(g => { g.textContent = g.textContent.replace(/^\d+ of (\d+) calls running in parallel$/, '$1 calls').replace(/^(\d+) calls running in parallel$/, '$1 calls'); });
     cur.art.querySelectorAll('.pgroup[data-state=run]').forEach(g => { g.dataset.state = 'stop'; });
@@ -1296,7 +1317,7 @@ function buildComposer(C) {
   onLeave(() => clearInterval(sync));
   setTimeout(() => { const pre = lsGet('axon-prefill'); if (pre) { lsSet('axon-prefill', ''); ta.value = pre; auto(); } ta.focus(); }, 50);
   C.upload = upload;
-  return h('div', { class: 'composer-wrap' }, root, (typeof cfForecastLine === 'function' ? cfForecastLine(C, ta) : null));
+  return h('div', { class: 'composer-wrap' }, C.dock, C.queueEl, root, (typeof cfForecastLine === 'function' ? cfForecastLine(C, ta) : null));
 }
 function commandResultCard(C, line, r) {
   if (r.open) { location.hash = r.open; return; }

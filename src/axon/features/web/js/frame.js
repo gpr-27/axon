@@ -59,9 +59,9 @@ function ensureFrame() {
   if (innerWidth <= 900) { UI.rightWide = UI.rightOpen; UI.rightOpen = false; }
   const ws = state.ws || {};
   const logo = h('span', { html: state.logo || '' });
-  const nav = h('nav', { 'aria-label': 'Sections', class: 'side-nav' }, ...NAV.filter(navOpen).map(([id, label, keys]) => h('a', { href: '#/' + id, 'data-nav': id, title: label + (NAV_HELP[id] ? ': ' + NAV_HELP[id] : '') + '  (' + keys + ')' }, svgIcon(ICONS[id]), h('span', { class: 'lbl' }, label))));
+  const nav = axSide(logo);
   const chip = h('a', { class: 'ws-chip', href: '#/chat', id: 'ws-chip', title: ws.workspace || '', 'aria-haspopup': 'menu', onclick: (e) => { e.preventDefault(); if (typeof projectMenu === 'function') projectMenu(e.currentTarget); else folderChooser(); } });
-  const top = h('header', { class: 'top' }, h('a', { class: 'brand', href: '#/chat' }, logo, h('span', null, 'axon')), chip,
+  const top = h('header', { class: 'top' }, h('a', { class: 'tbi ax-back', href: '#/chats', 'aria-label': 'All chats' }, '\u2039'), chip,
     h('button', { class: 'ctitle', id: 'chat-title', type: 'button', 'aria-haspopup': 'menu', onclick: (e) => wbTitleMenu(e.currentTarget) }),
     wbToolbar());
   const rp = h('aside', { class: 'rpanel', id: 'rpanel' }, h('div', { class: 'pbody', id: 'rpbody' }));
@@ -158,10 +158,10 @@ function setActive(t) {
   UI.active = t; drawTabs(); drawStatus();
   document.querySelectorAll('.pane').forEach(p => { const on = p === t.pane || (UI.split && p === UI.split.pane && UI.split !== t); p.classList.toggle('on', on); });
   document.getElementById('panes').classList.toggle('split', !!(UI.split && UI.split !== t));
-  document.querySelectorAll('.side-nav a').forEach(a => a.removeAttribute('aria-current'));
+  document.querySelectorAll('.side-nav a[data-nav]').forEach(a => a.removeAttribute('aria-current'));
   const nav = document.querySelector('.side-nav a[data-nav="' + (t.route === 'agent' || t.route === 'agents' ? 'chat' : t.route) + '"]'); if (nav) nav.setAttribute('aria-current', 'page');
   if (t.route === 'chat' && t.C) { UI.chat = t.C; setStatus(t.C.st); renderRight(); if (t.C.checkReady) t.C.checkReady(); if (t.C.runtime && !t.C.es && typeof refreshState === 'function') refreshState(t.C, true); }
-  wbTitleSync(); savePrefs();
+  wbTitleSync(); axSideMark(); savePrefs();
 }
 function drawTabs() {
   const sc = document.getElementById('tabscroll'); if (!sc) return;

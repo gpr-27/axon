@@ -51,6 +51,7 @@ function wbKeepChatRoom(keep) {
   }
 }
 function wbClose(id) {
+  if (location.hash.startsWith('#/chat/') && location.hash.endsWith('/' + id)) history.replaceState(null, '', location.hash.slice(0, -id.length - 1));   // the address names what is on screen
   WB.narrow = WB.narrow.filter(x => x !== id); WB.wide = WB.wide.filter(x => x !== id); if (WB.max === id) WB.max = null;
   const n = WB.nodes[id]; if (n && n.P && n.P.onClose) { try { n.P.onClose(); } catch (e) { /* gone */ } }
   wbRender(); wbSave(); if (!wbOpenIds().length) document.body.classList.remove('drawer-wb');
@@ -162,18 +163,12 @@ function wbConfirm(title, text, okLabel, danger) {
 }
 // ----- toolbar (top right) -----
 function wbToolbar() {
-  const tb = (id, label, key, icon, fn, extra) => h('button', Object.assign({ class: 'tbi', type: 'button', title: label, 'aria-label': label, 'aria-pressed': 'false', onclick: fn }, extra || {}), wbIco(icon));
   const more = h('button', { class: 'tbi', type: 'button', title: 'More', 'aria-label': 'More', 'aria-haspopup': 'menu', onclick: (e) => wbMoreMenu(e.currentTarget) }, wbIco('more'));
-  return h('div', { class: 'tools tbicons' },
-    tb('progress', 'Progress panel', '', 'progress', () => togglePanel('right'), { 'data-toggle': 'right' }),
-    tb('terminal', 'Terminal', '', 'terminal', () => wbToggle('terminal'), { 'data-wb': 'terminal' }),
-    tb('changes', 'Changes', '', 'changes', () => wbToggle('changes'), { 'data-wb': 'changes' }),
-    tb('browser', 'Browser (preview a local dev server)', '', 'browser', () => wbToggle('browser'), { 'data-wb': 'browser' }),
-    tb('files', 'Files', '', 'files', () => wbToggle('files'), { 'data-wb': 'files' }), more);
+  return h('div', { class: 'tools tbicons' }, axViews(), more);
 }
 async function wbMoreMenu(anchor) {
   const C = UI.chat; const st = (C && C.st) || {};
-  const items = [{ label: 'Search commands and pages', hint: IS_MAC_WB() ? '⌘K' : 'Ctrl+K', run: () => openPalette() },
+  const items = [{ label: 'Progress', run: () => togglePanel('right') }, { label: 'Browser (preview a local dev server)', need: 'control', run: () => wbToggle('browser') }, { label: 'Terminal', need: 'control', run: () => wbToggle('terminal') }, '-', { label: 'Search commands and pages', hint: IS_MAC_WB() ? '⌘K' : 'Ctrl+K', run: () => openPalette() },
     IS_LOOPBACK_WB() ? { label: 'Open on your phone (QR code)', run: () => phoneModal() } : null,
     { label: 'Theme: switch light or dark', run: () => toggleTheme() }, { label: 'Keyboard shortcuts', hint: '?', run: () => helpModal() }, { label: 'Welcome and setup guide', run: () => welcomeOpen(true) }];
   const panels = [];
