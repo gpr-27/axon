@@ -458,6 +458,8 @@ class Agent:
         self.todos.bind(self.settings.workspace, lambda: getattr(getattr(self, "session", None), "active_session_id", "") or "")
         from axon.agent.state import MessageQueue
         self.message_queue: MessageQueue = MessageQueue()
+        from axon.agent.queue_ops import queue_path
+        self.message_queue.bind(lambda: queue_path(self))
         self.renderer: Any = None
         from axon.agent.subagent import SubagentManager
         self.subagents: SubagentManager = SubagentManager()
@@ -1822,6 +1824,7 @@ class Agent:
             if result is not None:
                 result.verification = verification
             user_interrupted(self, turn_error, result)
+            self.message_queue.requeue_uncommitted()
             try:
                 u = result.usage if result is not None else None
                 end = {
@@ -2011,6 +2014,7 @@ class Agent:
         else:
             self._merge_user_note(msg)
         self.session.append_user(msg)
+        self.message_queue.commit()
         self._emit(SteerEvent(count=len(texts), texts=tuple(t[:500] for t in texts), iteration=iteration,
                               mode="interrupt", shown=self._steer_shown))
         self.journal("steer", {"action": "interrupted", "texts": texts, "iteration": iteration, "kept_text": kept})
@@ -2343,6 +2347,7 @@ class Agent:
         except Exception:                   # not saved (another process has the session, a full disk): not sent either
             self._drop_from(prompt_message)
             raise
+        self.message_queue.commit()
         self._current_turn_prompt = user_input
         self._give_saved_notes(prompt_message, typed or raw_prompt)
 
@@ -2680,6 +2685,7 @@ class Agent:
                 self.journal("step_warning", {"left": left, "limit": limit, "iteration": iterations})
             self.conversation.append_tool_results(results, provider_encoder=self._encoder())
             self._append_results(results)
+            self.message_queue.commit()
             last_round = self._observations(tool_uses, results, iterations)
             stop_continuations = 0
             if self.settings.mode != told_mode:     # a plan was approved, or the user switched the mode meanwhile

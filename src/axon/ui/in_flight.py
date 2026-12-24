@@ -73,11 +73,11 @@ def paused() -> Iterator[None]:
             listener.resume()
 
 
-def push_queued(queue: Any, text: str, steer: bool = False) -> Any:
+def push_queued(queue: Any, text: str, steer: bool = False, **kw: Any) -> Any:
     """Push onto agent.message_queue, flagging ``steer`` (uses the queue's own flag when its
     ``push`` accepts one, else sets the attribute on the returned item)."""
     try:
-        item = queue.push(text, steer=steer)
+        item = queue.push(text, steer=steer, **kw)
     except TypeError:
         item = queue.push(text)
     try:
@@ -184,6 +184,7 @@ class InFlightInputListener:
         if in_screen is not None or _footer.enabled():
             try:
                 self._footer = (in_screen or _footer.PinnedFooter)(self.agent, self.draft)
+                self._footer.on_edit = self._edit_queued
                 self._footer.start()
             except Exception:
                 self._footer = None
@@ -394,6 +395,20 @@ class InFlightInputListener:
         if item is not None:
             self._ed.set_text(getattr(item, "text", "") or "")
 
+    def _edit_queued(self, item_id: int) -> None:
+        """Take a waiting message back into the editor (a click on "edit"); a draft in progress is not overwritten."""
+        with self._lock:
+            queue = self.agent.message_queue
+            item = next((it for it in queue.yours() if it.id == item_id), None)
+            if item is None:
+                return
+            if self._ed.buf:
+                if self._footer is not None:
+                    self._footer.notice("send or clear what you are typing first", 3.0)
+                return
+            if queue.remove(item_id):
+                self._ed.set_text(item.text)
+
     def _send_now(self) -> None:
         """Queue the draft (if any) and interrupt the turn so the queue runs immediately."""
         with self._lock:
@@ -509,37 +524,26 @@ class InFlightInputListener:
         queue = getattr(self.agent, "message_queue", None)
         if queue is None:
             return
-        parts = line.split(maxsplit=2)
-        if len(parts) == 1:
-            if len(queue) == 0:
+        arg = line.split(maxsplit=1)[1].strip() if " " in line else ""
+        if not arg:
+            if not queue.yours():
                 _say(f"\n  {SLATE}📥 Queue is empty. Type /q <prompt> to add.{RST}\n")
             else:
-                rows = [f"\n  {CYAN}📥 Queue ({len(queue)} pending):{RST}\n"]
-                for idx, it in enumerate(queue.items, 1):
-                    badge = f"{CYAN}{BOLD}#{it.id}{RST}" if idx == 1 else f"{SLATE}#{it.id}{RST}"
-                    rows.append(f"    {badge}{' [next]' if idx == 1 else ''}: {WHITE}{it.text}{RST}\n")
+                rows = [f"\n  {CYAN}📥 Queue ({len(queue.yours())} pending):{RST}\n"]
+                for idx, it in enumerate(queue.yours()):
+                    mark = " [held]" if it.held else " [next]" if idx == 0 else ""
+                    rows.append(f"    {SLATE}#{it.id}{mark}:{RST} {WHITE}{it.text}{RST}\n")
                 _say("".join(rows))
             return
-        sub = parts[1].lower()
-        if sub in ("drop", "rm", "remove", "delete") and len(parts) > 2:
-            try:
-                target = int(parts[2].lstrip("#"))
-            except ValueError:
-                _say(f"\n  {ROSE}Invalid id '{parts[2]}'. Usage: /q drop <id>{RST}\n")
-                return
-            if queue.remove(target):
-                _say(f"\n  {MINT}✓ Removed #{target} from the queue.{RST}\n")
-            else:
-                _say(f"\n  {ROSE}No queued message #{target}.{RST}\n")
-        elif sub in ("clear", "empty", "reset") and len(parts) == 2:
-            count = len(queue)
-            queue.clear()
-            _say(f"\n  {MINT}✓ Cleared {count} queued messages.{RST}\n")
-        else:
-            text = line.split(maxsplit=1)[1].strip()
-            item = queue.push(text)
-            item.typed_text = text
-            _say(f"\n  {CYAN}📥 Queued #{item.id} ({len(queue)} pending):{RST} {WHITE}{text}{RST}\n")
+        from axon.agent import queue_ops
+        answer = queue_ops.command(self.agent, arg)
+        if answer is not None:
+            done, said = answer
+            _say(f"\n  {MINT + '✓' if done else ROSE + '✗'} {said}{RST}\n")
+            return
+        item = queue.push(arg)
+        item.typed_text = arg
+        _say(f"\n  {CYAN}📥 Queued #{item.id} ({len(queue.yours())} pending):{RST} {WHITE}{arg}{RST}\n")
 
     def _run_async_btw(self, question: str) -> None:
         """Answer a side question with a separate model call that sees the recent conversation."""
