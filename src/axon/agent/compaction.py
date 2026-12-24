@@ -21,7 +21,9 @@ current one.
 """
 from __future__ import annotations
 
+import os
 import threading
+import time
 from typing import Any, Callable
 
 from axon.agent.state import Conversation, estimate_content_tokens
@@ -32,6 +34,8 @@ SERVER_MODELS = (
     "claude-fable-5", "claude-mythos-5", "claude-mythos-preview", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5",
     "claude-haiku-4-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6",
 )
+IDLE_LARGE = 0.5                   # "large" for an idle compaction: this share of the auto-compact point
+_now = time.time
 SERVER_MIN_TRIGGER = 50_000        # the API's lower bound for the trigger
 WAIT_FOR_SUMMARY_S = 120.0         # how long a turn that needs the room now waits for a running background summary
 SERVER_INSTRUCTIONS = (
@@ -195,6 +199,27 @@ def _server_tail(ctx: Any, conv: Conversation, summary_tokens: int) -> tuple[int
                 return cut, tail
             best, best_size = (cut, tail), size
     return best
+
+
+# ── idle compaction ─────────────────────────────────────────────────────────
+
+def compact_if_idle(agent: Any) -> bool:
+    """Before a prompt you typed: compact a large chat that was left idle for ``compact_idle_minutes`` (0: never).
+    Idle is measured from the last change to the transcript, so it also holds for a resumed session."""
+    try:
+        minutes = int(getattr(agent.settings, "compact_idle_minutes", 0) or 0)
+        if minutes <= 0 or getattr(agent, "is_subagent", False) or getattr(agent, "_turn_from", "user") != "user":
+            return False
+        path = getattr(agent.session, "active_file", None)
+        if not path or not os.path.isfile(path) or _now() - os.path.getmtime(path) < minutes * 60:
+            return False
+        conv = agent.conversation
+        if has_open_tool_call(conv.messages) or conv.token_estimate() < agent.context.threshold(agent.settings.model) * IDLE_LARGE:
+            return False
+        return bool(agent.compact(trigger="auto"))
+    except Exception as e:  # noqa: BLE001 - an optional tidy-up never stops the prompt
+        agent.journal("error", {"error": f"idle compaction failed: {type(e).__name__}: {e}"[:2000]})
+        return False
 
 
 # ── background compaction ───────────────────────────────────────────────────

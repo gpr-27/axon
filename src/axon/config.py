@@ -241,6 +241,7 @@ class Settings(BaseSettings):
     compact_keep_turns: int = 2         # newest user turns kept word for word after the summary (only older turns are summarized); 2 = what /compact always kept
     compact_background: bool = True     # start summarizing near the threshold while you keep working, then swap the summary in
     compact_background_at: float = 0.8  # background compaction starts at this share of the auto-compact point
+    compact_idle_minutes: int = 0       # before a prompt, compact a large chat left idle this long; 0: off
     compact_server_side: bool = False   # official Anthropic API + supported models: the API writes the summary (beta); other providers compact client-side
     large_input_tokens: int = 0         # a single message above this is saved and sent as its start and end; 0: automatic; below 0: send whole
     parallel_tools: int = 6
@@ -250,7 +251,7 @@ class Settings(BaseSettings):
     sandbox_enabled: bool = False        # run Bash under the OS sandbox (macOS sandbox-exec, Linux bwrap)
     sandbox_allow_network: bool = False  # the sandbox blocks network access unless this is true
     lsp_diagnostics_after_edit: bool = True   # append new language-server errors to Edit, Write and MultiEdit results
-    tool_output_cap: int = 150_000
+    tool_output_cap: int = 50_000       # bytes of one tool result the model reads; the whole output is saved to a file
     pdf_mode: Literal["auto", "native", "images", "text"] = "auto"   # how Read shows a PDF: auto picks native, page images, OCR or text by what the model accepts
     permissions: PermissionConfig = Field(default_factory=PermissionConfig)
     settings_file: str | None = None     # --settings <file>: its /path rules anchor at that file's folder
@@ -745,6 +746,7 @@ _JSON_KEY_MAP = {
     "contextEditTrigger": "context_edit_trigger", "context_edit_trigger": "context_edit_trigger",
     "contextEditKeep": "context_edit_keep", "context_edit_keep": "context_edit_keep",
     "contextEditClearAtLeast": "context_edit_clear_at_least", "context_edit_clear_at_least": "context_edit_clear_at_least",
+    "compactIdleMinutes": "compact_idle_minutes", "compact_idle_minutes": "compact_idle_minutes",
     "compactKeepTurns": "compact_keep_turns", "compact_keep_turns": "compact_keep_turns", "compactBackground": "compact_background", "compact_background": "compact_background",
     "compactBackgroundAt": "compact_background_at", "compact_background_at": "compact_background_at", "compactServerSide": "compact_server_side", "compact_server_side": "compact_server_side",
     "exactTokenCount": "exact_token_count", "exact_token_count": "exact_token_count",

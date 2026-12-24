@@ -490,11 +490,15 @@ def _shell_gate_fail(cmd: str) -> SkillShellError:
 
 
 def _run_injection(cmd: str, fenced: bool, cwd: Path, allow_shell: ShellGate | None,
-                   shell: str | None, disabled: bool) -> str:
+                   shell: str | None, disabled: bool, skill_name: str = "") -> str:
     if disabled:
         return "[shell command execution disabled by policy]"
     if allow_shell is None:
         return f"[shell context `{cmd.strip()[:200]}` not run: not permitted]"
+    from axon.hooks.manager import skill_shell_refusal
+    why = skill_shell_refusal(cmd.strip(), skill_name)
+    if why:
+        raise SkillShellError(f'Shell command blocked by hook for pattern "{cmd.strip()}": {why}')
     if not allow_shell(cmd.strip()):
         raise _shell_gate_fail(cmd.strip())
     code, out = run_shell_capture(cmd.strip(), cwd, shell=shell)
@@ -505,7 +509,7 @@ def _run_injection(cmd: str, fenced: bool, cwd: Path, allow_shell: ShellGate | N
 
 def expand_shell_injections(body: str, cwd: Path, allow_shell: ShellGate | None, *,
                             shell: str | None = None, disabled: bool = False,
-                            transform: Callable[[str], str] | None = None) -> str:
+                            transform: Callable[[str], str] | None = None, skill_name: str = "") -> str:
     """Replace ``!`cmd``` (at line start / after whitespace) and fenced ```` ```! ```` blocks with the
     command output. The output is plain text and is never scanned again. With no ``allow_shell`` a
     notice replaces the command; a refused or failing command raises :class:`SkillShellError`.
@@ -518,14 +522,14 @@ def expand_shell_injections(body: str, cwd: Path, allow_shell: ShellGate | None,
         cmd = m.group(2) if fenced else m.group(1)
         if transform is not None:
             cmd = transform(cmd)
-        return _run_injection(cmd, fenced, cwd, allow_shell, shell, disabled)
+        return _run_injection(cmd, fenced, cwd, allow_shell, shell, disabled, skill_name)
     return _SHELL_RE.sub(repl, body)
 
 
 def render_body(body: str, arguments: str = "", *, names: list[str] | None = None,
                 variables: dict[str, str] | None = None, user_config: dict[str, str] | None = None,
                 cwd: Path | None = None, allow_shell: ShellGate | None = None,
-                shell: str | None = None, shell_disabled: bool = False) -> str:
+                shell: str | None = None, shell_disabled: bool = False, skill_name: str = "") -> str:
     """The full body pipeline: shell commands are lifted out first (so text typed as an argument is
     never executed), arguments and variables are substituted into the rest and into each command, then
     the command output is inserted verbatim."""
@@ -549,7 +553,7 @@ def render_body(body: str, arguments: str = "", *, names: list[str] | None = Non
         raise SkillShellError("No shell command was run: a `!` command contains a raw control character")
     cwd = cwd or Path.cwd()
     # Run every command before substituting so a failing one aborts without side effects ordering surprises.
-    outputs = [_run_injection(c, f, cwd, allow_shell, shell, shell_disabled) for f, c in cmds]
+    outputs = [_run_injection(c, f, cwd, allow_shell, shell, shell_disabled, skill_name) for f, c in cmds]
     return re.sub(r"\x00SHELL(\d+)\x00", lambda m: outputs[int(m.group(1))], skeleton)
 
 
@@ -1110,7 +1114,7 @@ class SkillManager:
         body = render_body(
             skill.instructions, arguments, names=skill.arguments,
             variables=self.variables(skill, session_id, effort), user_config=self.user_config_for(skill),
-            cwd=self.workspace, allow_shell=allow_shell, shell=skill.shell or None, shell_disabled=disabled,
+            cwd=self.workspace, allow_shell=allow_shell, shell=skill.shell or None, shell_disabled=disabled, skill_name=skill.name,
         )
         header = f"## Skill: /{skill.name}"
         if skill.base_dir is not None:

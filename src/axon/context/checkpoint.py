@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from axon.context import skills_used
 from axon.context.excerpt import error_lines, excerpt, has_requirement, requirement_lines
 from axon.context.messages import (STEER_PREFIX, Exchange, compaction_block, exchanges, is_prompt, is_summary, lead, prompt_starts,
                                    text_of)
@@ -185,8 +186,8 @@ def _last_lines(text: str, n: int = 3) -> str:
 
 # ── user messages ───────────────────────────────────────────────────────────
 
-def _typed(content: Any) -> str:
-    text = text_of(content)
+def _typed(message: dict[str, Any]) -> str:
+    text = text_of(message.get("content"))
     for mark in _PAGE:
         at = text.find("\n" + mark)
         if at >= 0:
@@ -194,7 +195,7 @@ def _typed(content: Any) -> str:
     if text.startswith(STEER_PREFIX):
         text = re.sub(r"\n\n\((?:Your previous reply was cut off|Your unfinished reply was discarded)[^\n]*\)$", "", text)
         text = "\n".join(ln[len(STEER_PREFIX):].strip() if ln.startswith(STEER_PREFIX) else ln for ln in text.split("\n"))
-    return text.strip()
+    return skills_used.label_typed(message, text.strip())
 
 
 def _user_entry(text: str, ref: dict[str, Any]) -> dict[str, Any]:
@@ -269,7 +270,7 @@ def build(messages: list[dict[str, Any]], cut: int, *, held: int | None = None, 
     now = starts[-1] if starts else None
     refs = {i: index.prompt(text_of(messages[i].get("content")))
             for i in range(len(messages) - 1, lead(messages) - 1, -1) if messages[i].get("role") == "user"}
-    objective = _user_entry(_typed(messages[now].get("content")), refs.get(now, {})) if now is not None else prev.get("objective")
+    objective = _user_entry(_typed(messages[now]), refs.get(now, {})) if now is not None else prev.get("objective")
     out["objective"] = objective
 
     calls = exchanges(messages)
@@ -281,8 +282,8 @@ def build(messages: list[dict[str, Any]], cut: int, *, held: int | None = None, 
         m = messages[i]
         text = text_of(m.get("content"))
         if i != held and m.get("role") == "user" and i in refs and (is_prompt(m) or text.startswith(STEER_PREFIX)):
-            if _typed(m.get("content")):
-                constraints.append(_user_entry(_typed(m.get("content")), refs[i]))
+            if _typed(m):
+                constraints.append(_user_entry(_typed(m), refs[i]))
         for ex in answers.get(i, []):
             if ex.name == "AskUserQuestion" and not ex.is_error and ex.result and not ex.result.startswith(_CLEARED):
                 constraints.append(_user_entry(ex.result.strip(), index.result(ex.id)))
@@ -294,7 +295,7 @@ def build(messages: list[dict[str, Any]], cut: int, *, held: int | None = None, 
                     constraints.append(_user_entry(said, index.record(n)))
     old_goal = prev.get("objective")
     if old_goal and old_goal.get("text") and not any(old_goal["text"] == c.get("text") for c in [*constraints, objective or {}]) and \
-            not any(old_goal["text"] == _typed(messages[i].get("content")) for i in starts):
+            not any(old_goal["text"] == _typed(messages[i]) for i in starts):
         constraints.append(dict(old_goal))
     out["constraints"] = constraints[-CAPS["constraints"]:]
 
@@ -343,6 +344,7 @@ def build(messages: list[dict[str, Any]], cut: int, *, held: int | None = None, 
     out["denials"] = list(denials.values())[-CAPS["denials"]:]
     if browser:
         out["browser"] = browser
+    out["skills"] = skills_used.collect(messages, calls, cut, held, prev.get("skills"))
     out["todos"] = state["todos"] if "todos" in state else prev.get("todos") or []
     out["goal"] = state["goal"] if "goal" in state else prev.get("goal") or ""
     out["permissions"] = {k: state[k] if k in state else (prev.get("permissions") or {}).get(k) or empty for k, empty in (("mode", ""), ("rules", []))}
@@ -430,7 +432,7 @@ def _error(e: dict[str, Any], limit: int) -> str:
     return _quoted(text, "failed-output", f' from="{source}"' + (f' ref="{ref}"' if ref else ""))
 
 
-def render(ckpt: dict[str, Any], budget: int, *, prompt_follows: bool = True) -> str:
+def render(ckpt: dict[str, Any], budget: int, *, prompt_follows: bool = True, skills: str = "") -> str:
     """The checkpoint as text: the model's narrative and decisions, then the facts within about *budget* characters. The
     model's fields are not cut; of the facts, everything left out is counted or pointed at. *prompt_follows*: the current
     request is still in the history, so it is not repeated."""
@@ -484,6 +486,8 @@ def render(ckpt: dict[str, Any], budget: int, *, prompt_follows: bool = True) ->
         section("Earlier summary, as it was written", [excerpt("\n\n".join(ckpt["carried"]), budget // 3, budget // 4, budget // 8)])
     if written and len(out) > written and not ckpt.get("fallback"):
         out.insert(written, "# Collected from the transcript by Axon (the text above was written by a model: where they differ, this is right)")
+    if skills:
+        out.append(skills)          # before the id line: an id inside a skill's text must not be read as this one's
     where = f" · rN is record N of {ckpt['transcript']}" if ckpt.get("transcript") else ""
     out.append(f"(checkpoint {ckpt.get('n', 1)} · {ckpt.get('id', '')}{where})")
     return "\n\n".join(out)

@@ -129,6 +129,7 @@ def sanitize_openai_messages(messages: list[dict[str, Any]], *, strict: bool = F
         if not isinstance(msg, dict):
             continue
         m = dict(msg)
+        m.pop("axon_skills", None)          # Axon's own note on a /skill message
         if isinstance(m.get("content"), dict) and "role" in m["content"]:
             m = dict(m["content"])
         elif isinstance(m.get("content"), dict):

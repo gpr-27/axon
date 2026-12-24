@@ -88,7 +88,8 @@ def run_skill(agent: Any, name: str, arguments: str) -> None:
     else:
         result = run_with_overrides(agent, prompt, model=getattr(skill, "model", None), allowed_tools=allowed,
                                     disallowed_tools=list(getattr(skill, "disallowed_tools", []) or []),
-                                    effort=getattr(skill, "effort", None))
+                                    effort=getattr(skill, "effort", None),
+                                    skills=[{"name": sk.name, "args": args, "text": part} for sk, part in zip(stack, parts)])
     record_invocation(agent, "skill_run", skill.name, arguments, result, scope=getattr(skill, "scope", ""),
                       path="" if getattr(skill, "scope", "") == "bundled" else str(getattr(skill, "path", "")),
                       source="user")

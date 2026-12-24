@@ -24,6 +24,7 @@ from decimal import Decimal
 from typing import Any, Callable, Iterator
 from axon import interruptible
 from axon.config import Settings
+from axon.context import tool_output
 from axon.errors import ProviderError, ToolError
 from axon.agent import evidence, filechanges
 from axon.agent.state import Conversation, FileState, StopSafeLock, TodoState, record_usage
@@ -32,6 +33,7 @@ from axon.agent import budget_pause
 from axon.agent.loop_guard import NOTE as LOOP_NOTE, STOP_AT, WARN_AT, LoopGuard
 from axon.tools import diagnostics
 from axon.agent.prompt import build_system
+from axon.agent.compaction import compact_if_idle
 from axon.agent.context import ContextManager
 from axon.agent.trace import (
     AutoContinueEvent,
@@ -78,6 +80,7 @@ from axon.providers.base import (
     Usage,
 )
 from axon.skills.manager import SkillManager
+from axon.hooks.manager import user_interrupted
 from axon.session.checkpoint import CheckpointManager
 
 # Tools that are not read-only but may still run concurrently with each other.
@@ -1812,6 +1815,7 @@ class Agent:
             verification = evidence.finish(self)
             if result is not None:
                 result.verification = verification
+            user_interrupted(self, turn_error, result)
             try:
                 u = result.usage if result is not None else None
                 self.journal("turn_end", {
@@ -2244,6 +2248,7 @@ class Agent:
     def _run_turn(self, user_input: str) -> TurnResult:
         total_usage = Usage()
         raw_prompt = user_input
+        skills_run = self.__dict__.pop("_turn_skills", None)      # set by /skill-name for this turn
         # Only a turn the person started changes "what the person asked": a report or a scheduled prompt does not.
         self._turn_from = self.__dict__.pop("_turn_origin", "") or ("schedule" if self._model_written_prompt_flag() else "user")
         if self._turn_from == "user" and not self.is_subagent:
@@ -2272,6 +2277,8 @@ class Agent:
                 hit = None
             if hit:
                 return self._stop_result(cf.limit_message(hit), "budget_exceeded", 0, 0, total_usage)
+
+        compact_if_idle(self)          # off unless compact_idle_minutes is set
 
         self._hook_stop = ""
         self._declined = False
@@ -2316,8 +2323,10 @@ class Agent:
         from axon.tools.pdf_render import agent_vision
         self.conversation.append_user(user_input, attach_images=not model_written, vision=agent_vision(self))
         prompt_message = self.conversation.messages[-1]
+        if skills_run:
+            prompt_message["axon_skills"] = skills_run
         try:
-            self.session.append_user(user_input)
+            self.session.append_user(user_input, *([skills_run] if skills_run else []))
         except Exception:                   # not saved (another process has the session, a full disk): not sent either
             self._drop_from(prompt_message)
             raise
@@ -3334,13 +3343,11 @@ class Agent:
     def _cap_output(self, text: str, block: ToolUseBlock | None = None) -> str:
         """Shorten a tool output for the model. The complete output is never dropped: it is saved to
         ``projects/<key>/outputs/<session>/<tool_use_id>.txt`` and referenced from the result."""
-        cap = int(getattr(self.settings, "tool_output_cap", 0) or 0)
+        cap = tool_output.limit_for(self.settings, block.name if block is not None else "")
         saved_by_tool = (getattr(self, "_full_outputs", None) or {}).get(block.id, "") if block is not None else ""
-        if saved_by_tool and len(text) <= cap + 4096:
+        if saved_by_tool and tool_output.size(text) <= cap + 4096:
             return text  # the tool already cut it to the cap (its markers/notes add a little) and saved it in full
-        if cap > 0 and len(text) > cap:
-            half = cap // 2
-            omitted = len(text) - 2 * half
+        if cap > 0 and tool_output.size(text) > cap:
             where = saved_by_tool
             try:
                 if where:
@@ -3359,8 +3366,7 @@ class Agent:
                 pass
             except Exception:
                 where = ""
-            note = f"; the full output is saved at {where}" if where else ""
-            return f"{text[:half]}\n\n[... {omitted:,} characters omitted{note} ...]\n\n{text[-half:]}"
+            return tool_output.shorten(text, cap, where)
         return text
 
     def _grant_session(self, tool_name: str) -> None:

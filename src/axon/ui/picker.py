@@ -504,6 +504,7 @@ REWIND_MODES: list[tuple[str, str, str]] = [
     ("Restore conversation", "conversation", "keep the current files"),
     ("Restore code", "code", "keep the conversation"),
     ("Summarize from here", "summarize_from_here", "compress the later messages into a summary"),
+    ("Summarize up to here", "summarize_up_to_here", "compress the earlier messages, keep this prompt and later"),
     ("Never mind", "", ""),
 ]
 
