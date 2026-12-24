@@ -1116,6 +1116,8 @@ def run_print_mode(agent: Any, prompt: str, fmt: str, renderer: Any = None, type
 
 def _write_answer(text: str) -> None:
     """The bare answer on stdout. A console that cannot encode a character gets '?' instead of a crash."""
+    from axon.ui.theme import sanitize, strip_ansi
+    text = sanitize(strip_ansi(text))        # the pipe may end at a terminal: no escape sequences from the model
     text = text if text.endswith("\n") else text + "\n"
     try:
         sys.stdout.write(text)
