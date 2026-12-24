@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from axon.session.crypto import seal, unseal
 from axon.storage import SECRET_FORMATS
 
 KINDS: dict[str, str] = {
@@ -249,7 +250,7 @@ def record(kind: str, data: Any = None, *, agent: Any = None, workspace: Path | 
         path = storage.activity_path(ws)
         with _LOCK:
             storage.ensure_dir(path.parent)
-            storage.append_line(path, line, fsync=sync)
+            storage.append_line(path, seal(line), fsync=sync)
         return entry
     except Exception:
         return None
@@ -361,7 +362,7 @@ def iter_entries(path: Path) -> Iterable[dict[str, Any]]:
             if not raw:
                 continue
             try:
-                e = json.loads(raw)
+                e = json.loads(unseal(raw) or "")
             except ValueError:
                 continue
             if isinstance(e, dict) and "kind" in e:

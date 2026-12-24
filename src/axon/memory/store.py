@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
+from axon.session.crypto import seal
 from axon.memory import text as tx
 from axon.memory.db import Db, StoreBusy, StoreUnavailable
 
@@ -759,7 +760,7 @@ class Store:
                                      who.trust, importance_of(text, topic), valid_until, now, now, who.said_at or now)).lastrowid or 0)
                 version = 1
             c.execute("INSERT INTO fact_versions VALUES(?,?,?,?,?,?,?)", (fid, version, text, who.actor, who.session, "added" if version == 1 else "back", now))
-            c.execute("INSERT INTO sources(fact_id, kind, session, quote, ts) VALUES(?,?,?,?,?)", (fid, who.origin, who.session, who.quote, now))
+            c.execute("INSERT INTO sources(fact_id, kind, session, quote, ts) VALUES(?,?,?,?,?)", (fid, who.origin, who.session, seal(who.quote), now))
         self._index(fid, text, title)
         return fid
 
@@ -770,7 +771,7 @@ class Store:
                       (pos, text, cl.norm or text.strip(), cl.slot, cl.polarity, now, who.said_at or now, version, who.origin, who.trust, who.trust,
                        importance_of(text, f["topic"]), kind_of(text, f["topic"]), f["id"]))
             c.execute("INSERT INTO fact_versions VALUES(?,?,?,?,?,?,?)", (f["id"], version, text, who.actor, who.session, "reworded", now))
-            c.execute("INSERT INTO sources(fact_id, kind, session, quote, ts) VALUES(?,?,?,?,?)", (f["id"], who.origin, who.session, who.quote, now))
+            c.execute("INSERT INTO sources(fact_id, kind, session, quote, ts) VALUES(?,?,?,?,?)", (f["id"], who.origin, who.session, seal(who.quote), now))
             if who.origin == "user" or who.approved:
                 self.unbury([f["scope_id"]], text)
         self._index(f["id"], text, title)
@@ -881,7 +882,7 @@ class Store:
             was = self.db.one("SELECT f.id, f.version FROM facts f LEFT JOIN documents d ON d.id=f.doc_id WHERE f.scope_id=? AND f.norm=? AND f.status='active' AND f.held<>'waits' "
                               "AND (?='' OR ?='add' OR d.file=?) ORDER BY f.id LIMIT 1", (sid, tx.norm(old) or old.strip(), file, op, file)) if old else None
             return int(c.execute("INSERT INTO proposals(scope_id, batch, op, file, old_text, new_text, topic, reason, evidence, trust, fact_id, base_version, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                                 (sid, batch, op, file, old, new, topic, reason, evidence, trust, was["id"] if was else None, was["version"] if was else None, time.time())).lastrowid or 0)
+                                 (sid, batch, op, file, old, new, topic, reason, seal(evidence), trust, was["id"] if was else None, was["version"] if was else None, time.time())).lastrowid or 0)
 
     def proposals(self, ws: Path, *, status: str = "open", batch: str | None = None) -> list[Any]:
         """The proposals of every scope seen from here."""

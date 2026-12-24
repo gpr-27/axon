@@ -587,6 +587,7 @@ def find_session(agent: Any, query: str) -> tuple[str | None, list[str]]:
 def fork_session(agent: Any, say: Callable[[str], None]) -> str:
     """Copy the active session's transcript to a new session ID and switch to it."""
     import shutil
+    from axon.session.crypto import rebind
     old_id = agent.session.active_session_id
     old_file = agent.session._file(old_id)
     new_id = agent.session._generate_session_id() if hasattr(agent.session, "_generate_session_id") else None
@@ -595,11 +596,14 @@ def fork_session(agent: Any, say: Callable[[str], None]) -> str:
         if old_file.is_file():
             dest = agent.session.path_for(new_id)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(old_file, dest)
+            rebind(old_file, dest)
             # Its subagents' transcripts, traces and meta files too, or /subagents in the fork has nothing to open.
             old_subs = old_file.parent / "subagents"
             if old_file.name == "session.jsonl" and old_subs.is_dir():
                 shutil.copytree(old_subs, dest.parent / "subagents", dirs_exist_ok=True)
+                for sub in old_subs.glob("[0-9]*.jsonl"):
+                    if sub.stem.isdigit():
+                        rebind(sub, dest.parent / "subagents" / sub.name)
         from axon.agent.trace import trace_file
         old_traces = trace_file(agent.settings.workspace, old_id)
         if old_traces.is_file():

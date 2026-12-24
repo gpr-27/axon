@@ -298,20 +298,20 @@ def test_auto_skill_detection(tmp_path: Path):
 # ─── 8. Session Encryption and Tagging Tests ──────────────────────────────
 
 def test_session_encryption_and_decryption():
-    from axon.session.crypto import encrypt_session_record, decrypt_session_record
+    from axon.session.crypto import PassphraseError, encrypt_session_record, decrypt_session_record
     secret_text = '{"type": "user_message", "secret_key": "sk-123456789"}'
     passphrase = "my_secure_axon_passphrase"
 
     encrypted = encrypt_session_record(secret_text, passphrase)
-    assert encrypted.startswith("ENC:v1:")
+    assert encrypted.startswith("ENC:v2:")
     assert "sk-123456789" not in encrypted
 
     decrypted = decrypt_session_record(encrypted, passphrase)
     assert decrypted == secret_text
 
     # Wrong passphrase test
-    failed = decrypt_session_record(encrypted, "wrong_passphrase")
-    assert "Failed" in failed or "Corrupt" in failed
+    with pytest.raises(PassphraseError):
+        decrypt_session_record(encrypted, "wrong_passphrase")
 
 
 def test_session_tags_and_starring(tmp_path: Path):
