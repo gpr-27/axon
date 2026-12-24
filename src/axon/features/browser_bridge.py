@@ -417,6 +417,8 @@ class Bridge:
         self._latest: dict[tuple[str, str], object] = {}   # (panel, page) -> its newest poll
         self._notices: dict[str, list[str]] = {}         # panel -> ids of commands that ended while it held them
         self.pins: dict[Any, str] = {}                   # session without a panel of its own -> the panel it works in
+        self.grace = 0.0                                 # how long a command waits for its panel to come back
+        self._stops = 0
         self.last_poll = 0.0
         self.panel_poll: dict[str, float] = {}
 
@@ -466,6 +468,8 @@ class Bridge:
              owner: str | None = None, session: Any = None) -> str:
         """Run one command in a panel and return its result. ``timeout`` is the action's own time: it stands still while
         the panel waits for the person. Raises :class:`ToolError` when it fails, is stopped, or gets no answer."""
+        if owner:
+            self._await_panel(owner)
         if not self.connected:
             raise ToolError("Chrome is not connected. Ask the user to open the Axon side panel in Chrome "
                             "(extension installed, server URL and token saved).")
@@ -496,6 +500,14 @@ class Bridge:
         out = slot.result
         text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
         return text if len(text) <= limit else text[:limit] + "\n… [truncated]"
+
+    def _await_panel(self, owner: str) -> None:
+        """A daemon turn goes on while its panel reloads: give the panel a moment before the command fails."""
+        end, stops = time.monotonic() + self.grace, self._stops
+        while not self.panel_connected(owner) and time.monotonic() < end:
+            if self._stops != stops:
+                raise ToolError("stopped by user. Nothing was done on the page.")
+            time.sleep(0.1)
 
     def _wait(self, slot: _Slot, timeout: float) -> None:
         last = time.monotonic()
@@ -537,6 +549,7 @@ class Bridge:
         """End the commands of one panel, or of all of them, now: every waiting call returns at once. The command
         ``reporting`` is being stopped by the panel itself: it gets a second to say what had already been done."""
         with self._cv:
+            self._stops += 1
             hits = [s for s in self._slots.values() if owner is None or s.owner == owner]
             for s in hits:
                 if s.cmd["id"] == reporting and s.state == "acting":
@@ -1384,6 +1397,7 @@ class _Turn:
 class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
     embedded = False            # True inside a terminal session (/browser), which has connectors of its own
+    daemon: Any = None          # the daemon that hosts this bridge: panel chats are then its sessions
 
     def __init__(self, address: tuple[str, int], token: str, defaults: Any = None, verbose: bool = False) -> None:
         from axon.features.sdk import AxonOptions
@@ -1394,6 +1408,7 @@ class BridgeServer(ThreadingHTTPServer):
         self.sessions: "collections.OrderedDict[str, dict[str, Any]]" = collections.OrderedDict()
         self.session_lock = threading.Lock()
         self.turns: dict[str, _Turn] = {}
+        self.chats: "collections.OrderedDict[str, Any]" = collections.OrderedDict()     # chat id -> daemon runtime
         self.turn_end = threading.Condition()
         self.library_rev = 0                           # grows when connectors change: idle chats then load them
         self.instance = secrets.token_hex(8)           # which bridge this is, for `axon browser stop`
@@ -1439,7 +1454,7 @@ class BridgeServer(ThreadingHTTPServer):
             self.turn_end.notify_all()
 
     def cancel_chat(self, chat_id: str | None = None, panel: str | None = None, everything: bool = False,
-                    reporting: str = "") -> int:
+                    reporting: str = "", keep_daemon: bool = False) -> int:
         """Stop the running turn(s) of one chat, of every chat that belongs to a panel (its tab was closed), or all.
         A tool call that waits for the browser returns at once, so the turn ends now and not after a timeout."""
         def mine(key: str, owner: str | None) -> bool:
@@ -1457,9 +1472,13 @@ class BridgeServer(ThreadingHTTPServer):
             except Exception:
                 pass
         for p in {None} if everything else {t.panel for t in turns} | {panel or ""}:
-            if p != "":
+            if p != "" and not (keep_daemon and self.daemon):
                 get_bridge().cancel(p, reporting=reporting)
-        return len({*map(id, idle), *(id(t.session or t) for t in turns)})
+        owned = 0
+        if self.daemon is not None and not keep_daemon:
+            from axon.features import browser_sessions
+            owned = browser_sessions.stop(self, chat_id, panel, everything, reporting)
+        return owned + len({*map(id, idle), *(id(t.session or t) for t in turns)})
 
     # ── pairing by code (when Chrome cannot start Axon itself)
     def new_code(self) -> str:
@@ -1701,8 +1720,12 @@ class _Handler(BaseHTTPRequestHandler):
             if chat_path(cid) is None:
                 self._json(400, {"error": "bad chat id"})
             elif len(parts) == 1:
-                evs = ChatLog.read(cid)
-                self._json(200 if evs else 404, {"id": cid, "events": evs})
+                live = None
+                if self.server.daemon is not None:
+                    from axon.features import browser_sessions
+                    live = browser_sessions.snapshot(self.server, cid)
+                evs = live["events"] if live else ChatLog.read(cid)
+                self._json(200 if evs else 404, {"id": cid, "events": evs, **(live or {})})
             elif len(parts) == 3 and parts[1] == "file" and re.match(r"^[0-9]+\.(png|jpg|webp)$", parts[2]):
                 f = chats_dir() / cid / parts[2]
                 if not f.is_file():
@@ -1718,6 +1741,8 @@ class _Handler(BaseHTTPRequestHandler):
                     self.wfile.write(data)
             else:
                 self._json(404, {"error": "not found"})
+        elif route == "/browser/stream":
+            self._follow(dict(parse_qsl(urlsplit(self.path).query)))
         elif route == "/browser/health":
             import axon
             try:
@@ -1782,6 +1807,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._library(lambda ws, qs: getattr(__import__("axon.features.browser_library", fromlist=["x"]),
                                                      change)(ws, body))
                 self._connectors_changed(change, body)
+            elif route == "/browser/approve":
+                self._approve(body)
             elif route == "/browser/cancel":
                 cid = str(body.get("chat_id") or "")
                 panel = str(body.get("panel") or "")
@@ -1803,7 +1830,8 @@ class _Handler(BaseHTTPRequestHandler):
                     self._json(400, {"ok": False, "error": "bad panel id"})
                 else:
                     if get_bridge().drop_panel(panel, str(body["page"]) if body.get("page") else None):
-                        self.server.cancel_chat(panel=panel)
+                        # With a page id the panel closed or reloaded, and a daemon turn goes on. Without, the tab is gone.
+                        self.server.cancel_chat(panel=panel, keep_daemon=bool(body.get("page")))
                     self._json(200, {"ok": True})
             elif route.startswith("/browser/chats/") and route.endswith("/asset"):
                 cid = route[len("/browser/chats/"):-len("/asset")]
@@ -1883,12 +1911,13 @@ class _Handler(BaseHTTPRequestHandler):
             tab_id = int(body["tab_id"]) if body.get("tab_id") is not None else None
         except (TypeError, ValueError):
             tab_id = None
+        daemon = self.server.daemon is not None and chat_path(chat_id) is not None
         log = ChatLog(chat_id) if chat_path(chat_id) is not None else None
-        if log is not None:
+        if log is not None and not daemon:        # a daemon chat is logged by its runtime
             log.user(prompt)
 
         def emit(ev: dict[str, Any]) -> None:
-            if log is not None:
+            if log is not None and not daemon:
                 log.add(ev)
             self.wfile.write(sse_frame(ev, seq[0]).encode())
             self.wfile.flush()
@@ -1922,6 +1951,9 @@ class _Handler(BaseHTTPRequestHandler):
             if turn.stopped.is_set():
                 raise _Stopped
             emit({"type": "axon_status", "text": "Starting the model"})
+            if daemon:
+                self._daemon_turn(body, chat_id, panel, mode, prompt, typed, emit, turn)
+                return
             session = self.server.chat_session(bool(body.get("new")), body.get("model"), body.get("effort"), chat_id or None, body.get("provider"))
             if panel:
                 session.agent._axon_panel = panel      # this chat's browser tools now talk to this tab's panel
@@ -1971,6 +2003,74 @@ class _Handler(BaseHTTPRequestHandler):
                 self.server.end_turn(turn)
             if log is not None:
                 log.flush_text()
+
+
+    def _daemon_turn(self, body: dict[str, Any], chat_id: str, panel: str, mode: str, prompt: str, typed: str,
+                     emit: Any, turn: _Turn) -> None:
+        """Hand the message to the chat's daemon session and show its events. The turn does not end with this request."""
+        from axon.features import browser_sessions
+        rt = browser_sessions.runtime(self.server, chat_id, bool(body.get("new")), body.get("model"), body.get("effort"),
+                                      body.get("provider"))
+        if rt.busy:
+            emit({"type": "result", "result": "This chat is still working. Press Stop first.", "is_error": True})
+            return
+        if panel:
+            rt.agent._axon_panel = panel
+        rt.agent._axon_observe = mode
+        if turn.stopped.is_set():
+            raise _Stopped
+        after = rt.hub.seq
+        emit({"type": "axon_live", "after": after, "epoch": rt.hub.epoch})
+        # shortcut: no second try for a model that only talks (the in-request path has one); add it when the runtime can.
+        rt.send(prompt, display=typed, steer=False, typed={"typed_text": typed, "origin": "browser"}, client=browser_sessions.PANEL)
+        try:
+            browser_sessions.follow(rt, after, emit)
+        except OSError:
+            pass                        # the panel went away: it follows again from the last number it saw
+
+    def _follow(self, query: dict[str, str]) -> None:
+        """``GET /browser/stream?chat_id=&after=&epoch=``: go on following a daemon turn from an event number."""
+        from axon.features import browser_sessions
+        from axon.features.server import sse_frame
+        rt = self.server.chats.get(query.get("chat_id", "")) if self.server.daemon is not None else None
+        try:
+            after = max(0, int(query.get("after", "0")))
+        except ValueError:
+            after = -1
+        if rt is None or after < 0 or query.get("epoch") != rt.hub.epoch:
+            self._json(409, {"error": "that turn is not here any more"})     # the panel reads the chat again
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self._cors()
+        self.end_headers()
+        self.close_connection = True
+
+        def emit(ev: dict[str, Any]) -> None:
+            self.wfile.write(sse_frame(ev, int(ev.get("seq") or 0)).encode())
+            self.wfile.flush()
+        try:
+            browser_sessions.follow(rt, after, emit)
+        except OSError:
+            pass
+
+    def _approve(self, body: dict[str, Any]) -> None:
+        """The panel answers an approval of a daemon turn. The page or a phone may have been first."""
+        from axon.features import browser_sessions
+        from axon.features.dash_common import DashError
+        rt = self.server.chats.get(str(body.get("chat_id") or ""))
+        if rt is None:
+            self._json(404, {"ok": False, "error": "that chat is not running"})
+            return
+        try:
+            rt.answer(str(body.get("id") or ""), str(body.get("choice") or ""), by=browser_sessions.PANEL,
+                      args_hash=str(body.get("args_hash") or "") or None)
+        except DashError as e:
+            self._json(409, {"ok": False, "error": str(e)})
+        else:
+            self._json(200, {"ok": True})
 
 
 def _panel_approver(agent: Any) -> Any:
@@ -2210,13 +2310,14 @@ def browser_main(argv: list[str]) -> int:
     return 0
 
 
-def host_bridge(port: int = DEFAULT_PORT) -> BridgeServer | None:
+def host_bridge(port: int = DEFAULT_PORT, daemon: Any = None) -> BridgeServer | None:
     """Serve Axon in Chrome from a thread of this process (the daemon), so `axon browser stop` and the panel find it.
     None when a bridge already answers on *port*. ``shutdown()`` on the result ends it."""
     if bridge_alive(port):
         return None
     import axon
     server = make_server("127.0.0.1", port, os.environ.get("AXON_BROWSER_TOKEN", "").strip() or None)
+    server.daemon = daemon
     _write_private(daemon_file(), json.dumps({"pid": os.getpid(), "port": server.server_address[1], "id": server.instance,
                                               "version": getattr(axon, "__version__", "")}))
 

@@ -181,7 +181,7 @@ def serve(port: int, workspace: Path, chrome: bool) -> int:
             if chrome:
                 from axon.features import browser_bridge
                 try:
-                    bridge = browser_bridge.host_bridge()
+                    bridge = browser_bridge.host_bridge(daemon=server)
                     server.chrome_port = bridge.server_address[1] if bridge else 0
                 except Exception as e:                     # Chrome is extra: the daemon runs without it
                     sys.stderr.write(f"axon daemon: Axon in Chrome is not hosted: {e}\n")

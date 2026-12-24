@@ -20,8 +20,8 @@ Without step 3, start `axon browser` yourself. The panel then asks for a code: r
 ## Permission levels (per site)
 
 Each site (origin) has its own level, shown under the header. The first time Axon needs a site you have not decided
-about, it asks once: **Full control**, **Read only** or **Not allowed**. The answer is saved. After that only you change
-it, in the selector; Axon never asks again for a site you have limited.
+about, it asks: **Full control**, **Read only**, **Not allowed** or **This time**. The first three are saved; after that
+only you change the level, in the selector. **This time** allows that one action and saves nothing.
 
 | Level | Allows |
 |---|---|
@@ -107,6 +107,9 @@ stored conversation and is pruned the same way.
 - A chat that is still working is never closed to make room for another, and cannot be replaced by "new chat" or a
   model change until you press Stop. Opening the same chat in two tabs: the second one is told to wait.
 - Each chat keeps its own panel owner and its own "look after acting" mode (no global state shared between tabs).
+- With the daemon (`axon daemon start`), a panel chat is a daemon session: closing or reopening the panel does not stop
+  its turn, the reopened panel follows it from where it was, and the page or a phone can answer its approvals. Page
+  actions still need the panel: one that finds it closed for 20 seconds fails.
 - Closing a tab cancels its running turn and fails what was waiting on it at once; **Stop** cancels the turn on the
   server immediately.
 - An Axon may **read** other tabs (compare, summarise) but only **change** its own tab and tabs it opened.
