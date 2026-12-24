@@ -647,9 +647,9 @@ def handle_queue(agent: Any, arg: str) -> CommandResult:
             return CommandResult(handled=True)
         text = nxt.text.strip()
         print(f"\n  {TEAL}▸ Running queued #{nxt.id}:{RST} {WHITE}{text}{RST}\n")
-        if text.startswith("!"):
+        if not nxt.remote and text.startswith("!"):
             _run_queued_shell(agent, text[1:].strip())
-        elif text.startswith("/"):
+        elif not nxt.remote and text.startswith("/"):
             from axon.commands.registry import dispatch_command
             dispatch_command(text, agent)
         else:
