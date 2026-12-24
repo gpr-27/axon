@@ -677,23 +677,35 @@ class MessageQueue:
             path = self._path() if self._path else None
             if path is None:
                 return
+            if self._unreadable(path):
+                return                                        # written under a passphrase that is not set now: left alone
             with self._lock:
                 keep = [{"text": it.text, "typed": getattr(it, "typed_text", None), "remote": it.remote}
                         for it in [*(t for t, _ in self._taken), *self.items] if it.origin == "user" and not it.stored]
                 if keep:
+                    from axon.session.crypto import seal
                     from axon.session.store import atomic_write_text
-                    atomic_write_text(path, json.dumps(keep, ensure_ascii=False))
+                    atomic_write_text(path, seal(json.dumps(keep, ensure_ascii=False)))
                     self._saved = path
                 elif self._saved == path or path.exists():
                     path.unlink(missing_ok=True)
         except OSError as e:
             _journal_queue("save_failed", error=str(e))       # the queue in memory still holds everything
 
+    @staticmethod
+    def _unreadable(path: Any) -> bool:
+        from axon.session.crypto import unseal
+        try:
+            return unseal(path.read_text(encoding="utf-8")) is None
+        except (OSError, UnicodeError):
+            return False
+
     def restore(self) -> int:
         """Bring back, held, what a resumed session's queue file still has. Returns how many came back."""
         try:
             path = self._path() if self._path else None
-            rows = json.loads(path.read_text(encoding="utf-8")) if path is not None else []
+            from axon.session.crypto import unseal
+            rows = json.loads(unseal(path.read_text(encoding="utf-8")) or "[]") if path is not None else []
         except (OSError, ValueError):
             return 0
         with self._lock:

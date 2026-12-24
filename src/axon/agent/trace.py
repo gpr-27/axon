@@ -7,7 +7,6 @@ be ignored); ``Agent.traces`` keeps every turn's :class:`TurnTrace`, which is al
 appended to ``~/.axon/projects/<project>/sessions/<session_id>/trace.jsonl`` for ``/inspect``.
 """
 from __future__ import annotations
-import json
 import threading
 import time
 from dataclasses import asdict, dataclass, field, is_dataclass
@@ -693,13 +692,14 @@ def save_trace(workspace: Path | None, session_id: str, trace: TurnTrace) -> Non
         return
     try:
         from axon import storage
-        storage.append_jsonl(trace_file(workspace, session_id), trace.to_dict())
+        storage.append_jsonl(trace_file(workspace, session_id), trace.to_dict(), sealed=True)
     except Exception:
         pass
 
 
 def load_traces(workspace: Path, session_id: str, legacy_session_dir: Path | None = None) -> list[TurnTrace]:
     """Saved traces of a session (also reads the legacy ``<session_dir>/<id>.traces.jsonl``)."""
+    from axon import storage
     out: list[TurnTrace] = []
     paths: list[Path] = []
     try:
@@ -711,18 +711,11 @@ def load_traces(workspace: Path, session_id: str, legacy_session_dir: Path | Non
     for path in paths:
         if not path.is_file():
             continue
-        try:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        out.append(TurnTrace.from_dict(json.loads(line)))
-                    except Exception:
-                        continue
-        except OSError:
-            continue
+        for rec in storage.read_jsonl(path):
+            try:
+                out.append(TurnTrace.from_dict(rec))
+            except Exception:
+                continue
         if out:
             break
     return out

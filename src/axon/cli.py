@@ -1861,7 +1861,9 @@ def _start_screen_log(agent: Any) -> Any:
     try:
         from axon.storage import session_file
         from axon.ui.screen_log import ScreenLog, click_expand_enabled
-        keep_file = bool(getattr(agent.settings, "screen_log", True))
+        from axon.session.crypto import passphrase
+        # the screen copy cannot be encrypted as it is written, so a passphrase turns it off
+        keep_file = bool(getattr(agent.settings, "screen_log", True)) and not passphrase()
         if not keep_file and not click_expand_enabled(agent.settings):
             return None
         sid = str(getattr(agent.session, "active_session_id", "") or "session")
