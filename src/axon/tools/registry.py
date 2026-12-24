@@ -257,6 +257,114 @@ class ToolRegistry:
         return ToolRegistry(kept, aliases=self._aliases)
 
 
+# ── argument check ──
+# Names the tools read besides their schema: extra → the schema argument it stands in for (None: its own thing).
+_EXTRA_ARGS: dict[str, dict[str, str | None]] = {
+    "Read": {"file_path": "path"},
+    "Write": {"file_path": "path"},
+    "Edit": {"file_path": "path"},
+    "MultiEdit": {"file_path": "path"},
+    "LSP": {"file_path": "path"},
+    "Patch": {"diff": "patch"},
+    "NotebookEdit": {"path": "notebook_path", "source": "new_source", "action": "edit_mode"},
+    "Grep": {"case_insensitive": "-i"},
+    "Ls": {"include_hidden": None, "max_depth": "depth"},
+    "CodeSearch": {"symbol": "query", "file_hint": None},
+    "Task": {"subtask": "prompt"},
+    "SendMessage": {"summary": "message"},
+    "Skill": {"name": "skill"},
+    "AskUserQuestion": {"question": "questions", "options": None, "multiSelect": None, "header": None},
+}
+_NOT_REQUIRED = {("Bash", "description")}                        # listed as required, but a call without it has always run
+_STRING_AS_IS = {("AskUserQuestion", "questions"), ("Ls", "ignore")}   # list arguments their tool also reads from a string
+_NO_NUMBER_TEXT = {("Write", "content")}                         # a file's content is never guessed from a number
+_NO_NUL = frozenset({"path", "file_path", "notebook_path", "command", "pattern", "glob", "url"})
+_TRUE, _FALSE = ("1", "true", "yes", "y", "on"), ("0", "false", "no", "n", "off")
+_TYPE_WORDS = {"string": "a string", "integer": "an integer", "number": "a number", "boolean": "true or false",
+               "array": "a list", "object": "an object"}
+
+
+def _coerce(value: Any, kind: str) -> Any:
+    """*value* as the schema's *kind*; raises ValueError when that would be a guess."""
+    if kind == "string":
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(value)
+    elif kind in ("integer", "number"):
+        if isinstance(value, (int, float, str)) and not isinstance(value, bool):
+            if isinstance(value, int):
+                return value
+            number = float(value)
+            if kind == "number":
+                return number
+            if number == int(number):   # inf and nan raise here
+                return int(number)
+    elif kind == "boolean":
+        if isinstance(value, (bool, int)) and value in (0, 1):
+            return bool(value)
+        if isinstance(value, str) and value.strip().lower() in _TRUE + _FALSE:
+            return value.strip().lower() in _TRUE
+    elif kind == "array":
+        if isinstance(value, list):
+            return value
+    elif kind == "object":
+        if isinstance(value, dict):
+            return value
+    else:
+        return value    # no single known type: the tool decides
+    raise ValueError
+
+
+def check_args(tool: Tool, args: dict[str, Any] | None) -> dict[str, Any]:
+    """The arguments *tool* should run with, checked against its schema. A missing, unknown or wrongly typed
+    argument raises a ToolError that names it. Unambiguous forms ("5" for an integer) are converted. An MCP
+    server gets its arguments as the model sent them; they are only checked."""
+    merged = tool.canonical_args(args) if isinstance(tool, AliasTool) else dict(args or {})
+    name = tool.name
+    schema = tool.schema if isinstance(tool.schema, dict) else {}
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    required = [r for r in (schema.get("required") or []) if isinstance(r, str)]
+    extras = _EXTRA_ARGS.get(name, {})
+    out: dict[str, Any] = {}
+    for key, value in merged.items():
+        canonical = key if key in props else extras.get(key)
+        if key not in props and key not in extras and schema.get("additionalProperties") is False:
+            if value is None:
+                continue
+            allowed = ", ".join(props) or "none"
+            raise ToolError(f"{name}: unknown argument '{str(key)[:60]}'. Allowed: {allowed}.")
+        spec = props.get(canonical) if canonical else None
+        kind = spec.get("type") if isinstance(spec, dict) else None
+        if isinstance(value, str):
+            if any("\ud800" <= c <= "\udfff" for c in value):
+                raise ToolError(f"{name}: argument '{key}' contains lone surrogate characters that are not text.")
+            if key in _NO_NUL and "\x00" in value:
+                raise ToolError(f"{name}: argument '{key}' must not contain NUL characters.")
+        if not isinstance(kind, str):
+            out[key] = value
+            continue
+        if value is None or (value == "" and kind in ("integer", "number", "boolean")):
+            if key not in required:
+                continue    # the same as leaving it out
+            value = None
+        if value is not None and not (isinstance(value, str) and (name, canonical) in _STRING_AS_IS):
+            try:
+                if kind == "string" and not isinstance(value, str) and (name, canonical) in _NO_NUMBER_TEXT:
+                    raise ValueError
+                value = _coerce(value, kind)
+            except (ValueError, OverflowError):
+                got = {bool: "true or false", int: "a number", float: "a number", str: repr(value)[:40],
+                       list: "a list", dict: "an object"}.get(type(value), type(value).__name__)
+                raise ToolError(f"{name}: argument '{key}' must be {_TYPE_WORDS.get(kind, kind)}, got {got}.") from None
+        if value is not None:
+            out[key] = value
+    for key in required:
+        if key not in out and (name, key) not in _NOT_REQUIRED and not any(extras.get(k) == key for k in out):
+            raise ToolError(f"{name}: missing required argument '{key}'.")
+    return dict(args or {}) if name.startswith("mcp__") else out
+
+
 def create_default_registry() -> ToolRegistry:
     from axon.tools import create_default_registry as _create
     return _create()

@@ -56,7 +56,7 @@ from axon.agent.trace import (
     save_trace,
 )
 from axon.tools.base import ToolContext
-from axon.tools.registry import ToolRegistry
+from axon.tools.registry import ToolRegistry, check_args
 from axon.permissions.engine import Decision as _Decision, PermissionEngine
 from axon.session.store import SessionStore
 from axon.session.ledger import Ledger
@@ -3675,7 +3675,7 @@ class Agent:
         snapshot = self._snapshot_files(tool.name, tool_input)
         t_tool = time.monotonic()
         try:
-            out = tool.run(tool_input, ctx)
+            out = tool.run(check_args(tool, tool_input), ctx)
             self._note_full_output(block, str(out))
             content, is_error = self._cap_output(str(out), block), False
         except ToolError as e:
