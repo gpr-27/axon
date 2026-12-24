@@ -49,6 +49,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from axon.features.dash_common import DashError
 from axon.features.server import is_loopback
+from axon.untrusted import unwrap
 
 DEFAULT_PORT = 8787
 LOOPBACK_HOST = "127.0.0.1"
@@ -332,7 +333,7 @@ def render_markdown(text: str) -> str:
 
 def _blocks_text(content: Any) -> str:
     if isinstance(content, str):
-        return content
+        return unwrap(content)
     parts: list[str] = []
     if isinstance(content, list):
         for b in content:

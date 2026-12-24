@@ -30,6 +30,7 @@ from typing import Any, Callable, Iterable
 from axon import platform as plat
 from axon.ui import theme as T
 from axon.ui.theme import display_width, glyph, hard_wrap_ansi, sanitize, strip_ansi, truncate, wrap_ansi
+from axon.untrusted import unwrap
 
 FOLDABLE = ("turn", "step")
 OPEN_KEYS = ("ctrl-o", "ctrl-f")  # default bindings of app:transcript (see axon.ui.keybindings)
@@ -190,7 +191,7 @@ def build_nodes(entries: Iterable[Any]) -> list[Node]:
 
 def _content_text(content: Any) -> str:
     if isinstance(content, str):
-        return content
+        return unwrap(content)
     if isinstance(content, list):
         parts = []
         for b in content:

@@ -60,6 +60,7 @@ from axon.ui import cards as _cards
 from axon.ui import live_status as _live
 from axon.ui.parallel_board import ParallelBoard as _ParallelBoard
 from axon.ui import tool_cards as _tool_cards
+from axon.untrusted import unwrap
 from axon.ui.markdown import (
     MarkdownStream,
     file_uri,
@@ -4408,7 +4409,7 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
 
 def _block_text(content: Any) -> str:
     if isinstance(content, str):
-        return content
+        return unwrap(content)
     if isinstance(content, list):
         return "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text")
     return str(content or "")
@@ -4872,7 +4873,7 @@ def render_subagent_transcript(task: Any, show_all: bool = True) -> None:
                         if isinstance(body, list):
                             body = " ".join(str(x.get("text", "")) if isinstance(x, dict) else str(x) for x in body)
                         err = bool(b.get("is_error"))
-                        lines = [l for l in _clean(body).splitlines() if l.strip()]
+                        lines = [l for l in _clean(unwrap(str(body))).splitlines() if l.strip()]
                         keep = lines if show_all and len(lines) <= 6 else lines[:3]
                         mark = f"{ERROR}{glyph('fail')}{RST} " if err else ""
                         for j, l in enumerate(keep or ["(empty)"]):

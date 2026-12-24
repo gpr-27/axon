@@ -15,6 +15,7 @@ from axon.commands.common import (
 )
 from axon.commands.registry import CommandResult, command
 from axon.ui.theme import BOLD, CYAN, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, term_width
+from axon.untrusted import unwrap
 
 CAT = "Code & Review"
 
@@ -701,7 +702,7 @@ def session_context(agent: Any, max_messages: int = 40, max_chars: int = 12_000)
                 import json as _json
                 lines.append(f"[tool call {b.get('name')}: {_json.dumps(b.get('input'), ensure_ascii=False, default=str)[:200]}]")
             elif t == "tool_result":
-                first = " ".join(str(b.get("content", "")).split())[:160]
+                first = " ".join(unwrap(str(b.get("content", ""))).split())[:160]
                 lines.append(f"[tool result: {first}]")
     text = "\n".join(lines)
     if len(text) > max_chars:

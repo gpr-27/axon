@@ -24,6 +24,8 @@ _HOST = re.compile(r"[a-z0-9._:-]{1,253}")
 _HEAD_LIMIT = 65536
 _IDLE_S = 300.0
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+# Site-local IPv6, and the Azure host address every virtual machine reaches: both count as "global" to ipaddress.
+_LOCAL_TOO = (ipaddress.ip_network("fec0::/10"), ipaddress.ip_network("168.63.129.16/32"))
 
 Asker = Callable[[str, int], bool]
 
@@ -69,7 +71,7 @@ def public_address(text: str) -> bool:
             embedded = ipaddress.ip_address(int(ip) & 0xFFFFFFFF)
         if embedded is not None:
             ip = embedded
-    return ip.is_global and not ip.is_multicast and not ip.is_reserved
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved and not any(ip in net for net in _LOCAL_TOO)
 
 
 class Refused(Exception):
