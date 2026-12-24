@@ -46,6 +46,8 @@ def kind_of(tool_name: str, args: dict[str, Any], server: str = "") -> tuple[str
         return "external", f"mcp:{server or tool_name.split('__')[1]}"
     if tool_name in WEB_TOOLS or tool_name.startswith("Browser"):
         return "external", "web"
+    if tool_name == "Task":
+        return "local", "report of a worker, not the user"
     if tool_name in FILE_TOOLS:
         return "local", "repository file"
     if tool_name in COMMAND_TOOLS:

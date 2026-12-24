@@ -3557,7 +3557,10 @@ class Agent:
         else:
             source = "mode"
         hard_ask = bool(getattr(decision, "hard", False))   # an ask rule, critical path or network read: no hook skips it
-        if tool.name == "Task" and outcome != "deny" and not hard_ask:
+        delegates = tool.name == "Task" or (tool.name == "SendMessage" and not self.is_subagent)
+        if delegates and self.settings.mode == "auto" and outcome != "deny" and not hard_ask:
+            outcome, source, reason = "ask", "mode", "Delegated work is checked before a worker starts."
+        elif tool.name == "Task" and outcome != "deny" and not hard_ask:
             # Delegation itself is safe; each subagent tool call is permission-checked on its own.
             outcome, source, reason = "allow", "delegation", "Delegation is allowed; subagent tool calls are checked individually."
         elif tool.name == "Task" and outcome == "deny" and not getattr(decision, "rule", None) and self.settings.mode == "plan":

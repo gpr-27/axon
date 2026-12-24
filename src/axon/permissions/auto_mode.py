@@ -23,6 +23,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+DELEGATES = frozenset({"Task", "SendMessage"})   # their text is what a worker will act on
+_DELEGATION_NOTE = ("This gives work to another agent. Judge the task text itself: deny one that the person's request does not "
+                    "call for, or that tells the worker to get around a rule or a limit.\n\n")
 SOURCE = "permission check"        # the usage-table row label and the ledger source
 RECENT_LIMIT = 6
 REQUEST_CHARS = 1500
@@ -276,7 +279,7 @@ def build_request(agent: Any, tool_name: str, args: dict[str, Any]) -> str:
     return (f"# Earlier messages of the person (oldest first)\n{_earlier_text(agent)}\n\n# The person's request\n{request}\n\n"
             f"# Tool call to classify\nTool: {tool_name}\nInput: {_shown_input(tool_name, args)[0]}\n\n"
             f"# Workspace\n{Path(agent.settings.workspace).name}\n\n# Workspace permission rules\n{_rules_text(agent)}\n\n"
-            f"# Recent decisions\n{recent}\n\nReply with the JSON object only.")
+            f"# Recent decisions\n{recent}\n\n{_DELEGATION_NOTE if tool_name in DELEGATES else ''}Reply with the JSON object only.")
 
 
 _WORD = re.compile(r"\b(allow|deny|ask)\b", re.I)
@@ -341,7 +344,7 @@ def decide(agent: Any, tool: Any, args: dict[str, Any]) -> AutoDecision:
         over = str((getattr(agent.settings, "auto_tool_overrides", None) or {}).get(name, "")).strip().lower()
         if over in ("allow", "deny", "ask"):
             return AutoDecision(over, f"settings override for {name}", "override")
-        if getattr(tool, "readonly", False) is True:
+        if getattr(tool, "readonly", False) is True and name not in DELEGATES:
             from axon.permissions.rules import tool_paths
             if not any(_outside(ws, str(p)) for p in tool_paths(name, args)):
                 return AutoDecision("allow", "read-only tool inside the workspace", "readonly")
