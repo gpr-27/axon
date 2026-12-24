@@ -46,10 +46,17 @@ def wrap_drift(cols: int) -> int:
     f = _ACTIVE
     if f is None or cols <= 0 or not _xterm_js():
         return 0
-    if f._height and f._widths and cols < f._size[0]:       # not repainted at the new width yet
-        return sum(max(0, -(-w // cols) - 1) for w in f._widths)
+    if f._height and cols < f._size[0]:                     # not repainted at the new width yet
+        return _drift(f, cols)
     pending, f._pending_drift = f._pending_drift, 0         # the footer repainted first: it kept the number
     return pending
+
+
+def _drift(f: "PinnedFooter", cols: int) -> int:
+    """The rows gained by the rows this footer painted, now that the window has *cols* columns."""
+    if cols >= f._size[0] or not _xterm_js():
+        return 0
+    return sum(max(0, -(-w // cols) - 1) for w in f._widths)
 
 
 def _xterm_js() -> bool:
@@ -231,8 +238,8 @@ class PinnedFooter:
         w = max(10, cols - 1)
         note = self._notice if time.monotonic() < self._notice_until else ""
         if note:
-            tail = f" {note} "
-            rule = f"{DARK_SLATE}{'─' * max(2, w - 2 - len(tail))}{RST}{LBLUE}{tail}{RST}"
+            tail = f" {truncate(note, max(8, w - 8))} "
+            rule = f"{DARK_SLATE}{'─' * max(2, w - 2 - display_width(tail))}{RST}{LBLUE}{tail}{RST}"
         else:
             rule = f"{DARK_SLATE}{'─' * (w - 2)}{RST}"
         draft = self._draft() or ""
@@ -254,7 +261,7 @@ class PinnedFooter:
             above = self._queue_rows(w)
         except Exception:      # the input box must show even if the queue cannot be listed
             above, self.queue_hits = [], {}
-        rows = [*above, f" {rule}", truncate(box, w), f" {rule}"]
+        rows = [*above, f" {rule}", truncate(box, w), f" {DARK_SLATE}{'─' * (w - 2)}{RST}"]
         try:
             from axon.ui.statusline import agent_panel_rows
             rows.append(truncate(self._status_line(w), w))
@@ -288,8 +295,15 @@ class PinnedFooter:
         if not self._height:
             return
         cols, lines = self._size
-        clear = "".join(f"\033[{lines - self._height + 1 + i};1H\033[2K" for i in range(self._height))
-        self._write(_SAVE + clear + "\033[r" + _RESTORE)
+        now = plat.term_size()
+        if now != self._size:
+            # The window changed size and the terminal moved its rows: the old positions may hold text of the answer
+            # now. The cursor moved with its text, and everything under it is the footer.
+            up = _drift(self, now[0])
+            self._write(_SAVE + "\033[r" + _RESTORE + (f"\033[{up}A" if up else "") + "\033[J" + _RESTORE)
+        else:
+            clear = "".join(f"\033[{lines - self._height + 1 + i};1H\033[2K" for i in range(self._height))
+            self._write(_SAVE + clear + "\033[r" + _RESTORE)
         self._height = 0
 
     def _paint_locked(self) -> None:
@@ -301,8 +315,8 @@ class PinnedFooter:
             self._remove()
             return
         rows = rows[:max(3, size[1] // 2)]     # the scroll region above must keep rows: never a region of <= 0 rows
-        if self._height and self._widths and size[0] < self._size[0] and _xterm_js():
-            self._pending_drift = sum(max(0, -(-w // size[0]) - 1) for w in self._widths)
+        if self._height:
+            self._pending_drift = _drift(self, size[0]) or self._pending_drift
         if len(rows) != self._height or size != self._size:
             self._remove()
             self._install(len(rows), size)

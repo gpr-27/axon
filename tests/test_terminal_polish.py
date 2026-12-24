@@ -152,3 +152,69 @@ def test_storage_knows_the_files_axon_creates():
     from axon import storage
     for name in ("memory.db", "memory.db-shm", "memory.db-wal", "memory.lock", "files"):
         assert storage._classify(name, storage.HOME_ENTRIES, None)[0] == "known"
+
+
+# ─── the pinned rows while a turn runs ──────────────────────────────────────
+
+def _footer(monkeypatch, size=(80, 24)):
+    from types import SimpleNamespace
+
+    from axon.ui import footer as footer_mod
+    now = {"size": size}
+    monkeypatch.setattr(footer_mod.plat, "term_size", lambda: now["size"])
+    monkeypatch.delenv("TERM_PROGRAM", raising=False)
+    f = footer_mod.PinnedFooter(SimpleNamespace(), lambda: "")
+    f._out, f._active = io.StringIO(), True
+    return f, now
+
+
+def test_a_note_in_the_footer_is_shown_once(monkeypatch):
+    f, _ = _footer(monkeypatch)
+    f.notice("copied")
+    assert strip_ansi("\n".join(f.build(80))).count("copied") == 1
+    f.notice("a very long note " * 10)
+    assert all(display_width(r) <= 80 for r in f.build(80))
+
+
+@pytest.mark.parametrize("size", [(120, 40), (50, 20)])
+def test_a_new_window_size_never_erases_rows_of_the_answer(monkeypatch, size):
+    f, now = _footer(monkeypatch)
+    f.refresh()
+    f._out.truncate(0), f._out.seek(0)
+    now["size"] = size
+    f.refresh()
+    before_rows = f._out.getvalue().split("\n", 1)[0]          # what is written before the new rows are made
+    assert "\033[2K" not in before_rows                        # no erase at the old positions
+    assert "\033[J" in before_rows                             # everything under the cursor was the footer
+
+
+def _listener(footer):
+    from types import SimpleNamespace
+
+    from axon.agent.state import MessageQueue
+    from axon.ui.in_flight import InFlightInputListener
+    agent = SimpleNamespace(cancel_current_turn=lambda: None, message_queue=MessageQueue())
+    listener = InFlightInputListener(agent)
+    listener._footer = footer
+    return listener
+
+
+def test_interrupting_is_said_in_the_footer_not_in_the_answer(monkeypatch, capsys):
+    f, _ = _footer(monkeypatch)
+    f.refresh()
+    _listener(f).handle_key("esc")
+    assert "Interrupting" in strip_ansi("\n".join(f.build(80)))
+    assert "Interrupting" not in capsys.readouterr().out
+
+
+def test_the_queue_note_says_queued_once_and_goes_when_the_message_is_taken_back(monkeypatch):
+    f, _ = _footer(monkeypatch)
+    f.refresh()
+    listener = _listener(f)
+    listener.agent.steer_state = lambda: "tool"
+    f.agent = listener.agent
+    listener._submit_line("also run the tests")
+    assert f._notice.count("queued") == 1 and "#1" in f._notice
+    listener._pull_back_queued()
+    assert listener._ed.buf == "also run the tests"
+    assert "#1" not in strip_ansi("\n".join(f.build(80)))
