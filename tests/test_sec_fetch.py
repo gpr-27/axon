@@ -160,6 +160,14 @@ def test_a_name_that_does_not_resolve_is_a_plain_error(net: Net) -> None:
         _http.fetch("http://nowhere.example/")
 
 
+def test_a_public_site_on_an_ipv6_only_network_is_public():
+    """Many phone hotspots are such networks: every IPv4 site gets an address of the form 64:ff9b::<its IPv4 address>."""
+    from axon.features.notify import is_private_address
+    assert not _http._blocked_address("64:ff9b::14cc:f4c0") and not is_private_address("64:ff9b::14cc:f4c0")
+    for ip in ("64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::a9fe:a9fe", "64:ff9b:1::14cc:f4c0"):
+        assert _http._blocked_address(ip) and is_private_address(ip), ip
+
+
 @pytest.mark.parametrize("ip", ["2002:7f00:1::", "64:ff9b::7f00:1", "::ffff:10.0.0.1", "::ffff:127.0.0.1", "::127.0.0.1", "100.64.1.1", "0.0.0.0",
                                 "2001:0:53aa:64c:0:0:80ff:fffe"])
 def test_disguised_internal_addresses_are_blocked(ip: str) -> None:

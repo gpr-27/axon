@@ -283,10 +283,11 @@ def test_rejected_and_pair_requests_do_not_corrupt_keepalive(server):
 def test_stream_turn_accepts_tools_or_answers_but_not_plans():
     ev_tool = [{"type": "tool_use", "name": "BrowserFill"}]
     ev_talk = [{"type": "text_delta", "text": "I'll check the box and select Male."}]
-    assert bb._stream_turn(iter(ev_tool), lambda e: None, True) is True
-    assert bb._stream_turn(iter(ev_talk), lambda e: None, True) is False      # action asked, only a plan came back
-    assert bb._stream_turn(iter(ev_talk), lambda e: None, False) is True      # a plain question answered in text
-    assert bb._stream_turn(iter([]), lambda e: None, False) is False          # nothing at all
+    ask, plain = "check the box", "what is this page"
+    assert bb._stream_turn(iter(ev_tool), lambda e: None, bb._Deeds(ask)) is True
+    assert bb._stream_turn(iter(ev_talk), lambda e: None, bb._Deeds(ask)) is False      # action asked, only a plan came back
+    assert bb._stream_turn(iter(ev_talk), lambda e: None, bb._Deeds(plain)) is True     # a plain question answered in text
+    assert bb._stream_turn(iter([]), lambda e: None, bb._Deeds(plain)) is False         # nothing at all
     assert bb._ACTION_WORDS.search("select yes and male") and not bb._ACTION_WORDS.search("what is this page")
 
 
@@ -623,3 +624,30 @@ def test_a_manual_stop_stays_until_the_person_reconnects(monkeypatch, tmp_path):
     monkeypatch.setattr(bb, "own_token", lambda port: "x" * 24)
     monkeypatch.setattr(bb, "_post", lambda *a, **k: {"code": "AAAA-BBBB"})
     assert bb.browser_main(["pair"]) == 0 and not bb.stopped_file().exists()        # `axon browser ...` by hand
+
+
+def _turn(typed, *results):
+    deeds = bb._Deeds(typed)
+    for name, error in results:
+        deeds.see({"type": "tool_use", "name": name})
+        deeds.see({"type": "tool_result", "name": name, "is_error": bool(error), "content": error or "ok"})
+    deeds.see({"type": "text_delta", "text": "I have successfully navigated to the page."})
+    return deeds.fine
+
+
+def test_a_claim_without_a_deed_is_not_the_end_of_the_turn():
+    go = "I want you to go to the HTML Elements page and explain the contents in it."
+    assert not _turn(go, ("BrowserRead", ""), ("BrowserClick", "stale ref: e75_97278454; nothing was done"))
+    assert _turn(go, ("BrowserRead", ""), ("BrowserClick", ""))
+    assert _turn(go, ("BrowserClick", "user denied"))                       # the user said no: nobody asks again
+    assert _turn("What does this page say? Can I open it on a phone?", ("BrowserRead", ""))
+    assert _turn("Summarise this page", ("BrowserRead", ""))
+
+
+def test_the_panel_has_no_second_way_to_the_web():
+    assert {"WebSearch", "WebFetch"} <= set(bb.panel_disallowed())
+
+
+def test_click_needs_words_or_a_ref():
+    with pytest.raises(ToolError, match="what to click"):
+        bb.BrowserClickTool().run({}, None)

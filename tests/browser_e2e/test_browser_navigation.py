@@ -1,0 +1,223 @@
+"""Going somewhere on a busy page: a long top menu, a sidebar and advertisements that never finish loading.
+
+The page is shaped like the one where a real run failed: every sidebar link was cut from the list the model got, the
+search looked only at that cut list, and each click waited for the advertisements.
+"""
+from __future__ import annotations
+
+import socket
+import threading
+import time
+
+import pytest
+from browser_harness import wait_for
+from fakes import scripted
+
+TOP = ["HTML", "CSS", "JAVASCRIPT", "SQL", "PYTHON", "JAVA"] + [f"TOPIC {i}" for i in range(44)]
+SIDE = ["HTML HOME", "HTML Introduction", "HTML Editors", "HTML Basic", "HTML Elements", "HTML Attributes", "HTML Project I",
+        "HTML Project II", "HTML Images"] + [f"HTML Lesson {i}" for i in range(40)]
+
+
+def slug(name: str) -> str:
+    return "/" + name.lower().replace(" ", "_")
+
+
+def busy(title: str, body: str, extra: str = "") -> str:
+    return (f"<!doctype html><title>{title}</title><div class=topnav>"
+            + "".join(f'<a href="{slug("top " + t)}">{t}</a> ' for t in TOP)
+            + "<button type=button id=menu onclick=\"document.getElementById('drop').hidden = false\">Menu</button>"
+            + "<div id=drop hidden><a href=/tutorials>All tutorials</a></div></div><div id=sidenav>"
+            + "".join(f'<a href="{slug(s)}">{s}</a><br>' for s in SIDE)
+            + f"</div><div id=main><h1>{title}</h1>{body}<a href=/next>Next</a> <a href=/other>Next</a></div>" + extra)
+
+
+@pytest.fixture
+def ads():
+    """A server that takes connections and never answers: what a slow advertisement looks like to the browser."""
+    s = socket.create_server(("127.0.0.1", 0))
+    held = []
+
+    def run() -> None:
+        while True:
+            try:
+                held.append(s.accept()[0])
+            except OSError:
+                return
+    threading.Thread(target=run, daemon=True).start()
+    yield s.getsockname()[1]
+    s.close()
+    for c in held:
+        c.close()
+
+
+@pytest.fixture
+def lessons(world):
+    world.site.pages["/html"] = busy("HTML Tutorial", "<p>" + "Learn it here. " * 80 + "</p>")
+    for s in SIDE:
+        world.site.pages[slug(s)] = busy(s, f"<p>All about {s}. " + "An element has a start tag. " * 40 + "</p>")
+    world.allow("full")
+    tab = world.tab("/html")
+    return tab, world.panel(tab)
+
+
+def _tool(world, panel, name, args):
+    """What the model gets from a tool."""
+    from types import SimpleNamespace
+    tool = next(t for t in (world.bb.TOOLS or world.bb.enable()) if t.name == name)
+    return tool.run(args, SimpleNamespace(agent=SimpleNamespace(_axon_panel=panel.id), images=[]))
+
+
+def test_every_link_reaches_the_model(world, lessons):
+    _, panel = lessons
+    out = _tool(world, panel, "BrowserRead", {})
+    for name in SIDE + TOP:
+        assert name in out, name
+    assert len(out) < 9000
+
+
+def test_search_looks_at_the_whole_page_and_forgives_small_differences(world, lessons):
+    _, panel = lessons
+    out = _tool(world, panel, "BrowserRead", {"filter": "HTML Elements"})
+    assert "| HTML Elements |" in out and "HTML Lesson 3" not in out
+    out = _tool(world, panel, "BrowserRead", {"filter": "html projects"})
+    assert "| HTML Project I |" in out and "| HTML Project II |" in out
+    out = _tool(world, panel, "BrowserRead", {"filter": "Kubernetes"})
+    assert "Nothing on this page matches" in out
+
+
+def test_a_link_is_clicked_by_its_words_in_one_call(world, lessons):
+    _, panel = lessons
+    out = _tool(world, panel, "BrowserClick", {"text": "html elements"})
+    assert "/html_elements" in out and "Title: HTML Elements" in out
+    assert world.site.count("/html_elements") == 1
+
+
+def test_words_that_fit_several_things_are_not_guessed(world, lessons):
+    _, panel = lessons
+    c = world.call("click", {"text": "Next"}, panel).done()
+    assert not c.ok and "/next" in c.err and "/other" in c.err and "ref" in c.err
+    c = world.call("click", {"text": "html project"}, panel).done()
+    assert not c.ok and "HTML Project I" in c.err and "HTML Project II" in c.err
+    c = world.call("click", {"text": "no such thing"}, panel).done()
+    assert not c.ok and "nothing was done" in c.err
+    assert world.site.count("/next") == world.site.count("/other") == 0
+
+
+def test_of_two_links_with_one_name_the_one_of_this_section_is_taken(world):
+    world.site.pages["/html/home"] = ("<!doctype html><title>Home</title><div id=sidenav><a href=/html/elements>HTML Elements</a><a href=/html/images>HTML Images</a></div>"
+                                      "<main><a href=/tags/list>HTML Elements</a> <a href=/html/shot>HTML Images</a></main>")
+    world.allow("full")
+    tab = world.tab("/html/home")
+    panel = world.panel(tab)
+    out = _tool(world, panel, "BrowserClick", {"text": "HTML Elements"})
+    assert world.site.count("/html/elements") == 1 and "same name" in out and "/tags/list" in out
+    world.call("navigate", {"url": world.site.origin() + "/html/home"}, panel).done()
+    _tool(world, panel, "BrowserClick", {"text": "HTML images sidebar"})
+    assert world.site.count("/html/images") == 1
+
+
+def test_a_shortened_name_from_the_list_still_works(world, lessons):
+    _, panel = lessons
+    assert "Title: HTML Introduction" in _tool(world, panel, "BrowserClick", {"text": "HTML Introdu…"})
+
+
+def test_a_click_by_words_asks_like_any_other_click(world):
+    world.allow("full")
+    tab = world.tab("/")
+    panel = world.panel(tab)
+    call = world.call("click", {"text": "Delete account"}, panel)
+    assert "Delete account" in panel.wait_card()
+    panel.press("Deny")
+    assert "denied" in call.done().err and world.site.count("/deleted") == 0
+
+
+def test_an_invented_ref_says_how_to_go_on(world, lessons):
+    _, panel = lessons
+    c = world.call("click", {"ref": "e75_97278454"}, panel).done()
+    assert "stale ref" in c.err and "text=" in c.err
+
+
+def test_the_text_of_a_page_starts_with_its_content(world, lessons):
+    _, panel = lessons
+    out = _tool(world, panel, "BrowserRead", {"mode": "text"})
+    assert out.index("Learn it here.") < out.index("HTML Lesson 3")
+
+
+def test_advertisements_that_never_load_do_not_hold_up_the_work(world, ads):
+    frames = "".join(f'<iframe src="http://localhost:{ads}/ad{i}"></iframe>' for i in range(3)) + "<iframe></iframe>"
+    for path, title in (("/html", "HTML Tutorial"), ("/html_elements", "HTML Elements")):
+        world.site.pages[path] = busy(title, "<p>Text.</p>", frames)
+    world.allow("full")
+    tab = world.ext(f"chrome.tabs.create({{url: '{world.site.origin()}/html', active: true}}).then((t) => t.id)")
+    panel = world.panel(tab)
+    for action, params in (("read", {}), ("click", {"text": "Menu"}), ("click", {"text": "HTML Elements"}),
+                           ("navigate", {"url": world.site.origin() + "/html"}), ("read", {"mode": "text"})):
+        c = world.call(action, params, panel).done()
+        assert c.ok, (action, c.err)
+        assert c.seconds < 4, (action, params, c.seconds)
+        assert "iframe" not in c.ok
+
+
+def test_saying_it_is_done_without_doing_it_is_not_accepted(world, lessons):
+    _, panel = lessons
+    world.model._turns = scripted(
+        ("BrowserRead", {"mode": "text"}), "I have successfully navigated to the HTML Elements page.",
+        ("BrowserClick", {"text": "HTML Elements"}), "You are on HTML Elements now.")
+    panel.send("I want you to go to the HTML Elements page")
+    wait_for(lambda: "You are on HTML Elements now." in panel.steps(), 40, "the second answer")
+    assert world.site.count("/html_elements") == 1
+
+
+CITY = """<!doctype html><title>Tickets</title><a href=/movies>Movies</a> <button id=region type=button>Select your region</button>
+<input id=film aria-label="Search for movies">
+<div id=sheet style="position:fixed;inset:0;background:#0008"><div style="margin:60px auto;width:400px;background:#fff">
+<input id=city aria-label="Search for your city" oninput="document.getElementById('s').hidden = false">
+<ul id=s hidden><li style="cursor:pointer" onclick="pick('Ongole')"><span>Ongole</span> <small>Andhra Pradesh</small></li>
+<li style="cursor:pointer" onclick="pick('Angul')"><span>Angul</span> <small>Odisha</small></li></ul>
+<div onclick="pick('Nowhere')">Detect my location</div></div></div>
+<script>function pick(c) { document.getElementById('sheet').remove(); document.getElementById('region').textContent = c; fetch('/picked?' + c); }</script>"""
+
+
+def test_a_box_over_the_page_is_dealt_with_first(world):
+    world.site.pages["/city"] = CITY
+    world.allow("full")
+    panel = world.panel(world.tab("/city"))
+    out = _tool(world, panel, "BrowserRead", {})
+    assert "A box is open over the page" in out and "Search for your city" in out and "Search for movies" not in out
+    ref = next(l.split(" |")[0] for l in out.splitlines() if "Search for your city" in l)
+    out = _tool(world, panel, "BrowserFill", {"fields": [{"ref": ref, "value": "Ongole"}]})
+    assert "| clickable | Ongole Andhra Pradesh" in out                 # a plain list entry with a hand cursor
+    out = _tool(world, panel, "BrowserClick", {"text": "Ongole"})
+    assert "Select your region → Ongole" in out
+    assert world.site.hits[-1] == "/picked?Ongole"
+    out = _tool(world, panel, "BrowserRead", {})
+    assert "Search for movies" in out and "box is open" not in out
+
+
+def test_text_that_reacts_to_a_click_without_any_sign_can_be_pressed(world):
+    world.site.pages["/city"] = CITY
+    world.allow("full")
+    panel = world.panel(world.tab("/city"))
+    _tool(world, panel, "BrowserClick", {"text": "detect my location"})
+    assert world.site.hits[-1] == "/picked?Nowhere"
+
+
+def test_a_layout_that_is_fixed_as_a_whole_is_not_a_box_over_the_page(world):
+    world.site.pages["/app"] = ("<!doctype html><title>App</title><div style='position:fixed;top:0;left:0;right:0;height:40px'><button>Top</button></div>"
+                                "<div style='position:fixed;top:40px;left:0;right:0;bottom:0'><button>Inbox</button></div>")
+    world.allow("full")
+    out = world.read(world.panel(world.tab("/app")))
+    assert "| Top |" in out and "| Inbox |" in out and "box is open" not in out
+
+
+def test_a_slow_page_is_waited_for(world):
+    class Slow(dict):
+        def get(self, path, default=None):
+            if path == "/html_elements":
+                time.sleep(1.5)
+            return super().get(path, default)
+    world.site.pages = Slow({"/html": busy("HTML Tutorial", ""), "/html_elements": busy("HTML Elements", "<p>Here.</p>")})
+    world.allow("full")
+    panel = world.panel(world.tab("/html"))
+    assert "Title: HTML Elements" in _tool(world, panel, "BrowserClick", {"text": "HTML Elements"})
+    assert "Here." in _tool(world, panel, "BrowserRead", {"mode": "text"})

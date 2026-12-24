@@ -61,13 +61,19 @@ def _resolve_ips(host: str) -> list[str]:
         return []
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
 def _address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """The IP address written in ``text`` (an IPv4 address inside an IPv6 one is unwrapped), or None for a name."""
     try:
         a = ipaddress.ip_address(text.split("%", 1)[0])
     except ValueError:
         return None
-    return a.ipv4_mapped or a if isinstance(a, ipaddress.IPv6Address) else a
+    if isinstance(a, ipaddress.IPv6Address):
+        # On an IPv6-only network (many phone hotspots) every IPv4 site has such an address: the IPv4 one is in its end.
+        return a.ipv4_mapped or (ipaddress.IPv4Address(int(a) & 0xFFFFFFFF) if a in _NAT64 else a)
+    return a
 
 
 def _blocked_address(ip: str) -> bool:
