@@ -60,6 +60,7 @@ was added keep their name while they clearly belong to one project (see
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -67,6 +68,7 @@ import re
 import stat
 import threading
 import time
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -303,25 +305,44 @@ def session_file(workspace: Path, session_id: str, name: str) -> Path:
 
 
 _ACTIVE: dict[str, str] = {"workspace": "", "session": ""}
+_HERE = threading.local()             # .active: the (workspace, session) this thread works for; a server runs many chats at once
+
+
+@contextlib.contextmanager
+def for_session(workspace: Path | str, session_id: str) -> Iterator[None]:
+    """What this thread stores in the block belongs to this session, whatever other threads open."""
+    before, sid = getattr(_HERE, "active", None), split_subagent_id(session_id)[0]
+    _HERE.active = (str(workspace), sid) if sid else before
+    try:
+        yield
+    finally:
+        _HERE.active = before
 
 
 def set_active_session(workspace: Path | str, session_id: str) -> None:
     """Remember the chat session artifacts without an explicit id (pasted images, large pastes)
     belong to. Called by ``SessionStore`` whenever a session is opened."""
+    sid = split_subagent_id(session_id)[0]
+    if threading.current_thread() is not threading.main_thread():
+        _HERE.active = (str(workspace), sid) if sid else None      # a server's thread goes on with this one; the terminal follows the process
     with _LOCK:
         _ACTIVE["workspace"] = str(workspace)
-        _ACTIVE["session"] = split_subagent_id(session_id)[0]
+        _ACTIVE["session"] = sid
+
+
+def _active() -> tuple[str, str]:
+    return getattr(_HERE, "active", None) or (_ACTIVE["workspace"], _ACTIVE["session"])
 
 
 def active_session_id() -> str:
-    return _ACTIVE["session"]
+    return _active()[1]
 
 
 def active_session_subdir(name: str) -> Path:
     """``<active session folder>/<name>/`` for artifacts created without a session id (falls back
     to ``sessions/_unattached/<name>`` of the current directory's project)."""
-    ws = Path(_ACTIVE["workspace"]) if _ACTIVE["workspace"] else Path.cwd()
-    return session_subdir(ws, _ACTIVE["session"], name)
+    workspace, session = _active()
+    return session_subdir(Path(workspace) if workspace else Path.cwd(), session, name)
 
 
 def trace_path(workspace: Path, session_id: str) -> Path:
@@ -597,6 +618,7 @@ HOME_ENTRIES: dict[str, str] = {
     "cache": "regenerable scratch data", "state": "small remembered choices",
     "bug-reports": "saved bug reports", "backup": "originals kept by migrations",
     "migrations": "migration markers", "projects": "per-project data",
+    "run": "what the running chats are doing, and messages not sent yet (axon.db)",
 }
 LEGACY_HOME_ENTRIES: dict[str, str] = {
     "sessions": "legacy flat transcripts (moved into projects/ at startup)",
@@ -1049,7 +1071,7 @@ def prune_on_startup(days: int = 0, min_interval_s: float = 86400.0) -> int:
 __all__ = [
     "axon_home", "ensure_dir", "find_git_root", "project_key", "project_dir", "unclaimed_project_dir", "sessions_dir",
     "session_dir", "session_subdir", "session_file", "transcript_path", "split_subagent_id",
-    "set_active_session", "active_session_id", "active_session_subdir", "trace_path", "todos_path",
+    "set_active_session", "for_session", "active_session_id", "active_session_subdir", "trace_path", "todos_path",
     "SESSION_FILE", "UNATTACHED", "checkpoints_dir", "memory_dir", "logs_dir", "cache_dir",
     "user_file", "user_ext_dir", "append_jsonl", "append_line", "read_jsonl", "record_usage",
     "project_subdir", "outputs_dir", "trash_dir", "activity_path", "save_full_output",

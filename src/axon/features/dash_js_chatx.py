@@ -409,7 +409,7 @@ async function cxRewind(C, t, o) {
     const r = await api('/api/chatx/rewind', { session: C.sid, prompt: t.prompt, mode, client: cxClient(C), overwrite: !!(over && over.checked) });
     if (o.model) await runCmd(C, '/model ' + o.model);
     await cxReload(C);
-    await api('/api/chat/send', { session: C.sid, text, steer: false });
+    await sendChat(C, { session: C.sid, text, steer: false });
     refreshState(C, true);
     const bad = (r.reverted || []).filter(x => /^(Failed|Skipped)/.test(x));
     toast((r.removed ? 'Went back ' + r.removed + ' message' + (r.removed === 1 ? '' : 's') + '. ' : '') + (mode === 'code_and_conversation' ? (r.reverted || []).length + ' file note' + ((r.reverted || []).length === 1 ? '' : 's') + '.' : '') + (bad.length ? ' ' + bad[0] : ''));

@@ -6,6 +6,7 @@ import http.client
 import json
 import re
 import sys
+import signal
 import threading
 import time
 from pathlib import Path
@@ -639,6 +640,15 @@ def test_slash_command_background_reuse_and_headless(env, monkeypatch, capsys):
     finally:
         dash._dash_command(agent, "stop")
     assert dash._LIVE["server"] is None
+
+
+def test_dash_main_gives_the_signals_back(env, monkeypatch):
+    """Ignored signals are inherited by child processes, which then cannot be stopped."""
+    monkeypatch.setattr(dash.DashServer, "serve_forever", lambda self, poll_interval=0.5: None)
+    names = [getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)]
+    before = [signal.getsignal(s) for s in names]
+    assert dash.dash_main(["--no-open", "--port", "0", "--workspace", str(env.ws)]) == 0
+    assert [signal.getsignal(s) for s in names] == before
 
 
 def test_dash_main_no_open_prints_url(env, monkeypatch, capsys):
