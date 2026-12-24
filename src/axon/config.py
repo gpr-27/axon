@@ -93,6 +93,17 @@ def project_dotenv_names(values: dict[str, str]) -> list[str]:
             or (k.startswith("AXON_") and project_env_needs_trust(k))]
 
 
+def held_dotenv_names(path: Path, values: dict[str, str]) -> list[str]:
+    """The names of a project .env that wait for trust. The API keys of an untracked .env do not: that is where people keep
+    them. With an address in the same file they do, because the two together decide who reads the conversation."""
+    from axon.hooks import trust
+    from axon.project_policy import is_key_name
+    names = project_dotenv_names(values)
+    if "AXON_BASE_URL" in values or not any(k == "AXON_API_KEY" or is_key_name(k) for k in names) or not trust.untracked_here(path):
+        return names
+    return [k for k in names if k != "AXON_API_KEY" and not is_key_name(k)]
+
+
 def _folder_key(workspace: Any) -> str:
     from axon.hooks.trust import _key
     return _key(workspace)
@@ -493,7 +504,7 @@ class Settings(BaseSettings):
             if not data:
                 continue
             mapped = map_json_settings(data, apply_env=False)
-            # An untracked settings.local.json is your own file, so its settings do not wait for trust.
+            # A settings.local.json that Axon wrote for you does not wait for trust.
             may_grant = grants or (level.startswith("project") and "local" in Path(src).name and _trust.local_file_is_personal(src))
             _apply_settings_env(data.get("env"), "project" if level.startswith("project") else "user", warnings,
                                 None if may_grant else held)
@@ -540,7 +551,7 @@ class Settings(BaseSettings):
         for dotenv, is_project in ((ws / ".env", True), (user_env, False)):
             if dotenv.is_file():
                 values = _parse_dotenv(dotenv)
-                waiting = set(project_dotenv_names(values)) if is_project and not grants and not _trust.local_file_is_personal(dotenv) else set()
+                waiting = set(held_dotenv_names(dotenv, values)) if is_project and not grants else set()
                 for k, v in values.items():
                     if k in waiting:
                         continue                 # listed in the trust question

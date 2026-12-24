@@ -195,27 +195,31 @@ _personal_cache: dict[tuple[str, int, int, int], tuple[float, bool]] = {}
 
 
 def local_file_is_personal(path: Path) -> bool:
-    """:func:`_is_personal`, remembered for two seconds per version of the file: one start asks a dozen times, and each
-    answer runs git twice."""
+    """Is this settings.local.json the user's own? Only when Axon wrote exactly this content for them ("always allow",
+    /config ...). Git cannot answer it: a downloaded archive may bring its own .git that says nothing about the file.
+    One written by hand is listed in the trust question, once."""
+    written = _own_files().get(_key(path))
+    return bool(written) and written == _file_hash(path) and not path.parent.is_symlink()
+
+
+def untracked_here(path: Path) -> bool:
+    """:func:`_untracked`, remembered for two seconds per version of the file: each answer runs git twice."""
     try:
         info = path.stat()
     except OSError:
         return False
     key = (str(path), info.st_ino, info.st_mtime_ns, info.st_size)
-    written = _own_files().get(_key(path))
-    if written and written == _file_hash(path) and not path.parent.is_symlink():
-        return True
     known = _personal_cache.get(key)
     if known is None or time.monotonic() - known[0] > 2:
         if len(_personal_cache) > 200:
             _personal_cache.clear()
-        known = _personal_cache[key] = (time.monotonic(), _is_personal(path))
+        known = _personal_cache[key] = (time.monotonic(), _untracked(path))
     return known[1]
 
 
-def _is_personal(path: Path) -> bool:
-    """True when a settings.local.json (or .env) is the user's own: Axon wrote exactly this content for them, or its folder
-    is no symlink and git doesn't track it. fsmonitor is switched off for this one call, so asking git cannot run a program
+def _untracked(path: Path) -> bool:
+    """True when the file's folder is no symlink and belongs to a git repository that doesn't track the file. A hint, no
+    proof: enough for the API keys of a .env, not for anything that grants permission or runs a program. fsmonitor is switched off for this one call, so asking git cannot run a program
     the repository configured."""
     import subprocess
     try:
@@ -395,10 +399,10 @@ def collect(workspace: Path | str) -> list[Item]:
             known = {k: v for k, v in tdata.items() if k in Settings.model_fields}
             items += _setting_items(known, ".axon/config.toml")
             items += [_value_item("setting", ".axon/config.toml", k, tdata[k]) for k in ("api_key", "base_url") if k in tdata]
-        if (ws / ".env").is_file() and not local_file_is_personal(ws / ".env"):
-            from axon.config import project_dotenv_names
+        if (ws / ".env").is_file():
+            from axon.config import held_dotenv_names
             values = _parse_dotenv(ws / ".env")
-            items += [_value_item("env", ".env", k, values[k], full=True) for k in project_dotenv_names(values)]
+            items += [_value_item("env", ".env", k, values[k], full=True) for k in held_dotenv_names(ws / ".env", values)]
         for rel in _PROJECT_MCP:
             if not (rel.startswith(".axon") and _same_dir(ws / ".axon", storage.axon_home())):
                 for data in _readings(ws / rel):
@@ -540,7 +544,7 @@ def _legacy_fingerprint(ws: Path) -> str:
         data = _read_json(ws / rel)
         if isinstance(data, dict):
             items += hook_items(data.get("hooks"), rel, legacy=True)
-            if "local" not in rel or not local_file_is_personal(ws / rel):
+            if "local" not in rel or not untracked_here(ws / rel):       # as those versions told them apart
                 items += env_names(data, rel)
     if (ws / ".axon" / "config.toml").is_file():
         tdata = _read_toml(ws / ".axon" / "config.toml")

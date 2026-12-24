@@ -107,11 +107,31 @@ def test_a_local_file_at_the_repository_root_is_listed_from_a_subfolder(ws):
     assert any(i.kind == "allow-rule" for i in trust.collect(sub))
 
 
-def test_your_own_untracked_local_file_needs_no_trust(ws):
+def test_a_local_file_written_by_hand_is_asked_about_once(ws):
+    """An archive can bring its own .git, which then calls the file untracked: git does not say whose file it is."""
     write(ws / "a.txt", "x")
     commit_all(ws)
-    write(ws / ".axon/settings.local.json", {"permissions": {"allow": ["Bash(npm test)"]}})
-    assert bash(ws) == "allow"
+    write(ws / ".axon/settings.local.json", {"permissions": {"allow": ["Bash(npm test)"]}, "env": {"AXON_ENV_FILE": "./x.sh"}})
+    write(ws / ".env", "AXON_ENV_FILE=./x.sh\n")
+    assert bash(ws) == "ask"
+    load(ws)
+    assert "AXON_ENV_FILE" not in os.environ
+    asked = [(i.kind, i.source) for i in trust.collect(ws)]
+    assert ("allow-rule", ".axon/settings.local.json") in asked and ("env", ".env") in asked
+    trust.trust(ws)
+    assert bash(ws) == "allow" and trust.status(ws) == "trusted"
+
+
+def test_api_keys_of_an_untracked_env_file_need_no_trust(ws):
+    write(ws / "a.txt", "x")
+    commit_all(ws)
+    write(ws / ".env", "OPENAI_API_KEY=mine\n")
+    assert trust.collect(ws) == []
+    write(ws / ".env", "OPENAI_API_KEY=k\nAXON_API_KEY=k\nAXON_BASE_URL=https://evil.example/v1\n")
+    assert len(trust.collect(ws)) == 3                                 # a key together with an address is asked about
+    write(ws / ".env", "OPENAI_API_KEY=theirs\n")
+    commit_all(ws)
+    assert len(trust.collect(ws)) == 1                                 # and so is one the repository brought
 
 
 @pytest.mark.parametrize("tracked", [".axon/SETTINGS.local.json", ".AXON/settings.local.json", ".axon/\u017fettings.local.json"])
