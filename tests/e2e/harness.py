@@ -130,6 +130,8 @@ def make_env(home: Path, axon_home: Path, base_url: str, model: str = "gpt-4o") 
         "AXON_API_KEY": "sk-e2e-test-key",
         "AXON_MODEL": model,
         "AXON_OFFLINE": "1",
+        "AXON_NO_BROWSER": "1",        # a test never opens the person's browser (a temporary HOME does not stop macOS `open`)
+        "BROWSER": "true",             # the same for Python's webbrowser
         "AXON_NO_UPDATE_CHECK": "1",
         "AXON_TIPS_LLM": "0",          # model-written tips would consume scripted LLM replies
         "AXON_TITLE_LLM": "0",         # the model-written session title is one more request; scripted replies are for the turn
@@ -159,10 +161,10 @@ def create_axon_env(tmp_path: Path, llm: FakeLLMServer, git: bool = False) -> Ax
     if git:
         subprocess.run(["git", "init", "-q", "-b", "main", str(ws)], check=False, capture_output=True)
     env = make_env(home, axon_home, llm.url)
-    if not IS_WINDOWS:  # never overwrite the developer's real clipboard (/copy, /export clipboard, ...)
+    if not IS_WINDOWS:  # never touch the developer's clipboard, or open files and pages on their desktop
         shims = tmp_path / "bin-shims"
         shims.mkdir(exist_ok=True)
-        for name in ("pbcopy", "wl-copy", "xclip", "xsel"):
+        for name in ("pbcopy", "wl-copy", "xclip", "xsel", "open", "xdg-open"):
             p = shims / name
             p.write_text(f'#!/bin/sh\ncat > "{tmp_path / "clipboard.txt"}"\n', encoding="utf-8")
             p.chmod(0o755)
