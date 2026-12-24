@@ -280,3 +280,35 @@ def test_an_mcp_question_goes_to_the_chat_whose_call_runs(tmp_path):
     two.answer_elicit(eid, "decline", None)
     t.join(5)
     assert box["r"] == {"action": "decline"}
+
+
+def _blocking_hook(monkeypatch, agent, word):
+    real = agent._hook
+    no = SimpleNamespace(blocked=True, stop=False, message="no", session_title="", suppress_original_prompt=False, additional_context="")
+    monkeypatch.setattr(agent, "_hook", lambda event, data=None, *a, **k: no if event == "UserPromptSubmit" and word in data["prompt"]
+                        else real(event, data, *a, **k))
+
+
+def test_a_message_the_turn_never_wrote_down_keeps_its_text(c, env, llm, server, monkeypatch):
+    rt = server.new_runtime()
+    _blocking_hook(monkeypatch, rt.agent, "keep me")
+    c.post("/api/chat/send", {"session": rt.session_id, "text": "keep me"})
+    _wait(lambda: not rt.busy, "the turn")
+    (left,) = server.core.store.waiting_inputs(rt.session_id)
+    assert (left["text"], left["run_id"]) == ("keep me", None)
+
+
+def test_a_queued_message_the_turn_never_wrote_down_waits_again(c, env, llm, server, monkeypatch):
+    rt = server.new_runtime()
+    _blocking_hook(monkeypatch, rt.agent, "second")
+    go, there = threading.Event(), threading.Event()
+    monkeypatch.setattr(rt.agent, "start_session", lambda *_: (there.set(), go.wait(20)), raising=False)
+    c.post("/api/chat/send", {"session": rt.session_id, "text": "first"})
+    assert there.wait(20)
+    for text in ("second", "third"):
+        c.post("/api/chat/send", {"session": rt.session_id, "text": text, "steer": False})
+    go.set()
+    _wait(lambda: not rt.busy, "the turns")
+    assert [(i.text, i.held) for i in rt.agent.message_queue.items] == [("second", True), ("third", True)]
+    assert [r["text"] for r in server.core.store.waiting_inputs(rt.session_id)] == ["second", "third"]
+    assert not [r for r in llm.requests if "third" in r.last_user_text()]

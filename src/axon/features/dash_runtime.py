@@ -560,7 +560,7 @@ class AlreadySettled(DashError):
         text = {"stop": "This request ended when the turn was stopped.",
                 "timeout": "Nobody answered this request in time, so it was refused.",
                 BY_A_RULE: "A rule that was just added allows this, so it does not need an answer any more.",
-                RESTART: "Axon was restarted before this was answered, so it did not run."}.get(by)
+                RESTART: "Axon was restarted before this was answered, so it may not have run."}.get(by)
         super().__init__(text or f"This was already answered on {by}: {CHOICE_WORDS.get(choice, choice)}.", 409)
         self.data = {"choice": choice, "by": by}
 
@@ -594,6 +594,7 @@ class Runtime:
         self._numbered: EventLog | None = None           # the record that the live numbers go on from
         self._stopped: set[str] = set()   # runs that Stop was pressed for
         self._queued: dict[int, str] = {}                # queue item -> the stored message it came from
+        self._taking: dict[int, str] = {}                # the same, for the queued turn that runs now
         self._rules_made = 0              # answers that made a rule, which may cover other requests
         self.server_calls: dict[str, tuple[str, float]] = {}       # calls to MCP servers that run now: (server, since)
         self.pending: dict[str, _Slot] = {}
@@ -740,10 +741,19 @@ class Runtime:
 
     def _sync_queue(self) -> None:
         """Messages that left the agent's queue were given to the turn that runs now."""
-        waiting = {getattr(i, "id", None) for i in getattr(getattr(self.agent, "message_queue", None), "items", [])}
+        queue = getattr(self.agent, "message_queue", None)
+        waiting = queue.unrecorded_ids() if queue is not None else set()
+        detached = getattr(queue, "detached", set())
         for item, iid in list(self._queued.items()):
-            if item not in waiting and self._queued.pop(item, None):
+            if item not in waiting and self._queued.pop(item, None) and item not in detached:
                 self._input_ended(iid, S.INPUT_STARTED)
+
+    def _recorded(self) -> None:
+        """What the running turn was given is in the transcript now: the stored copies can go."""
+        if self.run_id is not None:
+            with contextlib.suppress(StoreError):
+                self.core.store.recorded(self.run_id)
+        self._sync_queue()
 
     def _input_ended(self, iid: str, state: str) -> bool:
         with contextlib.suppress(StoreError):
@@ -822,6 +832,8 @@ class Runtime:
         if orig is None:
             return
         self._run_turn_orig = orig
+        if (queue := getattr(self.agent, "message_queue", None)) is not None:
+            queue.on_commit = self._recorded
 
         def run_turn(user_input: str, **typed: Any) -> Any:          # typed_text and origin pass through
             with storage.for_session(getattr(getattr(self.agent, "settings", None), "workspace", None) or self.workspace, self.session_id):
@@ -895,6 +907,8 @@ class Runtime:
             except AttributeError:
                 pass
             self._run_turn_orig = None
+            if (queue := getattr(self.agent, "message_queue", None)) is not None:
+                queue.on_commit = None
         if getattr(self.agent, "on_agent_message", None) == self.wake:
             self.agent.on_agent_message, self.agent.person_present = None, False
 
@@ -963,7 +977,7 @@ class Runtime:
 
     def _call_change(self, t: str, d: dict[str, Any]) -> Callable[[tuple[int, str, dict[str, Any]]], Any] | None:
         """What an event says about a tool call. The agent sends "permission" before it runs one and goes on when this is
-        stored, so after a crash a call that is still ``pending`` did not run."""
+        stored, so after a crash a call that is still ``pending`` did not run, unless that write failed."""
         store, sid, cid = self.core.store, self.session_id, str(d.get("id") or d.get("tool_use_id") or "")
         if t == "tool_use":
             if d.get("server"):
@@ -1393,12 +1407,26 @@ class Runtime:
         items = self.agent.message_queue.pop_turn()
         if not items or not items[0].text.strip():
             return None, None, {}
-        self.run_id = self._new_run("agent" if items[0].origin == "agent" else "queue", [i for it in items if (i := self._queued.pop(it.id, None))])
+        self._taking = {it.id: i for it in items if (i := self._queued.pop(it.id, None))}
+        self.run_id = self._new_run("agent" if items[0].origin == "agent" else "queue", list(self._taking.values()))
+        self.agent.message_queue.turn_due = True
         if items[0].plain:
             self.agent._model_written_prompt = True
         words = getattr(items[0], "typed_text", None)
         said = {"typed_text": words, "origin": "user"} if words else {}
         return queued_turn_text(self.agent, items), agents_heard(items) if items[0].origin in ("agent", "system") else None, said
+
+    def _hold_unrecorded(self) -> bool:
+        """A queued message that its turn never wrote down waits again, and no further one is sent by itself."""
+        hold = getattr(getattr(self.agent, "message_queue", None), "hold_unrecorded", None)
+        back = hold() if hold else []
+        for item in back:
+            if iid := self._taking.get(item.id):
+                self._queued[item.id] = iid
+        if back:
+            self.hub.emit("note", {"message": "Your queued message was not sent and is still waiting."})
+            self.hub.emit("idle", {"queue": len(self.agent.message_queue)})
+        return bool(back)
 
     def _turn_loop(self, line: str | None, display: str | None, typed: dict[str, Any] | None = None, run: str | None = None) -> None:
         """Run *line* (nothing for a wake), then what is queued."""
@@ -1440,6 +1468,9 @@ class Runtime:
                     self._end_run(run, S.CANCELLED, "interrupted", {"message": "Stopped."})
                     self.hub.emit("idle", {"queue": len(agent.message_queue)})
                     text = run = self.run_id = None
+                    if self._hold_unrecorded():
+                        end_turns()
+                        break
                     continue
                 self._next_display, self._next_run = shown, (run, text)
                 try:
@@ -1454,11 +1485,15 @@ class Runtime:
                     self.hub.emit("error", {"message": f"The turn stopped because of an error: {type(exc).__name__}: {str(exc)[:500]}"})
                 else:
                     if res is None:
+                        agent.message_queue.turn_due = False
                         self.hub.emit("note", {"message": "The turn moved to the background."})
                         while getattr(agent, "busy", False):       # what is queued waits for it
                             time.sleep(0.1)
                 self._drop_run(run)
                 text = run = None
+                if self._hold_unrecorded():
+                    end_turns()
+                    break
         finally:
             self._drop_run(run)
             end_turns()

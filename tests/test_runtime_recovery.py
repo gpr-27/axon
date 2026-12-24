@@ -43,6 +43,7 @@ if state != "queued":
     go("starting")
 if state in ("running", "waiting", "cancelling"):
     go("running")
+    st.recorded(run)
     s.append_turn(AssistantTurn(blocks=[ToolUseBlock(id="c1", name="Bash", input={}), ToolUseBlock(id="c2", name="Bash", input={})], stop_reason="tool_use", usage=Usage()))
     for c in ("c1", "c2"):
         st.add_tool_call(sid, c, "Bash", "h", boot=core.boot_id, run_id=run)

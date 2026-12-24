@@ -648,6 +648,8 @@ class MessageQueue:
         self._saved: Any = None                          # the file last written
         self._taken: list[tuple[QueuedMessage, bool]] = []   # handed out, not yet in the transcript: (item, mid-turn)
         self.detached: set[int] = set()                     # ids that left with their session: still waiting there
+        self.turn_due = False                               # a turn was started and has not written its prompt yet
+        self.on_commit: Callable[[], None] | None = None
 
     # ── the queue file: what the person typed survives a crash or restart ──
     def bind(self, path: Callable[[], Any]) -> None:
@@ -740,10 +742,33 @@ class MessageQueue:
 
     def commit(self) -> None:
         """What was handed out is in the transcript now (or was a command that ran)."""
+        self.turn_due = False
         if self._taken:
             with self._lock:
                 self._taken = []
             self._save()
+        if self.on_commit is not None:
+            self.on_commit()
+
+    def hold_unrecorded(self) -> list[QueuedMessage]:
+        """A turn ended without writing down what it was given (budget, a blocking hook, Esc): that waits again, held,
+        and so does everything the person had behind it. Returns what was put back."""
+        with self._lock:
+            due, self.turn_due = self.turn_due, False
+            back = [it for it, mid in self._taken if not mid] if due else []
+            if not back:
+                return []
+            self._taken = [(it, mid) for it, mid in self._taken if mid]
+            self.items = [*back, *self.items]
+            for it in self.yours():
+                it.held = True
+        self._save()
+        return back
+
+    def unrecorded_ids(self) -> set[int]:
+        """Ids of what still waits, including what a turn holds but has not written down."""
+        with self._lock:
+            return {it.id for it in [*self.items, *(t for t, _ in self._taken)]}
 
     def requeue_uncommitted(self) -> None:
         """A stop between handing a mid-turn message out and writing it down: it waits again."""
@@ -857,6 +882,7 @@ class MessageQueue:
                 return self.take_agent_items() if self.has_agent_items() else []
             self.items = [it for it in self.items if it is not first]
             self._taken.append((first, False))
+            self.turn_due = False
             return [first]
 
     def drain_steer(self) -> list[QueuedMessage]:

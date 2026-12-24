@@ -1572,6 +1572,7 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
     agent._turn_seconds = None
     try:
         with listener:
+            agent.message_queue.turn_due = True                 # until the prompt is in the transcript
             if _use_turn_thread(agent):
                 res = agent.run_turn_threaded(turn_input, **_typed(typed_text))
             else:
@@ -1588,6 +1589,7 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
         print(f"\n  {ROSE}Error during execution: {type(e).__name__}: {e}{RST}\n")
         return
     if res is None:  # moved to the background with Ctrl+B
+        agent.message_queue.turn_due = False
         bg = getattr(agent, "_active_bg", None)
         tag = getattr(bg, "id", "background")
         print(f"\n  {CYAN}⇢ Turn moved to the background ({tag}).{RST} {SLATE}Prompts you send now are queued until it "
@@ -1840,8 +1842,13 @@ def drain_queue(agent: Any, renderer: Any) -> bool:
             print("\n  Stopped queued prompt.\n")
             return True
         finally:
+            held = agent.message_queue.hold_unrecorded()
             agent.message_queue.commit()          # a queued command writes nothing that would commit it
             after_queued_run(agent, nxt.id)
+            if held:
+                print("  Your queued message was not sent and is still waiting. /q send sends it, /q drop removes it.\n")
+        if held:
+            break
     return True
 
 

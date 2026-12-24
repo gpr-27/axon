@@ -1,5 +1,6 @@
 """The waiting messages: saved, held after a restart, never re-sent, and only the person's are listed or changed."""
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 from axon.agent import queue_ops
 from axon.agent.state import MessageQueue
@@ -117,3 +118,21 @@ def test_clear_keeps_the_old_sessions_held_messages(workspace, monkeypatch, tmp_
 
     assert not agent.message_queue.items
     assert "for later" in old.read_text()
+
+
+def test_a_queued_prompt_that_the_turn_never_wrote_down_is_held(workspace, monkeypatch, tmp_path):
+    from fakes import FakeProvider
+    from test_core_helpers import make_agent
+
+    from axon import cli
+    monkeypatch.setenv("AXON_HOME", str(tmp_path / "home"))
+    agent = make_agent(FakeProvider([]), workspace, mode="bypass")
+    blocked = SimpleNamespace(blocked=True, stop=False, message="no", session_title="", suppress_original_prompt=False,
+                              additional_context="")
+    monkeypatch.setattr(agent, "_hook", lambda event, *_a, **_k: blocked if event == "UserPromptSubmit" else None)
+    agent.message_queue.push("first words")
+    agent.message_queue.push("second words")
+
+    assert cli.drain_queue(agent, MagicMock())
+
+    assert [(i.text, i.held) for i in agent.message_queue.items] == [("first words", True), ("second words", True)]

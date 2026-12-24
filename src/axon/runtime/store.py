@@ -390,6 +390,14 @@ class Store:
         return db.execute("UPDATE inputs SET state = ?, run_id = coalesce(?, run_id), text = '', typed = '{}', shown = '' "
                           "WHERE id = ? AND state = ?", (state, run_id, input_id, S.INPUT_QUEUED)).rowcount == 1
 
+    def recorded(self, run_id: str) -> None:
+        """The running turn's prompt is in the transcript: the messages it was made of are not kept here any more."""
+        with self.tx() as db:
+            if not (self._is(db, run_id, S.RUNNING) or self._is(db, run_id, S.WAITING)):
+                return
+            for r in db.execute("SELECT id FROM inputs WHERE run_id = ? AND state = ?", (run_id, S.INPUT_QUEUED)).fetchall():
+                self._end_input(db, r[0], S.INPUT_STARTED, run_id)
+
     @staticmethod
     def _seen(db: sqlite3.Connection, client: str) -> None:
         db.execute("INSERT INTO clients VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen",
@@ -431,10 +439,7 @@ class Store:
         now = time.time()
         db.execute("UPDATE runs SET state = ?, started = coalesce(started, ?), ended = ?, stop_reason = ?, error = ? WHERE id = ?",
                    (to, now if to == S.RUNNING else None, now if to in S.ENDED else None, stop_reason, self.clean(error)[:2000], run_id))
-        if to == S.RUNNING:
-            for r in db.execute("SELECT id FROM inputs WHERE run_id = ? AND state = ?", (run_id, S.INPUT_QUEUED)).fetchall():
-                self._end_input(db, r[0], S.INPUT_STARTED, run_id)
-        elif to in S.ENDED:
+        if to in S.ENDED:
             db.execute("UPDATE inputs SET state = ? WHERE run_id = ? AND state = ?", (S.INPUT_DONE, run_id, S.INPUT_STARTED))
             # stopped before it began: the message was never sent, so it waits for the person again
             db.execute("UPDATE inputs SET run_id = NULL WHERE run_id = ? AND state = ?", (run_id, S.INPUT_QUEUED))
