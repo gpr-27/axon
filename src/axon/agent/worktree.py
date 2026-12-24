@@ -9,6 +9,7 @@ import logging
 import os
 import tempfile
 import threading
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from axon import childenv
@@ -63,6 +64,26 @@ def _repo_lock(workspace: Path) -> Iterator[None]:
 
 def _names(paths: list[str]) -> str:
     return ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+
+
+def _fold(name: str) -> str:
+    """One key for names a file system may treat as the same file (letter case, composed or decomposed accents)."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold())
+
+
+def _respelled(root: Path, name: str, listed: dict[Path, set[str]]) -> bool:
+    """True when *name* is on disk only under another spelling, in any of its parts."""
+    folder = root
+    for part in Path(name).parts:
+        if folder not in listed:
+            try:
+                listed[folder] = set(os.listdir(folder))
+            except OSError:
+                return False
+        if part not in listed[folder]:
+            return os.path.lexists(folder / part)
+        folder = folder / part
+    return False
 
 
 # A file's state: None (absent), ("link", target), ("file", bytes, executable) or ("dir",).
@@ -143,18 +164,31 @@ def _plan(info: WorktreeInfo, head: str, root: Path) -> list[tuple[str, tuple | 
     changes = [(parts[i].lstrip(":").split(), parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
     deleted = {name for meta, name in changes if meta[1] == "000000"}
     plan, problems = [], []
+    spelled: dict[str, str] = {}
+    for _meta, name in changes:
+        for part in (Path(name), *list(Path(name).parents)[:-1]):
+            other = spelled.setdefault(_fold(part.as_posix()), part.as_posix())
+            if other != part.as_posix():
+                problems.append(f"{other} and {part.as_posix()} (names that differ only in letter case or accents)")
+    listed: dict[Path, set[str]] = {}
     for meta, name in changes:
         old_mode, new_mode = meta[0], meta[1]
         if "160000" in (old_mode, new_mode):
             problems.append(f"{name} (a submodule or nested repository)")
             continue
         parents = list(Path(name).parents)[:-1]
+        if _respelled(root, name, listed):
+            problems.append(f"{name} (your folder spells it with other letter case or accents)")
+            continue
         if any((root / p).is_symlink() or ((root / p).is_file() and p.as_posix() not in deleted) for p in parents):
             problems.append(f"{name} (part of its folder path is a file or a link in your folder)")
             continue
         base, new = _committed(info.worktree_path, info.base_commit, name, old_mode), _committed(info.worktree_path, head, name, new_mode)
         under_file = any((root / p).is_file() for p in parents)     # a file that becomes a folder in this same change
         current = None if under_file else _state(root / name)
+        if current == ("dir",) and all(f.relative_to(root).as_posix() in deleted
+                                       for f in (root / name).rglob("*") if f.is_symlink() or not f.is_dir()):
+            current = None                        # a folder that becomes a file in this same change
         if current == new:
             continue
         if current == base:
@@ -168,7 +202,7 @@ def _plan(info: WorktreeInfo, head: str, root: Path) -> list[tuple[str, tuple | 
         else:
             problems.append(f"{name} (it changed in your folder in the same place)")
     if problems:
-        raise _NotApplied(f"these would conflict with your files: {_names(problems)}.")
+        raise _NotApplied(f"these would conflict with your files: {_names(list(dict.fromkeys(problems)))}.")
     return sorted(plan, key=lambda step: step[2] is not None)     # deletions first
 
 
@@ -180,12 +214,18 @@ def _apply(info: WorktreeInfo, head: str) -> int:
     plan = _plan(info, head, root)
     # The originals are saved first: if this process is killed half-way, they are all still there.
     backup = _common_dir(info.base_workspace) / "axon-apply" / (info.branch_name or info.worktree_path.name).replace("/", "-")
+    backup = backup.with_name(f"{backup.name}-{uuid.uuid4().hex[:8]}")    # never over an earlier run's originals
     backup.mkdir(parents=True, exist_ok=True)
     manifest = []
+    modes: dict[str, int] = {}
     for i, (name, current, _new) in enumerate(plan):
         if current is not None:
             (backup / str(i)).write_bytes(current[1])
-        manifest.append({"path": name, "was": current[0] if current else None, "copy": str(i) if current else None})
+            os.chmod(backup / str(i), 0o600)
+            if current[0] == "file":
+                modes[name] = (root / name).stat().st_mode & 0o7777
+        manifest.append({"path": name, "was": current[0] if current else None, "copy": str(i) if current else None,
+                         "mode": modes.get(name)})
     (backup / "manifest.json").write_text(json.dumps({"root": str(root), "worktree": str(info.worktree_path), "files": manifest}),
                                           encoding="utf-8")
     done: list[tuple[str, tuple | None]] = []
@@ -195,11 +235,18 @@ def _apply(info: WorktreeInfo, head: str) -> int:
                 raise _NotApplied(f"{name} changed while the changes were being applied.")
             done.append((name, current))
             _step(root, name, new)
+        written: dict[Path, set[str]] = {}
+        for name, _current, new in plan:           # every file is where and what it should be, or all of it is undone
+            there = _state(root / name)
+            if new is not None and (there is None or there[:2] != new[:2] or _respelled(root, name, written)):
+                raise _NotApplied(f"{name} did not end up as written.")
     except BaseException as e:
         failed = []
         for name, current in reversed(done):
             try:
                 _step(root, name, current)
+                if name in modes:
+                    os.chmod(root / name, modes[name])
             except OSError:
                 failed.append(name)
         if failed:
@@ -342,7 +389,10 @@ class WorktreeManager:
                 name = entry[3:]
                 if not (set(Path(name).parts) & _CACHES or name.endswith((".pyc", ".pyo"))):
                     found.append(name)
+        listed: dict[Path, set[str]] = {}
         for entry in _git(info.worktree_path, "ls-files", "-s", "-z").stdout.decode("utf-8", "surrogateescape").split("\0"):
+            if entry and _respelled(info.worktree_path, entry.split("\t", 1)[1], listed):
+                found.append(entry.split("\t", 1)[1] + " (renamed only by letter case or accents)")
             if entry.startswith("160000 "):
                 name = entry.split("\t", 1)[1]
                 folder = info.worktree_path / name
@@ -354,6 +404,11 @@ class WorktreeManager:
     def commit_all(cls, info: WorktreeInfo) -> str:
         """Commit whatever is uncommitted in the worktree and make sure its branch holds it. Returns '' or why it failed."""
         try:
+            ref = f"refs/heads/{info.branch_name}"
+            on = _git(info.worktree_path, "symbolic-ref", "-q", "HEAD").stdout.decode().strip()
+            if on and on != ref:                   # the subagent switched to another branch: commit there would move it
+                if _git(info.worktree_path, "update-ref", "--no-deref", "HEAD", cls.head_commit(info.worktree_path)).returncode != 0:
+                    return "it is on another branch and could not be detached from it"
             if _git(info.worktree_path, "status", "--porcelain").stdout.strip():
                 added = _git(info.worktree_path, "add", "-A", timeout=120)
                 if added.returncode != 0:
@@ -364,10 +419,9 @@ class WorktreeManager:
                 if res.returncode != 0 and _git(info.worktree_path, "diff", "--cached", "--quiet").returncode != 0:
                     return (res.stderr or res.stdout).decode("utf-8", "replace").strip() or "git commit failed"
             head = cls.head_commit(info.worktree_path)
-            ref = f"refs/heads/{info.branch_name}"
             if head and info.branch_name and _git(info.worktree_path, "rev-parse", ref).stdout.decode().strip() != head:
                 if _git(info.worktree_path, "merge-base", "--is-ancestor", ref, head).returncode != 0:
-                    ref += "-head"                       # the branch has commits of its own: leave them where they are
+                    ref += f"-head-{head[:8]}"          # the branch has commits of its own: leave them where they are
                 _git(info.worktree_path, "update-ref", ref, head)
         except Exception as e:  # noqa: BLE001 - the worktree stays as it is, which loses nothing
             return str(e)
