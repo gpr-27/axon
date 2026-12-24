@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from axon import platform as plat
 from axon.session.store import DashboardSession, clean_session_topic, load_dashboard_sessions
 from axon.ui.picker import SelectItem, Selector
+from axon.ui.render import cost_note
 from axon.ui.theme import BOLD, CYAN, DARK_SLATE, GOLD, MINT, RST, SLATE, WHITE, sanitize
 
 if TYPE_CHECKING:
@@ -100,8 +101,7 @@ def _session_row(s: DashboardSession) -> Any:
         title_s = f"{BOLD}{WHITE}{title_s}{RST}" if selected else (f"{MINT}{title_s}{RST}" if s.is_current else f"{WHITE}{title_s}{RST}")
         tag = f"{CYAN}#{s.tags[0][:10]}{RST}" if s.tags else ""
         tag_s = plat.pad_to(tag, 12)
-        cost = f"{GOLD}${s.total_cost:.4f}{RST}" if s.total_cost > 0 else f"{DARK_SLATE}$0.0000{RST}"
-        meta = f"{cost} {DARK_SLATE}·{RST} {SLATE}{_fmt_tokens(s.total_tokens)} tok · {format_time_ago(s.updated_at)}{RST}"
+        meta = f"{SLATE}{_fmt_tokens(s.total_tokens)} tok · {format_time_ago(s.updated_at)}{cost_note(s.total_cost)}{RST}"
         left = f"{dot} {star} {title_s} {tag_s} "
         room = width - plat.str_width(left) - plat.str_width(meta) - 2
         preview = plat.truncate_ansi(" ".join(s.last_message.split()), max(0, room)) if room > 8 else ""
@@ -147,7 +147,7 @@ def run_session_dashboard(agent: Agent) -> str | None:
     def subtitle() -> str:
         total = sum(s.total_cost for s in sessions)
         toks = sum(s.total_tokens for s in sessions)
-        return f"{len(sessions)} chats · ${total:.4f} · {_fmt_tokens(toks)} tok"
+        return f"{len(sessions)} chats{cost_note(total)} · {_fmt_tokens(toks)} tok"
 
     def refresh(sel: Selector) -> None:
         nonlocal sessions

@@ -106,7 +106,9 @@ def handle_status(agent: Any, arg: str) -> CommandResult:
     msgs = len(agent.conversation.messages)
     kv("Context", f"{msgs} messages · ~{fmt_tokens(sum(estimate_tokens(m.get('content', '')) for m in agent.conversation.messages))} tokens")
     try:
-        kv("Cost", f"{GOLD}{fmt_usd(agent.ledger.total(), 5)}{RST} {SLATE}({plural(len(agent.ledger.entries), 'call')}){RST}")
+        from axon.ui import render
+        if render.USAGE_SUMMARY:
+            kv("Cost", f"{GOLD}{fmt_usd(agent.ledger.total(), 5)}{RST} {SLATE}({plural(len(agent.ledger.entries), 'call')}){RST}")
     except Exception:
         pass
     q = getattr(agent, "message_queue", None)

@@ -749,7 +749,8 @@ def _resume(agent: Any, session_id: str, say: Callable[[str], None], restore_mod
     _journal("resume", {"session": session_id, "title": state.get("title") or "",
                         "messages": len(agent.conversation.messages)}, agent=agent)
     name = f" \"{state['title']}\"" if state.get("title") else ""
-    say(f"Resumed session {session_id}{name} ({len(agent.conversation.messages)} msgs · {tot_tok:,} tokens · ${agent.ledger.total():.5f})")
+    from axon.ui.render import cost_note
+    say(f"Resumed session {session_id}{name} ({len(agent.conversation.messages)} msgs · {tot_tok:,} tokens{cost_note(agent.ledger.total(), 5)})")
     replayed = False
     if replay and state.get("turns") and sys.stdout.isatty() and agent.conversation.messages:
         try:   # interactive: redraw the conversation like it looked live (prompts, tools, results, answers)

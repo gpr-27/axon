@@ -434,3 +434,33 @@ def test_the_settings_menu_lines_its_values_up(monkeypatch):
     system_cmds._config_panel(SimpleNamespace(settings=SimpleNamespace(theme="axon", auto_effort=True, tips=False)))
     rows = {it.value: it.label for it in shown}
     assert rows["theme"].index("axon") == rows["auto_effort"].index("on") == rows["tips"].index("off")
+
+
+def test_the_restored_heading_is_one_row_as_wide_as_its_bottom(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from axon.session import interactive
+    monkeypatch.setattr(render, "USAGE_SUMMARY", False)
+    conv = SimpleNamespace(messages=[{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}])
+    ledger = SimpleNamespace(total_input_tokens=10_000, total_output_tokens=228, total_cost=0.0256)
+    for cols in (50, 80, 120):
+        monkeypatch.setattr(interactive, "term_width", lambda cols=cols: cols)
+        interactive.render_restored_conversation(conv, "session_20261224_174449_workspace_78ce7a", ledger=ledger)
+        rows = [strip_ansi(r) for r in capsys.readouterr().out.splitlines()]
+        top, bottom = next(r for r in rows if "╭──" in r), next(r for r in rows if "╰──" in r)
+        assert display_width(top) == display_width(bottom) < cols and top.endswith("╮")
+        assert "$" not in "\n".join(rows)
+
+
+def test_costs_are_left_out_of_lists_unless_asked_for(monkeypatch):
+    monkeypatch.setattr(render, "USAGE_SUMMARY", False)
+    assert render.cost_note(0.5) == ""
+    monkeypatch.setattr(render, "USAGE_SUMMARY", True)
+    assert strip_ansi(render.cost_note(0.5, 2)).strip().endswith("$0.50")
+
+
+def test_the_note_under_a_stopped_turn_breaks_between_words(monkeypatch):
+    monkeypatch.setattr(render, "term_width", lambda: 50)
+    rows = [strip_ansi(r) for r in render.footer_rows("interrupted", 2.0, [], kept=True)]
+    assert all(display_width(r) <= 44 for r in rows[1:])
+    assert " ".join(r.strip() for r in rows[1:]) == "Work done so far is kept · type continue to resume"

@@ -458,7 +458,8 @@ def handle_compact(agent: Any, arg: str) -> CommandResult:
         call = f"{int(u.input or 0):,} in · {int(u.output or 0):,} out"
         try:
             from axon.providers.pricing import cost_for
-            call += f" · {fmt_usd(cost_for(agent.settings.model, u), 4)}"
+            from axon.ui.render import cost_note
+            call += cost_note(cost_for(agent.settings.model, u))
         except Exception:
             pass
     if conv.messages == original:

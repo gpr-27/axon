@@ -1047,6 +1047,11 @@ def footer_error(stop_reason: str, error: Any, final_text: Any) -> str:
     return text[at + 2:] if at >= 0 else text
 
 
+def cost_note(cost: Any, places: int = 4) -> str:
+    """' · $0.0123' for the end of a line, or nothing unless ``usage_summary`` is on."""
+    return f" {glyph('dot')} ${float(cost or 0):.{places}f}" if USAGE_SUMMARY else ""
+
+
 def footer_parts(llm_calls: int, tool_count: int, in_t: int, out_t: int, cost: Any, turn_cost: float | None = None,
                  context: tuple[int, int] = (0, 0)) -> list[str]:
     """The figures after 'Done in 4.8s' when ``usage_summary`` is on."""
@@ -1095,10 +1100,9 @@ def footer_rows(stop_reason: str, elapsed: float | None, parts: list[str], *, ra
             err_rows = err_rows[:6] + ["…"]
         rows += [f"{ERROR}{r}{RST}" for r in err_rows]
     if stop_reason in ("error", "exception", "interrupted"):
-        if kept:
-            rows.append(f"{MUTED}Work done so far is kept {glyph('dot')} type {BOLD}continue{RST}{MUTED} to resume{RST}")
-        else:
-            rows.append(f"{MUTED}Nothing was done yet {glyph('dot')} {BOLD}/retry{RST}{MUTED} sends your message again{RST}")
+        note = (f"{MUTED}Work done so far is kept {glyph('dot')} type {BOLD}continue{RST}{MUTED} to resume{RST}" if kept else
+                f"{MUTED}Nothing was done yet {glyph('dot')} {BOLD}/retry{RST}{MUTED} sends your message again{RST}")
+        rows += wrap_ansi(note, max(20, term_width() - 6))
     if stop_reason == "declined":
         rows.append(f"{MUTED}Tell Axon what to do instead{RST}")
     return rows
@@ -4386,7 +4390,7 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
             out.append(f"{v}  {WARNING}{glyph('warn')} {_one_line(d.get('error', '') or 'provider error', 100)} {dot} retried in {float(d.get('delay_s') or 0):.1f}s (retry {d.get('attempt')} of {d.get('max_attempts')}){RST}")
         elif kind == "compaction":
             out.append(f"{v}  {INFO}{glyph('info')} context compacted{RST} {MUTED}{_fmt_tokens(int(d.get('tokens_before') or 0))} {glyph('arrow')} "
-                       f"{_fmt_tokens(int(d.get('tokens_after') or 0))} tokens {dot} ${float(d.get('cost') or 0):.4f}"
+                       f"{_fmt_tokens(int(d.get('tokens_after') or 0))} tokens{cost_note(d.get('cost'))}"
                        + (f" {dot} no model summary, facts kept by Axon" if d.get("fallback") else "") + RST)
         elif kind == "subagent":
             label = _one_line(d.get("title", "") or d.get("agent_type", "") or "subagent", 50)
@@ -4395,7 +4399,8 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
                 facts.append(_plural(int(d.get("iterations") or 0), "step"))
             if d.get("duration_s"):
                 facts.append(f"{float(d.get('duration_s') or 0):.1f}s")
-            facts.append(f"${float(d.get('cost') or 0):.4f}")
+            if USAGE_SUMMARY:
+                facts.append(f"${float(d.get('cost') or 0):.4f}")
             out.append(f"{v}  {CYAN}{glyph('play')} subagent{RST} {TEXT}{label}{RST} {MUTED}"
                        + f" {dot} ".join(f for f in facts if f) + RST)
             for sub in d.get("steps") or []:
