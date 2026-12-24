@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import _thread
 import contextlib
+import signal
 import json
 import threading
 import time
@@ -172,9 +173,14 @@ def test_esc_reaches_tools_that_run_side_by_side(workspace: Path) -> None:
     def press_esc() -> None:
         started.wait(5)
         _thread.interrupt_main()
-    threading.Thread(target=press_esc, daemon=True).start()
-    with contextlib.suppress(KeyboardInterrupt):
-        agent.run_turn("go")
+    # interrupt_main() does nothing while SIGINT is ignored, as it is for tests started from a background job
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        threading.Thread(target=press_esc, daemon=True).start()
+        with contextlib.suppress(KeyboardInterrupt):
+            agent.run_turn("go")
+    finally:
+        signal.signal(signal.SIGINT, before)
     end = time.monotonic() + 5
     while len(stopped) < 2 and time.monotonic() < end:
         time.sleep(0.01)

@@ -5,6 +5,7 @@ import re
 
 from axon.features import dashboard_web as w
 from axon.features.dash_mobile_css import MOBILE_CSS, MOBILE_JS
+from axon.features.dash_web_files import web_file
 
 
 def test_viewport_covers_the_notch_and_does_not_lock_zoom():
@@ -25,6 +26,8 @@ def test_menus_and_modals_become_bottom_sheets_with_safe_area():
 
 def test_assets_include_the_mobile_layer_last():
     css, _ = w.asset("app.css")
-    assert css.rstrip().endswith(MOBILE_CSS.rstrip())
+    frame = web_file("css/tokens.css") + web_file("css/shell.css")            # the design's colours and frame come after
+    assert css.rstrip().endswith((MOBILE_CSS + frame).rstrip())
+    assert not re.search(r"(input|textarea|select)\b[^{}]*\{[^}]*font", frame)       # they leave the 16px form controls alone
     js, _ = w.asset("app.js")
     assert "visualViewport" in js and MOBILE_JS in js

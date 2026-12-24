@@ -6,6 +6,7 @@ import os
 import pytest
 
 from axon.providers.base import ToolUseBlock
+from axon.untrusted import unwrap
 from tests.fakes import FakeProvider
 from tests.test_core_helpers import make_agent
 
@@ -20,7 +21,7 @@ def run(workspace):
 
 def test_a_failed_command_is_an_error_result_with_the_same_text(run):
     result = run("Bash", command="echo boom; exit 3")
-    assert result.is_error and result.content.startswith("Command exited with non-zero code 3.\nOutput:\nboom")
+    assert result.is_error and unwrap(result.content).startswith("Command exited with non-zero code 3.\nOutput:\nboom")
     assert run("Bash", command="exit 2").is_error
     assert not run("Bash", command="echo fine").is_error
     assert not run("Bash", command="grep nothing /dev/null").is_error     # exit 1 means "no match"

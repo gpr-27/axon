@@ -197,7 +197,7 @@ def test_settings_page_has_every_row_and_controls_work():
 
 @needs_node
 def test_settings_tab_is_first_and_default():
-    assert JS_SETTINGS.index("['appearance', 'Appearance']") < JS_SETTINGS.index("['providers', 'Providers']")
-    assert "(rest || 'appearance')" in JS_SETTINGS
+    assert JS_SETTINGS.index("['appearance', 'Appearance']") < JS_SETTINGS.index("['providers', 'Model and keys']")
+    assert "? asked : 'appearance'" in JS_SETTINGS
     r = _run("console.log(JSON.stringify({ok: typeof viewSettings === 'function'}))", with_settings=True)
     assert r["ok"]

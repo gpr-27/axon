@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import PurePath
 from typing import Any
 
+from axon.untrusted import unwrap
+
 _log = logging.getLogger(__name__)
 _order = itertools.count(1)        # one sequence for every agent in the process, so merged facts keep their real order
 _lock = threading.RLock()
@@ -405,7 +407,8 @@ def record(agent: Any, tool: str, args: Any, content: Any, is_error: bool, chang
     try:
         led = ledger(agent)
         with _lock:
-            led.add(_facts(led, tool, args if isinstance(args, dict) else {}, str(content), bool(is_error), changes))
+            # the model's copy is marked as outside text; the exit status is read off the first line of the real one
+            led.add(_facts(led, tool, args if isinstance(args, dict) else {}, unwrap(str(content)), bool(is_error), changes))
     except Exception:
         _log.warning("could not record what a %s call did", tool, exc_info=True)
 

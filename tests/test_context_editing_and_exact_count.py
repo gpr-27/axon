@@ -152,7 +152,7 @@ def test_event_reaches_dashboard_and_sdk_as_context_edit() -> None:
     from axon.features.sdk import event_to_dict
     d = event_to_dict(ContextEditEvent(cleared_tool_uses=2, cleared_input_tokens=5000, message="m"))
     assert d is not None and d["type"] == "context_edit" and d["message"] == "m"
-    js = (Path(wire.__file__).parents[1] / "features" / "dash_js_chat.py").read_text(encoding="utf-8")
+    from axon.features.dash_js_chat import JS_CHAT as js
     assert "case 'context_edit'" in js
 
 

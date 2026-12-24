@@ -39,7 +39,8 @@ def test_the_web_page_shows_dollars_in_the_chat_only_with_usage_summary(monkeypa
     monkeypatch.setattr(render, "USAGE_SUMMARY", True)
     assert '<body class="cost-on">' in web.index_html()
     assert "const COST_ON = document.body.classList.contains('cost-on');" in web.APP_JS
-    assert "if (!COST_ON) return null;" in web.APP_JS          # the per-turn usage table
+    assert "COST_ON ? 'Cost' : null" in web.APP_JS and "COST_ON ? h('td'" in web.APP_JS      # the per-turn usage table
+    assert "ev.cost && COST_ON ?" in web.APP_JS and "ev.cost_full && COST_ON ?" in web.APP_JS  # compaction and large input notes
 
 
 def test_status_line_and_subagent_panel_hide_dollars_by_default(monkeypatch) -> None:

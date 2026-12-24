@@ -146,11 +146,14 @@ def test_a_command_that_never_arrived_is_handed_over_again(bridge):
     assert c.end().out == "x"
 
 
-def test_closing_the_panel_fails_its_commands_at_once_and_only_its_own(server, bridge):
+def test_closing_the_tab_fails_its_commands_at_once_and_only_its_own(server, bridge):
     seen(bridge, "tab1", "tab2")
     a, b = Call(bridge, "read", owner="tab1", timeout=30), Call(bridge, "read", owner="tab2", timeout=30)
     time.sleep(0.1)
-    post(server, "/browser/panel_closed", {"panel": "tab1", "page": "pg"})
+    post(server, "/browser/panel_closed", {"panel": "tab1", "page": "pg"})   # only the panel: the worker serves its tab on
+    time.sleep(0.2)
+    assert a.is_alive()
+    post(server, "/browser/panel_closed", {"panel": "tab1"})                 # the tab is gone
     assert "closed" in a.end(1).err and a.seconds < 1.5 and b.is_alive()
     bridge.deliver(take(bridge, "tab2")["id"], True, "b", "")
     assert b.end().out == "b"

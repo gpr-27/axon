@@ -282,7 +282,7 @@ def test_chat_title_menu_actions_need_a_confirmed_delete(c, env):
 # ─── the page ───────────────────────────────────────────────────────────────
 
 def test_toolbar_panels_and_footer_are_in_the_page():
-    for needle in ("data-wb': 'terminal'", "data-wb': 'changes'", "data-wb': 'browser'", "data-wb': 'files'", "tbicons", "wbTitleMenu", "wbFooter(C)", "SpeechRecognition",
+    for needle in ("wbToggle('terminal')", "tab('changes'", "wbToggle('browser')", "tab('files'", "tbicons", "wbTitleMenu", "wbFooter(C)", "SpeechRecognition",
                    "Speech is sent to your browser", "rwrap", "rpbody", "ide-body"):
         assert needle in APP_JS, needle
     assert APP_JS.count("Create PR") >= 1 and "confirm: true, push: push.checked" in APP_JS
