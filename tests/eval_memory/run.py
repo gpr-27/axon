@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from eval_memory import corpus, fresh, statements  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parents[2]))  # tests.fakes
+from eval_memory import corpus, fresh, heldout, statements  # noqa: E402
 
 
 def toks(s: str) -> int:
@@ -194,15 +195,90 @@ def statements_kept(root: Path) -> dict[str, Any]:
 
 
 def extraction() -> dict[str, Any]:
-    """``tuning`` and ``review`` were read while the rules were written; the two held-out sets were not used for that."""
+    """``tuning`` and ``review`` were read while the rules were written; the held-out sets were not used for that."""
     from axon.agent.auto_memory import extract_facts
     sets = {"tuning": (statements.DURABLE[0::2], statements.NOT_DURABLE[0::2]), "held_out": (statements.DURABLE[1::2], statements.NOT_DURABLE[1::2]),
-            "review": (fresh.REVIEW_DURABLE, fresh.REVIEW_PASSING), "held_out_2": (fresh.DURABLE, fresh.PASSING)}
+            "review": (fresh.REVIEW_DURABLE, fresh.REVIEW_PASSING), "held_out_2": (fresh.DURABLE, fresh.PASSING), "held_out_3": (heldout.DURABLE, heldout.PASSING)}
     out = {}
     for name, (yes, no) in sets.items():
         tp, fp = sum(bool(extract_facts(s)) for s in yes), sum(bool(extract_facts(s)) for s in no)
         out[name] = {"recall": round(tp / len(yes), 3), "false_saves": f"{fp}/{len(no)}", "precision": round(tp / max(1, tp + fp), 3)}
     return out
+
+
+def secrets_kept(root: Path) -> dict[str, Any]:
+    """Held-out secrets typed with "Remember that", and look-alikes that must stay as they are."""
+    from axon.agent import auto_memory as am
+    from axon.features import memory_files as mf
+    ws = root / "secrets"
+    ws.mkdir()
+    pairs = heldout.secrets()
+    for text, _ in pairs:
+        am.save_facts(ws, am.extract_facts(f"Remember that {text}"))
+    typed = body(ws)
+    for i, (text, _) in enumerate(pairs):
+        mf.write_memory(ws, "project", name=f"Access {i}", body=f"- {text}", file=f"access-{i}.md")
+    written = body(ws)
+    alarms = [t for t in heldout.LOOK_ALIKES if mf.scan_secrets(t)]
+    return {"secrets": len(pairs), "stored_by_capture": sum(v in typed for _, v in pairs), "stored_by_note_write": sum(v in written for _, v in pairs),
+            "missed": [t for t, v in pairs if v in written], "look_alikes": len(heldout.LOOK_ALIKES), "false_alarms": alarms}
+
+
+def deletions(root: Path) -> dict[str, Any]:
+    """Forget 30 facts, then try to bring them back: typed again, a re-read of the folder, a restart with a second process, a dream."""
+    from axon.agent import auto_memory as am
+    from axon.features import memory_dream as md
+    from axon.features import memory_hub as hub
+    from axon.providers.base import AssistantTurn, TextBlock
+    from tests.fakes import FakeProvider
+    ws = root / "del"
+    ws.mkdir()
+    gone = statements.DURABLE[:60:2]
+    for t in [*gone, "The api port is 9090."]:
+        am.save_facts(ws, [am.Fact(t, "facts")])
+    for t in gone:
+        hub.forget(ws, hub.forget_matches(ws, t))
+    back = lambda: sum(t in body(ws) for t in gone)  # noqa: E731
+    out: dict[str, Any] = {"deleted": len(gone), "after_forget": back()}
+    for t in gone:
+        am.capture(ws, t)
+    out["after_typed_again"] = back()
+    if has_store():
+        from axon.memory import store
+        store.get().sync(ws, whole=True)
+    out["after_reread"] = back()
+    code = ("import sys\nfrom pathlib import Path\nfrom axon.agent import auto_memory as am\nfrom axon.agent.memory import MemoryLoader\n"
+            "ws = Path(sys.argv[1]); MemoryLoader(ws).load_startup(include_managed=False)\n"
+            "for t in sys.argv[2:]: am.capture(ws, t)")
+    subprocess.run([sys.executable, "-c", code, str(ws), *gone], env=dict(os.environ), check=True, timeout=120)
+    out["after_second_process"] = back()
+    answer = '<note file="dreamt.md" name="Dreamt" type="project">\n' + "\n".join(f"- {t}" for t in gone) + "\n- The api port is 9090.\n</note>"
+    try:
+        p = md.dream(ws, FakeProvider([AssistantTurn(blocks=[TextBlock(answer)], stop_reason="end_turn")]), "m")
+        md.apply(ws, p)
+    except RuntimeError as e:
+        out["dream_refused"] = str(e)
+    out["after_dream"] = back()
+    return out
+
+
+def scopes(root: Path) -> dict[str, Any]:
+    """Facts saved in one folder, asked for from folders whose names collide with it or nest in it."""
+    from axon.agent import auto_memory as am
+    dirs = [root / "sc" / p for p in ("app-web", "app web", "app/web", "app", "app/web/inner")]
+    for d in dirs:
+        d.mkdir(parents=True, exist_ok=True)
+    mine = {d: f"The project codeword is marker{i}." for i, d in enumerate(dirs)}
+    for d, t in mine.items():
+        am.save_facts(d, [am.Fact(t, "facts")])
+    hits = 0
+    for d in dirs:
+        seen = _start(d)
+        if has_store():
+            from axon.memory import retrieve, store
+            seen += " ".join(h.fact["text"] for h in retrieve.recall(store.get(), d, "what is the project codeword marker?").hits)
+        hits += sum(t in seen for o, t in mine.items() if o != d)
+    return {"folders": len(dirs), "own_found": sum(mine[d] in body(d) for d in dirs), "cross_scope_hits": hits}
 
 
 def two_writers(root: Path) -> dict[str, Any]:
@@ -227,7 +303,7 @@ def main() -> None:
             os.environ.pop(k, None)
         import axon
         res = {"axon": str(Path(axon.__file__).parent), "store": has_store(), "extraction": extraction(), "statements": statements_kept(root),
-               "two_writers": two_writers(root), "paraphrases": paraphrases(root), "paraphrases_crowded": paraphrases(root, True), "crowded": crowded(root),
+               "secrets": secrets_kept(root), "deletions": deletions(root), "scopes": scopes(root), "two_writers": two_writers(root), "paraphrases": paraphrases(root), "paraphrases_crowded": paraphrases(root, True), "crowded": crowded(root),
                "load_average": os.getloadavg(), "retrieval": [retrieval(root, n) for n in sizes]}
     print(json.dumps(res, indent=1))
 
