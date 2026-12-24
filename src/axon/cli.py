@@ -1106,6 +1106,17 @@ def run_print_mode(agent: Any, prompt: str, fmt: str, renderer: Any = None, type
     return _print_turn(agent, prompt, fmt, renderer, typed_text=typed_text)
 
 
+def _write_answer(text: str) -> None:
+    """The bare answer on stdout. A console that cannot encode a character gets '?' instead of a crash."""
+    text = text if text.endswith("\n") else text + "\n"
+    try:
+        sys.stdout.write(text)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding or "ascii"
+        sys.stdout.write(text.encode(encoding, "replace").decode(encoding))
+    sys.stdout.flush()
+
+
 def _print_error(fmt: str, message: str, code: int, subtype: str) -> int:
     """A print-mode failure: text on stderr, plus one JSON error object on stdout for --output-format
     json / stream-json, so scripts always get parseable output."""
@@ -1228,8 +1239,7 @@ def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None, plain: 
             why = str(result.error or result.final_text or f"stopped: {result.stop_reason}")
         sys.stderr.write(f"axon: {why}\n")
     elif result.final_text:
-        sys.stdout.write(result.final_text if result.final_text.endswith("\n") else result.final_text + "\n")
-        sys.stdout.flush()
+        _write_answer(result.final_text)
     return 1 if result.stop_reason in _FAILED_STOPS else 0
 
 

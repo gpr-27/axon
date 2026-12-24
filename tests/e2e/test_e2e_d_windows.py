@@ -38,7 +38,7 @@ def _turn_scripts(answer: str = "fin\n\n- a\n\n| a | b |\n|---|---|\n| 1 | 2 |\n
 def test_cp1252_piped_stdout_no_unicode_error(axon_env: AxonEnv, level: str) -> None:
     """PYTHONIOENCODING=cp1252 on a pipe (the Windows default) never raises UnicodeEncodeError."""
     axon_env.llm.enqueue(*_turn_scripts())
-    r = run_raw(axon_env, ["-p", "--mode", "bypass", "--trace", level, "hi"],
+    r = run_raw(axon_env, ["-p", "--verbose", "--mode", "bypass", "--trace", level, "hi"],
                 extra_env={"PYTHONIOENCODING": "cp1252"}, drop=("PYTHONUTF8",))
     err = r.stderr.decode("utf-8", "replace")
     assert r.returncode == 0, err
@@ -58,7 +58,7 @@ def test_cp1252_output_is_consistently_cp1252(axon_env: AxonEnv) -> None:
 def test_cp1252_pipe_uses_ascii_glyph_fallback(axon_env: AxonEnv) -> None:
     """When stdout is cp1252, the trace uses the ASCII glyph fallback (output decodes as cp1252 without mojibake)."""
     axon_env.llm.enqueue(*_turn_scripts())
-    r = run_raw(axon_env, ["-p", "--mode", "bypass", "hi"], extra_env={"PYTHONIOENCODING": "cp1252"},
+    r = run_raw(axon_env, ["-p", "--verbose", "--mode", "bypass", "hi"], extra_env={"PYTHONIOENCODING": "cp1252"},
                 drop=("PYTHONUTF8",))
     text = r.stdout.decode("cp1252", "replace")
     assert "| # Step 1" in text and "⎿" not in r.stdout.decode("utf-8", "replace")
@@ -89,7 +89,7 @@ def test_legacy_cp1252_console_uses_ascii_glyphs(axon_env: AxonEnv, tmp_path: Pa
     """On a strict cp1252 console that cannot be reconfigured, every trace level renders with ASCII glyphs."""
     axon_env.llm.enqueue(*_turn_scripts())
     r = run_script(axon_env, _LEGACY_WRAPPER.format(src=str(SRC), enc="cp1252"),
-                   ["-p", "--mode", "bypass", "--trace", level, "hi"], tmp_path, drop=("PYTHONUTF8", "PYTHONIOENCODING"))
+                   ["-p", "--verbose", "--mode", "bypass", "--trace", level, "hi"], tmp_path, drop=("PYTHONUTF8", "PYTHONIOENCODING"))
     out, err = r.stdout.decode("cp1252"), r.stderr.decode("cp1252", "replace")
     assert r.returncode == 0, err
     assert "UnicodeEncodeError" not in err and TRACEBACK not in err, err
@@ -101,17 +101,27 @@ def test_legacy_cp1252_console_uses_ascii_glyphs(axon_env: AxonEnv, tmp_path: Pa
 def test_legacy_cp1252_console_replaces_unencodable_answer_chars(axon_env: AxonEnv, tmp_path: Path) -> None:
     """Model text with CJK/emoji on a cp1252 console is replaced ('?'), while cp1252 punctuation survives."""
     axon_env.llm.enqueue([{"text": UNICODE_ANSWER}])
-    r = run_script(axon_env, _LEGACY_WRAPPER.format(src=str(SRC), enc="cp1252"), ["-p", "--trace", "compact", "hi"],
+    r = run_script(axon_env, _LEGACY_WRAPPER.format(src=str(SRC), enc="cp1252"), ["-p", "--verbose", "--trace", "compact", "hi"],
                    tmp_path, drop=("PYTHONUTF8", "PYTHONIOENCODING"))
     out = r.stdout.decode("cp1252")
     assert r.returncode == 0
     assert "“quotes”" in out and "—" in out and "中" not in out
 
 
+def test_legacy_cp1252_console_bare_answer_does_not_crash(axon_env: AxonEnv, tmp_path: Path) -> None:
+    """Without --verbose a pipe gets only the answer; characters the console cannot encode become '?'."""
+    axon_env.llm.enqueue([{"text": UNICODE_ANSWER}])
+    r = run_script(axon_env, _LEGACY_WRAPPER.format(src=str(SRC), enc="cp1252"), ["-p", "hi"], tmp_path,
+                   drop=("PYTHONUTF8", "PYTHONIOENCODING"))
+    assert r.returncode == 0, r.stderr.decode("cp1252", "replace")
+    out = r.stdout.decode("cp1252")
+    assert "“quotes”" in out and "?" in out and "Done" not in out
+
+
 def test_legacy_cp1252_console_tables_use_ascii_box(axon_env: AxonEnv, tmp_path: Path) -> None:
     """Markdown tables fall back to +---+ ASCII boxes on a cp1252 console."""
     axon_env.llm.enqueue([{"text": "| a | b |\n|---|---|\n| 1 | 2 |\n"}])
-    r = run_script(axon_env, _LEGACY_WRAPPER.format(src=str(SRC), enc="cp1252"), ["-p", "--trace", "compact", "hi"],
+    r = run_script(axon_env, _LEGACY_WRAPPER.format(src=str(SRC), enc="cp1252"), ["-p", "--verbose", "--trace", "compact", "hi"],
                    tmp_path, drop=("PYTHONUTF8", "PYTHONIOENCODING"))
     out = r.stdout.decode("cp1252")
     assert "+---+---+" in out and "| a | b |" in out
@@ -149,7 +159,7 @@ def test_axon_ascii_env_in_repl_banner(axon_env: AxonEnv) -> None:
 def test_python_utf8_mode_disabled_runs(axon_env: AxonEnv) -> None:
     """`python -X utf8=0 -m axon -p` works with a unicode-heavy turn."""
     axon_env.llm.enqueue(*_turn_scripts())
-    r = run_raw(axon_env, ["-p", "--mode", "bypass", "hi"], py_flags=("-X", "utf8=0"),
+    r = run_raw(axon_env, ["-p", "--verbose", "--mode", "bypass", "hi"], py_flags=("-X", "utf8=0"),
                 drop=("PYTHONUTF8", "PYTHONIOENCODING"))
     assert r.returncode == 0, r.stderr[-2000:]
     assert "中文".encode() in r.stdout
@@ -158,7 +168,7 @@ def test_python_utf8_mode_disabled_runs(axon_env: AxonEnv) -> None:
 def test_c_locale_without_utf8_mode_runs(axon_env: AxonEnv) -> None:
     """LC_ALL=C with UTF-8 mode off (ASCII locale) still completes the turn."""
     axon_env.llm.enqueue(*_turn_scripts())
-    r = run_raw(axon_env, ["-p", "--mode", "bypass", "hi"], py_flags=("-X", "utf8=0"),
+    r = run_raw(axon_env, ["-p", "--verbose", "--mode", "bypass", "hi"], py_flags=("-X", "utf8=0"),
                 extra_env={"LC_ALL": "C", "LANG": "C"}, drop=("PYTHONUTF8", "PYTHONIOENCODING"))
     assert r.returncode == 0 and TRACEBACK.encode() not in r.stderr, r.stderr[-2000:]
 
