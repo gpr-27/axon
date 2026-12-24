@@ -467,18 +467,24 @@ def test_the_note_under_a_stopped_turn_breaks_between_words(monkeypatch):
 
 
 def test_a_theme_change_reaches_the_colour_tables():
-    from axon.commands import permissions_menu
-    from axon.ui import input as ui_input
-    before = theme.current_theme()
-    try:
-        for name in ("axon-light", "mono", "high-contrast", "dark", "axon"):
-            theme.set_theme(name)
-            assert ui_input._get_mode_info("bypass")[1] == theme.GOLD, name
-            assert ui_input._get_mode_info("plan")[1] == theme.PURPLE, name
-            assert permissions_menu.KIND_COLOR == {"allow": theme.MINT, "ask": theme.GOLD, "deny": theme.ROSE}, name
-        assert ui_input._MODE_LABELS["bypass"][0] == "bypass permissions on"
-    finally:
-        theme.set_theme(before)
+    """In its own process: the tables take their colours at import, and pytest's piped output has none."""
+    import os
+    import subprocess
+    code = """
+from axon.commands import permissions_menu
+from axon.ui import input as ui_input, theme
+assert theme.GOLD
+for name in ("axon-light", "mono", "high-contrast", "dark", "axon"):
+    theme.set_theme(name)
+    assert ui_input._get_mode_info("bypass")[1] == theme.GOLD, name
+    assert ui_input._get_mode_info("plan")[1] == theme.PURPLE, name
+    assert permissions_menu.KIND_COLOR == {"allow": theme.MINT, "ask": theme.GOLD, "deny": theme.ROSE}, name
+assert ui_input._MODE_LABELS["bypass"][0] == "bypass permissions on"
+"""
+    env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "AXON_THEME")}
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env={**env, "FORCE_COLOR": "1", "COLORTERM": "truecolor", "TERM": "xterm-256color"})
+    assert run.returncode == 0, run.stderr
 
 
 def test_a_message_added_mid_turn_is_not_shown_as_tool_output(tmp_path):
