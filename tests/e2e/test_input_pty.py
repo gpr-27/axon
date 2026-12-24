@@ -77,3 +77,15 @@ def test_typed_image_path_without_bracketed_paste_becomes_a_chip(axon_env: AxonE
         assert s.wait(10) == 0
     req = axon_env.llm.completion_requests()[-1]
     assert "image" in str(req.body).lower()
+
+
+def test_slash_command_typed_during_a_turn_runs_instead_of_going_to_the_model(axon_env: AxonEnv) -> None:
+    axon_env.llm.enqueue([{"text": "slow start "}, {"delay": 1.5}, {"text": "slow end"}])
+    with axon_env.pty() as s:
+        _ready(s)
+        m = s.mark()
+        s.send("go\r")
+        s.expect("slow start|writing", timeout=20, since=m)
+        s.sendline("/exit")
+        assert s.wait(20) == 0, s.screen[m:][-1500:]
+    assert len(axon_env.llm.completion_requests()) == 1

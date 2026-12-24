@@ -485,6 +485,8 @@ class InFlightInputListener:
         if is_instant_command(line):
             threading.Thread(target=self._run_instant, args=(line,), daemon=True, name="InstantCommand").start()
             return
+        if head.startswith("/") and "/" not in head[1:]:
+            steer = False                   # a command runs after the turn; steering would hand its text to the model
         queue = getattr(self.agent, "message_queue", None)
         if queue is not None:
             item = push_queued(queue, line, steer=steer)
