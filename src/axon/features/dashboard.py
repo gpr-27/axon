@@ -420,6 +420,8 @@ def parse_transcript(path: Path) -> Transcript:
             tr.entries.append({"kind": "note", "ts": ts, "text": "Sent mid-turn: " + str(data.get("text") or "")})
         elif t == "turn_failed":
             tr.entries.append({"kind": "note", "ts": ts, "text": "This turn failed and was rolled back."})
+        elif t == "verification" and isinstance(data, dict) and data.get("text"):
+            tr.entries.append({"kind": "note", "ts": ts, "text": str(data["text"])})
     for i, e in enumerate(tr.entries):
         e["i"] = i
     return tr

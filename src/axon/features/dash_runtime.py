@@ -501,7 +501,8 @@ class Runtime:
                 res = orig(user_input, **typed)
             except KeyboardInterrupt:
                 self.last_result = {"stop": "interrupted"}
-                self.hub.emit("interrupted", {"message": "Stopped."})
+                from axon.agent.evidence import ledger, summary
+                self.hub.emit("interrupted", {"message": "Stopped.", "verification": summary(ledger(self.agent))})
                 raise
             except BaseException as e:
                 self.last_result = {"stop": "error"}

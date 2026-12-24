@@ -696,7 +696,7 @@ function applyEvent(C, ev) {
         h('span', null, axPlural(ev.message_count || 0, 'message')), h('span', null, axPlural(ev.tool_count || 0, 'tool') + ' offered' + (ev.prompt_tools ? ' (described in the prompt)' : '')),
         ev.effort ? h('span', null, 'effort ' + (typeof effortWord === 'function' ? effortWord(ev.effort) : ev.effort)) : null, h('span', null, ev.thinking ? 'thinking on' : 'thinking off')); } break;
     case 'turn_end': finishTurn(C, ev, ts); break;
-    case 'interrupted': if (C.cur) hostOf(C).append(notice('Stopped', '')); finishTurn(C, null, ts); break;
+    case 'interrupted': if (C.cur) hostOf(C).append(notice('Stopped', '')); if (C.cur && ev.verification) hostOf(C).append(notice(ev.verification.text, '')); finishTurn(C, null, ts); break;
     case 'error': (C.cur ? C.cur.answer : C.feed).append(turnError(ev.message)); finishTurn(C, null, ts, 'error'); break;
     case 'idle': if (!C.replaying) refreshState(C, true); break;
     case 'stop_requested': break;
@@ -1092,6 +1092,7 @@ async function finishTurn(C, ev, ts, how) {
     foldSteps(cur.art);   // the reply is finished: its steps stay, and its hover actions (Copy, Regenerate, Bookmark...) may show
     if (stopped) cur.answer.append(notice('Stopped', ''));
     else if (ev && ev.is_error) cur.answer.append(turnError(ev.result || ev.error || 'The turn failed.'));
+    if (ev && ev.verification) cur.answer.append(notice(ev.verification.text, ''));     // what checked the changes (agent/evidence.py)
   }
   C.cur = null;
   settleSpinners(C, false);

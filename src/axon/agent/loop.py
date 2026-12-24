@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterator
 from axon import interruptible
 from axon.config import Settings
 from axon.errors import ProviderError, ToolError
-from axon.agent import filechanges
+from axon.agent import evidence, filechanges
 from axon.agent.state import Conversation, FileState, StopSafeLock, TodoState, record_usage
 from axon.agent import large_input, suggest
 from axon.agent import budget_pause
@@ -402,6 +402,7 @@ class TurnResult:
     tool_calls_count: int
     usage: Usage
     error: str | None = None
+    verification: dict[str, Any] | None = None   # what checked this turn's changes (agent/evidence.py)
 
 
 class TurnBusyError(RuntimeError):
@@ -1794,6 +1795,7 @@ class Agent:
                                     "mode": self.settings.mode})
         boost = self._apply_thinking_boost(user_input)
         turn_error: BaseException | None = None
+        evidence.start_turn(self)
         try:
             result = self._run_turn(user_input)
             return result
@@ -1807,6 +1809,9 @@ class Agent:
                     pass
             raise
         finally:
+            verification = evidence.finish(self)
+            if result is not None:
+                result.verification = verification
             try:
                 u = result.usage if result is not None else None
                 self.journal("turn_end", {
@@ -3691,6 +3696,7 @@ class Agent:
             content = diagnostics.after_edit(tool.name, tool_input, content, ctx)
 
         duration_ms = int((time.monotonic() - t_tool) * 1000)
+        evidence.record(self, tool.name, tool_input, content, is_error, changes)
         post = self._hook(
             "PostToolUse",
             {"tool_name": tool.name, "tool_input": tool_input, "duration_ms": duration_ms,
