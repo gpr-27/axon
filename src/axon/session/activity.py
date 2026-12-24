@@ -97,7 +97,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?i)\b(bearer|token)\s+[A-Za-z0-9._\-+/=]{16,}"), r"\1 " + REDACTED),
     (re.compile(r"(?i)\b([A-Z0-9_]*(?:API[_-]?KEY|ACCESS[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*)"
                 r"(\s*[=:]\s*)(['\"]?)[^\s'\"]{6,}\3"), r"\1\2\3" + REDACTED + r"\3"),
-    (re.compile(r"(?i)(://[^/\s:@]+:)[^@\s/]{3,}@"), r"\1" + REDACTED + "@"),
+    (re.compile(r"(?i)(://[^/\s:@]*:)[^@\s/]{3,}@"), r"\1" + REDACTED + "@"),
     (SECRET_FORMATS, REDACTED),
 ]
 _SECRET_KEY = re.compile(r"(?i)(api[_-]?key|secret|password|passwd|authorization|access[_-]?token|auth[_-]?token"

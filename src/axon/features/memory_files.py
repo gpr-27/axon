@@ -110,7 +110,7 @@ _SECRET_LABELS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?i)\b(?:bearer|token)\s+[A-Za-z0-9._\-+/=]{16,}"), "bearer token"),
     (re.compile(r"(?i)\b[A-Z0-9_]*(?:API[_-]?KEY|ACCESS[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*\s*[=:]\s*['\"]?[^\s'\"]{6,}"),
      "key/secret/password assignment"),
-    (re.compile(r"(?i)://[^/\s:@]+:[^@\s/]{3,}@"), "password in a URL"),
+    (re.compile(r"(?i)://[^/\s:@]*:[^@\s/]{3,}@"), "password in a URL"),
 ]
 
 

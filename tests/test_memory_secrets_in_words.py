@@ -44,6 +44,7 @@ SECRETS = [
     ("the card is " + CARD.replace(" ", "-"), "1111-1111"),
     ("amex 3782 822463 " + "10005 for travel", "822463"),
     ("npm token npm_" + "a1B2" * 9, "npm_a1B2"),
+    ("redis://:" + "n1ghtOwl55@cache.internal:6379", "n1ghtOwl55"),        # a URL with no user name
     ("SendGrid key SG." + "a1B2" * 5 + "." + "c3D4" * 8, "a1B2a1B2"),
 ]
 
