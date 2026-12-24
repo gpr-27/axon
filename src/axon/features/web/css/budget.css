@@ -1,0 +1,4 @@
+
+.fw-budget{max-width:9rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fw-budget.paused{color:var(--warn)}
+.budgetnote{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}

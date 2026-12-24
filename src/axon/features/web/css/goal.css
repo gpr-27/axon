@@ -1,0 +1,14 @@
+
+.goalblk{border:1px solid var(--line);border-left:3px solid var(--primary);border-radius:6px;padding:8px 12px;margin:10px 0;background:var(--surface);font-size:13px}
+.goalblk.met{border-left-color:var(--ok)}.goalblk.rev{border-left-color:var(--warn)}.goalblk.bad{border-left-color:var(--bad)}.goalblk.skip{border-left-color:var(--line);color:var(--muted)}
+.goalblk .gh{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+.goalblk .gh b{color:var(--primary);letter-spacing:.06em;font-size:12px}
+.goalblk .gs{color:var(--ink)}.goalblk .gr{color:var(--muted);font-size:12px}
+.goalblk ul{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:4px}
+.goalblk li{display:grid;grid-template-columns:1.2em 1fr;gap:0 6px;align-items:baseline}
+.goalblk li.ok .gm{color:var(--ok)}.goalblk li.no .gm{color:var(--bad)}
+.goalblk .gw{display:block;color:var(--muted);font-size:12.5px;grid-column:2}
+.goalblk .gmeta{margin-top:6px;color:var(--muted);font-size:12px}
+.fw-goal{max-width:11rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fw-goal.met{color:var(--ok)}.fw-goal.rev{color:var(--warn)}.fw-goal.bad{color:var(--bad)}
+@media (max-width:640px){.fw-goal{max-width:7rem}}

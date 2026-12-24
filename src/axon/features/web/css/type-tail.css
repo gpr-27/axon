@@ -1,0 +1,13 @@
+
+/* ── type pass: labels and figures use the interface face; only code keeps the code face ── */
+.num,.kpi .v,.turn,.who,.tn,.ts,td.r,th.r,.chips b,.kv dd,.ws-path,.ws-git,.kbd,.steprow,.step-line,.rawev summary,.pop .it b,.fhead .full,.node .g,.ftoolbar .p,.gbadge,.cmd-list .c b,.palette .it b,.rfid,.fp-hit .muted,.br-chip,.cc-table .r,.cc-on,.cc-said span,.pop .it .arg,.cn-tool,.chart svg text,.chip.rich .cicon,.ch-file .ftm,.flist,details>summary::before,.mg-th,.sh-cmd{font-family:var(--font-ui)}
+.mono,code,pre,.code,.editor,.sh-out,.sh-in input,.cmd-out,.tscreen,.csv,.ch-line,.ghit,.br-url,.diff,pre.out{font-family:var(--font-code)}
+pre,code,.code,.editor,.sh-out,.cmd-out,.csv,.diff,pre.out{font-size:var(--size-code)}
+code{font-size:.92em}pre code{font-size:inherit}
+b,strong,th,h1,h2,h3,h4,h5,h6{font-weight:600}
+h1,.pane>h1,.head h1{font-size:22px}
+body,input,select,textarea,button{font-family:var(--font-ui)}
+body{font-size:14px;line-height:1.55;font-variant-numeric:tabular-nums}
+.kv dt,.lbl,.cat,.sub,.note,.muted,.tag,.kbd{font-size:12px}
+em,i,cite,address{font-style:normal}
+.ap-lab span,.ap-ctl select,.ap-ctl input[type=text]{font-size:13px}.ap-code .cap{font-size:12px}

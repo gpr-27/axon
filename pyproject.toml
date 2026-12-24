@@ -68,7 +68,7 @@ include = ["axon*"]
 "axon" = ["CHANGELOG.md", "py.typed"]
 "axon.browser_extension" = ["*.js", "*.css", "*.html", "*.json", "*.md", "icons/*.png", "icons/*.svg"]
 "axon.evals" = ["*.jsonl"]
-"axon.features" = ["templates/*/template.json", "templates/**/*.tmpl", "agents/*.md", "i18n/*.json", "icons/icon-*.png"]
+"axon.features" = ["templates/*/template.json", "templates/**/*.tmpl", "agents/*.md", "i18n/*.json", "icons/icon-*.png", "web/js/*.js", "web/css/*.css"]
 "axon.marketplace" = ["data/*.json"]
 
 [tool.pytest.ini_options]

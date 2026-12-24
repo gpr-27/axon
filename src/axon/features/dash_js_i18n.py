@@ -15,6 +15,8 @@ catalog is fetched from /static/i18n/<code>.json. The choice is kept in this bro
 """
 from __future__ import annotations
 
+from axon.features.dash_web_files import web_file  # noqa: E402
+
 import json
 import re
 import sys
@@ -23,146 +25,12 @@ from typing import Any
 
 from axon.features.i18n_data import CODES, LANGS, catalog, placeholders, reply_line
 
-I18N_ENGINE_JS = r"""
-(function () {
-"use strict";
-var KEY = 'axon-lang';
-var LANGS = __LANGS__;
-var EN = __EN__;
-var cats = { en: EN }, loading = {}, lang = 'en', subs = [], rev = {}, pats = [], mo = null;
-var ATTRS = ['title', 'aria-label', 'placeholder', 'alt', 'aria-description'];
-var SKIP = 'script,style,pre,code,textarea,.md,.tscreen,.xterm,.cmd-out,.sh-out,.diff,.code,.editor,[translate=no],[data-notranslate]';
-var SKIP_ATTR = SKIP.replace('textarea,', '');   // a textarea's own placeholder and label are ours; its text is the person's
-function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
-function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* blocked storage: the choice lasts for this tab only */ } }
-function valid(id) { return LANGS.some(function (l) { return l.id === id; }); }
-var saved = lsGet(KEY); if (valid(saved)) lang = saved;
-
-function add(text, key) {
-  if (!text) return;
-  if (/\{\w+\}/.test(text)) {
-    var names = (text.match(/\{(\w+)\}/g) || []).map(function (s) { return s.slice(1, -1); });
-    var parts = text.split(/\{\w+\}/), lit = parts.join('').length;
-    if (lit < 3) return;
-    var src = parts.map(function (p) { return p.replace(/[.*+?^$()|[\]{}\\\/]/g, '\\$&'); }).join('([\\s\\S]+?)');
-    pats.push({ re: new RegExp('^' + src + '$'), names: names, key: key, lit: lit });
-  } else if (!(text in rev)) rev[text] = key;
-}
-function rebuild() {
-  rev = {}; pats = [];
-  Object.keys(cats).forEach(function (id) { var c = cats[id]; Object.keys(c).forEach(function (k) { add(c[k], k); }); });
-  pats.sort(function (a, b) { return b.lit - a.lit; });
-}
-function lookup(key) { var c = cats[lang]; return (c && c[key]) || EN[key]; }
-function fill(text, vars) { return text.replace(/\{(\w+)\}/g, function (m, n) { return vars && vars[n] != null ? String(vars[n]) : ''; }); }
-function t(key, vars) { var s = lookup(key); return s == null ? String(key) : fill(s, vars); }
-function has(key) { return key in EN; }
-// Translate a whole string that equals a catalog string in any loaded language; anything else is returned unchanged.
-function xl(s) {
-  if (typeof s !== 'string' || s.length > 400) return s;
-  var m = /^(\s*)([\s\S]*?)(\s*)$/.exec(s), core = m[2];
-  if (core.length < 2) return s;
-  var key = rev[core], out;
-  if (key !== undefined) { out = lookup(key); return out == null ? s : m[1] + out + m[3]; }
-  if (core.length > 200 || core.indexOf('\n') >= 0) return s;
-  for (var i = 0; i < pats.length; i++) {
-    var r = pats[i].re.exec(core); if (!r) continue;
-    var vars = {}; pats[i].names.forEach(function (n, j) { vars[n] = xl(r[j + 1]); });
-    out = lookup(pats[i].key); if (out == null) continue;
-    return m[1] + fill(out, vars) + m[3];
-  }
-  return s;
-}
-function skipped(el, sel) { return !!(el && el.closest && el.closest(sel || SKIP)); }
-function doText(n) { if (skipped(n.parentElement)) return; var v = n.nodeValue, o = xl(v); if (o !== v) n.nodeValue = o; }
-function doEl(el, only) {
-  var list = only ? [only] : ATTRS;
-  for (var i = 0; i < list.length; i++) { var v = el.getAttribute(list[i]); if (v) { var o = xl(v); if (o !== v) el.setAttribute(list[i], o); } }
-}
-function sweep(root) {
-  if (!root) return;
-  if (root.nodeType === 3) { doText(root); return; }
-  if (root.nodeType !== 1 && root.nodeType !== 11) return;
-  if (root.nodeType === 1) { if (skipped(root, SKIP_ATTR)) return; doEl(root); }
-  var w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: function (n) {
-    return n.nodeType === 1 && n.matches(SKIP_ATTR) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT; } });
-  var n, list = []; while ((n = w.nextNode())) list.push(n);
-  list.forEach(function (x) { if (x.nodeType === 3) doText(x); else doEl(x); });
-}
-function observe() {
-  if (mo || !window.MutationObserver) return;
-  mo = new MutationObserver(function (muts) {
-    for (var i = 0; i < muts.length; i++) {
-      var m = muts[i];
-      if (m.type === 'childList') m.addedNodes.forEach(sweep);
-      else if (m.type === 'characterData') doText(m.target);
-      else if (m.type === 'attributes' && !skipped(m.target, SKIP_ATTR)) doEl(m.target, m.attributeName);
-    }
-  });
-  mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
-}
-function apply() {
-  document.documentElement.lang = lang;
-  rebuild();
-  if (lang !== 'en') observe();
-  sweep(document.documentElement);
-  subs.slice().forEach(function (f) { try { f(lang); } catch (e) { /* one broken listener must not stop the rest */ } });
-}
-function load(id) {
-  if (cats[id]) return Promise.resolve();
-  if (!loading[id]) loading[id] = fetch('/static/i18n/' + id + '.json', { credentials: 'same-origin' })
-    .then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; })
-    .then(function (j) { cats[id] = (j && typeof j === 'object') ? j : {}; });
-  return loading[id];
-}
-function setLang(id) {
-  if (!valid(id)) return Promise.resolve(false);
-  return load(id).then(function () { lang = id; lsSet(KEY, id); apply(); return true; });
-}
-window.AxonI18n = { t: t, tr: xl, has: has, setLang: setLang, get lang() { return lang; }, langs: LANGS, subscribe: function (f) { subs.push(f); return function () { subs = subs.filter(function (x) { return x !== f; }); }; }, sweep: sweep };
-document.documentElement.lang = lang;
-if (lang !== 'en') load(lang).then(apply); else rebuild();
-})();
-"""
+I18N_ENGINE_JS = web_file("js/i18n-engine.js")
 
 # App-scope part: `t` for every module, and the Language group of Settings > Appearance.
-JS_I18N = r"""
-// ---------- interface language (see dash_js_i18n.py) ----------
-// t('key') or t('key', { name: value }): the chosen language, English when a key is missing. Inside a function that has its own `t`, use AxonI18n.t.
-const t = (key, vars) => window.AxonI18n.t(key, vars);
-function i18nGroup() {
-  const I = window.AxonI18n;
-  const row = (label, desc, ...ctl) => h('div', { class: 'ap-row' }, h('div', { class: 'ap-lab' }, h('b', null, label), desc ? h('span', null, desc) : null), h('div', { class: 'ap-ctl' }, ...ctl));
-  const btns = I.langs.map(l => h('button', { type: 'button', 'data-v': l.id, lang: l.id, translate: 'no', 'aria-pressed': String(I.lang === l.id), onclick: () => { chooseLang(l.id); } }, l.native));
-  const reply = h('input', { type: 'checkbox', id: 'reply-lang', 'aria-label': t('i18n.reply_in_this_language') });
-  const note = h('span', { class: 'muted', id: 'reply-note', role: 'status' });
-  let on = ''; const sync = () => { reply.checked = on !== '' && on === I.lang; reply.disabled = I.lang === 'en'; };
-  const post = async (code) => { try { const r = await api('/api/i18n/reply', { lang: code, session: UI.chat ? UI.chat.sid : '' }); on = r.reply || ''; note.textContent = ''; } catch (e) { note.textContent = e.message; } sync(); };
-  api('/api/i18n/state').then(s => { on = s.reply || ''; sync(); }).catch(() => {});
-  reply.addEventListener('change', () => post(reply.checked ? I.lang : ''));
-  async function chooseLang(id) {
-    await I.setLang(id); btns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === id)));
-    if (on !== '') await post(id === 'en' ? '' : id); else sync();
-  }
-  sync();
-  return h('section', { class: 'ap-group' }, h('h2', null, t('i18n.language')), h('div', { class: 'ap-card' },
-    row(t('i18n.interface_language'), t('i18n.interface_language_note'), h('div', { class: 'seg', role: 'group', 'aria-label': t('i18n.interface_language') }, ...btns)),
-    row(t('i18n.reply_in_this_language'), t('i18n.reply_note'), reply, note)));
-}
-"""
+JS_I18N = web_file("js/i18n.js")
 
-I18N_CSS = r"""
-/* Telugu and Hindi: taller glyphs and stacked marks need more line height, and a font chain that names the system fonts for each script. */
-html:lang(te){--lh-extra:1.75}
-html:lang(hi){--lh-extra:1.65}
-html:lang(te) body,html:lang(te) button,html:lang(te) input,html:lang(te) select,html:lang(te) textarea{font-family:ui-sans-serif,-apple-system,"Segoe UI Variable","Segoe UI",system-ui,"Noto Sans Telugu","Telugu MN","Telugu Sangam MN","Nirmala UI",Gautami,sans-serif}
-html:lang(hi) body,html:lang(hi) button,html:lang(hi) input,html:lang(hi) select,html:lang(hi) textarea{font-family:ui-sans-serif,-apple-system,"Segoe UI Variable","Segoe UI",system-ui,"Noto Sans Devanagari","Devanagari MT","Devanagari Sangam MN","Nirmala UI","Mangal",sans-serif}
-html:lang(te) body,html:lang(hi) body{line-height:var(--lh-extra)}
-html:lang(te) button,html:lang(hi) button,html:lang(te) .btn,html:lang(hi) .btn,html:lang(te) .mini,html:lang(hi) .mini{line-height:var(--lh-extra)}
-html:lang(te) .md,html:lang(hi) .md{line-height:1.8}
-/* long words wrap instead of pushing buttons and rows wider than their box */
-html:lang(te) button,html:lang(hi) button,html:lang(te) .tabs [role=tab],html:lang(hi) .tabs [role=tab]{overflow-wrap:anywhere}
-"""
+I18N_CSS = web_file("css/i18n.css")
 
 
 # Telugu glyphs sit small in their em box, Devanagari a little less so. The sheets give many labels 11 to 13 px; for those two languages
@@ -258,8 +126,8 @@ def source_strings_by_file(root: Path | None = None) -> dict[str, list[str]]:
     coverage percentage is an estimate, stated as such."""
     root = root or Path(__file__).parent
     out: dict[str, list[str]] = {}
-    for f in sorted(root.glob("dash_js_*.py")) + [root / "dashboard_web.py"]:
-        if f.name in ("dash_js_i18n.py", "dash_js_a11y.py"):
+    for f in sorted(root.glob("dash_js_*.py")) + sorted(root.glob("web/js/*.js")):
+        if f.name in ("dash_js_i18n.py", "dash_js_a11y.py", "a11y.js", "i18n.js", "i18n-engine.js"):
             continue
         seen: dict[str, None] = {}
         text = re.sub(r'^\s*"""[\s\S]*?"""', "", f.read_text(encoding="utf-8"), count=1)
@@ -283,7 +151,7 @@ def source_strings(root: Path | None = None) -> list[str]:
 
 
 # The modules that draw the app frame: left rail, top bar, toolbar, composer, menus, Progress panel, turn header, dialogs, Settings.
-FRAME_FILES = ("dash_js_frame.py", "dash_js_workbench.py", "dash_js_chat.py", "dash_js_settings.py", "dash_js_core.py", "dash_js_tools.py")
+FRAME_FILES = ("frame.js", "workbench.js", "workbench-panels.js", "workbench-rail.js", "chat.js", "settings.js", "core.js", "tools.js")
 
 
 def _matches(strings: dict[str, str]) -> Any:

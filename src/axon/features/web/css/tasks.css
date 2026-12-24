@@ -1,0 +1,23 @@
+
+.tk{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0 0 10px;background:var(--surface)}
+.tk.paused{opacity:.75}
+.tk h4{margin:0;font-size:13.5px;font-weight:600;overflow-wrap:anywhere}
+.tk .meta{color:var(--ink2);font-size:12.5px;margin:2px 0;overflow-wrap:anywhere}
+.tk .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.tk .st{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:0 8px;margin-left:6px;color:var(--ink2);white-space:nowrap}
+.tk .st.ok{color:var(--ok);border-color:var(--ok)}.tk .st.bad{color:var(--bad);border-color:var(--bad)}.tk .st.run{color:var(--primary);border-color:var(--primary)}
+.tk .runs{margin-top:8px;border-top:1px solid var(--line);padding-top:6px;font-size:12.5px}
+.tk .runs .r{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;padding:2px 0}
+.tk .runs .r .num{margin-left:auto;color:var(--ink2)}
+.tkform{display:grid;gap:10px;margin:8px 0}
+.tkform label{display:grid;gap:3px;font-size:12.5px;color:var(--ink2)}
+.tkform input,.tkform select,.tkform textarea{font-size:16px}
+.tk .runs .r.tap{cursor:pointer}.tk .runs .det{flex-basis:100%;color:var(--ink2);overflow-wrap:anywhere}
+.tkform input[type=text],.tkform input[type=number],.tkform input[type=time],.tkform input[type=datetime-local],.tkform select,.tkform textarea{background:var(--page);border:1px solid var(--line);border-radius:5px;padding:6px 9px;color:var(--ink);width:100%}
+.tkform textarea{min-height:84px;resize:vertical}
+.tkform .inl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tkform .inl label{display:flex;gap:5px;align-items:center}
+.tkform .inl input,.tkform .inl select,.tkform input[type=checkbox]{width:auto}
+.tkmodal{width:min(560px,100%)}
+.ntf label.chk{display:flex;gap:8px;align-items:flex-start;margin:8px 0}
+.ntf input[type=number]{width:84px;background:var(--page);border:1px solid var(--line);border-radius:5px;padding:4px 8px;color:var(--ink)}
