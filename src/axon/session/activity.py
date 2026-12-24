@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from axon.session.crypto import seal, unseal
-from axon.storage import SECRET_FORMATS
+from axon.storage import NOT_A_SECRET, NOT_A_TEMPLATE, SECRET_FORMATS
 
 KINDS: dict[str, str] = {
     "prompt": "a prompt you sent (typed, queued, or headless)",
@@ -96,8 +96,8 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), REDACTED),
     (re.compile(r"(?i)\b(bearer|token)\s+[A-Za-z0-9._\-+/=]{16,}"), r"\1 " + REDACTED),
     (re.compile(r"(?i)\b([A-Z0-9_]*(?:API[_-]?KEY|ACCESS[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*)"
-                r"(\s*[=:]\s*)(['\"]?)[^\s'\"]{6,}\3"), r"\1\2\3" + REDACTED + r"\3"),
-    (re.compile(r"(?i)(://[^/\s:@]+:)[^@\s/]{3,}@"), r"\1" + REDACTED + "@"),
+                r"(\s*[=:]\s*)(['\"]?)" + NOT_A_SECRET + r"[^\s'\"]{6,}\3"), r"\1\2\3" + REDACTED + r"\3"),
+    (re.compile(r"(?i)(://[^/\s:@]*:)" + NOT_A_TEMPLATE + NOT_A_SECRET + r"[^@\s/]{3,}@"), r"\1" + REDACTED + "@"),
     (SECRET_FORMATS, REDACTED),
 ]
 _SECRET_KEY = re.compile(r"(?i)(api[_-]?key|secret|password|passwd|authorization|access[_-]?token|auth[_-]?token"

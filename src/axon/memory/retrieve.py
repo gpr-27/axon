@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -21,6 +22,7 @@ RECALL_FACTS = 8
 RRF_K = 60                      # how little first place counts over tenth when the lists are joined
 MAX_QUERY_WORDS = 32
 FEW = 12                        # this many facts with one word in common are still about one thing
+GROUP = 40                      # a word this few facts share (and at most a quarter of them all) names a subject
 NARROW = {"task": 0, "session": 1, "project": 2, "repo": 3, "global": 4}
 
 
@@ -36,6 +38,7 @@ class Hit:
     score: float
     why: str
     tokens: int = 0
+    subject: bool = False       # it shares the subject's name: comes along while there is room
 
 
 @dataclass
@@ -83,10 +86,11 @@ def recall(st: Store, ws: Path, query: str, *, session: str = "", task: str = ""
         cand = {f["id"]: f for f in st.facts(ids)}
     total = max(1, st.db.one(f"SELECT COUNT(*) FROM facts WHERE status='active' AND scope_id IN ({_marks(ids)})", ids)[0])     # type: ignore[index]
     has: dict[int, set[str]] = {}
+    says: dict[int, set[str]] = {}
     for i, f in cand.items():
         own = tx.words(f"{f['text']} {f['title'] or ''}")
         stems = {w if tx.is_hard(w) else tx.stem(w) for w in own} | {tx.stem(p) for w in own for p in _parts(w)}
-        has[i] = asked & stems
+        has[i], says[i] = asked & stems, stems - tx._STOP
     seen = {w: sum(1 for m in has.values() if w in m) for w in asked}
     weight = {w: math.log(1 + total / n) if n else 0.0 for w, n in seen.items()}
     if not st.db.fts:
@@ -96,16 +100,25 @@ def recall(st: Store, ws: Path, query: str, *, session: str = "", task: str = ""
         for rank, i in enumerate(one):
             rrf[i] = rrf.get(i, 0.0) + 1.0 / (RRF_K + rank + 1)
     skip, rare = set(exclude) | set(st.out_of_sight(ws)), min(FEW, max(3, total // 10))      # one shared word is enough only when few facts have it
+    # Asked in other words, only the subject's name may match and nothing says which of its facts is meant: they all come,
+    # best first, as far as the budget goes.
+    named = {w for w, n in seen.items() if 1 < n <= GROUP and 4 * n <= total and _is_subject(w, [says[i] for i in has if w in has[i]])}
     hits: list[Hit] = []
     for i, s in rrf.items():
         got = has.get(i, set())
-        if i in skip or not (len(got) >= 2 or any(seen[w] <= rare or tx.is_hard(w) for w in got)):
+        if i in skip or not (len(got) >= 2 or got & named or any(seen[w] <= rare or tx.is_hard(w) for w in got)):
             continue
         f = cand[i]
         s = s * (1 + sum(weight[w] for w in got) / (sum(weight.values()) or 1)) * (1 + 0.1 * f["importance"] + 0.2 * f["pinned"] + 0.1 * f["trust"])
-        hits.append(Hit(f, scopes[f["scope_id"]], round(s, 6), "matches " + ", ".join(sorted(w for w in map(str, _shown(words, got))))))
+        hits.append(Hit(f, scopes[f["scope_id"]], round(s, 6), "matches " + ", ".join(sorted(w for w in map(str, _shown(words, got)))), subject=bool(got & named)))
     hits.sort(key=lambda h: (-h.score, h.fact["id"]))
     return _pack(_narrowest(hits), budget, limit)
+
+
+def _is_subject(word: str, facts: list[set[str]]) -> bool:
+    """A word that brings the same other words with it nearly every time is part of one repeated sentence, not a subject."""
+    often = Counter(w for f in facts for w in f if w != word)
+    return sum(n >= 0.8 * len(facts) for n in often.values()) < 2
 
 
 def _shown(words: list[str], got: set[str]) -> list[str]:
@@ -126,11 +139,12 @@ def _narrowest(hits: list[Hit]) -> list[Hit]:
 
 def _pack(hits: list[Hit], budget: int, limit: int) -> Picked:
     """The best ``limit`` hits inside ``budget`` tokens. A few that fit for exactly the same words as the last one stay with
-    it, still inside the budget: nothing says which of them is meant."""
+    it, and so do the facts of a named subject, still inside the budget: nothing says which of them is meant."""
     out, used = Picked(), 0
     for h in hits:
         h.tokens = tokens(line(h.fact["text"]))
-        if (len(out.hits) >= limit and (len(out.hits) >= max(limit, FEW) or h.why != out.hits[-1].why)) or used + h.tokens > budget:
+        full = not h.subject and len(out.hits) >= limit and (len(out.hits) >= max(limit, FEW) or h.why != out.hits[-1].why)
+        if full or used + h.tokens > budget:
             out.left_out += 1
             continue
         used += h.tokens

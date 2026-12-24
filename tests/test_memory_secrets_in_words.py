@@ -44,7 +44,20 @@ SECRETS = [
     ("the card is " + CARD.replace(" ", "-"), "1111-1111"),
     ("amex 3782 822463 " + "10005 for travel", "822463"),
     ("npm token npm_" + "a1B2" * 9, "npm_a1B2"),
+    ("redis://:" + "n1ghtOwl55@cache.internal:6379", "n1ghtOwl55"),        # a URL with no user name
     ("SendGrid key SG." + "a1B2" * 5 + "." + "c3D4" * 8, "a1B2a1B2"),
+    ("curl -u admin:Sable-Crane3 https://ci.example.com", "Sable-Crane3"),
+    ("sshpass -p R1ver$tone ssh ops@10.0.0.4", "R1ver$tone"),
+    ("mysql -u root -pZed9!quartz shopdb", "Zed9!quartz"),
+    ("the basic auth is deploy:Vel0city-77", "Vel0city-77"),
+    ("the pw is daisyChain_5", "daisyChain_5"),
+    ("set API_TOKEN to tk_9d8c7b6a5f4e3d2c", "tk_9d8c7b6a5f4e3d2c"),
+    ("the password, brick-Moon-31, is shared by the team", "brick-Moon-31"),
+    ("one of my recovery codes is QK7P-19XM", "QK7P-19XM"),
+    ("the guest wifi key is sunflower2026", "sunflower2026"),
+    ("das Passwort ist Schnee-Eule-7", "Schnee-Eule-7"),
+    ("la contraseña es gato-Azul-12", "gato-Azul-12"),
+    ("the account SID is AC" + "9f3b" * 8, "9f3b9f3b"),
 ]
 
 LOOK_ALIKES = [
@@ -88,6 +101,14 @@ LOOK_ALIKES = [
     "the db password is hunter2-... (cut in the docs)",
     'the resume token is "approval-123" in the example',
     "tests run on port 8080 and 9090",
+    "DB_PASSWORD=${DB_PASSWORD}",
+    "DB_PASSWORD=changeme in the example file",
+    'password=os.environ["SMTP_PASSWORD"]',
+    "use postgres://user:password@localhost/db as the template",
+    "the password for db01.internal is in the vault",
+    "the login test test_oauth2_flow fails on localhost:5432",
+    "docker run -u 1000:1000 alpine",
+    "ticket PROJ-12345 tracks the password reset",
 ]
 
 
