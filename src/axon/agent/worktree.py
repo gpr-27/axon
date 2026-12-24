@@ -409,7 +409,7 @@ class WorktreeManager:
             if on and on != ref:                   # the subagent switched to another branch: commit there would move it
                 if _git(info.worktree_path, "update-ref", "--no-deref", "HEAD", cls.head_commit(info.worktree_path)).returncode != 0:
                     return "it is on another branch and could not be detached from it"
-            if _git(info.worktree_path, "status", "--porcelain").stdout.strip():
+            if _git(info.worktree_path, "status", "--porcelain", "--untracked-files=all").stdout.strip():
                 added = _git(info.worktree_path, "add", "-A", timeout=120)
                 if added.returncode != 0:
                     return added.stderr.decode("utf-8", "replace").strip() or "git add failed"
@@ -511,7 +511,7 @@ class WorktreeManager:
             try:
                 head = cls.head_commit(info.worktree_path)
                 if not head or head not in (info.base_commit, info.merged_commit) or cls.extras(info) \
-                        or _git(info.worktree_path, "status", "--porcelain").stdout.strip():
+                        or _git(info.worktree_path, "status", "--porcelain", "--untracked-files=all").stdout.strip():
                     return False
                 ahead = _git(info.worktree_path, "rev-list", "-n", "1", f"refs/heads/{info.branch_name}", f"^{head}")
                 if ahead.stdout.strip():
