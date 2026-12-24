@@ -43,6 +43,7 @@ if state != "queued":
     go("starting")
 if state in ("running", "waiting", "cancelling"):
     go("running")
+    st.recorded(run)
     s.append_turn(AssistantTurn(blocks=[ToolUseBlock(id="c1", name="Bash", input={}), ToolUseBlock(id="c2", name="Bash", input={})], stop_reason="tool_use", usage=Usage()))
     for c in ("c1", "c2"):
         st.add_tool_call(sid, c, "Bash", "h", boot=core.boot_id, run_id=run)
@@ -94,9 +95,9 @@ def test_a_killed_process_leaves_an_interrupted_run(ws, state):
         assert calls == {"c1": S.TOOL_UNKNOWN, "c2": S.TOOL_FAILED}
         last = list(iter_records(s._file(sid)))[-1]
         assert last["type"] == "tool_results" and [r["tool_use_id"] for r in last["data"]] == ["c1", "c2"]
-        assert "may or may not have run" in last["data"][0]["content"] and "did not run" in last["data"][1]["content"]
+        assert "may or may not have run" in last["data"][0]["content"] and "waiting to start, so it may not have run" in last["data"][1]["content"]
         said = s.read_conversation(sid).messages             # what the next request sends: every call has its result
-        assert json.dumps(said).count("did not run") == 1 and json.dumps(said).count('"c2"') == 2
+        assert json.dumps(said).count("waiting to start") == 1 and json.dumps(said).count('"c2"') == 2
     if state == S.WAITING:
         row = core.store.request("ask1")
         assert (row["state"], row["choice"], row["answered_by"]) == (S.EXPIRED, "deny", "restart")

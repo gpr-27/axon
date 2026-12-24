@@ -605,7 +605,9 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             self.ledger = Ledger()
         for attr in ("file_state", "todos", "message_queue", "subagents", "checkpoints"):
             obj = getattr(self, attr, None)
-            if obj is not None and hasattr(obj, "clear"):
+            if attr == "message_queue" and hasattr(obj, "detach"):
+                obj.detach()              # what waits stays with the session being left
+            elif obj is not None and hasattr(obj, "clear"):
                 obj.clear()
         self._session_context = ""
         self._user_request = ""

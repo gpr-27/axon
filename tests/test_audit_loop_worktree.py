@@ -113,3 +113,18 @@ def test_timed_out_worktree_add_leaves_no_directory_behind(repo: Path, monkeypat
 
     assert WorktreeManager.create_worktree(repo, "sub-1") is None
     assert created and not created[0].exists()
+
+
+def test_new_files_are_kept_when_git_hides_untracked_files(repo: Path) -> None:
+    git(repo, "config", "status.showUntrackedFiles", "no")
+    info = new_worktree(repo)
+    try:
+        (info.worktree_path / "new.txt").write_text("work\n", encoding="utf-8")
+        assert not WorktreeManager.cleanup(info), "work that was not applied is not removed"
+
+        ok, message = WorktreeManager.merge_back(info)
+
+        assert ok, message
+        assert (repo / "new.txt").read_text(encoding="utf-8") == "work\n"
+    finally:
+        WorktreeManager.cleanup_worktree_path(repo, info.worktree_path, info.branch_name)
