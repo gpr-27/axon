@@ -617,6 +617,8 @@ def queued_turn_text(agent: Any, items: list[QueuedMessage]) -> str:
     marked as such, so it neither counts as the user's request nor has anything in it expanded or run."""
     if items[0].origin not in AUTOMATIC:
         return str(items[0].text)
+    if all(it.origin == "system" for it in items):
+        agent._auto_turns = getattr(agent, "_auto_turns", 0) + 1     # see shell_notices.MAX_AUTO_WAKES
     agent._turn_origin = "agent"
     return agent_items_text(items)
 

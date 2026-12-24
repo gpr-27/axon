@@ -6,6 +6,8 @@ it is marked as untrusted.
 """
 from __future__ import annotations
 
+import contextlib
+import re
 import time
 from typing import Any
 
@@ -13,6 +15,7 @@ from axon.context.messages import SYSTEM_END, SYSTEM_NOTE
 
 TAIL_LINES = 20
 TAIL_CHARS = 2000
+MAX_AUTO_WAKES = 10      # turns notices alone may start since the person last spoke; later ones wait for the next turn
 
 
 def lead_of(agent: Any) -> Any:
@@ -40,7 +43,7 @@ def age(seconds: float) -> str:
 
 def defused(text: str) -> str:
     """Text that cannot close the output tags or end (or open) Axon's own notice."""
-    text = text.replace("</command-output", "<\\/command-output")
+    text = re.sub(r"(?i)<\s*/\s*(command-output)", r"<\\/\1", text)
     for mark in (SYSTEM_END, SYSTEM_NOTE[:32]):
         text = text.replace(mark, "(" + mark[1:])
     return text
@@ -58,8 +61,25 @@ def tail(text: str) -> str:
     return out[-TAIL_CHARS:]
 
 
+def target_of(starter: Any, lead: Any) -> Any:
+    """Who is told about a command: the subagent that started it while it still runs, else the lead."""
+    task = getattr(starter, "subagent_task", None)
+    live = task is not None and task.status == "running" and not task.closing and not task.stopped
+    return starter if starter is not lead and live else lead
+
+
+def deliver(starter: Any, lead: Any, text: str, sender: str, quiet: bool = False) -> tuple[Any, Any]:
+    """Queue a notice for whoever is to be told. Returns (their queue, the item)."""
+    # the lock a subagent's last look at its queue takes: a notice is read by it or goes to the lead
+    with getattr(getattr(lead, "subagents", None), "_lock", None) or contextlib.nullcontext():
+        target = target_of(starter, lead)
+        item = push(target, text, sender, quiet)
+    return target.message_queue, item
+
+
 def push(target: Any, text: str, sender: str, quiet: bool = False) -> Any:
     """Queue a notice for *target* and, when it is an idle lead, wake it. *quiet*: read with its next turn."""
+    quiet = quiet or getattr(target, "_auto_turns", 0) >= MAX_AUTO_WAKES
     item = target.message_queue.push(text, steer=True, origin="system", sender=sender, quiet=quiet)
     if not quiet and getattr(target, "parent_agent", None) is None:
         from axon.agent.subagent import _wake_lead
@@ -69,8 +89,8 @@ def push(target: Any, text: str, sender: str, quiet: bool = False) -> Any:
 
 def how_it_ended(shell: Any) -> str:
     code = shell.proc.returncode
-    if shell.stopped_by_user:
-        return "stopped by the user"
+    if shell.stopped_by:
+        return f"stopped by {shell.stopped_by}"
     if code is not None and code < 0:
         try:
             import signal
@@ -103,19 +123,19 @@ def command_ended(shell: Any) -> None:
         lead = shell.lead
         if lead is None or session_id(lead) != shell.session_id:
             return
-        shell.notice = push(lead, end_text(shell), shell.id, quiet=shell.stopped_by_user)
+        shell.notice = deliver(shell.starter, lead, end_text(shell), shell.id, quiet=shell.stopped_by == "the user")
 
 
 def seen(shell: Any, agent: Any = None) -> None:
     """A tool result showed *agent* that the command ended (or it stops the command itself): no notice is due, and
-    one that still waits is taken back. A subagent looking at it does not tell the lead."""
-    if agent is not None and agent is not shell.lead:
+    one that still waits is taken back. Only the one who is to be told counts."""
+    if agent is not None and agent is not target_of(shell.starter, shell.lead):
         return
     with shell.notice_lock:
         shell.told = True
-        item, shell.notice = shell.notice, None
-        if item is not None and shell.lead is not None:
-            shell.lead.message_queue.remove(item.id)
+        sent, shell.notice = shell.notice, None
+        if sent is not None:
+            sent[0].remove(sent[1].id)
 
 
 def running_note(agent: Any) -> str:

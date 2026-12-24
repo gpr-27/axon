@@ -2246,6 +2246,7 @@ class Agent:
         # Only a turn the person started changes "what the person asked": a report or a scheduled prompt does not.
         self._turn_from = self.__dict__.pop("_turn_origin", "") or ("schedule" if self._model_written_prompt_flag() else "user")
         if self._turn_from == "user" and not self.is_subagent:
+            self._auto_turns = 0
             self._note_user_request(raw_prompt)
         self.last_failed_turn = None
         self.budget_pause = None

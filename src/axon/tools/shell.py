@@ -458,6 +458,17 @@ class _DropCwdLine:
         self.out(held)
 
 
+def promise(ctx: Any) -> str:
+    """What the caller is told about hearing of a command's end, true for this run."""
+    agent = getattr(ctx, "agent", None)
+    lead = shell_notices.lead_of(agent)
+    if getattr(lead, "person_present", False) is not True:
+        return ("This run is unattended: you are told only if it ends while you are still working, and it is stopped "
+                "when the run ends.")
+    after = " If it ends after you have finished, the lead is told." if agent is not lead else ""
+    return f"You will be told when it ends: do not poll.{after}"
+
+
 def _session_of(ctx: Any) -> tuple[Path, str]:
     agent = getattr(ctx, "agent", None)
     sid = str(getattr(getattr(agent, "session", None), "active_session_id", "") or "")
@@ -524,7 +535,7 @@ class BashTool(Tool):
                           "description": "Timeout in seconds (default 180)"},
             "run_in_background": {"type": "boolean",
                                   "description": "Start without waiting (dev servers, watchers). Returns a shell_id "
-                                                 "for BashOutput / KillShell. You are told when it ends: do not poll."},
+                                                 "for BashOutput / KillShell. The result says whether you will hear when it ends."},
         },
         "required": ["command", "description"],
         "additionalProperties": False,
@@ -643,8 +654,8 @@ class BashTool(Tool):
             raise ToolError(f"Failed to start {info.name}: {e}") from e
         logged = f"\nIts complete output is also logged to {log_path}." if log_path else ""
         return (f"Started background shell {shell.id} (pid {shell.proc.pid}) in {cwd}.\n"
-                f"Use BashOutput with shell_id={shell.id!r} to read its output and KillShell to stop it. You will be told "
-                f"when it ends: do not poll.{logged}")
+                f"Use BashOutput with shell_id={shell.id!r} to read its output and KillShell to stop it. "
+                f"{promise(ctx)}{logged}")
 
     def _may_move(self, ctx: ToolContext) -> bool:
         """At its time limit: keep it running? Only when a person is there to see it, and the setting allows."""
@@ -666,7 +677,7 @@ class BashTool(Tool):
         output = capture_excerpt(_clean_output(so_far).strip("\n"), inline)
         logged = f"\nComplete log: {log_path}" if shell.logged else ""
         return (f"Still running after {timeout}s, so the command moved to the background as shell {shell.id} "
-                f"(pid {proc.pid}). It was not restarted. You will be told when it ends: do not poll. BashOutput reads new "
+                f"(pid {proc.pid}). It was not restarted. {promise(ctx)} BashOutput reads new "
                 f"output and KillShell stops it.{logged}\nOutput so far:\n{output or '(none yet)'}")
 
     # ── execution ─────────────────────────────────────────────────────────
@@ -894,13 +905,13 @@ class BackgroundShell:
     told = True
     notice: Any = None
     notice_lock = threading.RLock()
-    stopped_by_user = False
+    stopped_by = ""
     ended_at = 0.0
     log_cut = False
 
     def __init__(self, shell_id: str, command: str, proc: subprocess.Popen[bytes], log_path: Path | None = None,
                  child: children.Child | None = None, on_end: Callable[[], None] | None = None, agent: Any = None,
-                 reader: threading.Thread | None = None) -> None:
+                 reader: threading.Thread | None = None, watch: bool = True) -> None:
         """*reader*: the thread that already reads the output (a moved command); without it one is started here."""
         self.starter, self.lead = agent, shell_notices.lead_of(agent)
         self.session_id = shell_notices.session_id(self.lead)
@@ -932,7 +943,13 @@ class BackgroundShell:
             reader = threading.Thread(target=self._pump, daemon=True, name=f"bg-shell-{shell_id}")
             reader.start()
         self.reader = reader
-        threading.Thread(target=self._wait, args=(on_end,), daemon=True, name=f"bg-wait-{shell_id}").start()
+        self._on_end = on_end
+        if watch:
+            self.watch_end()
+
+    def watch_end(self) -> None:
+        """Start waiting for the end: what tells the owner about it."""
+        threading.Thread(target=self._wait, args=(self._on_end,), daemon=True, name=f"bg-wait-{self.id}").start()
 
     def _pump(self) -> None:
         dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -1083,7 +1100,7 @@ class BackgroundShells:
         child.save()
         with relay.lock:                        # no output can arrive between what was captured and what follows
             shell = BackgroundShell(shell_id, command, proc, log_path=log_path, child=child, on_end=self._drop_finished,
-                                    agent=agent, reader=reader)
+                                    agent=agent, reader=reader, watch=False)
             keep = _DropCwdLine(sentinel, shell.feed)
             keep.add(capture.take_all())
 
@@ -1100,6 +1117,7 @@ class BackgroundShells:
             self._shells[shell.id] = shell
             if session_folder is not None:
                 self._folders.add(session_folder)
+        shell.watch_end()       # last: stopped before this, there is no one to announce it
         return shell, so_far
 
     def discard(self, proc: subprocess.Popen[bytes]) -> None:
@@ -1145,10 +1163,10 @@ class BackgroundShells:
         with self._lock:
             return list(self._shells.values())
 
-    def kill(self, shell_id: str) -> BackgroundShell:
+    def kill(self, shell_id: str, by: str = "the user") -> BackgroundShell:
         shell = self.get(shell_id)
         if shell.proc.poll() is None:
-            shell.stopped_by_user = True     # KillShell marks it seen first, so this is a person's doing
+            shell.stopped_by = by
             plat.kill_process_tree(shell.proc)
             shell.note_end()
         return shell
@@ -1199,18 +1217,18 @@ class BashOutputTool(Tool):
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
         import re
         shell = BACKGROUND.get(str(args.get("shell_id", "")).strip())
+        pattern = str(args.get("filter") or "")
+        try:        # before anything is marked as read: a bad filter must lose nothing
+            rx = re.compile(pattern) if pattern else None
+        except re.error as e:
+            raise ToolError(f"Invalid filter regex: {e}") from e
         ended = shell.proc.poll() is not None
         if ended:
             shell.reader.join(timeout=DRAIN_S)
             shell_notices.seen(shell, getattr(ctx, "agent", None))
         text, skipped = shell.stream.read_new()
         text = _clean_output(text)
-        pattern = str(args.get("filter") or "")
-        if pattern:
-            try:
-                rx = re.compile(pattern)
-            except re.error as e:
-                raise ToolError(f"Invalid filter regex: {e}") from e
+        if rx is not None:
             text = "\n".join(ln for ln in text.splitlines() if rx.search(ln))
         cap = int(getattr(ctx.settings, "tool_output_cap", 0) or 30000)
         if len(text) > cap:
@@ -1238,8 +1256,9 @@ class KillShellTool(Tool):
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
         shell_id = str(args.get("shell_id", "")).strip()
         shell = BACKGROUND.get(shell_id)
-        shell_notices.seen(shell)        # the result of this call says how it ended
+        agent = getattr(ctx, "agent", None)
+        shell_notices.seen(shell, agent)        # the result of this call says how it ended
         if shell.proc.poll() is not None:
             return f"{shell.id} ({shell.command}) had already {shell.status}; nothing to kill."
-        shell = BACKGROUND.kill(shell_id)
+        shell = BACKGROUND.kill(shell_id, by="the lead" if agent is shell.lead else "a subagent")
         return f"Killed {shell.id} ({shell.command}); {shell.status}."

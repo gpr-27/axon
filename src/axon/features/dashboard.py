@@ -374,7 +374,7 @@ def parse_transcript(path: Path) -> Transcript:
                 tr.entries += [{"kind": "note", "ts": ts, "text": line} for line in heard]
                 if text:
                     tr.entries.append({"kind": "user", "ts": ts, "text": text})
-                prompts.append(first)
+                    prompts.append(first)      # a notice alone is no prompt (store.is_user_prompt)
         elif t == "rewind" and isinstance(data, dict) and isinstance(data.get("messages"), list):
             # a rewound conversation no longer shows the prompts it dropped (the file keeps them: /history all)
             n = sum(1 for m in data["messages"] if isinstance(m, dict) and is_user_prompt(m))

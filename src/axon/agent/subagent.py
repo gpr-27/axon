@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 from axon import interruptible
+from axon.agent import shell_notices
 from axon.agent.state import Conversation, StopSafeLock, record_usage
 from axon.errors import ToolError
 from axon.providers.base import Usage
@@ -2117,7 +2118,10 @@ def run_subagent(
             return res
 
         def note_undelivered() -> None:
-            left = parent.subagents.take_messages(task)
+            left = parent.subagents.take_items(task)
+            for it in [i for i in left if i.origin == "system"]:      # a command ended too late for it: the lead is told
+                shell_notices.push(_main_agent(parent), it.text, it.sender)
+                left.remove(it)
             if left:
                 task.add_entry("error", f"{len(left)} message{'s' if len(left) != 1 else ''} not delivered: "
                                         "the run ended first. Send again to resume it.", is_error=True)

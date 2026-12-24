@@ -362,3 +362,101 @@ def test_a_saved_notice_is_never_shown_back_as_the_persons_words(agent) -> None:
     entries = parse_transcript(Path(agent.session.active_file)).entries
     assert [e["text"] for e in entries if e["kind"] == "user"] == ["my own words"]
     assert sum(e["text"].startswith(f"Background command {shell.id} ended") for e in entries if e["kind"] == "note") == 2
+
+
+# ── review fixes ──
+def subagent_of(agent: Any, status: str = "running") -> Any:
+    from axon.agent.subagent import SubagentManager
+    agent.subagents = SubagentManager()
+    task = agent.subagents.register("job", max_steps=5)
+    sub = make_agent(FakeProvider([]), Path(agent.settings.workspace), mode="bypass")
+    sub.parent_agent, sub.subagent_task, sub.subagents = agent, task, agent.subagents
+    agent.subagents.go_live(task, sub)
+    task.status, task.starting = status, False
+    return sub
+
+
+def test_a_running_subagent_is_told_about_its_own_command_else_the_lead(agent) -> None:
+    sub = subagent_of(agent)
+    tool(sub, "Bash", command="true", run_in_background=True)
+    until(lambda: notices(sub))
+    assert not notices(agent)
+    sub.message_queue.pop()
+    shell = shell_of(tool(sub, "Bash", command="sleep 0.5", run_in_background=True))
+    sub.subagent_task.status = "completed"
+    until(lambda: notices(agent))
+    assert shell.id in notices(agent)[0] and not notices(sub)
+
+
+def test_an_unattended_run_is_not_promised_a_later_notice(agent) -> None:
+    agent.person_present = False
+    out = tool(agent, "Bash", command="sleep 5", run_in_background=True)
+    assert "You will be told when it ends" not in out and "stopped when the run ends" in out
+    watch = tool(agent, "Monitor", shell_id=shell_of(out).id, watch=True)
+    assert "stopped when the run ends" in watch
+
+
+def test_a_bad_filter_does_not_lose_the_notice(agent) -> None:
+    shell = shell_of(tool(agent, "Bash", command="exit 3", run_in_background=True))
+    until(lambda: notices(agent))
+    with pytest.raises(ToolError, match="filter"):
+        tool(agent, "BashOutput", shell_id=shell.id, filter="(")
+    assert notices(agent)
+
+
+def test_a_subagents_killshell_leaves_the_leads_notice(agent) -> None:
+    shell = shell_of(tool(agent, "Bash", command="exit 3", run_in_background=True))
+    until(lambda: notices(agent))
+    tool(subagent_of(agent), "KillShell", shell_id=shell.id)
+    assert notices(agent)
+
+
+def test_a_notice_turn_is_not_a_prompt_of_the_persons(agent) -> None:
+    from axon.features.dashboard import parse_transcript
+    from axon.session.store import is_user_prompt
+    tool(agent, "Bash", command="echo ok", run_in_background=True)
+    until(lambda: notices(agent))
+    text = queued_turn_text(agent, agent.message_queue.pop_turn())
+    assert not is_user_prompt({"role": "user", "content": text})
+    assert not is_user_prompt({"role": "user", "content": [{"type": "text", "text": text}]})
+    assert is_user_prompt({"role": "user", "content": text + "\n\nmine"})
+    agent.session.append_user(text)
+    agent.session.append_user("mine")
+    assert len(agent.session.user_message_times()) == 1
+    assert len([e for e in parse_transcript(Path(agent.session.active_file)).entries if e["kind"] == "user"]) == 1
+
+
+def test_stop_inside_adopt_queues_nothing_and_wakes_nobody(agent, monkeypatch) -> None:
+    woken: list[int] = []
+    agent.on_agent_message = lambda: woken.append(1)
+    real = shell_mod._DropCwdLine.add
+
+    def interrupted(self: Any, text: str) -> None:
+        raise KeyboardInterrupt
+    monkeypatch.setattr(shell_mod._DropCwdLine, "add", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        tool(agent, "Bash", command="echo a; sleep 30", timeout_s=1)
+    monkeypatch.setattr(shell_mod._DropCwdLine, "add", real)
+    time.sleep(1.5)
+    assert not notices(agent) and not woken
+
+
+def test_a_command_that_keeps_restarting_stops_waking_the_lead(agent, monkeypatch) -> None:
+    monkeypatch.setattr(shell_notices, "MAX_AUTO_WAKES", 2)
+    woken: list[int] = []
+
+    def wake() -> None:
+        woken.append(1)
+        items = agent.message_queue.pop_turn()
+        agent.provider = FakeProvider(scripted(("Bash", {"command": "true", "description": "again",
+                                                         "run_in_background": True}), "Restarted."))
+        agent._model_written_prompt = True
+        agent.run_turn(queued_turn_text(agent, items))
+    agent.on_agent_message = wake
+    tool(agent, "Bash", command="true", run_in_background=True)
+    until(lambda: len(woken) == 2)
+    time.sleep(2.5)
+    assert len(woken) == 2 and notices(agent), "the last one waits for the next turn"
+    agent.provider = FakeProvider(scripted("ok"))
+    agent.run_turn("go on", typed_text="go on", origin="user")
+    assert agent._auto_turns == 0

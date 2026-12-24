@@ -13,7 +13,7 @@ from axon import interruptible
 from axon.agent import shell_notices
 from axon.errors import ToolError
 from axon.tools.base import Tool, ToolContext, int_arg, output_cap
-from axon.tools.shell import BACKGROUND, _clean_output
+from axon.tools.shell import BACKGROUND, _clean_output, promise
 
 MAX_WAIT_S = 600
 
@@ -39,11 +39,6 @@ class Watch:
         self.partial, self.lines, self.more, self.sent = "", [], 0, 0
         self.item: Any = None
         self.thread = threading.Thread(target=self.run, daemon=True, name=f"watch-{shell.id}")
-
-    def _target(self) -> Any:
-        """The subagent that asked, while it runs; else the lead."""
-        task = getattr(self.agent, "subagent_task", None)
-        return self.agent if task is not None and task.status == "running" else self.lead
 
     def _read(self, last: bool) -> None:
         stream = self.shell.stream
@@ -71,15 +66,13 @@ class Watch:
             text += "\n" + shell_notices.fenced("\n".join(self.lines))
             if self.more:
                 text += f"\n({self.more} more not shown; BashOutput(shell_id={self.shell.id!r}) has them)"
-        target = self._target()
-        if target is not None and shell_notices.session_id(self.lead) == self.session_id:
-            self.item = shell_notices.push(target, text, self.shell.id)
+        if self.lead is not None and shell_notices.session_id(self.lead) == self.session_id:
+            self.item = shell_notices.deliver(self.agent, self.lead, text, self.shell.id)
             self.sent += 1
         self.lines, self.more = [], 0
 
     def _unread(self) -> bool:
-        queue = getattr(self._target(), "message_queue", None)
-        return self.item is not None and queue is not None and any(it is self.item for it in list(queue.items))
+        return self.item is not None and any(it is self.item[1] for it in list(self.item[0].items))
 
     def run(self) -> None:
         deadline = time.monotonic() + self.seconds
@@ -173,8 +166,8 @@ class MonitorTool(Tool):
                 raise ToolError("Nothing here can receive notices: call Monitor without watch.")
             if shell.proc.poll() is None:
                 start_watch(shell, ctx.agent, rx, timeout)
-                return (f"[{shell.id}] watching for {timeout}s. Matching new lines arrive as notices while you work, and you "
-                        "are told when the command ends: do not poll.")
+                return (f"[{shell.id}] watching for {timeout}s. Matching new lines arrive as notices while you work. "
+                        f"{promise(ctx)}")
 
         seen, skipped = "", 0
         deadline = time.monotonic() + timeout
