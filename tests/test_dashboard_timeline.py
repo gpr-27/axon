@@ -170,7 +170,13 @@ def test_type_scale_and_one_code_face():
     mobile_sizes = {float(x) for x in re.findall(r"font-size:\s*([\d.]+)px", MOBILE_CSS)}
     assert mobile_sizes <= {12, 13, 14, 15, 16, 17, 22}, mobile_sizes
     assert "italic" not in MOBILE_CSS and "ui-monospace" not in MOBILE_CSS
-    after = css[cut + len(TYPE_TAIL):].replace(FINISH_CSS, "", 1).replace(MOBILE_CSS, "", 1)
+    # The design's colour tokens set no type; its frame sheet stays on the scale (24px is the phone's back arrow).
+    from axon.features.dash_web_files import web_file
+    tokens, shell = web_file("css/tokens.css"), web_file("css/shell.css")
+    assert "font" not in tokens.split("*/", 1)[1]
+    assert {float(x) for x in re.findall(r"font-size:\s*([\d.]+)px", shell)} <= {12, 13, 14, 15, 16, 17, 22, 24}
+    assert set(re.findall(r"font-weight:(\w+)", shell)) <= {"400", "500", "600"} and "italic" not in shell and "ui-monospace" not in shell
+    after = css[cut + len(TYPE_TAIL):].replace(FINISH_CSS, "", 1).replace(MOBILE_CSS, "", 1).replace(tokens + shell, "", 1)
     sels = [x.strip() for head in re.findall(r"(?:^|[{}])\s*([^{}@]+)\{", after) for x in head.split(",") if x.strip()]
     assert sels and all(x.startswith("html:lang(") for x in sels), [x for x in sels if not x.startswith("html:lang(")][:5]
     # labels and figures: the interface face; only code keeps the code face
