@@ -2211,13 +2211,14 @@ class _Handler(BaseHTTPRequestHandler):
         elif route == "/api/sessions":
             scope = "all" if qs.get("scope") == "all" else "project"
             live = srv.live_session_id()
+            states = {rt.session_id: "wait" if rt.asks_state()["pending"] else "run" if rt.busy else "" for rt in srv.all_runtimes()}
             rows = []
             for ref in srv.index.refs(scope, fresh=qs.get("fresh") == "1").values():
                 m = ref.meta
                 rows.append({"id": ref.id, "title": redact_text(m.first_prompt)[:200], "model": m.model,
                              "messages": m.message_count, "cost": m.total_cost, "tokens": m.total_tokens,
                              "updated": m.created_at, "tags": list(m.tags), "starred": bool(m.is_starred),
-                             "project": ref.project, "live": ref.id == live})
+                             "project": ref.project, "live": ref.id == live, "state": states.get(ref.id, "")})
             rows.sort(key=lambda r: r["updated"], reverse=True)
             self._json(200, {"sessions": rows, "scope": scope})
         elif route == "/api/extensions":

@@ -21,6 +21,12 @@
 .ax-chat small{font-size:13px;color:var(--ink2)}
 .ax-chat small.wait{color:var(--warn);font-weight:600}
 .ax-chat small.run{color:var(--primary);font-weight:600}
+.ax-item{display:flex;align-items:center;flex:none;min-width:0}
+.ide .side-nav.ax-side .ax-item>a.ax-chat{flex:1;min-width:0}
+.ax-more{flex:none;width:var(--ax-hit,32px);height:var(--ax-hit,32px);display:grid;place-items:center;background:none;border:0;border-radius:8px;color:var(--ink2);cursor:pointer}
+.ax-more:hover{background:var(--raised2);color:var(--ink)}
+.ax-more svg{width:16px;height:16px}
+@media (pointer:coarse){.ax-side{--ax-hit:44px}}
 .ax-foot{display:flex;flex-wrap:wrap;gap:0 2px;border-top:1px solid var(--line);padding-top:6px}
 .ide .side-nav.ax-side .ax-foot a{font-size:13px;color:var(--ink2)}
 .ax-tabs{display:flex;gap:2px}
