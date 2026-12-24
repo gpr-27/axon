@@ -67,3 +67,53 @@ def test_footer_lists_the_persons_messages_with_clickable_actions():
     assert item_id == a.id
     lo = next(lo for lo, _hi, op in spots if op == "drop")
     assert footer.click(row, lo) and not q.yours()
+
+
+def test_resuming_another_session_does_not_mix_in_the_old_ones_messages(tmp_path):
+    current = ["a"]
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+
+    def queue():
+        q = MessageQueue()
+        q.bind(lambda: tmp_path / current[0] / "queue.json")
+        return q
+
+    queue().push("deploy project A")
+    q = queue()
+    q.restore()                      # A is resumed
+    current[0] = "b"
+    q.restore()                      # then /resume B
+    q.push("note in B")
+
+    assert [i.text for i in q.items] == ["note in B"]
+    assert "deploy" not in (tmp_path / "b" / "queue.json").read_text()
+    assert "deploy project A" in (tmp_path / "a" / "queue.json").read_text()
+
+
+def test_a_new_session_leaves_the_old_queue_file_alone(tmp_path):
+    q = _queue(tmp_path / "queue.json")
+    q.push("still to do")
+    assert q.pop_turn()              # "/clear" itself is handed out like this
+    q.push("held one")
+
+    q.detach()
+
+    assert not q.items
+    assert [r["text"] for r in __import__("json").loads((tmp_path / "queue.json").read_text())] == ["held one"]
+
+
+def test_clear_keeps_the_old_sessions_held_messages(workspace, monkeypatch, tmp_path):
+    from fakes import FakeProvider
+    from test_core_helpers import make_agent
+
+    from axon.agent.queue_ops import queue_path
+    monkeypatch.setenv("AXON_HOME", str(tmp_path / "home"))
+    agent = make_agent(FakeProvider([]), workspace, mode="bypass")
+    agent.message_queue.push("for later")
+    old = queue_path(agent)
+
+    agent.reset_for_new_session()
+
+    assert not agent.message_queue.items
+    assert "for later" in old.read_text()

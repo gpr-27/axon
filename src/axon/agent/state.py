@@ -647,10 +647,51 @@ class MessageQueue:
         self._path: Callable[[], Any] | None = None
         self._saved: Any = None                          # the file last written
         self._taken: list[tuple[QueuedMessage, bool]] = []   # handed out, not yet in the transcript: (item, mid-turn)
+        self.detached: set[int] = set()                     # ids that left with their session: still waiting there
 
     # ── the queue file: what the person typed survives a crash or restart ──
     def bind(self, path: Callable[[], Any]) -> None:
         self._path = path
+
+    def _here(self) -> Any:
+        try:
+            return self._path() if self._path else None
+        except OSError:
+            return None
+
+    def detach(self) -> None:
+        """The session is being left: what waits stays in its queue file, for when it is resumed, and leaves memory."""
+        with self._lock:
+            self._taken = []
+        self._save()
+        with self._lock:
+            self.detached.update(it.id for it in self.items)
+            self.items, self._saved = [], None
+
+    def _leave_other_sessions(self, path: Any) -> None:
+        """Another session was opened: the person's messages typed in the one before stay in that one's file only."""
+        def other(it: QueuedMessage) -> bool:
+            return not it.stored and it.origin not in AUTOMATIC and getattr(it, "home", None) not in (None, path)
+        with self._lock:
+            gone = [it for it in [*(t for t, _ in self._taken), *self.items] if other(it)]
+            if not gone:
+                return
+            waiting = {it.home: [w for w in self.items if other(w) and w.home == it.home] for it in gone}
+            self.items = [it for it in self.items if not other(it)]
+            self._taken = [(it, mid) for it, mid in self._taken if not other(it)]
+        for home, left in waiting.items():                   # without what was already handed out (the /resume itself)
+            try:
+                self._write(home, left)
+            except OSError as e:
+                _journal_queue("save_failed", error=str(e))
+
+    def _write(self, path: Any, items: list[QueuedMessage]) -> None:
+        keep = [{"text": it.text, "typed": getattr(it, "typed_text", None)} for it in items if it.origin == "user" and not it.stored]
+        if keep:
+            from axon.session.store import atomic_write_text
+            atomic_write_text(path, json.dumps(keep, ensure_ascii=False))
+        else:
+            path.unlink(missing_ok=True)
 
     def _save(self) -> None:
         """Write what the person typed and the model has not been given yet. An empty queue has no file."""
@@ -659,14 +700,12 @@ class MessageQueue:
             if path is None:
                 return
             with self._lock:
-                keep = [{"text": it.text, "typed": getattr(it, "typed_text", None)}
-                        for it in [*(t for t, _ in self._taken), *self.items] if it.origin == "user" and not it.stored]
-                if keep:
-                    from axon.session.store import atomic_write_text
-                    atomic_write_text(path, json.dumps(keep, ensure_ascii=False))
+                items = [it for it in [*(t for t, _ in self._taken), *self.items] if getattr(it, "home", None) in (None, path)]
+                if any(it.origin == "user" and not it.stored for it in items):
+                    self._write(path, items)
                     self._saved = path
-                elif self._saved == path or path.exists():
-                    path.unlink(missing_ok=True)
+                elif self._saved == path:              # never a file that was not read: it may hold another run's messages
+                    self._write(path, items)
         except OSError as e:
             _journal_queue("save_failed", error=str(e))       # the queue in memory still holds everything
 
@@ -674,6 +713,8 @@ class MessageQueue:
         """Bring back, held, what a resumed session's queue file still has. Returns how many came back."""
         try:
             path = self._path() if self._path else None
+            if path is not None:
+                self._leave_other_sessions(path)
             rows = json.loads(path.read_text(encoding="utf-8")) if path is not None else []
         except (OSError, ValueError):
             return 0
@@ -689,6 +730,7 @@ class MessageQueue:
                     continue
                 self._counter += 1
                 item = QueuedMessage(id=self._counter, text=text, held=True)
+                item.home = path
                 if isinstance(row.get("typed"), str):
                     item.typed_text = row["typed"]
                 self.items.append(item)
@@ -776,6 +818,7 @@ class MessageQueue:
             self._counter += 1
             item = QueuedMessage(id=self._counter, text=text.strip(), steer=bool(steer), plain=bool(plain) or origin != "user",
                                  origin=origin, sender=sender, quiet=quiet, stored=stored)
+            item.home = self._here()
             self.items.append(item)
         self._save()
         _journal_queue("push", id=item.id, text=item.text, steer=item.steer, origin=origin, pending=len(self.items))
