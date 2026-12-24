@@ -651,3 +651,25 @@ def test_the_panel_has_no_second_way_to_the_web():
 def test_click_needs_words_or_a_ref():
     with pytest.raises(ToolError, match="what to click"):
         bb.BrowserClickTool().run({}, None)
+
+
+def test_after_a_no_or_an_unknown_result_the_model_is_not_told_to_do_it():
+    for words in ("User declined this action.", "the user did not allow access to http://x.test",
+                  "site http://x.test is read only; 'click' needs full control. Ask the user to raise it in the Axon panel.",
+                  "Unknown result: 'click' was started and may have happened, but the page does not answer.",
+                  "The action was done, but the page does not answer.", "nothing was done: this is a human check (CAPTCHA)",
+                  "Unknown result: it may have happened. <page-text ab>nothing was done</page-text ab>"):
+        assert _turn("click Save", ("BrowserClick", words)), words
+    assert not _turn("click Save", ("BrowserClick", "e1 is covered by <page-text ab>permission denied</page-text ab>, so nothing was done"))
+
+
+def test_only_what_the_user_asks_for_counts_as_something_to_do():
+    for typed in ("Explain the press release", "Summarise the open issues on this page", "Read this page but don't open any links",
+                  "Don't click anything, just summarise", "Tell me about the search results", "Explain how to open an account"):
+        assert _turn(typed, ("BrowserRead", "")), typed
+    for typed in ("click Save", "Please open the menu", "can you go to HTML Elements", "find it and press Next", "I want you to search for cats"):
+        assert not _turn(typed, ("BrowserRead", "")), typed
+
+
+def test_the_instructions_do_not_ask_for_a_read_after_every_action():
+    assert "check with BrowserRead before you report" not in bb.PERSONA and "check the fresh fields list" not in bb.PERSONA

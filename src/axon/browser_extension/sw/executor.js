@@ -416,6 +416,7 @@ async function openFrames(ctx, tab, action, want) {
     if (!f) throw new ActionError('frame f' + want + ' is gone; read the page again');
     if (f.origin !== ctx.origin) await ensureLevel(f.origin, action, needed, ctx.passive, ctx);
     if (sensitiveUrl(f.url)) ctx.sensitive = true;
+    f.wanted = true;
   }
   ctx.open = []; ctx.closed = [];
   for (const f of frames) {
@@ -600,7 +601,7 @@ async function waitComplete(tabId, ctx, timeout = 30000) {
 
 // ---------- actions ----------
 // The one thing on the page that these words name. Never a guess: with several, or none, the model gets the candidates.
-async function refByWords(ctx, tab, text) {
+async function refByWords(ctx, tab, text, again) {
   text = String(text == null ? '' : text).trim();
   if (!text) throw new ActionError('say what to click: text="the words on it", or a ref from BrowserRead');
   await openFrames(ctx, tab, 'click', 0);
@@ -608,6 +609,8 @@ async function refByWords(ctx, tab, text) {
     try { return (await patient(f, call(ctx, tab.id, f.frameId, 'find', { text }))).meta.found; } catch (e) { if (!f.frameId || e instanceof StopError) throw e; return []; }
   }))).flat().sort((a, b) => b.s - a.s);
   const best = found.filter((f) => f.s === found[0].s);
+  // An app that has just changed its view may still be drawing it: look once more before saying that it is not there.
+  if (!again && !(best.length && best[0].s >= 2)) { await sleep(800); stopCheck(ctx); return refByWords(ctx, tab, text, true); }
   if (best.length === 1 && best[0].s >= 2) {
     const twin = found.find((f) => f !== best[0] && best[0].s - f.s < 0.2);
     if (twin) ctx.twin = '\nAnother link has the same name: ' + pageText(twin.line);
