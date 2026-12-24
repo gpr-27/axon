@@ -58,6 +58,18 @@ SECRETS = [
     ("das Passwort ist Schnee-Eule-7", "Schnee-Eule-7"),
     ("la contraseña es gato-Azul-12", "gato-Azul-12"),
     ("the account SID is AC" + "9f3b" * 8, "9f3b9f3b"),
+    # The general rule: a sentence about a credential that carries a value.
+    ("the printer code is 5093", "5093"),
+    ("server room code: 77120", "77120"),
+    ("the staging password walnut", "walnut"),
+    ("sign in with password 'harbor'", "harbor"),
+    ("redis-cli -a Pebble9x ping", "Pebble9x"),
+    ("htpasswd -b /etc/nginx/users ana Mango-Reef4", "Mango-Reef4"),
+    ("docker login -u ci -p Quill$77 registry.local", "Quill$77"),
+    ("openssl rsa -passin pass:Cedar_Vault8 -in k.pem", "Cedar_Vault8"),
+    ("la clave del wifi es mesa-Verde-3", "mesa-Verde-3"),
+    ("ldap bind uses Kp9#rowan for reads", "Kp9#rowan"),
+    ("note that the password is juniper and it rotates", "juniper"),
 ]
 
 LOOK_ALIKES = [
@@ -109,6 +121,13 @@ LOOK_ALIKES = [
     "the login test test_oauth2_flow fails on localhost:5432",
     "docker run -u 1000:1000 alpine",
     "ticket PROJ-12345 tracks the password reset",
+    "the exit code is 137",
+    "the status code for login failures is 401",
+    "the password rotation policy",
+    "open the password manager and search",
+    "the login code path is in auth.py",
+    "redis-cli -a $REDIS_PASSWORD ping",
+    "htpasswd -c users.txt ana",
 ]
 
 

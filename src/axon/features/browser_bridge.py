@@ -1432,6 +1432,7 @@ class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
     embedded = False            # True inside a terminal session (/browser), which has connectors of its own
     daemon: Any = None          # the daemon that hosts this bridge: panel chats are then its sessions
+    stopping = False            # told to shut down: connections that are kept open serve nothing more
 
     def __init__(self, address: tuple[str, int], token: str, defaults: Any = None, verbose: bool = False) -> None:
         from axon.features.sdk import AxonOptions
@@ -1651,6 +1652,12 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "axon-browser"
 
+    def parse_request(self) -> bool:
+        if getattr(self.server, "stopping", False):
+            self.close_connection = True
+            return False
+        return super().parse_request()
+
     def log_message(self, fmt: str, *args: Any) -> None:
         if self.server.verbose:
             sys.stderr.write("axon browser: " + (fmt % args) + "\n")
@@ -1859,6 +1866,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if body.get("id") != self.server.instance:
                     self._json(409, {"ok": False, "error": "another Axon in Chrome is running here"})
                 else:
+                    self.server.stopping = True     # inside the daemon the process lives on, and so would these
                     self._json(200, {"ok": True})
                     threading.Thread(target=self.server.shutdown, daemon=True).start()
             elif route == "/browser/panel_closed":
@@ -2333,11 +2341,14 @@ def browser_main(argv: list[str]) -> int:
     if argv and argv[0] == "chats":
         return _chats_main(argv[1:])
     if argv and argv[0] == "stop":
+        # Remembered, so that an open panel does not start it again through the native host.
+        _write_private(stopped_file(), "")
         print("Stopped." if stop_daemon() else "No background Axon in Chrome is running.")
         return 0
     if argv and argv[0] == "pair":
         return _pair_main(argv[1:])
     if argv and argv[0] == "install":
+        stopped_file().unlink(missing_ok=True)
         files = install_native_host()
         print("Registered the Axon launcher with your browser(s):\n"
               + ("".join(f"  {f}\n" for f in files) if files else
@@ -2355,6 +2366,8 @@ def browser_main(argv: list[str]) -> int:
     p.add_argument("--verbose", action="store_true")
     p.add_argument("--daemon", action="store_true", help="Background mode (started by the Chrome extension)")
     args = p.parse_args(argv)
+    if not args.daemon:                             # the background one is only started by callers that decided already
+        stopped_file().unlink(missing_ok=True)
     from axon.features.sdk import SDKError, build_settings
     defaults = panel_defaults(Path(args.workspace).expanduser().resolve() if args.workspace else None,
                               args.model, args.mode)
@@ -2389,8 +2402,8 @@ def browser_main(argv: list[str]) -> int:
 
 def host_bridge(port: int = DEFAULT_PORT, daemon: Any = None) -> BridgeServer | None:
     """Serve Axon in Chrome from a thread of this process (the daemon), so `axon browser stop` and the panel find it.
-    None when a bridge already answers on *port*. ``shutdown()`` on the result ends it."""
-    if bridge_alive(port):
+    None when a bridge already answers on *port*, or the person stopped it. ``shutdown()`` on the result ends it."""
+    if stopped_file().exists() or bridge_alive(port):
         return None
     import axon
     server = make_server("127.0.0.1", port, os.environ.get("AXON_BROWSER_TOKEN", "").strip() or None)
@@ -2431,6 +2444,7 @@ def _pair_main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="axon browser pair", description="Show a code to connect the Chrome panel.")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     port = p.parse_args(argv).port
+    stopped_file().unlink(missing_ok=True)          # asked for by hand
     if not start_daemon(port):
         sys.stderr.write("axon browser: could not start Axon in Chrome.\n")
         return 2
@@ -2449,6 +2463,7 @@ def _browser_command(agent: Any, arg: str) -> None:
     if os.environ.get("PYTEST_CURRENT_TEST"):  # the command sweep runs every command: never bind a port there
         print(f"Axon in Chrome: run `axon browser install` once, load {extension_dir()} in Chrome, then click the Axon icon.")
         return
+    stopped_file().unlink(missing_ok=True)          # asked for by hand
     port = int(arg.strip()) if arg.strip().isdigit() and 1024 <= int(arg.strip()) <= 65535 else DEFAULT_PORT
     if state is None:
         if bridge_alive(port):
@@ -2509,6 +2524,12 @@ def _write_private(path: Path, text: str) -> None:
     except OSError:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def stopped_file() -> Path:
+    """There after `axon browser stop`, until the person asks for Axon in Chrome again. A crash or a reboot leaves none."""
+    from axon import storage
+    return storage.axon_home() / "browser_stopped"
 
 
 def token_file() -> Path:
@@ -2683,8 +2704,12 @@ def native_main() -> int:
     lets our extension talk to it, so this is where the panel gets its token."""
     msg = _read_native() or {}
     port = msg.get("port") if isinstance(msg.get("port"), int) and 1024 <= msg["port"] <= 65535 else DEFAULT_PORT
+    if msg.get("reconnect") is True:
+        stopped_file().unlink(missing_ok=True)
     if msg.get("cmd") not in ("start", "pair"):
         _write_native({"ok": False, "error": "unknown command"})
+    elif stopped_file().exists() and msg.get("reconnect") is not True and not bridge_alive(port):
+        _write_native({"ok": False, "stopped": True, "error": "Axon in Chrome was stopped"})
     elif not (_replace_old_daemon(port) and start_daemon(port)):
         _write_native({"ok": False, "error": "could not start axon"})
     elif msg["cmd"] == "start":

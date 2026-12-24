@@ -133,8 +133,8 @@ _LIVE_KEYS: list[tuple[re.Pattern[str], str]] = [
 
 # Secrets said in words: "the staging db password is ...", "my PIN is ...", "account number 1234 5678".
 _PASS = (r"(?:pass(?:word|wd|code|phrase)|pass phrase|pwd|pw\b|pass(?=\s{1,4}(?:for|is)\b)|(?:wi-?fi|network)[ -]key"
-         r"|contrase(?:\u00f1|n)a|passwort|kennwort|mot de passe|senha|wachtwoord)")
-_PASS_HINTS = ("pass", "pwd", "pw", "key", "contrase", "kennwort", "senha", "wachtwoord")
+         r"|contrase(?:\u00f1|n)a|clave\b|passwort|kennwort|mot de passe|senha|wachtwoord)")
+_PASS_HINTS = ("pass", "pwd", "pw", "key", "contrase", "clave", "kennwort", "senha", "wachtwoord")
 _KEYWORD = (r"(?:(?:api|access|secret|private|signing|encryption|licen[cs]e|account)[ _-]?(?:access[ _-]?)?keys?|(?:client|webhook|shared|app)[ _-]?secrets?"
             r"|secrets?|(?:[a-z]+[ _-])?tokens?|credentials?|creds)")
 _FOR = r"(?:\s{1,4}(?:for|of|on|to|in|at|del|de|do|da|du|des|vom)\s{1,4}(?:[\w.@/-]{1,40}\s{1,4}){0,4}?[\w.@/-]{1,40})?"         # "password for the staging db is"
@@ -169,7 +169,7 @@ _TECH = re.compile(r"(?i)^(?:sha-?\d[\w/-]*|md5|pbkdf2[\w-]*|argon2\w*|bcrypt[\w
                    r"|mins?|m|seconds?|secs?|s|x)|\d+-(?:bit|byte|char|character|digit|day|hour|minute|second|word)\w*)$")
 _NAME_LIKE = re.compile(r"^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[\w.\[\]]+\(.*|[\w.]+\[.*|[a-z_]\w*(?:\.[A-Za-z_]\w*)+(?:\[.*)?|[a-z]+(?:_[a-z]+)+)$")  # DB_PASSWORD, os.getenv(..), auth[1], cfg.db.pass, db_password
 _PATH_LIKE = re.compile(r"^(?:~|\.{1,2})?/|^[\w.-]+(?:/[\w.-]+)+\.\w{1,8}$|^[a-z-]+(?:/[a-z-]+)+$|^[a-z][a-z0-9+.-]*://", re.I)
-_SUPPOSED = re.compile(r"(?i)\b(?:if|when(?:ever)?|whether|unless|until|once|while|that|ensure|check|verify|assert|validate|sure|because|so)\b[^.!?;\n]*$")
+_SUPPOSED = re.compile(r"(?i)\b(?:if|when(?:ever)?|whether|unless|until|once|while|(?<!remember )(?<!note )that|ensure|check|verify|assert|validate|sure|because|so)\b[^.!?;\n]*$")
 _WORDY_END = re.compile(r"(?:ed|ing|able|ible|ful|less|ive|ous|ally|ly)$")
 
 
@@ -177,6 +177,10 @@ _WORDY_END = re.compile(r"(?:ed|ing|able|ible|ful|less|ive|ous|ally|ly)$")
 _IN_COMMAND = [re.compile(p) for p in (
     r"(?:\s-u|\s--user)[ =]{1,3}[\"']?[\w.@+-]{1,64}:(?P<v>[^\s\"']{3,200})",
     r"--(?:password|passwd|pass|token|secret|client-secret|api-key)[ =]{1,3}[\"']?(?P<v>(?=[^\s\"']*[\d!@#%^&*_.$-])[^\s\"'-][^\s\"']{3,200})",
+    r"\bredis-cli\b[^\n]{0,200}?\s-a\s{1,4}[\"']?(?P<v>[^\s\"'`]{3,200})",
+    r"\bhtpasswd\s{1,4}-[A-Za-z]{0,6}b[A-Za-z]{0,6}(?:[ \t]{1,4}[^\s;|&`]{1,200}){1,2}?[ \t]{1,4}[\"']?(?P<v>[^\s\"'`;|&]{3,200})[\"']?(?=[ \t]*(?:$|[;|&`\n]))",
+    r"\b(?:docker\s{1,4}login|sqlcmd|zip|unzip)\b[^\n]{0,200}?\s-[pP]\s{0,4}[\"']?(?P<v>(?=[^\s\"']*[\d!@#%^*])[^\s\"'`/.:-][^\s\"'`:]{3,200})",
+    r"\bpass(?:in|out)?\s{1,4}pass:(?P<v>[^\s\"']{3,200})",
     r"\bsshpass\s{1,4}-p\s{0,4}[\"']?(?P<v>[^\s\"']{3,200})",
     r"\b(?:mysql|mysqldump|mariadb)\b[^\n]{0,200}?\s-p[\"']?(?P<v>[^\s\"']{3,200})",
     r"(?i)\b(?:auth|account|login|creds|credentials)\b[^\n]{0,40}?(?:\bis\b|:|=|\bwith\b)\s{0,4}[a-z][\w.-]{0,40}:(?P<v>(?=[^\s:]*[\d!@#$%^&*])[^\s:/{}]{6,200})",
@@ -185,7 +189,7 @@ _REFERENCE = re.compile(r"(?i)^[\"'`]?" + NOT_A_SECRET + r"(?!\$[A-Z_{(])")
 
 # The last resort: a sentence that speaks of a secret and holds something that looks made up. When unsure, do not store it.
 _CUE = re.compile(rf"(?i)(?<![a-z])(?:{_PASS}|secret|token|api[ _-]?key|(?:access|private|signing|encryption|master|licen[cs]e|deploy)[ _-]key|credentials?|creds"
-                  r"|log(?:ged)?[ -]?in|sign(?:ed)?[ -]?in|(?:recovery|backup|2fa|mfa)[ -](?:\w+[ -])?codes?|(?:otp|totp)[ -](?:seed|secret)|security answer|\bsid\b)(?![a-z])")
+                  r"|log(?:ged)?[ -]?in|sign(?:ed)?[ -]?in|(?:recovery|backup|2fa|mfa)[ -](?:\w+[ -])?codes?|(?:otp|totp)[ -](?:seed|secret)|security answer|\bsid\b|service[ -]account|bind(?:s)?|authenticat\w{0,6}|unlock(?:s)?)(?![a-z])")
 _SENTENCE = re.compile(r"[^\n]+?(?:[.!?](?=\s)|$)", re.M)
 _PLAIN_NAME = re.compile(r"^(?:[A-Z]{2,10}-\d+"                                   # PROJ-123
                          r"|[a-z]+(?:-(?:[a-z]+|\d+))+|[a-z]+\d{0,2}(?:_(?:[a-z]+\d{0,2}|v?\d{1,3}))+"  # eu-west-10, test_oauth2_v3
@@ -199,7 +203,37 @@ def _made_up(v: str) -> bool:
     if re.search(r"[!@#$%^&*~|?]", v):
         return True
     digits = sum(c.isdigit() for c in v)
+    if len(v) >= 7 and re.fullmatch(r"[A-Za-z]{2,}\d[A-Za-z]{2,}", v):
+        return True
     return digits >= 2 or (digits == 1 and bool(re.search(r"[a-z][A-Z]|[A-Z].*[-_.]|[-_.].*[A-Z]", v)))
+
+
+# A quoted word after a password word, or a bare word right after one: "log in with password 'x'", "use password orchard".
+_QUOTED = re.compile(rf"(?i)(?<![a-z])(?:{_PASS})(?![a-z])[^\n.!?;\"'`]{{0,60}}?(?<![\w=])[\"'`](?P<v>[^\s\"'`]{{4,64}})[\"'`]")
+_BARE = re.compile(rf"(?i)(?<![a-z-])(?:{_PASS})[ \t]{{1,4}}(?P<v>[a-z]{{5,40}})(?![a-z])(?=[ \t]{{0,4}}(?:$|[.,;!)])|[ \t]{{1,4}}(?:for|on|to|and)\b)", re.M)
+# Words that follow "password" when the text is about passwords and not giving one.
+_ABOUT = frozenset("""access attempt audit auth authentication autofill box breach change changes check column confirmation dialog encryption entry
+expiry field fields file files flow form generator handling hash hasher history input length level logic manager mask page policy prompt protection provider
+recovery requirement requirements reset resets rotation rule rules screen security sharing storage store strength support sync system table test tests
+toggle type update validation validator vault verification""".split())
+
+
+def _word_after(text: str) -> list[tuple[int, int, str]]:
+    out = []
+    for rx in (_QUOTED, _BARE):
+        for m in rx.finditer(text):
+            v = m.group("v").lower()
+            if not (v in _NOT_VALUE or v in _ABOUT or _NAME_LIKE.match(m.group("v")) or _PATH_LIKE.match(v) or _NOT_SHOWN.match(v)
+                    or (rx is _BARE and _WORDY_END.search(v))):
+                out.append((*m.span("v"), "password"))
+    return out
+
+
+# "the safe code is 4417": any code with a number is taken to open something, unless it is a kind of code that does not.
+_CODE = re.compile(r"(?i)\b(?:(?P<pre>[a-z]{2,20})[ -])?code(?:[ \t]{1,4}(?:for|to|on|of)[ \t]{1,4}(?:(?:the|our|my|a)[ \t]{1,4})?(?P<post>[a-z-]{2,20})){0,1}"
+                   r"(?:[ \t]{1,4}(?:[a-z]{2,20}[ \t]{1,4}){0,2}?(?:is|was)\b|[ \t]{0,4}[:=])(?:[ \t]{1,4}(?:now|still))?[ \t]{0,4}[\"'`]?(?P<v>\d{3,10}#?)(?![\w]|\.\d)")
+_OTHER_CODES = frozenset("""area country dial dialing zip postal error errors exit status response return result http source op product color colour
+language currency tax region country build reason event type char key scan bar qr exchange swift hs sic naics diagnostic billing cost project""".split())
 
 
 def _near_a_cue(text: str) -> list[tuple[int, int, str]]:
@@ -246,7 +280,7 @@ def _is_secret_value(kind: str, raw: str, before: str, after: str, in_words: boo
     if quoted:
         return bool(re.fullmatch(r"[\w-]+(?: [\w-]+){0,7}", v)) and v.split()[0].lower() not in _NOT_VALUE - {"correct"}
     # One plain word that ends the sentence ("the password is banana"), said as a fact and not as a condition.
-    ends = not after.strip() or after.lstrip(" \t")[:1] in "\n" or raw[-1] in ".,;!)" or bool(re.match(r"\s*[).,;!]", after))
+    ends = not after.strip() or after.lstrip(" \t")[:1] in "\n" or raw[-1] in ".,;!)" or bool(re.match(r"\s*(?:[).,;!]|(?:and|but|now|for|on)\b)", after))
     return (in_words and ends and len(word) >= 5 and bool(re.fullmatch(r"[A-Za-z]+(?:-[A-Za-z]+)*", word)) and not _WORDY_END.search(word.lower())
             and not _SUPPOSED.search(before))
 
@@ -281,7 +315,9 @@ def _said_secrets(text: str) -> list[tuple[int, int, str]]:
             out.append((m.start(), m.end(), "card number"))
     out += [(m.start(), m.end(), "account number") for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
     out += [(*m.span("v"), "password in a command") for rx in _IN_COMMAND for m in rx.finditer(text) if _REFERENCE.match(m.group("v")) and not m.group("v").isdigit()]
-    out += _near_a_cue(text)
+    out += _near_a_cue(text) + _word_after(text)
+    out += [(*m.span("v"), "PIN or code") for m in _CODE.finditer(text)
+            if not {(m.group("pre") or "").lower(), (m.group("post") or "").lower()} & _OTHER_CODES]
     low = text.lower()
     for hints, rx, kind, label in _SAID:
         if not any(h in low for h in hints):

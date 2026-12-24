@@ -77,3 +77,20 @@ def test_a_daemon_turn_that_only_talks_is_asked_to_act_even_with_the_panel_close
         release.set()
         daemon.shutdown_runs()
         daemon.server_close()
+
+
+def test_a_panel_whose_bridge_was_stopped_waits_for_reconnect(world):
+    panel = world.panel(world.tab("/"))
+    panel.eval("window.asked = []; chrome.runtime.sendNativeMessage = (host, msg, cb) => { asked.push(msg.reconnect); "
+               "cb({ok: false, stopped: true}); }; 1")
+    import socket
+    with socket.socket() as s:                              # a port nothing listens on: Axon is gone
+        s.bind(("127.0.0.1", 0))
+        dead = s.getsockname()[1]
+    panel.eval(f"cfg.url = 'http://127.0.0.1:{dead}'; startPolling(); 1")     # what a lost connection does
+    bh.wait_for(lambda: panel.eval("!document.getElementById('reconnect').hidden && asked.length > 1"), 60, "the Reconnect button")
+    assert panel.eval("document.getElementById('connLabel').textContent") == "stopped"
+    assert panel.eval("asked.every((r) => r === false)")                # losing the connection is not asking
+    panel.eval("document.getElementById('reconnect').click(); 1", gesture=True)
+    bh.wait_for(lambda: panel.eval("asked.includes(true)"), 30, "the request to start again")
+    assert panel.eval("asked.filter((r) => r).length") == 1
