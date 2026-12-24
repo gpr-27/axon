@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from axon import childenv
+from axon.agent import evidence as facts
 
 DEFAULT_ROUNDS = 3
 MAX_ROUNDS = 10
@@ -239,6 +240,9 @@ def gather_evidence(agent: Any) -> str:
     for c in cmds[-MAX_COMMANDS:]:
         status = "failed" if c["error"] else "ran"
         parts.append(f"## Command ({status}): {_clip(c['command'], 300)}\n{_clip(c['output'], COMMAND_CHARS, tail=True)}")
+    checks = facts.summary(facts.ledger(agent))
+    if checks:
+        parts.insert(0, f"## Checks recorded from tool results\n{checks['text']}")
     if not parts:
         parts.append("(no files were written and no commands were run this turn)")
     return _clip(_redact("\n\n".join(parts)), EVIDENCE_CHARS)
@@ -434,6 +438,9 @@ def check_after_answer(agent: Any, goal: str, request: str, answer: str, round_n
     if not ok:
         _emit(agent, goal=goal, iteration=iterations, phase="skipped", round=round_no, max_rounds=rounds, note=why)
         return GoalDecision()
+    held = _failed_check(agent, goal, iterations, limit, round_no, rounds)
+    if held is not None:
+        return held
     rnd = round_no + 1
     _emit(agent, goal=goal, iteration=iterations, phase="start", round=rnd, max_rounds=rounds)
     res = grade(agent, goal, request, answer)
@@ -471,6 +478,29 @@ def check_after_answer(agent: Any, goal: str, request: str, answer: str, round_n
     _emit(agent, **base)
     persist(agent)
     return GoalDecision(follow_up=followup_text(v, rnd, rounds), graded=True)
+
+
+def _failed_check(agent: Any, goal: str, iterations: int, limit: int, round_no: int, rounds: int) -> GoalDecision | None:
+    """"Done" is not accepted over a failed check: no grader call, the model is told what is missing, at most
+    MAX_GOAL_BLOCKS times in a turn; then the turn ends and says the goal is not verified. None: nothing blocks."""
+    missing = facts.goal_blocker(agent)
+    led = facts.ledger(agent)
+    if not missing or (not led.changes and _ANSWER_GOAL.search(goal)):
+        return None
+    again = led.blocks < facts.MAX_GOAL_BLOCKS and iterations < limit
+    led.blocks += 1
+    summary = f"{'Not done yet' if again else 'Not verified'}: {missing}."
+    row = {"criterion": "No check fails after the last change", "met": False, "evidence": "", "gap": missing}
+    rnd = min(rounds, round_no + 1)
+    agent.goal_last = {"verdict": "needs_revision", "round": rnd, "max_rounds": rounds, "summary": summary,
+                       "per_criterion": [row], "at": time.time()}
+    _emit(agent, goal=goal, iteration=iterations, phase="verdict", round=rnd, max_rounds=rounds, verdict="needs_revision",
+          criteria=(row,), summary=summary, note="" if again else "stopped: the goal is not verified")
+    persist(agent)
+    if not again:
+        return GoalDecision()
+    return GoalDecision(follow_up=f"{FOLLOWUP_MARK}\n{missing}. Do not claim success before that. If it cannot pass, say so "
+                                  "plainly in your answer.")
 
 
 # ─── text for /goal and the status views ────────────────────────────────────
