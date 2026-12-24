@@ -55,7 +55,7 @@ function axChatId() { const C = UI.active && UI.active.C; return (C && C.sid) ||
 function axSideMark() {
   const id = axChatId(), chat = !!(UI.active && UI.active.route === 'chat');
   document.querySelectorAll('[data-chat]').forEach(a => { if (chat && a.dataset.chat === id) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  document.querySelectorAll('[data-view]').forEach(a => { if (a.dataset.view === AX.panel) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  document.querySelectorAll('[data-view]').forEach(a => { if (chat && a.dataset.view === AX.panel) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 function axViews() {
   const tab = (view, label, cls) => h('a', { href: '#/chat', 'data-view': view, class: cls || '', onclick: (e) => {

@@ -25,8 +25,8 @@ img,svg,video,canvas{max-width:100%}
  .btn.sm,.mini{min-width:44px}
  summary{min-height:44px;display:flex;align-items:center}
  .cmd-search,.search{min-height:44px}
- .node,.row,.mg-row,.xrow .tn{min-height:44px}
- .helptip{min-width:44px;min-height:44px;display:inline-grid;place-items:center}
+ .node,.row,.mg-row,.entry.a .tsteps details.tool.kd-tool>summary.xrow,.thead,.starters button,.mxa button{min-height:44px}
+ .helptip{position:relative}.helptip::after{content:"";position:absolute;inset:-10px}      /* a 24px ring with a 44px target */
  /* top bar: respects the notch, project chip takes the spare room, icons are real buttons */
  .top{height:calc(48px + env(safe-area-inset-top));padding-top:env(safe-area-inset-top);padding-left:max(8px,env(safe-area-inset-left));padding-right:max(6px,env(safe-area-inset-right));gap:4px}
  .top .tbicons{gap:0;flex:0 0 auto;margin-left:auto}
@@ -63,8 +63,11 @@ img,svg,video,canvas{max-width:100%}
  .cbar .cfoot .helptip{display:none}
  .cbar .cplus,.cbar .cmic{width:44px;height:44px;flex:none}
  .cbar #send-btn{min-height:44px;min-width:64px;margin-left:4px;border-radius:12px;flex:none}
- .cbar>.btn:not(#send-btn){flex:1 1 auto;margin-top:4px}
- .composer .chips{max-height:96px;overflow:auto}
+ .csend .btn:not(#send-btn){flex:1 1 auto}
+ .cbar .chat-head{flex:0 1 auto;flex-wrap:wrap}
+ .composer .chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+ .composer .chips>.chip{flex:none;max-width:85%}
+ .composer .chip button{min-width:44px;min-height:44px}
  /* menus are bottom sheets */
  .wbmenu,.tab-pop,.ctxmenu,.mg-pop{position:fixed!important;left:0!important;right:0!important;top:auto!important;bottom:0!important;width:auto!important;min-width:0!important;max-width:none!important;max-height:72vh;max-height:72dvh;overflow:auto;border-radius:18px 18px 0 0!important;padding:8px 8px calc(10px + env(safe-area-inset-bottom))!important;box-shadow:0 -12px 40px rgb(0 0 0/.35)!important;z-index:70}
  .wbmenu button,.tab-pop button,.ctxmenu button,.mg-pop button,.tab-pop .it,.ctxmenu .it{min-height:46px;font-size:16px!important;padding:8px 12px!important;border-radius:10px}
@@ -104,7 +107,18 @@ img,svg,video,canvas{max-width:100%}
  .strip,.vz-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 /* a phone or narrow window has no room for the chips beside +, Collapse steps, mic and Send: they get their own line */
-@media (max-width:600px){.cbar .cfoot{flex:1 0 100%;order:-1}}
+/* no hover: the actions of a message are always there, so they get their own line instead of lying over the text */
+@media (hover:none){.feed>.entry>.mxa{position:static;transform:none;width:max-content;max-width:100%;margin:4px 0 0 -6px;padding:0 24px 0 0;background:none;box-shadow:none}
+ .feed>.entry.u>.mxa{align-self:flex-end;margin-right:-6px;padding:0;-webkit-mask-image:none;mask-image:none}}
+@media (max-width:600px){
+ .cbar .cfoot{flex:1 0 100%;order:-1}
+ .cbar .sp{display:block;flex-basis:0}      /* what comes after + stays at the right edge */
+ .cbar .steps-all{padding:4px 6px}
+ .cbar .chat-head:has(.pill){order:-1;flex:1 0 100%}      /* "reconnecting" or "waiting for the model", with its buttons, on a line of its own */
+ .cbar .chat-head:has(.pill) .steps-all{display:none}
+ .csend:has(.btn:not([hidden]):not(#send-btn)){flex:1 0 100%}      /* the three ways to send while Axon works: two side by side, the usual one under them */
+ .csend:has(.btn:not([hidden]):not(#send-btn)) #send-btn{flex:1 0 100%;margin-left:0}
+}
 @media (max-width:900px) and (orientation:landscape) and (max-height:500px){
  .side-nav a .lbl{display:none}.side-nav a{min-height:40px}
  .top{height:calc(44px + env(safe-area-inset-top))}

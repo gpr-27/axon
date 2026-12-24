@@ -40,7 +40,7 @@ input[type=text]:focus,input[type=search]:focus,input[type=password]:focus,input
 ::placeholder{color:var(--ink2);opacity:.85}
 .fp-find input.fp-q,.fp-find input.fp-q:focus,.composer textarea,.composer textarea:focus{background:none;border:0;box-shadow:none;padding:0;border-radius:0;min-height:0}
 .kbd{background:var(--raised2);border:0;border-radius:5px;padding:0 5px;font-size:12px;color:var(--ink2)}
-.helptip{width:16px;height:16px;min-width:16px;min-height:16px;border-color:var(--line2);font-size:12px;opacity:.75}
+.helptip{width:24px;height:24px;min-width:24px;min-height:24px;border-color:var(--line2);font-size:12px;opacity:.75}
 .rs .helptip{opacity:0}.rs:hover .helptip,.rs:focus-within .helptip,.helptip[aria-expanded=true]{opacity:1}
 @media (hover:none){.rs .helptip{opacity:.75}}
 .dot.running{background:var(--accent)}
@@ -108,7 +108,8 @@ input[type=text]:focus,input[type=search]:focus,input[type=password]:focus,input
 
 /* ── chat: the answer is the hero ── */
 .chat{display:flex;flex-direction:column}
-.feed{padding:28px 28px 24px;scroll-padding-bottom:20px;overflow-anchor:none;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 22px),transparent)}
+.feed::before{content:"";display:block;height:28px}      /* room above the first message that does not hold the sticky turn head down */
+.feed{padding:0 28px 24px;scroll-padding-bottom:20px;overflow-anchor:none;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 22px),transparent)}
 .feed>*{max-width:var(--measure-chat);margin-left:auto;margin-right:auto}
 .feed>.entry{padding:0;border:0;margin-bottom:26px}
 .feed>.entry.n{margin-bottom:12px}
@@ -125,7 +126,7 @@ input[type=text]:focus,input[type=search]:focus,input[type=password]:focus,input
 .thead{position:sticky;top:-1px;z-index:4;display:flex;align-items:center;flex-wrap:nowrap;gap:8px;width:calc(100% + 8px);min-height:30px;margin:0 -8px 0 -6px;padding:3px 8px 3px 6px;background:var(--page);border:0;border-radius:9px;color:var(--ink2);font:400 13px/1.4 var(--font-ui);text-align:left;cursor:pointer}
 .thead:hover{background:var(--raised);color:var(--ink)}
 .thead .mk{background:none}
-.thead .tl{font-weight:500;color:inherit;white-space:nowrap}
+.thead .tl{min-height:0;font-weight:500;color:inherit;white-space:nowrap}
 .entry.a.live .thead .tl{color:var(--ink)}
 .thead .tel{font-weight:400;color:var(--ink2);white-space:nowrap;font-variant-numeric:tabular-nums;min-width:3ch}
 .thead .tel:empty{display:none}
@@ -255,7 +256,7 @@ html[data-steps-view=hidden] .entry.a:not(.live):not([data-steps=open]) .step.hp
 .md code,.entry .md code,.entry.a .md code{background:var(--raised);color:var(--ink);padding:1px 5px;border-radius:5px;font-family:var(--font-code);font-size:.875em}
 .md pre,.entry .md pre,.entry.a .md pre{background:var(--code-bg);border:1px solid var(--line);border-radius:10px;padding:11px 13px;margin:.8em 0;font-family:var(--font-code);font-size:var(--size-code);line-height:1.5}
 .md pre code,.entry .md pre code,.entry.a .md pre code{background:none;padding:0;font-size:inherit}
-.md table{border:1px solid var(--line);border-radius:10px;margin:.8em 0}
+.md table{border:1px solid var(--line);border-radius:10px;margin:.8em 0;overflow-wrap:break-word}      /* a wide table scrolls; its words stay whole */
 .md th{background:var(--raised);font:600 13px/1.4 var(--font-ui)}.md td{font:400 14px/1.45 var(--font-ui)}
 /* message actions */
 .mxa{background:var(--float);border:0;box-shadow:0 0 0 1px var(--line),0 4px 14px var(--tint-shadow);border-radius:9px;padding:2px;transition:opacity .12s ease-out}
@@ -294,16 +295,19 @@ html[data-steps-view=hidden] .entry.a:not(.live):not([data-steps=open]) .step.hp
 .composer-wrap>.composer,.composer{position:relative;align-self:center;width:100%;max-width:var(--measure-chat);margin:0 auto;padding:11px 10px 7px 14px;background:var(--field);border:1px solid var(--line2);border-radius:18px;box-shadow:0 1px 2px var(--tint-shadow),0 8px 28px var(--tint-shadow)}
 .composer:focus-within{border-color:color-mix(in srgb,var(--primary) 60%,var(--line2));box-shadow:0 0 0 3px var(--soft),0 8px 28px var(--tint-shadow)}
 .composer textarea,.composer textarea:focus{width:100%;min-height:24px;max-height:260px;padding:0;background:none;border:0;border-radius:0;outline:0;box-shadow:none;font-size:15px;line-height:1.5;color:var(--ink)}
+.composer textarea,.composer textarea:focus{max-height:min(260px,calc(var(--vvh,100vh)*.35))}      /* a third of what is visible: the chat stays readable above the box and the keyboard */
+.composer textarea::placeholder{white-space:nowrap}      /* one line, before and after a message is sent */
 .composer textarea.shellmode{font-family:var(--font-code);font-size:14px;color:var(--ink)}
 .composer .ghost{padding:0;border:0;font-size:15px;line-height:1.5;color:var(--ink2)}
 .composer .box{position:relative}
 .composer #cstatus{display:none;margin:0 0 4px;font-size:12px;color:var(--warn)}
 .composer #cstatus.on{display:block}
 .composer>.cstatus-line{display:none}
-.cbar{display:flex;flex-wrap:wrap;align-items:center;gap:2px;margin:6px 0 0 -6px;font-size:13px;color:var(--ink2)}
+.cbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:2px;margin:6px 0 0 -6px;font-size:13px;color:var(--ink2)}
 .cbar .sp{flex:1 1 8px}
 .cbar .btn{padding:4px 12px;border-radius:10px;min-height:30px}
 .cbar #send-btn{border-radius:10px;margin-left:4px}
+.csend{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px}
 .cplus,.cmic{width:30px;height:30px;border-radius:9px}
 .cplus:hover,.cmic:hover{background:var(--raised)}
 .cfoot{display:flex;align-items:center;gap:0;width:auto;max-width:none;padding:0;font-size:13px;min-width:0}
@@ -317,6 +321,7 @@ html[data-steps-view=hidden] .entry.a:not(.live):not([data-steps=open]) .step.hp
 .composer:hover .cfoot .helptip,.cfoot .helptip:focus-visible{opacity:.75}
 .chat-head,.chat-head.slim{display:inline-flex;align-items:center;gap:6px;min-height:0;padding:0;margin:0 2px 0 0;border:0;flex:none;flex-wrap:nowrap;overflow:visible;justify-content:flex-end;background:none}
 .chat-head.idle{display:none}
+.chat-head:has(.pill):has(.stop-btn[hidden]) .steps-all{display:none}      /* no connection: Retry and Reload take the room */
 .chat-head>.sp{display:none}
 .chat-head .pill{background:none;padding:0 4px;font-size:12px;color:var(--ink2)}
 .chat-head .btn{padding:4px 12px;min-height:30px;background:none;font-size:13px}
@@ -706,7 +711,7 @@ details.ov>*:not(summary){margin:0}
  .cols,.cols.eq{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:720px){
- .feed{padding:20px 16px 12px}
+ .feed::before{height:20px}.feed{padding:0 16px 12px}
  .composer-wrap{padding:0 10px 8px}
  .thead{width:calc(100% + 6px);margin-right:-6px}
  .fib{max-width:30%}
@@ -723,7 +728,7 @@ details.ov>*:not(summary){margin:0}
  .mg-row .num,.mg-row .mg-model{display:none}
  .thead .tmeta{flex-basis:auto;order:0;padding-left:0;margin-top:0}
  .thead{flex-wrap:nowrap}
- .feed>.entry>.mxa{background:none;box-shadow:none;padding:0;margin:4px 0 0 -6px;flex-wrap:nowrap;max-width:100%;overflow-x:auto;scrollbar-width:none}
+ .feed>.entry>.mxa{background:none;box-shadow:none;padding:0;margin:4px 0 0 -6px;padding-right:24px;flex-wrap:nowrap;max-width:100%;overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(to left,transparent,#000 24px);mask-image:linear-gradient(to left,transparent,#000 24px)}
  .entry.u>.mxa{align-self:flex-end;margin-right:-6px}
  .ap-ctl{justify-content:flex-start}
  .modal{padding:18px 16px;border-radius:16px}

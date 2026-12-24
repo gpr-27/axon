@@ -204,6 +204,7 @@
  "menu.this_list": "This list",
  "composer.message": "Message",
  "composer.message_axon_commands_files_shell_drop": "Message Axon   (/ commands, @ files, ! shell, drop files here)",
+ "composer.message_axon_commands_files": "Message Axon   (/ commands, @ files)",
  "composer.enter_sends_shift_enter_for_a": "Enter sends · Shift+Enter for a new line",
  "composer.send_after_this_turn": "Send after this turn",
  "composer.stop_and_send_now": "Stop and send now",

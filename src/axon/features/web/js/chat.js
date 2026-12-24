@@ -178,6 +178,7 @@ async function drawSaved(C, redraw) {
   } else if (/not found/i.test(fail.message)) C.missing = true; else C.feed.append(errorBox(fail.message));
   if (evs.length) {
     replayLog(C, evs);
+    if (C.cur) C.cur.art.classList.add('live');      // still running: no Regenerate yet, and its steps stay open
     // the transcript entries of these turns are on the page already: later reads start after them
     try { const t = await api(sessPath(C, '?limit=1')); C.lastIdx = t.total - 1; } catch (e) { /* the next read starts a little earlier */ }
   }
@@ -1156,7 +1157,7 @@ async function finishTurn(C, ev, ts, how) {
     cur.art.querySelectorAll('.pgroup .ptitle').forEach(g => { g.textContent = g.textContent.replace(/^\d+ of (\d+) calls running in parallel$/, '$1 calls').replace(/^(\d+) calls running in parallel$/, '$1 calls'); });
     cur.art.querySelectorAll('.pgroup[data-state=run]').forEach(g => { g.dataset.state = 'stop'; });
     headMeta(cur, true);
-    try { const u = typeof axTurnUsage === 'function' ? axTurnUsage(cur) : null; if (u && !cur.art.querySelector('.tusage')) cur.art.append(u); } catch (e) { console.warn('usage', e); }
+    try { const u = typeof axTurnUsage === 'function' ? axTurnUsage(cur) : null; if (u && !cur.art.querySelector('.tusage')) cur.art.insertBefore(u, cur.art.querySelector(':scope > .mxa')); } catch (e) { console.warn('usage', e); }
     cur.art.dataset.done = '1';
     foldSteps(cur.art);   // the reply is finished: its steps stay, and its hover actions (Copy, Regenerate, Bookmark...) may show
     if (stopped) cur.answer.append(notice('Stopped', ''));
@@ -1190,7 +1191,7 @@ function drawRail(C) {
 
 // ----- composer -----
 function buildComposer(C) {
-  const ta = h('textarea', { id: 'msg', rows: 1, placeholder: 'Message Axon   (/ commands, @ files, ! shell, drop files here)', 'aria-label': 'Message' });
+  const ta = h('textarea', { id: 'msg', rows: 1, placeholder: matchMedia('(max-width:600px)').matches ? 'Message Axon   (/ commands, @ files)' : 'Message Axon   (/ commands, @ files, ! shell, drop files here)', 'aria-label': 'Message' });
   const chips = h('div', { class: 'chips' });
   const pop = h('div', { class: 'pop', hidden: true });
   const send = h('button', { class: 'btn primary', id: 'send-btn', type: 'button' }, 'Send');
@@ -1199,7 +1200,7 @@ function buildComposer(C) {
   const status = h('span', { class: 'muted', id: 'cstatus' }, 'Enter sends · Shift+Enter for a new line');
   const banner = h('div', { class: 'notice warn provider-banner', hidden: true });
   const heldEl = h('div', { class: 'heldbox', hidden: true });
-  const root = h('div', { class: 'composer' }, banner, heldEl, chips, h('div', { class: 'box' }, pop, ta), status, h('div', { class: 'cbar' }, wbPlus(C, ta), wbFooter(C), h('span', { class: 'sp' }), C.head, queueBtn, sendNow, wbMic(C, ta), send));
+  const root = h('div', { class: 'composer' }, banner, heldEl, chips, h('div', { class: 'box' }, pop, ta), status, h('div', { class: 'cbar' }, wbPlus(C, ta), wbFooter(C), h('span', { class: 'sp' }), C.head, wbMic(C, ta), h('span', { class: 'csend' }, queueBtn, sendNow, send)));
   if (typeof axGhost === 'function') axGhost(C, ta);
   C.heldEl = heldEl; C.ta = ta; C.pop = pop; C.chipsEl = chips; C.sendBtn = send;
   const checkReady = async () => {
@@ -1212,12 +1213,18 @@ function buildComposer(C) {
   const rdy = setInterval(() => { if (!C.closed && !document.hidden) checkReady(); }, 6000); onLeave(() => clearInterval(rdy));
   const histKey = 'axon-prompts';
   try { C.hist = JSON.parse(lsGet(histKey) || '[]'); } catch (e) { C.hist = []; }
-  const auto = () => { ta.style.height = 'auto'; ta.style.height = Math.min(260, ta.scrollHeight + 2) + 'px'; };
+  // After every change of the text, typed or set by a script: the height follows it (the style sheet holds the maximum), and so does shell mode.
+  const auto = () => {
+    ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px';
+    C.shellMode = ta.value.startsWith('!'); ta.classList.toggle('shellmode', C.shellMode); status.classList.toggle('on', C.shellMode);
+    status.textContent = C.shellMode ? 'Shell mode: runs the command in the project folder, then Axon sees the output.' : 'Enter sends · Shift+Enter for a new line';
+  };
+  let width = 0; new ResizeObserver(() => { if (root.clientWidth !== width) { width = root.clientWidth; auto(); } }).observe(root);      // a turned phone or a side panel wraps the lines anew
   const redrawChips = () => {
     chips.replaceChildren();
     for (const [chip, meta] of Object.entries(C.chips)) {
       if (!ta.value.includes(chip)) { delete C.chips[chip]; continue; }
-      chips.append(axChipEl(chip, meta, () => { ta.value = ta.value.replace(chip, '').replace(/ {2,}/g, ' '); delete C.chips[chip]; redrawChips(); }));
+      chips.append(axChipEl(chip, meta, () => { ta.value = ta.value.replace(chip, '').replace(/ {2,}/g, ' '); delete C.chips[chip]; redrawChips(); auto(); }));
     }
   };
   const addChip = (meta) => { const sep = ta.value && !/\s$/.test(ta.value) ? ' ' : ''; ta.value += sep + meta.chip + ' '; C.chips[meta.chip] = meta; redrawChips(); auto(); ta.focus(); if (meta.secrets && meta.secrets.length) toast((meta.name || meta.chip) + ' looks like it holds a secret (' + meta.secrets.slice(0, 3).join(', ') + '). It will be sent to the model unless you remove it with the x on its chip.'); };
@@ -1258,9 +1265,7 @@ function buildComposer(C) {
   };
   async function suggest() {
     const v = ta.value, pos = ta.selectionStart;
-    C.shellMode = v.startsWith('!'); ta.classList.toggle('shellmode', C.shellMode); status.classList.toggle('on', C.shellMode);
-    if (C.shellMode) { status.textContent = 'Shell mode: runs the command in the project folder, then Axon sees the output.'; closePop(); return; }
-    status.textContent = 'Enter sends · Shift+Enter for a new line';
+    if (C.shellMode) { closePop(); return; }
     const first = v.split('\n')[0];
     if (/^\/\S*$/.test(first) && pos <= first.length) {
       if (!C.cmds) { try { C.cmds = (await api('/api/commands?session=' + encodeURIComponent(C.sid))).commands; } catch (e) { C.cmds = []; } }
@@ -1275,13 +1280,14 @@ function buildComposer(C) {
     const m = v.slice(0, pos).match(/@([^\s@]*)$/);
     if (m) {
       const q = m[1]; clearTimeout(C.ft);
-      C.ft = setTimeout(async () => { try { const d = await api('/api/files/search?q=' + encodeURIComponent(q)); showPop(d.files.slice(0, 12).map(f => ({ label: f.split('/').pop(), value: f, hint: f })), 'file'); } catch (e) { closePop(); } }, 120);
+      C.ft = setTimeout(async () => { try { const d = await api('/api/files/search?q=' + encodeURIComponent(q || '.')); showPop(d.files.slice(0, 12).map(f => ({ label: f.split('/').pop(), value: f, hint: f })), 'file'); } catch (e) { closePop(); } }, 120);
       return;
     }
     closePop();
   }
   ta.addEventListener('input', () => { auto(); suggest(); });
   ta.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;      // Enter or an arrow that picks a word in an input method (Safari says so only with 229)
     if (!pop.hidden && items.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; cmdPopSelect(pop, sel); return; }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && (mode === 'file' || mode === 'prompt'))) { e.preventDefault(); accept(sel); return; }
@@ -1290,7 +1296,7 @@ function buildComposer(C) {
     }
     if (e.key === 'ArrowUp' && !ta.value && C.hist.length) { e.preventDefault(); C.hpos = Math.min(C.hist.length - 1, C.hpos + 1); ta.value = C.hist[C.hist.length - 1 - C.hpos]; auto(); return; }
     if (e.key === 'ArrowDown' && C.hpos >= 0) { e.preventDefault(); C.hpos--; ta.value = C.hpos >= 0 ? C.hist[C.hist.length - 1 - C.hpos] : ''; auto(); return; }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(true); }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(true); }
   });
   // A file typed as @name (not picked as a chip) is sent like any other: warn before it goes if it looks like it holds a secret.
   async function typedFilesAreSafe(text) {
