@@ -68,6 +68,7 @@
  html.kb-open .ax-tabs{display:none}
  .ax-dock .acts .btn{flex:1}
  .ax-dock{max-height:42dvh}
+ @media (max-height:640px){.ax-dock{max-height:56dvh}} /* the command itself must be readable above its answers */
  .ax-dock .ap-key{display:none}
  .ax-dock .approve .acts{display:flex;flex-wrap:wrap}
  .ax-dock .approve .acts .btn{flex:1 1 40%;min-height:44px}

@@ -123,6 +123,8 @@ def test_a_long_request_keeps_its_answers_in_sight(app, browser, size):
         for sel in (".ax-dock .btn.primary", ".ax-dock .btn.danger"):
             r = rect(p, sel)
             assert r[1] >= dock[1] and r[3] <= dock[3] + 1, (sel, r, dock)
+        cmd_at, acts_at = rect(p, ".ax-dock .approve pre"), rect(p, ".ax-dock .approve .acts")
+        assert acts_at[1] - cmd_at[1] >= 30                                  # what is being allowed is readable without scrolling
         p.click(".ax-dock .btn.danger")
         idle(app, sid)
         p.pause(0.4)
