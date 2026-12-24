@@ -116,3 +116,5 @@
 body.ax-settings .ax-side>:is(.search,.ws-chip,.ax-list,.ax-foot),body.ax-settings .ax-brand>.btn,body.ax-settings .top .ax-tabs{display:none}
 body.ax-settings .ide .side-nav.ax-side a.ax-tochats{display:flex;color:var(--ink2)}
 body.ax-settings .ax-sects{display:flex;flex-direction:column;gap:1px;min-height:0;overflow:auto}
+.ide>.top .ctitle::before{content:none}      /* the project moved to the chat list */
+.ide .side-nav.ax-side a{text-align:left}

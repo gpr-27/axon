@@ -260,6 +260,7 @@ function openHash(hash, activate) {
     document.body.classList.toggle('ax-chats', name === 'chats' || (name === 'settings' && !rest));   // under 760px the list is a screen of its own
     document.body.classList.toggle('ax-settings', name === 'settings'); document.querySelector('.top .ax-back')?.setAttribute('href', name === 'settings' ? '#/settings' : '#/chats');
     axChats();
+    if (name !== 'chat' && name !== 'chats') for (const id of ['agents', 'context']) if (wbIsOpen(id)) wbClose(id);   // they belong to a chat
     if (name === 'chats') { if (!UI.active) return viewChat(''); return; }
     if (name === 'chat') return axOpenChat(restParts.map(decodeURIComponent));
     if (name === 'files') { if (rest) return viewFile(rest); wbOpen('files'); if (!UI.active) return viewChat(''); return; }

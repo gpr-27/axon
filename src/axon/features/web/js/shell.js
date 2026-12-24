@@ -19,7 +19,7 @@ function axSettingsList(tab) {
 async function axChats() {
   if (!AX.list || Date.now() - AX.t < 2000) return;
   AX.t = Date.now();
-  const full = AX.t - AX.full > 14000; if (full) AX.full = AX.t;       // states every time; the folder is read again less often
+  const here = axChatId(), full = AX.t - AX.full > 14000 || (!!here && !AX.rows.some(r => r.id === here)); if (full) AX.full = AX.t;       // states every time; the folder is read again less often
   try { AX.rows = (await api('/api/sessions' + (full ? '?fresh=1' : ''))).sessions; } catch (e) { return; }   // offline: the list stays as it was
   axDrawChats();
 }
@@ -45,7 +45,7 @@ function axDrawChats() {
   const hit = AX.rows.filter(r => r.title.toLowerCase().includes(AX.find)).sort((a, b) => (axState(b)[0] === 'wait') - (axState(a)[0] === 'wait'));
   const held = document.activeElement, had = held && ['data-chat', 'data-more'].find(k => held.hasAttribute(k)), hadId = had && held.getAttribute(had);
   AX.list.replaceChildren(...(hit.length ? hit.slice(0, 200).map(r => { const [cls, word] = axState(r); return h('div', { class: 'ax-item' },
-    h('a', { class: 'ax-chat', href: '#/chat/' + encodeURIComponent(r.id), 'data-chat': r.id }, h('b', null, r.title || 'New chat'), h('small', { class: cls }, word || String(r.updated || '').slice(0, 10))),
+    h('a', { class: 'ax-chat', href: '#/chat/' + encodeURIComponent(r.id), 'data-chat': r.id }, h('b', null, r.title || 'New chat'), h('small', { class: cls }, word || (r.updated ? age(r.updated) : ''))),
     h('button', { class: 'ax-more', type: 'button', 'data-more': r.id, 'aria-haspopup': 'menu', 'aria-label': 'Actions for ' + (r.title || 'New chat'), onclick: (e) => axChatMenu(e.currentTarget, r) }, wbIco('more'))); })
     : [h('p', { class: 'muted' }, AX.rows.length ? 'No chat has these words.' : 'No chats yet.')]));
   axSideMark();
