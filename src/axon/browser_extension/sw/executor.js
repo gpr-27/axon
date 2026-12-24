@@ -35,12 +35,17 @@ class StopError extends ActionError { constructor(done) { super('stopped by user
 // document id, so nothing ever lands in a page that took the place of the one that was checked.
 async function inject(tabId, frames) {
   const put = (more) => async (f) => {
-    try { await chrome.scripting.executeScript({ target: target(tabId, f), ...more }); } catch (e) { /* the frame is gone */ }
+    try { await patient(f, chrome.scripting.executeScript({ target: target(tabId, f), injectImmediately: true, ...more })); } catch (e) { /* the frame is gone */ }
   };
   await answered(Promise.all(frames.map(put({ files: ['content.js'] }))), 'Nothing was done: ' + SILENT);
   // Console/network capture for BrowserDebug: only in the same frames. It buffers short, masked summaries in memory;
   // no bodies, headers or cookies.
   await Promise.all(frames.map(put({ world: 'MAIN', files: ['debug-hook.js'] })));
+}
+// A frame inside the page that does not answer (an advertisement that never loads) must not hold up the page itself.
+function patient(f, work) {
+  if (!f.frameId || f.wanted) return work;
+  return Promise.race([work, sleep(2000).then(() => { throw new Error('the frame does not answer'); })]);
 }
 function target(tabId, f) { return f.documentId ? { tabId, documentIds: [f.documentId] } : { tabId, frameIds: [f.frameId] }; }
 // The frames of a tab, each with the site it belongs to (an empty or srcdoc frame belongs to the page around it).
@@ -67,7 +72,7 @@ async function runIn(tabId, frame, action, params, job) {
   let res;
   try {
     res = await chrome.scripting.executeScript({
-      target: target(tabId, f),
+      target: target(tabId, f), injectImmediately: true,
       func: (a, p, id, j) => {
         if (!window.__axon || !window.__axon.run) return { ok: false, error: 'content script not available in this frame' };
         return window.__axon.run(a, p, id, j);
@@ -158,7 +163,7 @@ function summarize(action, p) {
     case 'upload': return cut(String(p.ref || '') + ' <- ' + (Array.isArray(p.files) ? p.files.map((f) => f && f.name).join(', ') : ''), 120);
     case 'type': return (p.ref ? p.ref + ' ' : '') + String((p.text || '').length) + ' chars';
     case 'navigate': return cut(p.url || '', 140);
-    case 'click': case 'hover': return String(p.ref || '');
+    case 'click': case 'hover': return String(p.ref || cut(p.text || '', 80));
     case 'click_at': return '(' + p.x + ',' + p.y + ')';
     case 'key': return (p.modifiers && p.modifiers.length ? p.modifiers.join('+') + '+' : '') + p.key + (p.ref ? ' ' + p.ref : '');
     case 'drag': return p.from_ref + ' -> ' + p.to_ref;
@@ -288,15 +293,15 @@ async function receipt(ctx) {
   ctx.before = null;
   const rs = await answered(Promise.all(ctx.open.map((f) => unlessLeft(id, f, runIn(id, f, 'changes', {}, ctx.job)))), 'The action was done, but ' + SILENT);
   stopCheck(ctx);
-  let now = await chrome.tabs.get(id).catch(() => null);
-  for (const end = Date.now() + 8000; now && now.status === 'loading' && Date.now() < end;) { stopCheck(ctx); await sleep(100); now = await chrome.tabs.get(id).catch(() => null); }
+  const before = ctx.open.find((f) => f.frameId === 0);
+  const now = await arrived(id, before && before.documentId, 8000, () => stopCheck(ctx));
   out.push(...await endWatch(ctx));
   if (!now) return ['The tab was closed by this.', ...out].join('\n');
   const main = (await listFrames(id))[0], first = ctx.open.find((f) => f.frameId === 0);
   const left = !main || !first || main.documentId !== first.documentId;
   ctx.pageChanged = left || now.url !== was.url;
   if (ctx.pageChanged) scales.delete(id);
-  if (left) out.push('The tab shows another page now' + (now.status === 'loading' ? ' (still loading)' : '') + ': ' + (await aboutTab(now)) + '\nRead it with BrowserRead before you go on. The refs from before are gone.');
+  if (left) out.push('The tab shows another page now' + ': ' + (await aboutTab(now)) + '\nIf this is where the user wanted to go, you are there: do not read or click on just to check. The refs from before are gone; use BrowserRead only when you need something on this page.');
   else {
     if (now.url !== was.url) out.push('The address changed: ' + (await aboutTab(now)));
     const lines = rs.flatMap((r) => (r.ok && r.meta && r.meta.lines) || []), more = rs.reduce((n, r) => n + ((r.ok && r.meta && r.meta.more) || 0), 0);
@@ -355,10 +360,7 @@ function adopt(id, w) {
 }
 async function newTabLine(id) {
   let t = null;
-  for (const end = Date.now() + 6000; Date.now() < end; await sleep(100)) {
-    t = await chrome.tabs.get(id).catch(() => null);
-    if (!t || (t.status === 'complete' && t.url)) break;
-  }
+  t = await arrived(id, null, 6000);
   return t ? 'A new tab opened: tab_id ' + id + ', ' + (await aboutTab(t)) + '\nTo work in it, pass tab_id ' + id + '. The rules of the page that opened it count there too.' : '';
 }
 // The levels of the pages that led to a tab limit what may be done in it.
@@ -572,19 +574,49 @@ async function inspect(ctx, tabId, frame, params) {
   }
 }
 
-async function waitComplete(tabId, ctx, timeout = 30000) {
-  const start = Date.now();
-  await sleep(300);
-  for (;;) {
-    const t = await chrome.tabs.get(tabId);
-    if (t.status === 'complete') return t;
-    if (ctx.item && ctx.item.stopped) throw new StopError('the page was opened');
-    if (Date.now() - start > timeout) throw new ActionError('the page was opened but is still loading after 30s');
-    await sleep(250);
+// The tab, once the page it is opening can be read. That is not when everything has loaded: advertisements can take for
+// ever. `old`: the document that is being left. A page that only loads something more is not leaving.
+async function arrived(tabId, old, max, check) {
+  for (let ready = 0, end = Date.now() + max; ; await sleep(100)) {
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t || (t.status === 'complete' && !t.pendingUrl)) return t;
+    if (check) check();
+    const main = (await listFrames(tabId))[0];
+    if (!t.pendingUrl && main) {
+      if (main.documentId === old) return t;
+      const r = await Promise.race([chrome.scripting.executeScript({ target: target(tabId, main), injectImmediately: true, func: () => document.readyState }).catch(() => null), sleep(1000)]);
+      if (r && r[0] && r[0].result && r[0].result !== 'loading') { ready = ready || Date.now(); if (Date.now() - ready > 600) return t; }
+    }
+    if (Date.now() > end) return { ...t, late: true };
   }
+}
+async function waitComplete(tabId, ctx, timeout = 30000) {
+  await sleep(150);
+  const t = await arrived(tabId, null, timeout, () => { if (ctx.item && ctx.item.stopped) throw new StopError('the page was opened'); });
+  if (!t) throw new ActionError('the tab was closed');
+  if (t.late) throw new ActionError('the page was opened but is still loading after 30s');
+  return t;
 }
 
 // ---------- actions ----------
+// The one thing on the page that these words name. Never a guess: with several, or none, the model gets the candidates.
+async function refByWords(ctx, tab, text) {
+  text = String(text == null ? '' : text).trim();
+  if (!text) throw new ActionError('say what to click: text="the words on it", or a ref from BrowserRead');
+  await openFrames(ctx, tab, 'click', 0);
+  const found = (await Promise.all(ctx.open.map(async (f) => {
+    try { return (await patient(f, call(ctx, tab.id, f.frameId, 'find', { text }))).meta.found; } catch (e) { if (!f.frameId || e instanceof StopError) throw e; return []; }
+  }))).flat().sort((a, b) => b.s - a.s);
+  const best = found.filter((f) => f.s === found[0].s);
+  if (best.length === 1 && best[0].s >= 2) {
+    const twin = found.find((f) => f !== best[0] && best[0].s - f.s < 0.2);
+    if (twin) ctx.twin = '\nAnother link has the same name: ' + pageText(twin.line);
+    return best[0].ref;
+  }
+  const list = (l) => '\nref | kind | name | address | where\n' + pageText(l.slice(0, 8).map((f) => f.line).join('\n'));
+  if (best.length && best[0].s >= 2) throw new ActionError(best.length + ' things on this page fit these words, so nothing was done. Click the one the user means by its ref:' + list(best));
+  throw new ActionError('nothing on this page that can be clicked is called that, so nothing was done.' + (found.length ? ' The nearest:' + list(found) : ' Look at the page with BrowserRead, or scroll or open the menu it is in.'));
+}
 async function locatePoint(ctx, tab, x, y) {
   // Walk down through nested iframes until the point lands on a real element.
   let frame = 0;
@@ -711,19 +743,18 @@ const actions = {
     const tab = await resolveTab(p, 'read', ctx);
     const mode = p.mode === 'text' ? 'text' : 'fields';
     await openFrames(ctx, tab, 'read', Number(String(p.frame || '').replace(/^f/, '')) || 0);
-    const parts = [];
-    for (const f of ctx.open) {
+    const parts = await Promise.all(ctx.open.map(async (f) => {
       try {
-        const r = await call(ctx, tab.id, f.frameId, 'read', { mode });
+        const r = await patient(f, call(ctx, tab.id, f.frameId, 'read', { mode, find: p.find }));
         const body = String(r.result == null ? '' : r.result);
-        parts.push(f.frameId === 0 ? body : '\n--- iframe f' + f.frameId + ' (' + (f.url || 'about:blank') + ') ---\n' + body);
+        return f.frameId === 0 ? body : body.trim() && '\n--- iframe f' + f.frameId + ' (' + (f.url || 'about:blank') + ') ---\n' + body;
       } catch (e) {
-        if (f.frameId === 0) throw e;
-        parts.push('\n--- iframe f' + f.frameId + ' (' + (f.url || 'about:blank') + ') unreadable: ' + (e && e.message ? e.message : e) + ' ---');
+        if (f.frameId === 0 || e instanceof StopError) throw e;
+        return f.url && '\n--- iframe f' + f.frameId + ' (' + f.url + ') unreadable: ' + (e && e.message ? e.message : e) + ' ---';
       }
-    }
+    }));
     if (ctx.closed.length) parts.push('\n' + ctx.closed.map(closedNote).join('\n'));
-    return parts.join('\n');
+    return parts.filter(Boolean).join('\n');
   },
   async debug(p, ctx) {
     const tab = await resolveTab(p, 'debug', ctx);
@@ -808,14 +839,14 @@ const actions = {
   },
   async click(p, ctx) {
     const tab = await resolveTab(p, 'click', ctx);
-    const ref = String(p.ref || '');
+    const ref = String(p.ref || '') || await refByWords(ctx, tab, p.text);
     await openFrames(ctx, tab, 'click', refFrame(ref));
     const fr = refFrame(ref);
     const meta = await inspect(ctx, tab.id, fr, { ref });
     if (meta === null) throw new ActionError(ref + ' could not be inspected; read the page again');
     const approved = await confirmEffect(ctx, 'click', { ref }, meta, 'click');
     const r = await act(ctx, tab.id, fr, 'click', { ref, approved });
-    return answer(ctx, r.result || 'Clicked ' + ref + '.');
+    return answer(ctx, (r.result || 'Clicked ' + ref + '.') + (ctx.twin || ''));
   },
   async click_at(p, ctx) {
     const tab = await resolveTab(p, 'click_at', ctx);
@@ -1245,7 +1276,7 @@ function narrate(a, p, ctx, done) {
   const L = ctx.label ? ' ' + qlabel(ctx.label) : '';
   const D = (run, past) => (done ? past : run);
   switch (a) {
-    case 'click': return D('Clicking', 'Clicked') + (L || ' ' + (p.ref ? String(p.ref) : 'the element'));
+    case 'click': return D('Clicking', 'Clicked') + (L || ' ' + (p.text && !p.ref ? qlabel(p.text) : p.ref ? String(p.ref) : 'the element'));
     case 'click_at': return D('Clicking', 'Clicked') + (L || ' at (' + p.x + ', ' + p.y + ')');
     case 'hover': return D('Hovering over', 'Hovered over') + (L || ' ' + (p.ref ? String(p.ref) : 'the element'));
     case 'fill': { const n = Array.isArray(p.fields) ? p.fields.length : 0; return D('Filling ', 'Filled ') + n + (n === 1 ? ' field' : ' fields'); }

@@ -239,7 +239,7 @@ def test_stop_wakes_the_waiting_call_and_asks_the_model_nothing_more(tmp_path, b
 
 def test_a_stopped_or_failed_turn_gets_no_second_try():
     for ev in ({"type": "result", "stop_reason": "interrupted", "is_error": True}, {"type": "result", "stop_reason": "error", "is_error": True}):
-        assert bb._stream_turn(iter([ev]), lambda e: None, True) is True
+        assert bb._stream_turn(iter([ev]), lambda e: None, bb._Deeds("open it")) is True
 
 
 def test_stop_before_the_model_is_asked(tmp_path, bridge, monkeypatch):
