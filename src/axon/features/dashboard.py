@@ -1707,7 +1707,10 @@ class DashServer(ThreadingHTTPServer):
 
     def shutdown_runs(self) -> None:
         for r in [*self.runs.values(), *self.rts.values()]:
-            r.cancel()
+            try:
+                r.cancel()
+            except Exception:                              # one chat that cannot be stopped must not keep the others running
+                pass
         end = time.monotonic() + self.STOP_S               # in all: a turn that is cut saves what it has
         for r in list(self.rts.values()):
             try:
