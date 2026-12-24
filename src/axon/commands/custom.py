@@ -272,7 +272,9 @@ def make_shell_gate(agent: Any, allowed_tools: list[str]) -> Any:
         if decision is not None and decision.outcome == "deny":
             print(f"  {GOLD}!{RST} {SLATE}shell context blocked: {cmd} ({decision.reason}){RST}")
             return False
-        if any(r.matches("Bash", args, ws) for r in rules if r.tool in ("Bash", "*")):
+        from axon.permissions.engine import broad_allow_rule      # auto mode sets these aside here too
+        auto = agent.settings.mode == "auto"
+        if any(r.matches("Bash", args, ws) for r in rules if r.tool in ("Bash", "*") and not (auto and broad_allow_rule(r))):
             return True
         if decision is not None and decision.outcome == "allow":
             return True

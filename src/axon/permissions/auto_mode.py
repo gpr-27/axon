@@ -187,6 +187,9 @@ def _rules_text(agent: Any) -> str:
             rules = list(getattr(perms, attr, []) or [])
         except Exception:
             rules = []
+        if attr == "allow_rules":                  # the rules auto mode sets aside are not shown as permission
+            from axon.permissions.engine import broad_allow_rule
+            rules = [r for r in rules if not (str(r).startswith("Bash") and broad_allow_rule(r))]
         for r in rules[:20]:
             lines.append(f"{label}: {str(r)[:120]}")
     return "\n".join(lines) or "(none)"

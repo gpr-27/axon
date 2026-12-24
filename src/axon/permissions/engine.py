@@ -441,6 +441,46 @@ def _exclude_local_settings_from_git(path: Path) -> None:
         pass
 
 
+# Programs that run whatever code or command their arguments name, and package tools whose sub-commands do.
+_INTERPRETERS = ("python", "py", "node", "nodejs", "ruby", "perl", "php", "lua", "sh", "bash", "zsh", "dash", "ksh", "fish",
+                 "pwsh", "powershell", "cmd", "osascript", "rscript", "awk", "deno", "bun", "env", "xargs", "nohup", "timeout",
+                 "nice", "eval", "exec", "source", ".", "sudo", "doas", "su", "ssh", "npx", "bunx", "uvx", "make", "find")
+_RUNNERS = {"npm": ("run", "exec", "x"), "pnpm": ("run", "exec", "dlx"), "yarn": ("run", "exec", "dlx"), "bun": ("run", "x"),
+            "uv": ("run",), "poetry": ("run",), "pipx": ("run",), "deno": ("run", "eval"), "docker": ("run", "exec"),
+            "podman": ("run", "exec"), "kubectl": ("exec", "run"), "cargo": ("run",), "go": ("run",)}
+
+
+def broad_allow_rule(rule: Rule) -> bool:
+    """True for an allow rule that lets any code run: every command, a leading wildcard, or an interpreter or runner
+    with nothing fixed after it (``Bash(python*)``, ``Bash(npm run *)``). Auto mode does not use such rules."""
+    words = (rule.pattern or "*").strip().replace(":*", " *").split()
+    while words and _ASSIGNMENT.match(words[0]):
+        words = words[1:]
+    if not words or words[0].startswith("*"):
+        return True
+    if not any("*" in w for w in words):
+        return False                      # one exact command line, which the person read as it stands
+    head = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if "*" in head:                        # "py*": whatever starts like this, an interpreter among them
+        stem = head.split("*", 1)[0]
+        return any(name.startswith(stem) for name in (*_INTERPRETERS, *_RUNNERS))
+    head = re.sub(r"(?<=[a-z])[0-9.]+(?:\.exe)?$|\.exe$", "", head)       # python3.12, node.exe
+    rest = words[1:]
+    if head in _RUNNERS:
+        fixed = [w for w in rest if not w.startswith("-")]
+        if not fixed or "*" in fixed[0]:
+            return True
+        if fixed[0] in _RUNNERS[head]:
+            return len(fixed) < 2 or "*" in fixed[1]
+        if head not in _INTERPRETERS:      # "npm test *": a sub-command that runs only what the project names
+            return False
+    if head not in _INTERPRETERS:
+        return False
+    # Flags (-c, -m, -e) leave the code or module still to be chosen: only a fixed script or module narrows it.
+    fixed = [w for w in rest if not w.startswith("-")]
+    return not fixed or "*" in fixed[0]
+
+
 class PermissionEngine:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -597,7 +637,8 @@ class PermissionEngine:
     def check(self, tool: Any, args: dict[str, Any], mode: Mode | None = None) -> Decision:
         mode = mode or self.settings.mode
         # auto mode: the rules apply as in default mode; what would ask is then put to the classifier (permissions/auto_mode.py)
-        decision = self._check(tool, args, "default" if mode == "auto" else mode)
+        # In auto mode an allow rule broad enough to run any code is set aside, so the check sees those calls.
+        decision = self._check(tool, args, "default" if mode == "auto" else mode, narrow_only=mode == "auto")
         if mode == "dontAsk" and decision.outcome == "ask":
             return Decision("deny", f"dontAsk mode denies anything that would prompt. {decision.reason}", decision.rule)
         return decision
@@ -653,7 +694,7 @@ class PermissionEngine:
             return True
         return same_place(p.resolve(), (_axon_home() / "settings.json").resolve())
 
-    def _check(self, tool: Any, args: dict[str, Any], mode: Mode) -> Decision:
+    def _check(self, tool: Any, args: dict[str, Any], mode: Mode, narrow_only: bool = False) -> Decision:
         if mode == "bypass" and getattr(self, "bypass_disabled", False):
             mode = "default"  # bypass is locked off by settings
         name = getattr(tool, "name", str(tool))
@@ -743,6 +784,8 @@ class PermissionEngine:
         escaped = ""
         for r in self.allow_rules:
             if r.matches(name, args, ws, kind="allow", server=server):
+                if narrow_only and name == "Bash" and broad_allow_rule(r):
+                    continue
                 if name == "Bash" and r.pattern and r.pattern.strip() != "*":
                     if self._redirects_outside(r, args):
                         continue        # `Bash(git diff *)` must not let `git diff > ~/.bashrc` through: ask
