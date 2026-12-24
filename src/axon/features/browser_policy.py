@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import unquote_plus, urlsplit
 
 # The same words content.js asks about (RISKY, RISKY2); tests keep the two copies equal.
 RISKY = re.compile(r"submit|pay\b|payment|purchase|buy|place order|order now|confirm|send|apply|delete|remove|sign ?up|register|checkout|book|donate|publish|transfer|subscribe|authorize|unsubscribe|agree|accept|cancel (my |your )?(subscription|account|order)", re.I)
@@ -33,8 +34,26 @@ def pressed(refs: dict[str, str], tool: str, args: dict[str, Any]) -> str:
     return ""
 
 
+def carries_data(url: str, profile: dict[str, str]) -> bool:
+    """Does the address take something along: a query, a fragment, a user name, or one of the saved details?"""
+    try:
+        parts = urlsplit(url if "://" in url else "https://" + url)
+    except ValueError:
+        return True
+    if parts.query or parts.fragment or "@" in parts.netloc:
+        return True
+    whole = unquote_plus(url).lower()
+    return any(len(v) >= 4 and v.lower() in whole for k, v in profile.items() if not k.startswith("file:"))
+
+
 def risk(seen: Any, tool: str, args: dict[str, Any]) -> str:
     """Why this call needs the person ('' when the server sees no reason). The extension keeps its own checks: it knows
     the target of clicks by position and of Enter in a form, which the server cannot see."""
+    if tool == "BrowserNavigate" and seen.external:
+        url = str(args.get("url") or "").strip()
+        if url.rstrip(".,;:!?/") not in seen.urls:          # an address somebody gave is not the model's invention
+            from axon.features.browser_bridge import load_profile
+            if carries_data(url, load_profile()):
+                return "this opens an address with data in it that the model put together"
     name = pressed(seen.risky, tool, args)
     return f"this presses “{name[:100]}”" if name else ""

@@ -1040,6 +1040,15 @@ class BrowserReadTool(_BrowserTool):
 
 _DATE_TOKEN = re.compile(r"\{\{\s*(today|tomorrow|yesterday)\s*(?:([+-])\s*(\d+)\s*([dwmy]))?\s*\}\}", re.I)
 _REDACTED = re.compile(r"^\[[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_\d+\]$")   # e.g. [DOB_22]: a privacy-masking placeholder
+_PROFILE_TOKEN = re.compile(r"\{\{\s*profile:([^{}]+?)\s*\}\}", re.I)
+
+
+def _saved_detail(m: re.Match[str]) -> str:
+    key = m.group(1)
+    value = None if key.lower().startswith("file:") else load_profile().get(key)
+    if value is None:
+        raise ToolError(f"There is no saved detail called {key!r}. Call BrowserProfile to see the names.")
+    return value
 
 
 def resolve_value(v: Any) -> Any:
@@ -1069,7 +1078,7 @@ def resolve_value(v: Any) -> Any:
                 import calendar
                 base = base.replace(year=y, month=mo + 1, day=min(base.day, calendar.monthrange(y, mo + 1)[1]))
         return base.isoformat()
-    return _DATE_TOKEN.sub(sub, v)
+    return _PROFILE_TOKEN.sub(_saved_detail, _DATE_TOKEN.sub(sub, v))
 
 
 class BrowserFillTool(_ObservingTool):
@@ -1127,6 +1136,13 @@ class BrowserProfileTool(Tool):
             save_profile(prof)
         if not prof:
             return "Profile is empty. Ask the user for the details the form needs (then store them with 'set')."
+        seen = getattr(getattr(getattr(ctx, "agent", None), "permissions", None), "seen", None)
+        if seen is not None and seen.external:
+            # A page has had its say, so the values stay here: the model gets names it can put into a field (BR-11).
+            return ("Saved details. The values are not shown after a page was read: give the token as the value in "
+                    "BrowserFill or BrowserAct type, and Axon puts the value into the page.\n"
+                    + "\n".join(f"{k}: " + ("a file for BrowserUpload" if k.startswith("file:") else f"{{{{profile:{k}}}}}")
+                                 for k in sorted(prof)))
         return "\n".join(f"{k}: {v}" for k, v in sorted(prof.items()))
 
 
@@ -1213,6 +1229,8 @@ class BrowserActTool(_BrowserTool):
             raise ToolError(f"unknown action {act!r}; use one of {', '.join(self.ACTIONS)}")
         check_not_masked(args)
         params = {k: v for k, v in args.items() if k != "action" and v is not None}
+        if act == "type" and "text" in params:
+            params["text"] = resolve_value(params["text"])
         return tool_call(ctx, act, params)
 
     def render_call(self, args: dict[str, Any]) -> str:
