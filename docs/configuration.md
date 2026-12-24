@@ -159,6 +159,14 @@ A fuller, commented version is in [examples/config.toml](../examples/config.toml
 (`bypass` and `manual` are also understood). Keys that start with `_` are ignored, so you can use
 them as comments.
 
+## After text from outside
+
+Once Axon has read a file, command output, web page or MCP result, writing to settings, hooks, permission, memory or
+instruction files asks you in every mode. Sending data out (`git push`, `curl` with data, ssh, publishing, MCP tools that
+change things, and similar) asks you in every mode except `bypass`. To be asked in `bypass` too, put
+`{"permissions": {"askBeforeSending": true}}` in your own `~/.axon/settings.json`; a project cannot set it. Axon reads the
+command line to decide this: it cannot see what a script file, a git alias, a shell variable or a deploy tool will send.
+
 ## Permission rule syntax
 
 | Rule | Matches |
@@ -401,6 +409,13 @@ its title: resuming marks an existing title as set, so refreshes only apply to s
 Off by default. `/sandbox on` runs every Bash command under the operating system's sandbox. See
 [the architecture notes](architecture.md#shell-guard-and-the-sandbox) for what it does and does not cover.
 `settings.json` form: `{"sandbox": {"enabled": true, "allowNetwork": false}}`.
+
+On macOS you can allow network by destination instead, in your own `~/.axon/settings.json` only (a project's file is not
+read for this): `{"sandbox": {"enabled": true, "allowedHosts": ["pypi.org", "**.github.com"]}}`. Commands then reach the
+network only through a proxy Axon starts: listed hosts connect (`*.name` means subdomains, `**.name` the name too), any
+other host is put to you once per session, private and local addresses are refused, and a program that ignores the proxy
+variables has no network. Only HTTP and HTTPS get through, so `git` over ssh does not, and a company proxy set in your
+environment is not used. While `allowedHosts` is present it replaces `allowNetwork`. On Linux it blocks the network.
 
 ### Automation
 

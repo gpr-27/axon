@@ -175,7 +175,7 @@ def test_a_failed_update_keeps_the_old_version(broken: str, shelf: Catalog, work
 
         def fail_midway(src: Path, dest: Path) -> list[str]:
             links = real(src, dest)
-            if dest == folder:
+            if dest.name in (folder.name, f".{folder.name}.new"):    # the copy is built next to the old one
                 raise OSError("disk full")
             return links
         monkeypatch.setattr(pl, "copy_plugin_tree", fail_midway)

@@ -22,7 +22,7 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable, Iterator
-from axon import interruptible, storage
+from axon import interruptible, storage, untrusted
 from axon.config import Settings
 from axon.errors import ProviderError, ToolError
 from axon.agent import evidence, filechanges
@@ -59,6 +59,7 @@ from axon.tools.base import ToolContext
 from axon.tools.registry import ToolRegistry, check_args
 from axon.permissions.engine import Decision as _Decision, PermissionEngine
 from axon.runtime.asking import asking
+from axon.permissions import netproxy, sandbox
 from axon.session.store import SessionStore
 from axon.session.ledger import Ledger
 from axon.providers.base import (
@@ -958,6 +959,8 @@ class Agent:
         self.journal("clear", {"old_session": old_id, "messages": len(self.conversation.messages),
                                "transcript": str(getattr(self.session, "active_file", "") or "")}, sync=True)
         self.conversation = Conversation([])
+        if isinstance(self.permissions, PermissionEngine):
+            self.permissions.seen = untrusted.Seen()      # nothing has been read in the new conversation
         if getattr(self, "ledger", None) is not None:
             self.ledger.clear()
         else:
@@ -2634,7 +2637,7 @@ class Agent:
                 calls = []
                 for tu, r in zip(tool_uses, results):
                     calls.append({"tool_name": tu.name, "tool_input": tu.input if isinstance(tu.input, dict) else {},
-                                  "tool_use_id": tu.id, "tool_response": str(r.content)[:20_000]})
+                                  "tool_use_id": tu.id, "tool_response": untrusted.unwrap(str(r.content))[:20_000]})
                 batch = self._hook("PostToolBatch", {"tool_calls": calls, "errors": sum(1 for r in results if r.is_error)})
                 if batch is not None:
                     if batch.additional_context:
@@ -2642,7 +2645,7 @@ class Agent:
                     if batch.blocked or getattr(batch, "stop", False):
                         batch_stop = batch_stop or batch.message or getattr(batch, "stop_reason", "") or "Stopped by PostToolBatch hook"
             repeated, times = ("", 0) if cut_by else guard.note(
-                (tu.name, tu.input, str(r.content), bool(r.is_error)) for tu, r in zip(tool_uses, results))
+                (tu.name, tu.input, untrusted.unwrap(str(r.content)), bool(r.is_error)) for tu, r in zip(tool_uses, results))
             if WARN_AT <= times < STOP_AT:
                 results = self._with_note(results, LOOP_NOTE.format(n=times, tool=repeated, stop=STOP_AT))
             late = self._absorb_async_hooks()
@@ -3479,7 +3482,7 @@ class Agent:
         t1 = time.time()
         self._save_result_early(res, block.name)
         self._tool_timings[block.id] = t1 - t0
-        text = str(res.content)
+        text = untrusted.unwrap(str(res.content))
         try:
             from axon.session.activity import summarize_input
             inp = block.input if isinstance(block.input, dict) else {}
@@ -3565,6 +3568,7 @@ class Agent:
             hook_perm = pre.permission_decision if pre.permission_decision in ("allow", "ask") else None
             pre_context = pre.additional_context
 
+        untrusted.restore(self)
         decision = self.permissions.check(tool, tool_input, self.settings.mode)
         outcome = decision.outcome
         reason = str(decision.reason)
@@ -3575,7 +3579,10 @@ class Agent:
         else:
             source = "mode"
         hard_ask = bool(getattr(decision, "hard", False))   # an ask rule, critical path or network read: no hook skips it
-        if tool.name == "Task" and outcome != "deny" and not hard_ask:
+        delegates = tool.name == "Task" or (tool.name == "SendMessage" and not self.is_subagent)
+        if delegates and self.settings.mode == "auto" and outcome != "deny" and not hard_ask:
+            outcome, source, reason = "ask", "mode", "Delegated work is checked before a worker starts."
+        elif tool.name == "Task" and outcome != "deny" and not hard_ask:
             # Delegation itself is safe; each subagent tool call is permission-checked on its own.
             outcome, source, reason = "allow", "delegation", "Delegation is allowed; subagent tool calls are checked individually."
         elif tool.name == "Task" and outcome == "deny" and not getattr(decision, "rule", None) and self.settings.mode == "plan":
@@ -3693,6 +3700,8 @@ class Agent:
         )
         if self._batch_cancel.is_set():
             return self._error_result(block, "Not run: the user stopped the turn.")
+        if tool.name == "Bash" and sandbox.enabled(self.settings):
+            netproxy.register_asker(self, _pause_input)          # a new host is put to the person
         snapshot = self._snapshot_files(tool.name, tool_input)
         t_tool = time.monotonic()
         try:
@@ -3707,6 +3716,8 @@ class Agent:
         changes = self._file_changes(snapshot)
         if changes:
             content = f"{content}\n{filechanges.summary_line(changes)}"
+        outside = (getattr(tool, "target", tool).name, tool_input, self._mcp_server_of(block.name))
+        content = untrusted.mark(self, outside[0], outside[1], content, outside[2])     # outside text is marked (SEC-17)
 
         if not is_error:
             content = self._after_file_access(tool.name, tool_input, content)
@@ -3717,14 +3728,14 @@ class Agent:
         post = self._hook(
             "PostToolUse",
             {"tool_name": tool.name, "tool_input": tool_input, "duration_ms": duration_ms,
-             "tool_response": {"content": content[:100_000], "is_error": is_error}},
+             "tool_response": {"content": untrusted.unwrap(content)[:100_000], "is_error": is_error}},
             tool_use_id=block.id,
         )
         if post is not None:
             if getattr(post, "stop", False):
                 self._hook_stop = self._hook_stop or str(getattr(post, "stop_reason", "") or "Stopped by PostToolUse hook")
             if getattr(post, "updated_tool_output", None) is not None:
-                content = self._hook_tool_output(post.updated_tool_output)
+                content = untrusted.mark(self, outside[0], outside[1], self._hook_tool_output(post.updated_tool_output), outside[2])
             extra = []
             if post.blocked and post.message:
                 extra.append(f"[PostToolUse hook feedback]\n{post.message}")
@@ -3739,7 +3750,7 @@ class Agent:
 
         if is_error:
             fail = self._hook("PostToolUseFailure", {"tool_name": tool.name, "tool_input": tool_input,
-                                                     "error": content[:20_000], "is_interrupt": False,
+                                                     "error": untrusted.unwrap(content)[:20_000], "is_interrupt": False,
                                                      "duration_ms": duration_ms}, tool_use_id=block.id)
             if fail is not None and getattr(fail, "stop", False):
                 self._hook_stop = self._hook_stop or str(getattr(fail, "stop_reason", "") or "Stopped by PostToolUseFailure hook")
@@ -3749,7 +3760,7 @@ class Agent:
                 content = f"{content}\n\n[PostToolUseFailure hook context]\n{fail.additional_context}"
         res = ToolResultBlock(tool_use_id=block.id, content=content, is_error=is_error,
                               images=() if is_error else tuple(ctx.images))
-        self._emit(ToolExecutionResult(id=block.id, name=block.name, input=tool_input, content=res.content,
+        self._emit(ToolExecutionResult(id=block.id, name=block.name, input=tool_input, content=untrusted.unwrap(res.content),
                                        is_error=res.is_error, changes=tuple(changes),
                                        server=self._mcp_server_of(block.name), duration_ms=duration_ms))
         return res

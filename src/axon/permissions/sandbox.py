@@ -14,11 +14,12 @@ import re
 import shutil
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from axon.errors import ToolError
+from axon.permissions import netproxy
 
 SANDBOX_TAG = "[sandbox]"
 _DENIED_OUTPUT = re.compile(r"Operation not permitted|Permission denied|Read-only file system|"
@@ -33,6 +34,8 @@ class Policy:
     home: Path | None = None
     axon_home: Path | None = None
     tmp: tuple[Path, ...] = field(default_factory=tuple)
+    hosts: tuple[str, ...] | None = None      # sandbox.allowedHosts; None: network is all or nothing
+    proxy_port: int = 0
 
 
 def enabled(settings: Any) -> bool:
@@ -79,10 +82,13 @@ def policy_for(settings: Any) -> Policy:
         tmp.add(_real("/tmp"))
     else:
         tmp.add(Path("/tmp"))
+    hosts = netproxy.configured_hosts()
     return Policy(
         workspace=_real(getattr(settings, "workspace", Path.cwd())),
         extra_dirs=tuple(_real(d) for d in (getattr(settings, "additional_dirs", None) or [])),
-        allow_network=bool(getattr(settings, "sandbox_allow_network", False)),
+        # a list of hosts is narrower than "all"; where Axon cannot enforce the list, there is no network
+        allow_network=bool(getattr(settings, "sandbox_allow_network", False)) and hosts is None,
+        hosts=None if hosts is None else tuple(hosts),
         home=home, axon_home=axon_home(), tmp=tuple(sorted(tmp)))
 
 
@@ -140,6 +146,11 @@ def build_profile(policy: Policy) -> str:
         lines.append(f"(deny file-write-unlink (literal {_q(a)}))")
     if not policy.allow_network:
         lines.append("(deny network*)")
+    if policy.proxy_port:
+        lines.append(f'(allow network-outbound (remote ip "localhost:{policy.proxy_port}"))')
+    if policy.hosts is not None:            # the list of hosts is the person's to change, not a command's
+        for home in _axon_homes(policy):
+            lines.append(f"(deny file-write* (literal {_q(home / 'settings.json')}))")
     return "\n".join(lines) + "\n"
 
 
@@ -169,6 +180,14 @@ def wrap_argv(argv: list[str], settings: Any) -> list[str]:
                         f"unsandboxed. Install the missing tool, or turn the sandbox off with /sandbox off.")
     policy = policy_for(settings)
     if name == "sandbox-exec":
+        if policy.hosts is not None:
+            try:
+                proxy = netproxy.proxy()
+            except OSError as e:
+                raise ToolError(f"{SANDBOX_TAG} the network proxy could not start ({e}), so the command did not run.") from e
+            proxy.allowed = list(policy.hosts)
+            policy = replace(policy, proxy_port=proxy.port)
+            argv = ["/usr/bin/env", *netproxy.environment(proxy.port), *argv]
         return [_SANDBOX_EXEC, "-p", build_profile(policy)] + argv
     return _bwrap_argv(argv, policy)
 
@@ -197,6 +216,10 @@ def status_text(settings: Any) -> str:
     on = enabled(settings)
     p = policy_for(settings)
     net = "allowed (sandbox.allowNetwork)" if p.allow_network else "blocked"
+    if p.hosts is not None:
+        net = (f"through Axon's proxy, to: {', '.join(p.hosts) or 'no listed host'} (sandbox.allowedHosts); others ask once; "
+               "private and local addresses are refused; only HTTP and HTTPS"
+               if name == "sandbox-exec" else "blocked (sandbox.allowedHosts is enforced on macOS only)")
     lines = [f"Bash sandbox: {'on' if on else 'off'}"]
     lines.append(f"Backend: {name}" if name else f"Backend: unavailable ({why})")
     if on and not name:

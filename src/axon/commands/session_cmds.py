@@ -15,6 +15,7 @@ from axon.commands.common import (
 )
 from axon.commands.registry import CommandResult, command
 from axon.ui.theme import BOLD, CYAN, DARK_SLATE, GOLD, LBLUE, MINT, ROSE, RST, SLATE, TEAL, WHITE
+from axon.untrusted import unwrap
 
 CAT = "Session"
 
@@ -764,7 +765,7 @@ def _export_markdown(agent: Any, messages: list[dict[str, Any]] | None = None) -
                 elif t == "tool_use":
                     lines += [f"**Tool call:** `{b.get('name')}`", "", "```json", json.dumps(b.get("input"), indent=2, ensure_ascii=False), "```"]
                 elif t == "tool_result":
-                    lines += ["```", str(b.get("content", "")).strip(), "```"]
+                    lines += ["```", unwrap(str(b.get("content", ""))).strip(), "```"]
         for tc in m.get("tool_calls") or []:
             fn = tc.get("function", {}) if isinstance(tc, dict) else {}
             lines += [f"**Tool call:** `{fn.get('name')}`", "", "```json", str(fn.get("arguments", "")), "```"]
@@ -790,7 +791,7 @@ def _export_text(agent: Any, messages: list[dict[str, Any]] | None = None) -> st
             elif b.get("type") == "tool_use":
                 lines.append(f"  [tool] {b.get('name')} {json.dumps(b.get('input'), ensure_ascii=False)[:200]}")
             elif b.get("type") == "tool_result":
-                first = (str(b.get("content", "")).strip().splitlines() or [""])[0]
+                first = (unwrap(str(b.get("content", ""))).strip().splitlines() or [""])[0]
                 lines.append(f"  [result] {first[:200]}")
     return "\n".join(lines).rstrip() + "\n"
 

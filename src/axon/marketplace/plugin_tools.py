@@ -38,6 +38,8 @@ def install_plugin(entry: PluginEntry, workspace: Path, scope: str = "user", rev
     """Fetch the plugin from its git source, copy it into the plugins folder and enable it.
     ``review(lines) -> bool`` sees what the plugin would run (hooks, MCP commands) before it is copied in."""
     root = plugin_market.install_root(workspace, "user" if scope == "user" else "project")
+    if not plugin_core.valid_plugin_name(entry.name):
+        raise PluginInstallError(f"not a plugin name: {entry.name!r}")
     destination = root / entry.name
     if destination.exists():
         raise PluginInstallError(f"Plugin '{entry.name}' is already installed at {destination}")
@@ -52,8 +54,8 @@ def install_plugin(entry: PluginEntry, workspace: Path, scope: str = "user", rev
         if review is not None and not review(lines):
             raise PluginInstallError("installation cancelled; nothing was installed")
         with plugin_market.undo_on_failure(workspace, scope, destination):
-            plugin_market._copy_plugin(source_dir, destination)
-            _write_install_record(entry, destination, scope, commit)
+            plugin_market._copy_plugin(source_dir, destination,
+                                       lambda stage: _write_install_record(entry, stage, scope, commit))
             plugin = plugin_market.installed_at(destination, entry.name, workspace)
             if plugin is None:
                 raise PluginInstallError(f"'{entry.name}' could not be loaded after it was copied; nothing was installed")

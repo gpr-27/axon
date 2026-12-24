@@ -249,6 +249,7 @@ class Settings(BaseSettings):
     bash_timeout_s: int = 180
     sandbox_enabled: bool = False        # run Bash under the OS sandbox (macOS sandbox-exec, Linux bwrap)
     sandbox_allow_network: bool = False  # the sandbox blocks network access unless this is true
+    ask_before_sending: bool = False     # bypass mode too asks before data goes out, once outside text was read
     lsp_diagnostics_after_edit: bool = True   # append new language-server errors to Edit, Write and MultiEdit results
     tool_output_cap: int = 150_000
     pdf_mode: Literal["auto", "native", "images", "text"] = "auto"   # how Read shows a PDF: auto picks native, page images, OCR or text by what the model accepts
@@ -819,6 +820,8 @@ def map_json_settings(data: dict[str, Any], apply_env: bool = True) -> dict[str,
         out["vim_mode"] = data["editorMode"].strip().lower() == "vim"
     perms = data.get("permissions")
     if isinstance(perms, dict):
+        if "askBeforeSending" in perms:
+            out["ask_before_sending"] = bool(perms["askBeforeSending"])
         out["permissions"] = {
             "allow": [str(x) for x in perms.get("allow", []) or []],
             "deny": [str(x) for x in perms.get("deny", []) or []],

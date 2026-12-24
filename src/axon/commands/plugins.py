@@ -931,7 +931,14 @@ def create_plugin(name: str, root: Path) -> Path:
 # ─── links ──────────────────────────────────────────────────────────────────
 
 NOT_COPIED = (".git", "__pycache__", "node_modules")
-MAX_COPIED_FILES = 50_000
+MAX_COPIED_FILES = 10_000
+MAX_COPIED_BYTES = 100_000_000
+MAX_COPIED_FILE_BYTES = 20_000_000
+
+
+def valid_plugin_name(name: str) -> bool:
+    """A plugin's name is the name of its folder: one plain path part, and not one of the folders Axon keeps there."""
+    return bool(re.fullmatch(r"[^./\\:\x00-\x1f][^/\\:\x00-\x1f]*", name)) and name not in ("cache", "data", "marketplaces")
 
 
 def _is_link(path: Path) -> bool:
@@ -945,10 +952,10 @@ def plugin_links(root: Path) -> list[str]:
     root = Path(root)
     base = root.resolve()
     found: list[str] = []
-    copied = 0
+    copied = size = 0
 
     def visit(folder: Path, inside: tuple[Path, ...]) -> None:
-        nonlocal copied
+        nonlocal copied, size
         for item in sorted(folder.iterdir()):
             if item.name in NOT_COPIED:
                 continue
@@ -968,6 +975,15 @@ def plugin_links(root: Path) -> list[str]:
                 if base not in real.parents or ".git" in real.relative_to(base).parts:
                     raise ValueError(f"the link {rel} points outside the plugin folder ({target})")
                 found.append(f"{rel} -> {target}" + ("" if item.exists() else "  (target missing: not installed)"))
+            if item.exists() and not item.is_dir():
+                if not item.is_file():                  # a pipe or device: copying one never ends
+                    raise ValueError(f"{rel} is not an ordinary file")
+                bytes_ = item.stat().st_size
+                size += bytes_
+                if bytes_ > MAX_COPIED_FILE_BYTES:
+                    raise ValueError(f"{rel} is larger than {MAX_COPIED_FILE_BYTES // 1_000_000} MB")
+                if size > MAX_COPIED_BYTES:
+                    raise ValueError(f"the plugin is larger than {MAX_COPIED_BYTES // 1_000_000} MB")
             if item.is_dir():
                 if real in inside:
                     raise ValueError(f"the link {rel} points to a folder that contains it")
@@ -986,6 +1002,21 @@ def copy_plugin_tree(src: Path, dest: Path) -> list[str]:
         return set(skip(folder, names)) | {n for n in names if not os.path.exists(os.path.join(folder, n))}
 
     shutil.copytree(src, dest, ignore=ignored)
+    return links
+
+
+def staged_copy(src: Path, dest: Path, finish: Any = None) -> list[str]:
+    """Copy a plugin to ``dest`` all at once: built next to it under a dot name (never loaded), then renamed.
+    ``finish(folder)`` completes the copy before it is put in place. Returns the plugin's links."""
+    stage = dest.with_name(f".{dest.name}.new")
+    _rmtree(stage, ignore_errors=True)          # left by an install that was killed
+    try:
+        links = copy_plugin_tree(src, stage)
+        if finish is not None:
+            finish(stage)
+        stage.rename(dest)
+    finally:
+        _rmtree(stage, ignore_errors=True)
     return links
 
 
@@ -1055,10 +1086,12 @@ def install_plugin(source: str, root: Path, review: Any = None, workspace: Path 
             raise InstallCancelled("installation cancelled; nothing was installed")
         record = {"name": name, "source": origin, "scope": "user" if root == _axon_home() / "plugins" else "project",
                   "installed_at": int(time.time()), "commit": commit}
+        def finish(stage: Path) -> None:
+            record["content_hash"] = mk.content_hash(stage)
+            (stage / INSTALL_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+        staged_copy(folder, dest, finish)
         try:
-            copy_plugin_tree(folder, dest)
-            record["content_hash"] = mk.content_hash(dest)
-            (dest / INSTALL_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
             forget_disabled(name)
         except BaseException:
             _rmtree(dest, ignore_errors=True)

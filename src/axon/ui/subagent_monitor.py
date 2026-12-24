@@ -22,6 +22,7 @@ from axon import platform as plat
 from axon.ui.picker import LiveFrame, _write
 from axon.ui.parallel_board import span_bar
 from axon.ui.theme import BOLD, ERROR, ITALIC, MUTED, PRIMARY, RST, SUBTLE, TEXT, glyph, sanitize, strip_ansi, wrap_ansi
+from axon.untrusted import unwrap
 
 _HAS_TERMIOS = plat.HAS_TERMIOS  # back-compat flag
 
@@ -438,7 +439,7 @@ def conversation_entries(messages: list[Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
 
     def result(body: Any, err: bool) -> None:
-        raw = _result_body(body)
+        raw = unwrap(_result_body(body))
         first = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "(no output)")
         out.append({"kind": "result", "text": first[:140], "is_error": err, "full": raw})
 

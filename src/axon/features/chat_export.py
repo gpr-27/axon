@@ -12,6 +12,7 @@ so a chat comes out the same wherever it is exported.
 * Bookmarks live in ``bookmarks.json`` beside the session, written atomically, and a damaged file reads as empty.
 """
 from __future__ import annotations
+from axon.untrusted import unwrap
 
 import html
 import json
@@ -34,7 +35,7 @@ FORMATS = ("md", "html", "pdf", "json")
 
 def _blocks_text(content: Any) -> str:
     if isinstance(content, str):
-        return content
+        return unwrap(content)
     if isinstance(content, list):
         out = []
         for b in content:
