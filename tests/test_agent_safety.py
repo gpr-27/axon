@@ -360,3 +360,128 @@ def test_a_child_has_no_task_tool(repo: Path) -> None:
     run_subagent("do it", agent, subagent_type="general-purpose")
     offered = {t.get("name") or t.get("function", {}).get("name") for t in prov.requests[0]["tools"]}
     assert "Read" in offered and "Task" not in offered
+
+
+# ── review findings ───────────────────────────────────────────────────────────
+
+def _renamed(repo: Path, old: str, new: str, by_git: bool) -> Any:
+    info = new_tree(repo)
+    if by_git:
+        git(info.worktree_path, "mv", old, "tmp-name")
+        git(info.worktree_path, "mv", "tmp-name", new)
+    else:
+        (info.worktree_path / old).rename(info.worktree_path / new)
+    return info
+
+
+@pytest.mark.parametrize("old,new,by_git", [("Readme.md", "README.md", True), ("Utils", "utils", True), ("é.txt", "É.txt", True),
+                                           ("Readme.md", "README.md", False)])
+def test_a_rename_by_case_or_accent_never_loses_a_file(tmp_path: Path, old: str, new: str, by_git: bool) -> None:
+    files = {f"{old}/a.py": "a\n", f"{old}/b.py": "b\n"} if old == "Utils" else {old: "hello\n"}
+    repo = make_repo(tmp_path / "r", files)
+    probe = tmp_path / "CASE"
+    probe.touch()
+    if not (tmp_path / "case").exists():
+        pytest.skip("needs a file system that ignores letter case")
+    info = _renamed(repo, old, new, by_git)
+    ok, message = WorktreeManager.merge_back(info)
+    assert all((repo / name).read_text() == text for name, text in files.items()), message
+    assert "case" in message and not WorktreeManager.cleanup(info) and info.worktree_path.exists()
+
+
+def test_a_folder_that_becomes_a_file_applies(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "r", {"a/b": "1\n"})
+    info = new_tree(repo)
+    (info.worktree_path / "a/b").unlink()
+    (info.worktree_path / "a").rmdir()
+    (info.worktree_path / "a").write_text("x")
+    ok, message = WorktreeManager.merge_back(info)
+    assert ok and (repo / "a").read_text() == "x", message
+
+
+def test_a_rollback_restores_file_permissions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from axon.agent import worktree as wt
+    repo = make_repo(tmp_path / "r", {"a": "1\n", "z": "1\n"})
+    (repo / "a").chmod(0o600)
+    info = new_tree(repo)
+    (info.worktree_path / "a").unlink()
+    (info.worktree_path / "z").write_text("2\n")
+    real = wt._put
+
+    def put(path: Path, state: Any) -> None:
+        if path.name == "z" and state and state[1] == b"2\n":
+            raise OSError("disk full")
+        real(path, state)
+
+    monkeypatch.setattr(wt, "_put", put)
+    assert not WorktreeManager.merge_back(info)[0]
+    assert (repo / "a").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_second_apply_keeps_the_originals_of_an_interrupted_one(repo: Path) -> None:
+    info = new_tree(repo)
+    old = repo / ".git/axon-apply" / info.branch_name
+    old.mkdir(parents=True)
+    (old / "0").write_text("original")
+    (info.worktree_path / "new.txt").write_text("x")
+    edit(info.worktree_path / "a.txt", "two", "TWO")
+    assert WorktreeManager.merge_back(info)[0]
+    assert (old / "0").read_text() == "original"
+
+
+def test_axon_never_moves_a_branch_the_subagent_switched_to(repo: Path) -> None:
+    git(repo, "branch", "mine")
+    before = git(repo, "rev-parse", "mine")
+    info = new_tree(repo)
+    git(info.worktree_path, "checkout", "-q", "mine")
+    (info.worktree_path / "new.txt").write_text("x")
+    WorktreeManager.keep(info)
+    assert git(repo, "rev-parse", "mine") == before
+    assert git(repo, "show", f"{info.branch_name}:new.txt") == "x"
+
+
+def _guard(tmp_path: Path) -> tuple[Any, str, Path]:
+    from types import SimpleNamespace as NS
+
+    from axon.agent.child_guard import ChildPermissions
+    main = (tmp_path / "My Proj " / "axon").resolve()
+    make_repo(main, {"src/a.py": ""})
+    git(main, "branch", "-M", "main")
+    copy = tmp_path.resolve() / "wt"
+    (copy / "src").mkdir(parents=True)
+
+    class Engine:
+        settings = NS(workspace=main)
+
+        def check(self, *_a: Any) -> Any:
+            return NS(outcome="allow")
+
+        def working_dirs(self) -> list[Path]:
+            return [main]
+
+    guard = ChildPermissions(NS(permissions=Engine(), settings=NS(mode="bypass")), copy=copy, cwd=copy)
+    return lambda name, **a: guard.check(NS(name=name, readonly=False), a).outcome, str(main), tmp_path.resolve()
+
+
+def test_the_shell_check_follows_quoting_globs_and_variables(tmp_path: Path) -> None:
+    check, m, t = _guard(tmp_path)
+    esc = m.replace(" ", "\\ ")
+    for cmd in [f"echo x > {esc}/src/a.py", f"rm {esc}/src/a.py", f'echo x > "{t}/My Proj "/axon/src/a.py',
+                f"echo x > '{t}'/My*/axon/src/a.py", f"D='{t}/My Proj '; rm $D/axon/src/a.py", f"echo x >\n rm '{m}/src/a.py'",
+                "git update-ref refs/heads/main HEAD", "git checkout main", "git -C . branch -f main HEAD", "echo 'unclosed"]:
+        assert check("Bash", command=cmd) == "deny", cmd
+    for name in ("PowerShell", "Monitor"):
+        assert check(name, command=f"echo x > '{m}/src/a.py'") == "deny", name
+    assert check("Git", subcommand="update-ref", args=["refs/heads/main", "HEAD"]) == "deny"
+    assert check("Write", file_path=m.replace("axon", "AXON") + "/src/a.py") == "deny"
+    assert check("Patch", patch=f"--- a/x\n+++ {m}/src/a.py\n@@ -1 +1 @@\n-a\n+b\n") == "deny"
+
+
+def test_the_projects_own_program_may_follow_a_wrapper(tmp_path: Path) -> None:
+    check, m, _ = _guard(tmp_path)
+    py = f"'{m}/.venv/bin/python'"
+    for cmd in [f"{py} -m pytest", f"timeout 60 {py} -m pytest", f"source '{m}/.venv/bin/activate' && pytest", f"env A=1 {py} x.py",
+                f"if true; then {py} x.py; fi", f"PYTHONPATH=src /usr/bin/time {py} x.py", "git log HEAD..main",
+                "git checkout -- src/a.py", "git status\ngit diff",
+                "git branch --show-current", "git config --get user.name", "git stash list"]:
+        assert check("Bash", command=cmd) == "allow", cmd
