@@ -316,3 +316,15 @@ def test_cache_miss_cause_detects_tool_change(workspace: Path) -> None:
     assert statuses[1].miss is True and statuses[1].cause == "tool definitions changed"
     ends = [e for e in events if isinstance(e, LLMCallEnd)]
     assert ends[1].cache_miss_cause == "tool definitions changed" and ends[1].context_window > 0
+
+
+def test_an_empty_reply_is_asked_again(workspace) -> None:
+    empty = AssistantTurn(blocks=[], stop_reason="end_turn")
+    agent = make_agent(FakeProvider([empty, *scripted("the answer")]), workspace)
+    assert agent.run_turn("hi").final_text == "the answer"
+
+
+def test_a_model_that_stays_silent_is_not_asked_for_ever(workspace) -> None:
+    provider = FakeProvider([AssistantTurn(blocks=[], stop_reason="end_turn") for _ in range(4)])
+    assert make_agent(provider, workspace).run_turn("hi").final_text == "(no response)"
+    assert len(provider.requests) == 3

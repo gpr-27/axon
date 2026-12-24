@@ -245,6 +245,7 @@ class ModelCalls:
     def _call_model_inner(self, system_blocks: list[dict[str, Any]], tool_schemas: list[dict[str, Any]], iteration: int,
                           started: float, steer_on: bool, gen: int | None = None) -> tuple[AssistantTurn | None, str, BaseException | None]:
         attempt = 0
+        empty = 0
         healed = False
         gen = self._call_gen if gen is None else gen
         while True:
@@ -306,6 +307,11 @@ class ModelCalls:
                     _edit_event = _ctx_edit.collect(self)
                     if _edit_event is not None:
                         self._emit(_edit_event)   # one line: 'cleared 12 old tool results · saved ~38k tokens'
+                # Some models (Gemini Flash Lite after a tool result) now and then answer with nothing at all: ask again.
+                if empty < 2 and turn.stop_reason == "end_turn" and not turn.tool_uses and not turn.text.strip():
+                    empty += 1
+                    self.journal("retry", {"attempt": empty, "max_attempts": 2, "error": "empty reply", "iteration": iteration})
+                    continue
                 self._last_call_window = (started, time.time())
                 return self._normalize_turn(turn), "ok", None
             except (_SteerAbort, KeyboardInterrupt) as stop:

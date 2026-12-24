@@ -8,6 +8,7 @@ gpt-6 class models or when `settings.wire_api == "responses"`).
 from __future__ import annotations
 
 import json
+import re
 import threading
 import uuid
 from typing import Any, Iterator
@@ -252,7 +253,7 @@ def sanitize_openai_messages(messages: list[dict[str, Any]], *, strict: bool = F
     return sanitized
 
 
-def pass_thought_signatures(messages: list[dict[str, Any]], *, gemini: bool) -> list[dict[str, Any]]:
+def pass_thought_signatures(messages: list[dict[str, Any]], *, gemini: bool, signed: bool) -> list[dict[str, Any]]:
     """Gemini rejects a tool call sent back without the thought signature it came with (HTTP 400). Calls it did not
     make itself (another model, an older session) get Google's documented placeholder on the first call of the message.
     Other servers never see the field: strict ones refuse unknown keys."""
@@ -262,7 +263,7 @@ def pass_thought_signatures(messages: list[dict[str, Any]], *, gemini: bool) -> 
         if calls:
             if not gemini:
                 calls = [{k: v for k, v in c.items() if k != "extra_content"} for c in calls]
-            elif not (calls[0].get("extra_content") or {}).get("google", {}).get("thought_signature"):
+            elif signed and not (calls[0].get("extra_content") or {}).get("google", {}).get("thought_signature"):
                 calls = [{**calls[0], "extra_content": {"google": {"thought_signature": "skip_thought_signature_validator"}}}, *calls[1:]]
             m = {**m, "tool_calls": calls}
         out.append(m)
@@ -524,7 +525,7 @@ class OpenAICompatProvider:
     def _chat_body(self, model: str, wire_model: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int, effort: str | None) -> dict[str, Any]:
         rejected = self._rejected(model)
         gemini = "gemini" in wire_model.lower() or host_of(self._chat_url_for(wire_model)).endswith("googleapis.com")
-        body: dict[str, Any] = {"model": wire_model, "messages": pass_thought_signatures(messages, gemini=gemini), "stream": True}
+        body: dict[str, Any] = {"model": wire_model, "messages": pass_thought_signatures(messages, gemini=gemini, signed=not re.search(r"gemini-[12]\b", wire_model.lower())), "stream": True}
         if "stream_options" not in rejected and getattr(self._preset, "id", None) != "mistral":
             body["stream_options"] = {"include_usage": True}
         limit = self._clamp_tokens(model, max_tokens)
