@@ -14,13 +14,24 @@ from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
 from axon import platform as plat
-from axon.ui.theme import BOLD, CYAN, DARK_SLATE, DIM, GOLD, GRAY_BG, MINT, ROSE, RST, SLATE, WHITE, sanitize
+from axon.ui.theme import BOLD, CYAN, DARK_SLATE, DIM, GOLD, GRAY_BG, MINT, ROSE, RST, SLATE, WHITE, sanitize, wrap_ansi
 
 # Back-compat feature flags (tests and older callers inspect these).
 _HAS_TERMIOS = plat.HAS_TERMIOS
 _HAS_MSVCRT = plat.HAS_MSVCRT
 
 POINTER = "❯"
+
+
+def fold_hint(hint: str, width: int) -> list[str]:
+    """Key help ('a · b · c') on as many rows as it needs, broken between two keys."""
+    rows: list[str] = []
+    for part in hint.split(" · "):
+        if rows and plat.str_width(f"{rows[-1]} · {part}") <= width:
+            rows[-1] += f" · {part}"
+        else:
+            rows.append(part)
+    return rows
 
 
 class LiveFrame:
@@ -234,11 +245,13 @@ class Selector:
         width = max(20, cols - 4)
         lines: list[str] = []
         count = f"{self.index + 1}/{len(self.items)}" if self.items else "0/0"
-        head = f"  {GOLD}◆{RST} {BOLD}{WHITE}{self.title}{RST}"
+        head = f"{BOLD}{WHITE}{self.title}{RST}"
         if self.subtitle:
             head += f"  {SLATE}{self.subtitle}{RST}"
-        pad = width - plat.str_width(head) - len(count)
-        lines.append(head + (" " * max(2, pad)) + f"{DARK_SLATE}{count}{RST}")
+        first, *rest = wrap_ansi(head, max(10, width - 4 - len(count)))      # a long question is shown whole
+        pad = width - 4 - plat.str_width(first) - len(count)
+        lines.append(f"  {GOLD}◆{RST} {first}" + " " * max(2, pad) + f"{DARK_SLATE}{count}{RST}")
+        lines += [f"    {r}" for r in rest]
         if self.tabs:
             chips = []
             for i, name in enumerate(self.tabs):
@@ -255,7 +268,15 @@ class Selector:
             cursor_col = 4 + plat.str_width(self.query)
         lines.append(f"  {DARK_SLATE}{'─' * width}{RST}")
 
-        reserved = len(lines) + 4 + (len(self.extra_lines(self)) if self.extra_lines else 0)
+        hint = self.footer
+        if hint is None:
+            parts = ["↑↓ move", "enter select"]
+            if self.tabs:
+                parts.append("tab/←→ switch")
+            parts.append("esc cancel")
+            hint = " · ".join(parts)
+        hints = fold_hint(hint, width)
+        reserved = len(lines) + 3 + len(hints) + (len(self.extra_lines(self)) if self.extra_lines else 0)
         visible = max(3, min(self.max_visible, rows - reserved - 2)) if not self.fullscreen else max(3, rows - reserved - 2)
         n = len(self.items)
         start = max(0, min(self.index - visible // 2, n - visible))
@@ -283,15 +304,14 @@ class Selector:
             cursor_col = 2 + plat.str_width(label) + plat.str_width(buf)
         elif self.message:
             lines.append(f"  {self.message_color}{self.message}{RST}")
-        hint = self.footer
-        if hint is None:
-            parts = ["↑↓ move", "enter select"]
-            if self.tabs:
-                parts.append("tab/←→ switch")
-            parts.append("esc cancel")
-            hint = " · ".join(parts)
-        lines.append(f"  {DARK_SLATE}{hint}{RST}")
+        lines += [f"  {DARK_SLATE}{row}{RST}" for row in hints]
         return lines, cursor_row, cursor_col
+
+    def _hint_column(self, width: int) -> int:
+        """Where the hints start: 34, further right for longer labels, further left when a narrow window needs the room."""
+        widest = 2 + max((plat.str_width((f"{it.badge} " if it.badge else "") + it.label)
+                          for it in self._base or self.items if it.hint and it.render is None), default=0)
+        return min(widest, width - 20) if widest > 34 or width < 60 else 34
 
     def _row(self, it: SelectItem, selected: bool, width: int) -> str:
         if it.render is not None:
@@ -301,7 +321,7 @@ class Selector:
             badge = f"{it.badge} " if it.badge else ""
             body = badge + label
             if it.hint:
-                gap = max(2, min(34, width - 6) - plat.str_width(badge + it.label))
+                gap = max(2, self._hint_column(width) - plat.str_width(badge + it.label))
                 body += " " * gap + f"{DARK_SLATE if not selected else SLATE}{it.hint}{RST}"
         mark = f"{MINT}{BOLD}{POINTER}{RST}" if selected else " "
         return f"  {mark} {body}"

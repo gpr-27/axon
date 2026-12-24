@@ -1215,6 +1215,8 @@ def _tool_target(name: str, inp: dict[str, Any]) -> str:
         return f"{str(_first(inp, 'method', default='GET')).upper()} {_first(inp, 'url')}"
     if name == "TodoWrite":
         return _plural(len(inp.get("todos") or []), "item")
+    if name == "AskUserQuestion":
+        return " / ".join(str(q.get("question") or "") for q in inp.get("questions") or [] if isinstance(q, dict))
     if name == "Task":
         what = _one_line(_first(inp, "description", "title") or str(_first(inp, "prompt")).split("\n")[0], 60)
         kind = _one_line(_first(inp, "subagent_type") or "general-purpose", 30)
@@ -1315,6 +1317,7 @@ for _names, _keys in (
     ({"WebFetch"}, ("url",)),
     ({"Http"}, ("method", "url")),
     ({"TodoWrite"}, ("todos",)),
+    ({"AskUserQuestion"}, ("questions",)),
     ({"Task", "Agent"}, ("description", "title", "subagent_type")),
     ({"Process", "Env"}, ("action", "variable")),
     ({"Diff"}, ("path_a", "path_b")),
@@ -3739,7 +3742,7 @@ class Renderer:
         self._step_results[2] += max(1, int(len(content) / 3.7)) if content else 0
         self._step_calls_due -= 1
         self._step_line_open = True
-        if self._step_calls_due <= 0:
+        if self._step_calls_due <= 0 and content and not self._turn_denied:   # stopped or refused: there may be no next step
             self._flush_step_line()
 
     def _flush_step_line(self) -> None:
@@ -3825,6 +3828,10 @@ class Renderer:
             self._allowed_info[call_id] = allowed_text
             if call_id in self._t_tools:
                 self._t_tools[call_id].allowed = allowed_text
+            if source == "user" and outcome != "deny":        # the tool starts now: the wait for your answer is not its run time
+                for info in (self._active_tools.get(call_id), self._calls.get(call_id)):
+                    if info is not None:
+                        info["t0"] = time.time()
             if self.level <= 1:
                 return          # the card says it; the transcript and /output keep it at every level
             self._annotate_tool(call_id, str(_get(e, "tool", default="")), text)
@@ -4134,6 +4141,9 @@ class Renderer:
         failed = stop_reason in STOP_LABELS
         with self._lock:
             self._finish_stream()
+            stopped = len(self._calls)
+            self._flush_cards(force=True)     # a call that was running when the turn stopped is still a step
+            self._step_line_open = False      # and there is no next step to read its result
             self._close_step_stats()
             self._note_unfinished_step()
             self._pending_exact.clear()       # calls that never got a result (the turn was stopped)
@@ -4160,7 +4170,7 @@ class Renderer:
                 parts = []          # no token, cost or call-count math unless the user turned the summary on
             shown = parts if self.level >= 1 or not parts else compact_footer_parts(tool_count, turn_cost if turn_cost is not None else cost)
             rows = footer_rows(stop_reason, elapsed, shown, railed=railed, denied=self._turn_denied, error=error,
-                               kept=tool_count > 0 or bool(self._turn_text))
+                               kept=tool_count > 0 or stopped > 0 or bool(self._turn_text))
             self._turn_denied = False
             _tag_rows(self._t_turn.uid if self._t_turn is not None else None)
             if self._t_turn is not None:

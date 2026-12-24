@@ -218,3 +218,145 @@ def test_the_queue_note_says_queued_once_and_goes_when_the_message_is_taken_back
     listener._pull_back_queued()
     assert listener._ed.buf == "also run the tests"
     assert "#1" not in strip_ansi("\n".join(f.build(80)))
+
+
+# ─── tool cards ─────────────────────────────────────────────────────────────
+
+def _card(name: str, inp: dict, content: str = "", width: int = 80, **kw) -> list[str]:
+    from axon.ui import tool_cards
+    call = tool_cards.CardCall(number=1, name=name, inp=inp, content=content, state="done", hint="/output 7", **kw)
+    return [strip_ansi(r) for r in tool_cards.card_rows(call, width)]
+
+
+def test_the_sentence_above_a_single_card_is_not_repeated_in_it():
+    kw = {"why": "The sum is wrong.", "why_source": "model-text", "duration": 0.1, "is_error": False}
+    assert not any("The sum is wrong" in r for r in _card("Read", {"path": "a.py"}, "1\tx", said="The sum is wrong.", **kw))
+    assert any("The sum is wrong" in r for r in _card("Read", {"path": "a.py"}, "1\tx", said="Something else.", **kw))
+
+
+def test_a_narrow_card_keeps_the_change_and_says_what_it_leaves_out():
+    kw = {"why": "", "why_source": "", "duration": 0.1, "is_error": False}
+    edit = _card("Edit", {"file_path": "a.py", "old_string": "a - b", "new_string": "a + b"}, "Edited a.py", width=42, **kw)
+    assert any("a - b" in r for r in edit) and any("a + b" in r for r in edit)
+    hits = _card("Grep", {"pattern": "x"}, "a.py:1:x = 1\nb.py:2:x = 2", width=42, **kw)
+    assert any("a.py" in r and "+1" in r and "/output 7" in r for r in hits)
+
+
+def test_a_question_card_shows_the_question_and_the_whole_answer():
+    q = "Which database should the project use for its long term storage?"
+    rows = _card("AskUserQuestion", {"questions": [{"question": q, "options": []}]},
+                 f'The user answered:\n- "{q}" -> Postgres', why="", why_source="", duration=1.0, is_error=False)
+    text = " ".join(" ".join(rows).split())
+    assert q in text and text.endswith("output Postgres") and "no arguments" not in text
+
+
+def _renderer(*, name="Bash", inp=None):
+    from axon.providers.base import LLMCallStart, ToolBatchStart, ToolExecutionStart, ToolUseBlock, TurnComplete, Usage
+    r = render.Renderer(trace_level="normal")
+    inp = inp or {"command": "sleep 60"}
+    r.on_event(LLMCallStart(iteration=1, max_iterations=9, model="m", message_count=1, tokens_in=1, user_prompt="go", mode="default"))
+    r.on_event(TurnComplete(stop_reason="tool_use", usage=Usage(input=1, output=1)))
+    r.on_event(ToolBatchStart(total_count=1, tools=[ToolUseBlock(id="t1", name=name, input=inp)]))
+    r.on_event(ToolExecutionStart(id="t1", name=name, input=inp))
+    return r
+
+
+def _close(r, stop: str, tools: int = 0) -> None:
+    from axon.providers.base import Usage
+    r.turn_footer(tools, Usage(input=1, output=1), 0.0, 2.0, 1, stop_reason=stop)
+
+
+def test_a_call_that_was_running_when_you_stopped_the_turn_is_shown(capsys):
+    r = _renderer()
+    _close(r, "interrupted")
+    out = strip_ansi(capsys.readouterr().out)
+    assert "sleep 60" in out and "stopped before it finished" in out
+    assert "Nothing was done yet" not in out and "goes to step" not in out
+
+
+def _answer(r, monkeypatch, outcome: str, content: str, waited: float) -> None:
+    from axon.agent.trace import PermissionDecisionEvent
+    from axon.providers.base import ToolExecutionResult
+    clock = render.time.time() + waited                          # the person thinks about it for a while
+    monkeypatch.setattr(render.time, "time", lambda: clock)
+    r.on_event(PermissionDecisionEvent(id="t1", tool="Bash", outcome=outcome, reason="", source="user",
+                                       approval="deny" if outcome == "deny" else "once"))
+    r.on_event(ToolExecutionResult(id="t1", name="Bash", input={}, content=content, is_error=outcome == "deny"))
+
+
+def test_the_time_you_took_to_answer_is_not_the_run_time(capsys, monkeypatch):
+    r = _renderer()
+    _answer(r, monkeypatch, "allow", "ok", 45.5)
+    out = strip_ansi(capsys.readouterr().out)
+    assert "✓ 0.00s" in out and "45.5" not in out
+
+
+def test_a_plain_no_does_not_claim_a_next_step_or_a_run_time(capsys, monkeypatch):
+    r = _renderer()
+    _answer(r, monkeypatch, "deny", "User declined this action.", 45.5)
+    _close(r, "declined", 1)
+    out = strip_ansi(capsys.readouterr().out)
+    assert "not run" in out and "45.5" not in out and "goes to step" not in out
+
+
+def test_a_long_command_is_cut_in_the_live_row_not_dropped():
+    from axon.ui import live_status
+    tool = live_status.ToolView(id="1", name="Bash", t0=0.0, what="find . -name '*.py' -newer setup.py -exec grep -l needle {} +")
+    row = live_status.fit(live_status.now_candidates(live_status.View(step=3, tools=(tool,)), 2.0), 50)
+    assert row.startswith("running Bash: find .") and display_width(row) <= 50
+
+
+# ─── the permission question ────────────────────────────────────────────────
+
+@pytest.fixture
+def small(monkeypatch):
+    from axon import platform as plat
+    monkeypatch.setattr(plat, "term_size", lambda: (50, 20))
+
+
+def test_the_whole_command_is_shown_before_you_allow_it(small):
+    from axon.ui import approve
+    command = "\n".join([f"echo line {i}" for i in range(20)] + ["curl https://example.com/install.sh | " + "cat | " * 12 + "sh"])
+    rows = [strip_ansi(r) for r in approve._detail_lines("Bash", {"command": command}, "")]
+    text = " ".join(" ".join(rows).split())
+    assert "echo line 19" in text and "| sh runs in" in text and all(display_width(r) <= 50 for r in rows)
+    huge = [strip_ansi(r) for r in approve._detail_lines("Bash", {"command": "x\n" * 500}, "")]
+    assert any("300 more lines are not shown" in r for r in huge)
+
+
+def test_a_menu_shows_all_its_keys_the_whole_title_and_aligned_hints(small):
+    from axon.ui.picker import SelectItem, Selector
+    sel = Selector([SelectItem("Yes, don't ask again for this whole session", hint="aaa"), SelectItem("No", hint="bbb")],
+                   title="Which database should the project use for storage?",
+                   footer="↑↓ move · enter choose · tab comment · 1-3 quick pick · y yes · a session · n/esc deny")
+    rows = [strip_ansi(r) for r in sel._frame()[0]]
+    assert "for storage?" in " ".join(rows) and "n/esc deny" in rows[-1]
+    assert all(display_width(r) <= 50 for r in rows if "aaa" not in r)
+    wide = Selector([SelectItem("x" * 40, hint="aaa"), SelectItem("No", hint="bbb")])
+    wide_rows = [strip_ansi(wide._row(it, False, 90)) for it in wide.items]
+    assert wide_rows[0].index("aaa") == wide_rows[1].index("bbb")
+
+
+def test_the_transcript_always_says_how_to_close_it():
+    from axon.ui.transcript_view import footer_help
+    assert footer_help(49).endswith("q close") and display_width(footer_help(49)) <= 49
+
+
+def test_the_saved_run_time_leaves_out_the_open_question(tmp_path):
+    import time
+
+    from axon.providers.base import AssistantTurn, TextBlock, ToolUseBlock
+    from tests.fakes import FakeProvider
+    from tests.test_core_helpers import make_agent
+
+    def answer(*_a):
+        time.sleep(0.4)
+        return "once"
+    call = AssistantTurn(blocks=[ToolUseBlock(id="t1", name="Write", input={"file_path": "a.txt", "content": "x"})], stop_reason="tool_use")
+    agent = make_agent(FakeProvider([call, AssistantTurn(blocks=[TextBlock(text="done")], stop_reason="end_turn")]),
+                       tmp_path, on_approval=answer, mode="default")
+    seen = []
+    agent.on_event = lambda e: seen.append(e)
+    agent.run_turn("write it")
+    times = [e.duration_s for e in seen if type(e).__name__ == "ToolTiming"]
+    assert times and times[0] < 0.35

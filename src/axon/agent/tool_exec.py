@@ -382,8 +382,9 @@ class ToolExecution:
         finally:
             self._batch_threads.pop(me, None)
         t1 = time.time()
+        took = max(0.0, t1 - t0 - self._answer_waits.pop(block.id, 0.0))       # the time you took to answer is not run time
         self._save_result_early(res, block.name)
-        self._tool_timings[block.id] = t1 - t0
+        self._tool_timings[block.id] = took
         text = untrusted.unwrap(str(res.content))
         try:
             from axon.session.activity import summarize_input
@@ -393,7 +394,7 @@ class ToolExecution:
             full = (getattr(self, "_full_outputs", None) or {}).get(block.id, "")
             self.journal("tool", {"id": block.id, "name": block.name, "target": str(target)[:300],
                                   "input": summarize_input(inp), "is_error": bool(res.is_error),
-                                  "duration_s": round(t1 - t0, 3), "output_chars": len(text),
+                                  "duration_s": round(took, 3), "output_chars": len(text),
                                   "output_preview": text[:300], **({"full_output": full} if full else {})})
             if block.name in WRITE_TOOLS and not res.is_error and target:
                 from axon.session.library import record_saved
@@ -405,7 +406,7 @@ class ToolExecution:
             name=block.name,
             started_at=t0,
             ended_at=t1,
-            duration_s=t1 - t0,
+            duration_s=took,
             lines=len(text.splitlines()),
             bytes=len(text.encode("utf-8", errors="replace")),
             est_tokens=max(1, int(len(text) / 3.7)) if text else 0,
@@ -567,11 +568,13 @@ class ToolExecution:
                     "Add an allow rule, or run with --mode acceptEdits / bypass.",
                 )
             self.notify(f"Axon needs your permission to use {tool.name}", "permission_prompt")
+            asked = time.time()
             # a rule made meanwhile may cover this call too: whoever holds the question open can ask that here
             with self._approval_lock, _pause_input(), asking(
                     lambda: hook_perm != "ask" and self.permissions.check(tool, tool_input, self.settings.mode).outcome == "allow"), \
                     self.run_state.waiting():
                 approval = self.on_approval(tool.name, tool_input, decision)
+            self._answer_waits[block.id] = time.time() - asked
             if approval not in ("once", "always", "rule"):
                 approval = approval if approval == "deny" else "deny"          # anything that is not a clear yes is a no
             self._perm_event(block, "deny" if approval == "deny" else "allow", reason, "user", approval=str(approval),

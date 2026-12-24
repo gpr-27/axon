@@ -318,7 +318,8 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
                 add_many((f"{rail}{r}" for r in tool_cards.compact_rows(call, width - 2)), (tool_tags or {}).get(call_id))
             else:
                 add_many((f"{rail}  {r}" for r in tool_cards.card_rows(call, width - 6)), (tool_tags or {}).get(call_id))
-        if not clean:
+        found = [results.get(str(tu.get("id", ""))) for tu in uses]
+        if not clean and all(r is not None and str(r.get("content", "")) != "User declined this action." for r in found):
             add(f"{rail}  {tool_cards.step_results_text(len(uses), n_bytes, n_tokens, state['step'] + 1, width - 6)}")
 
     typed = _typed_prompts(records)
