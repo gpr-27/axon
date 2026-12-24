@@ -350,6 +350,12 @@ class Store:
         with self.tx() as db:
             db.execute("DELETE FROM inputs WHERE id = ?", (input_id,))
 
+    def edit_input(self, sid: str, input_id: str, text: str) -> None:
+        """The person changed a message that still waits: a crash must not bring the old words back."""
+        with self.tx() as db:
+            db.execute("UPDATE inputs SET text = ?, shown = ? WHERE id = ? AND session_id = ? AND state = ?",
+                       (text, text[:2000], input_id, sid, S.INPUT_QUEUED))
+
     def waiting_inputs(self, sid: str) -> list[dict[str, Any]]:
         return self.rows("SELECT * FROM inputs WHERE session_id = ? AND state = ? AND kind = 'message' ORDER BY created, rowid", (sid, S.INPUT_QUEUED))
 

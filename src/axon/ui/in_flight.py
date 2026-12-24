@@ -184,6 +184,7 @@ class InFlightInputListener:
         if in_screen is not None or _footer.enabled():
             try:
                 self._footer = (in_screen or _footer.PinnedFooter)(self.agent, self.draft)
+                self._footer.on_edit = self._edit_queued
                 self._footer.start()
             except Exception:
                 self._footer = None
@@ -393,6 +394,20 @@ class InFlightInputListener:
         item = take() if callable(take) else None
         if item is not None:
             self._ed.set_text(getattr(item, "text", "") or "")
+
+    def _edit_queued(self, item_id: int) -> None:
+        """Take a waiting message back into the editor (a click on "edit"); a draft in progress is not overwritten."""
+        with self._lock:
+            queue = self.agent.message_queue
+            item = next((it for it in queue.yours() if it.id == item_id), None)
+            if item is None:
+                return
+            if self._ed.buf:
+                if self._footer is not None:
+                    self._footer.notice("send or clear what you are typing first", 3.0)
+                return
+            if queue.remove(item_id):
+                self._ed.set_text(item.text)
 
     def _send_now(self) -> None:
         """Queue the draft (if any) and interrupt the turn so the queue runs immediately."""

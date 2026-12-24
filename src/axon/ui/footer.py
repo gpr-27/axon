@@ -28,6 +28,8 @@ def _plain(text: object) -> str:
 
 _SAVE, _RESTORE = "\0337", "\0338"
 _MAX_ROWS = 16
+_QUEUE_ROWS = 4                       # waiting messages listed above the input
+_QUEUE_BUTTONS = ("now", "edit", "up", "drop")
 
 
 _ACTIVE: "PinnedFooter | None" = None
@@ -86,6 +88,56 @@ class PinnedFooter:
     # ── content ────────────────────────────────────────────────────────────
     def height(self) -> int:
         return self._height
+
+    clickable = False                                  # full screen: the queue rows take clicks
+    queue_hits: dict[int, tuple[int, list[tuple[int, int, str]]]] = {}     # row -> (message id, [(from, to, action)])
+    on_edit: Callable[[int], None] | None = None
+
+    def click(self, row: int, col: int) -> bool:
+        """A click on row *row*, column *col* of the footer: True when it was on a queue button."""
+        hit = self.queue_hits.get(row)
+        op = next((op for lo, hi, op in hit[1] if lo <= col < hi), None) if hit else None
+        if op is None:
+            return False
+        if op == "edit" and self.on_edit is not None:
+            self.on_edit(hit[0])
+        else:
+            from axon.agent import queue_ops
+            self.notice(queue_ops.apply(self.agent, op, hit[0])[1])
+        self.refresh()
+        return True
+
+    def _queue_rows(self, w: int) -> list[str]:
+        """The waiting messages, one per row. What subagents and Axon itself sent is only counted: it is not yours."""
+        self.queue_hits = {}
+        items = list(getattr(getattr(self.agent, "message_queue", None), "items", []) or [])
+        mine = [it for it in items if getattr(it, "origin", "user") not in ("agent", "system")]
+        other = len(items) - len(mine)
+        rows: list[str] = []
+        if mine:
+            rows.append(truncate(f"  {CYAN}queued ({len(mine)}){RST} {DARK_SLATE}read at the next step \u00b7 "
+                                 f"/q edit, up, down, drop, now{RST}", w))
+        buttons = "  ".join(_QUEUE_BUTTONS) if self.clickable else ""
+        for it in mine[:_QUEUE_ROWS]:
+            label = f"  #{it.id} " + ("(held, /q send) " if getattr(it, "held", False) else "")
+            room = max(8, w - display_width(label) - (len(buttons) + 2 if buttons else 0))
+            text = truncate(_plain(it.text), room)
+            row = f"{DARK_SLATE}{label}{RST}{text}{RST}"
+            if buttons:
+                col = max(display_width(label) + display_width(text) + 2, w - len(buttons))
+                row += " " * (col - display_width(label) - display_width(text)) + f"{DARK_SLATE}{buttons}{RST}"
+                spots = []
+                for op in _QUEUE_BUTTONS:
+                    spots.append((col, col + len(op), op))
+                    col += len(op) + 2
+                self.queue_hits[len(rows)] = (it.id, spots)
+            rows.append(truncate(row, w))
+        if len(mine) > _QUEUE_ROWS:
+            rows.append(f"  {DARK_SLATE}+{len(mine) - _QUEUE_ROWS} more \u00b7 /q shows all{RST}")
+        if other:
+            rows.append(f"  {DARK_SLATE}{other} message{'s' if other > 1 else ''} from subagents or Axon waiting{RST}")
+        return rows
+
 
     def notice(self, text: str, secs: float = 3.0) -> None:
         """Short message on the top rule (e.g. "copied 661 chars to clipboard")."""
@@ -197,7 +249,11 @@ class PinnedFooter:
             box = f" {lead} {DARK_SLATE}type a message for {target.id} · enter sends it · esc back{RST}"
         else:
             box = f" {lead} {DARK_SLATE}type to queue a message · enter sends it between steps · esc interrupts{RST}"
-        rows = [f" {rule}", truncate(box, w), f" {rule}"]
+        try:
+            above = self._queue_rows(w)
+        except Exception:      # the input box must show even if the queue cannot be listed
+            above, self.queue_hits = [], {}
+        rows = [*above, f" {rule}", truncate(box, w), f" {rule}"]
         try:
             from axon.ui.statusline import agent_panel_rows
             rows.append(truncate(self._status_line(w), w))
@@ -205,11 +261,6 @@ class PinnedFooter:
             warn = agent_autocompact_warning(self.agent)
             if warn:
                 rows.append(truncate(f"  {GOLD}! {warn}{RST}", w))
-            queued = [str(getattr(it, "text", it)) for it in list(getattr(getattr(self.agent, "message_queue", None), "items", []) or [])]
-            if queued:
-                shown = " · ".join(f"#{getattr(it, 'id', i + 1)} {_plain(getattr(it, 'text', it))}"
-                                   for i, it in enumerate(self.agent.message_queue.items))
-                rows.append(truncate(f"  {CYAN}📥 queued ({len(queued)}){RST} {DARK_SLATE}{shown}{RST}", w))
             if target is not None:
                 rows += self._peek_rows(target, w)
             else:

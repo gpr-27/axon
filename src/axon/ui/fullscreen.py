@@ -192,12 +192,15 @@ class _Stdout:
 class ScreenFooter(PinnedFooter):
     """The pinned footer of a running turn, drawn as the bottom panel of the screen instead of with a scroll region."""
 
+    clickable = True
+
     def _paint_locked(self) -> None:
         screen = _SCREEN
         if screen is None or not self._active or self._suspended:
             return
         rows = self.build(plat.term_size()[0])
         self._height = len(rows)
+        screen.footer_owner = self
         screen.set_footer(rows)
 
     def _remove(self) -> None:
@@ -222,6 +225,7 @@ class Panel(NamedTuple):
 
 class Screen:
     def __init__(self, agent: Any = None, fd: int | None = None) -> None:
+        self.footer_owner: ScreenFooter | None = None
         self.agent = agent
         self.fd = os.dup(sys.__stdout__.fileno()) if fd is None else fd
         self.cols, self.height = _size(self.fd)
@@ -834,6 +838,11 @@ class Screen:
             return
         if ev.button != 0 or ev.kind not in ("press", "drag", "release"):
             return
+        if ev.kind == "press" and self._body_h < ev.y < self.height and self.panel is None and self.footer:
+            cut = len(self.footer) - len(self._panel_rows()[0])       # rows a small window cut off the top
+            owner = self.footer_owner                     # outside self.lock: the footer repaints under the output lock
+            if owner is not None and owner.click(ev.y - 1 - self._body_h + cut, ev.x - 1):
+                return
         with self.lock:
             rows, body_h = self._rows, self._body_h
             spot = (self.top + ev.y - 1, ev.x - 1) if ev.y <= body_h else None
