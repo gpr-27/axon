@@ -199,9 +199,10 @@ def test_spawn_allowlist_for_agent_main_session(workspace: Path) -> None:
 
 # ── per-run configuration ─────────────────────────────────────────────────────
 
-def test_permission_mode_follows_the_parent_unless_it_is_default(workspace: Path) -> None:
+def test_permission_mode_follows_the_parent_and_a_definition_only_lowers_it(workspace: Path) -> None:
     from axon.agent.subagent import _effective_mode
-    assert _effective_mode("default", "acceptEdits") == ("acceptEdits", False)
+    assert _effective_mode("default", "acceptEdits") == ("default", False)      # never more than the parent
+    assert _effective_mode("dontAsk", "acceptEdits") == ("dontAsk", True)
     assert _effective_mode("default", "plan") == ("plan", False)
     assert _effective_mode("default", "dontAsk") == ("default", True)
     assert _effective_mode("default", "bypassPermissions") == ("default", False)

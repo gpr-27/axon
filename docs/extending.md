@@ -590,7 +590,7 @@ why); a file with no frontmatter at all is read as an agent named after the file
 | `tools` | Allowlist, comma separated or a YAML list. `mcp__server` / `mcp__server__*` name a whole MCP server. `Agent(worker, researcher)` limits which subagent types an agent started with `--agent` may start; `Agent` alone allows any. Omitted = every tool the parent has |
 | `disallowedTools` | Removed first, then `tools` is resolved against what is left. `Bash(git push *)` still removes the whole tool |
 | `model` | `inherit` (default), or a model id; the Task call's `model` overrides it. `AXON_SUBAGENT_MODEL` sets the default for agents that name no model |
-| `permissionMode` | `default`, `acceptEdits`, `plan` or `dontAsk` (never prompts: calls that would ask are denied). The session's `bypass`, `acceptEdits` and `plan` modes win over it; `bypassPermissions` and `auto` are only honoured when the session already has them |
+| `permissionMode` | `plan` (read-only) or `dontAsk` (never prompts: calls that would ask are denied). It can only lower what the session has: `acceptEdits`, `bypassPermissions` and `auto` apply to a subagent only when the session is already in that mode. A subagent also follows the session if you switch to a stricter mode while it runs |
 | `maxTurns` | Step limit; at the limit the report is marked partial and the subagent can be resumed |
 | `skills` | Skills whose full text is preloaded into the subagent (up to 32; `disable-model-invocation` skills are skipped) |
 | `mcpServers` | Names (already configured servers) or inline `- name: {command: ...}` definitions that live only for this run |
@@ -621,9 +621,13 @@ hooks to the main session (an explicit `--mode` wins over `permissionMode`).
   agent and another subagent's name reaches that sibling. A subagent you stopped yourself is not resumed.
   No message grants permissions or changes settings.
 - `isolation: "worktree"` (Task call or definition) runs the subagent in its own worktree under the project's
-  data folder, and applies its edits back to your workspace when it finishes. If they cannot be applied
-  (conflict), the worktree and branch are kept and the report says where. Without a git repository it runs in
-  the workspace. Axon creates the worktree from `HEAD`.
+  data folder, created from `HEAD` (it does not see your uncommitted changes). When it finishes, its changes are
+  applied to your folder all or nothing, merged with your uncommitted edits where they do not overlap; your git
+  index is not touched. If anything conflicts, or the run was stopped, failed or ran out of steps or budget, nothing
+  is applied and the report names the worktree and branch that hold the work. The file tools cannot write to your
+  checkout; a shell command that names it asks or is denied, but only the shell sandbox stops a program that builds
+  such a path while running. Without a git repository with a commit it works directly in your folder and the
+  report says so.
 - At most 20 subagents run at once (`AXON_MAX_CONCURRENT_SUBAGENTS`); a foreground start over the limit waits for a free
   slot (`AXON_SUBAGENT_QUEUE_WAIT` seconds, default 120) and a background start is queued. Subagents cannot start subagents of their own.
 - `@agent-<name>` or `@"name (agent)"` in a prompt makes the model delegate to that subagent.
