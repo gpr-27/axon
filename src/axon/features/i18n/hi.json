@@ -204,6 +204,7 @@
  "menu.this_list": "यह सूची",
  "composer.message": "संदेश",
  "composer.message_axon_commands_files_shell_drop": "Axon को संदेश   (/ कमांड, @ फ़ाइलें, ! shell, फ़ाइलें यहाँ छोड़ें)",
+ "composer.message_axon_commands_files": "Axon को संदेश   (/ कमांड, @ फ़ाइलें)",
  "composer.enter_sends_shift_enter_for_a": "Enter भेजता है · नई लाइन के लिए Shift+Enter",
  "composer.send_after_this_turn": "इस टर्न के बाद भेजें",
  "composer.stop_and_send_now": "रोककर अभी भेजें",

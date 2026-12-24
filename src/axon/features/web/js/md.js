@@ -128,6 +128,7 @@ function liveFlush(C, cur) {
 // ---------- follow the bottom only while the reader is there ----------
 function followWire(C, feed) {
   C.lastTop = 0;
+  new ResizeObserver(() => { if (C.atBottom) followStick(C); }).observe(feed);      // a longer message, a request or the keyboard took room: the newest text stays in view
   feed.addEventListener('scroll', () => {
     const top = feed.scrollTop, gap = feed.scrollHeight - top - feed.clientHeight;
     if (gap < 24 || (gap < 80 && top > C.lastTop)) { C.atBottom = true; followJump(C, false); }

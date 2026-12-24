@@ -204,6 +204,7 @@
  "menu.this_list": "ఈ జాబితా",
  "composer.message": "సందేశం",
  "composer.message_axon_commands_files_shell_drop": "Axon కు సందేశం   (/ కమాండ్లు, @ ఫైళ్లు, ! shell, ఫైళ్లను ఇక్కడ వదలండి)",
+ "composer.message_axon_commands_files": "Axon కు సందేశం   (/ కమాండ్లు, @ ఫైళ్లు)",
  "composer.enter_sends_shift_enter_for_a": "Enter పంపుతుంది · కొత్త లైన్‌కు Shift+Enter",
  "composer.send_after_this_turn": "ఈ టర్న్ తర్వాత పంపండి",
  "composer.stop_and_send_now": "ఆపి ఇప్పుడే పంపండి",

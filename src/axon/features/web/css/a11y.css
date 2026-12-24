@@ -14,7 +14,7 @@
 button,a.brand,a.plink,summary,select,[role=tab],[role=menuitem],.mini,.btn,.tbi,.wpb,.tx,.tl,.rfid,.mg-star,.mg-th,.mg-more-btn,.fw,.cplus,.cmic,.node{min-height:24px}
 button:not(.node):not(.btn):not(.fw):not(.turnbar):not(.foldbtn),.tbi,.wpb,.tx,.cplus,.cmic{min-width:24px}
 a.brand,a.plink{display:inline-flex;align-items:center}
-a[href]:not(.skip-link){min-height:24px;min-width:24px}
+a:where([href]:not(.skip-link)){min-height:24px;min-width:24px}      /* a floor: :where lets the phone sheet ask for 44px */
 input:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=range]):not([type=file]),select,textarea{min-height:24px}
 input[type=checkbox],input[type=radio]{width:24px;height:24px;margin:2px;vertical-align:middle}
 /* reduced motion: the system setting turns animation and transitions off, unless the person chose On in Appearance */

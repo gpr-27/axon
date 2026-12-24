@@ -37,6 +37,8 @@
 /* what needs an answer sits above the message box and is always on screen */
 .ax-dock,.ax-queue{width:100%;max-width:var(--measure,720px);margin:0 auto}
 .ax-dock{max-height:34vh;max-height:34dvh;overflow:auto;overscroll-behavior:contain}
+/* a long command scrolls under its answers: Allow and Deny are always in sight */
+.ax-dock .approve .acts{position:sticky;bottom:0;padding:6px 0;margin-bottom:-6px;background:inherit}
 .ax-dock:empty,.ax-queue:empty{display:none}
 .ax-queue .held{display:flex;align-items:center;gap:8px;padding:2px 4px}
 .ax-queue .held .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -74,6 +76,7 @@
  .composer-wrap:has(.ax-dock .approve) .composer :is(.cfoot,#cstatus,.cplus,.cmic),
  .composer-wrap:has(.ax-dock .approve) .cbar .chat-head>:not(:last-child){display:none}
  html.kb-open .ax-dock{max-height:92px}
+ html.kb-open .ax-dock .approve .acts{position:static}
 }
 .side-nav.ax-side>.search{flex:none;width:100%}
 .ax-queue .held{flex-wrap:wrap}

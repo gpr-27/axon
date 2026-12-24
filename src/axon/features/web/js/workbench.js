@@ -2,7 +2,7 @@
 // ---------- workbench: side panels, toolbar, menus ----------
 const WB_ICON = {
   progress: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01', terminal: 'M4 5h16v14H4zM8 10l3 2-3 2M13 14h4', changes: 'M5 4h14v16H5zM9 10h6M12 7v6M9 16h6',
-  browser: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3.2 3.6 3.2 14.4 0 18M12 3c-3.2 3.6-3.2 14.4 0 18', files: 'M4 6h6l2 2h8v10H4z', more: 'M5 12h.01M12 12h.01M19 12h.01',
+  browser: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3.2 3.6 3.2 14.4 0 18M12 3c-3.2 3.6-3.2 14.4 0 18', files: 'M4 6h6l2 2h8v10H4z', more: 'M5 11.4a.6.6 0 100 1.2.6.6 0 000-1.2zM12 11.4a.6.6 0 100 1.2.6.6 0 000-1.2zM19 11.4a.6.6 0 100 1.2.6.6 0 000-1.2z',
   left: 'M4 5h16v14H4zM9 5v14', max: 'M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7', min: 'M20 10h-6V4M4 14h6v6M14 10l7-7M10 14l-7 7', close: 'M6 6l12 12M18 6L6 18',
   plus: 'M12 5v14M5 12h14', chev: 'M9 6l6 6-6 6', chevd: 'M6 9l6 6 6-6', computer: 'M4 5h16v11H4zM9 20h6M12 16v4', folder: 'M4 6h6l2 2h8v10H4z', branch: 'M7 4v12M7 16a2 2 0 100 4 2 2 0 000-4zM17 4a2 2 0 100 4 2 2 0 000-4zM17 8c0 5-10 3-10 8',
   search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4', external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', reload: 'M20 5v5h-5M4 19v-5h5M5.6 9A8 8 0 0119 10M18.4 15A8 8 0 015 14', mic: 'M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM6 11a6 6 0 0012 0M12 17v4', collapse: 'M6 9l6-5 6 5M6 15l6 5 6-5', list: 'M4 6h16M4 12h16M4 18h16',
