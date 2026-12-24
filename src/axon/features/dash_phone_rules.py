@@ -82,6 +82,7 @@ POST /api/manage/budget  POST /api/manage/memory/save  POST /api/manage/memory/u
 POST /api/manage/memory/scope  POST /api/manage/memory/scope/add  POST /api/manage/memory/scope/delete  POST /api/manage/memory/auto
 POST /api/manage/memory/restore  POST /api/manage/memory/redact  POST /api/manage/memory/dream/start
 POST /api/manage/memory/dream/cancel  POST /api/manage/memory/dream/apply
+GET /api/manage/memory/proposals  POST /api/manage/memory/proposals/decide  POST /api/manage/memory/erase
 POST /api/library/prompt_save  POST /api/library/prompt_delete  POST /api/library/starters_restore  POST /api/library/prompts_import
 POST /api/tasks/add  POST /api/tasks/update  POST /api/tasks/pause  POST /api/tasks/delete  POST /api/tasks/run  POST /api/tasks/stop
 POST /api/project/recent/remove  POST /api/share/gist

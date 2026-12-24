@@ -85,6 +85,8 @@ def test_every_api_path_written_anywhere_in_the_dashboard_is_known_to_the_table(
 def test_the_table_has_no_route_that_is_gone():
     text = "\n".join(f.read_text("utf-8") for f in FEATURES.glob("dash*.py") if f.name != "dash_phone_rules.py")
     found = registered()
+    from axon.agent.queue_ops import OPS                    # /api/chat/queue/<op> is matched against this list
+    found |= {f"POST /api/chat/queue/{op}": set() for op in OPS}
     gone = [r for r in rules.ROUTES if r not in found and "<id>" not in r and r.split(" ")[1] not in text
             and not re.search(rf"""["']{re.escape(r.rsplit("/", 1)[1])}["']""", text)]
     assert not gone
