@@ -10,13 +10,18 @@ docs/engineering/MOBILE_AND_REMOTE_ACCESS.md has the whole picture and the limit
     one-time code, and the credential works only after somebody on the computer pressed Allow;
   * what a phone may do is an allow-list, checked here on the computer (dash_phone_rules.py);
   * only private-network peers (home/office LAN, link-local, Tailscale/CGNAT) are accepted, and the ``Host`` header
-    must be this machine's own address, so a web page cannot reach it by DNS rebinding.
+    must be this machine's own address, so a web page cannot reach it by DNS rebinding;
+  * without a usable IPv4 address (an IPv6-only phone hotspot) it listens on one IPv6 address instead. Such an address
+    can be a public one, so only peers in the same /64 (the same link) are accepted.
 """
 from __future__ import annotations
 
 import contextlib
 import ipaddress
+import re
 import socket
+import subprocess
+import sys
 import threading
 import time
 from typing import Any, Callable
@@ -31,23 +36,76 @@ COOKIE_AGE_S = 180 * 86400               # how long a phone keeps it; the comput
 HANDSHAKE_S = 5.0                        # one phone gets this long, in its own thread, to agree on encryption
 WATCH_S = 0.3
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")     # Tailscale and carrier-grade NAT
+_PLACEHOLDER = ipaddress.ip_network("192.0.0.0/29")  # 464XLAT on IPv6-only networks: no other device can reach it
+NO_ADDRESS = ("this computer has no address a phone can reach on this network. Connect the computer and the phone "
+              "to the same ordinary Wi-Fi network, then type /phone again.")
 _PLAIN = b"This address needs https://\n"
 _PLAIN_ANSWER = (b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: " + str(len(_PLAIN)).encode()
                  + b"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + _PLAIN)
 
 
 def lan_address() -> str | None:
-    """This machine's address on the local network (the one a phone would reach), or None when offline."""
+    """This machine's address on the local network (the one a phone would reach), or None when there is none. IPv4 when
+    there is a usable one, else IPv6."""
     for target in ("10.255.255.255", "192.168.255.255", "8.8.8.8"):
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.connect((target, 9))              # UDP connect sends nothing; it only picks the outgoing interface
                 ip = s.getsockname()[0]
-            if ip and not ip.startswith("127.") and ip != "0.0.0.0":
+            if ip and not ip.startswith("127.") and ip != "0.0.0.0" and ipaddress.ip_address(ip) not in _PLACEHOLDER:
                 return ip
         except OSError:
             continue
+    return ipv6_address()
+
+
+def ipv6_address() -> str | None:
+    for target in ("2001:4860:4860::8888", "fd00::1"):
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+                s.connect((target, 9))              # sends nothing, as above
+                ip = ipaddress.IPv6Address(s.getsockname()[0].split("%")[0])
+        except (OSError, ValueError):
+            continue
+        if not (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.ipv4_mapped):     # a browser can't open link-local
+            return stable_address(str(ip), _interfaces())
     return None
+
+
+def _interfaces() -> str:
+    """What the system lists as this computer's IPv6 addresses, or "" (then the address in use is taken as it is)."""
+    for cmd in (["/sbin/ifconfig"],) if sys.platform == "darwin" else (["/usr/sbin/ip", "-6", "addr"], ["/sbin/ip", "-6", "addr"]):
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL).stdout
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    return ""
+
+
+def stable_address(ip: str, listing: str) -> str:
+    """The long-lived address in the same /64 as *ip*, which is often a temporary one that changes within a day."""
+    link = ipaddress.ip_network(f"{ip}/64", strict=False)
+    good: list[tuple[bool, str]] = []
+    for addr, flags in re.findall(r"inet6 ([0-9a-fA-F:]+)(.*)", listing):
+        try:
+            found = ipaddress.IPv6Address(addr)
+        except ValueError:
+            continue
+        if found in link and not re.search(r"temporary|clat46|deprecated|tentative|detached|duplicated|dadfailed", flags):
+            good.append(("secured" not in flags, str(found)))
+    return min(good, key=lambda g: g[0])[1] if good else ip
+
+
+def allowed_peer(own: str, peer: str) -> bool:
+    """Whether *peer* may talk to the listener on *own*. An IPv6 address can be reachable from the internet, so there
+    only the same /64 (and this computer) gets in."""
+    if ":" not in own:
+        return is_private_peer(peer)
+    try:
+        ip = ipaddress.ip_address(peer.split("%")[0])
+    except ValueError:
+        return False
+    return ip.version == 6 and (ip.is_loopback or ip in ipaddress.ip_network(f"{own}/64", strict=False))
 
 
 def is_private_peer(addr: str) -> bool:
@@ -80,12 +138,19 @@ class PhoneAccess:
         with self._lock:
             want = ip or (self.ip if self.active and self._chosen else lan_address())
             if not want:
-                raise OSError("no network address found: connect to Wi-Fi or a LAN first")
+                raise OSError(NO_ADDRESS)
             try:
-                want = str(ipaddress.IPv4Address(want))
+                addr = ipaddress.ip_address(want if "%" not in want else "")
             except ValueError:
                 raise OSError(f"{want[:60]} is not a network address such as 192.168.1.20") from None
-            if not is_private_peer(want):
+            want = str(addr)
+            if addr in _PLACEHOLDER:
+                raise OSError(NO_ADDRESS)
+            if addr.version == 4:
+                usable = is_private_peer(want)
+            else:
+                usable = not (addr.is_link_local or addr.is_unspecified or addr.is_multicast or addr.ipv4_mapped)
+            if not usable:
                 raise OSError(f"{want} is not a private network address; phone access is for your own network")
             cert = dash_tls.ensure(want)              # first: without a certificate nothing listens
             ctx = dash_tls.server_context(cert)
@@ -94,7 +159,7 @@ class PhoneAccess:
                 return self.url
             if self.active:
                 self.stop()
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock = socket.socket(socket.AF_INET6 if addr.version == 6 else socket.AF_INET, socket.SOCK_STREAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 try:
@@ -129,6 +194,7 @@ class PhoneAccess:
         return True
 
     def _serve(self, sock: socket.socket) -> None:
+        own = self.ip
         while self.active and self._sock is sock:
             try:
                 conn, addr = sock.accept()
@@ -136,7 +202,7 @@ class PhoneAccess:
                 continue
             except OSError:
                 return
-            if not is_private_peer(addr[0]):
+            if not allowed_peer(own, addr[0]):               # before TLS: nothing of an outsider is read
                 conn.close()
                 continue
             try:
@@ -190,7 +256,8 @@ class PhoneAccess:
     # ── addresses and pairing ──
     @property
     def url(self) -> str:
-        return f"https://{self.ip}:{self.port}" if self.active else ""
+        host = f"[{self.ip}]" if ":" in self.ip else self.ip
+        return f"https://{host}:{self.port}" if self.active else ""
 
     @property
     def fingerprint(self) -> str:

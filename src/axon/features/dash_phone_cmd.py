@@ -153,7 +153,7 @@ def _pair(srv: Any, ip: str | None) -> None:
     from axon.features.dashboard import _unrecorded
     link = srv.phone.pairing_url()
     with _unrecorded(sys.stdout, "The phone pairing code was shown here (it is not kept in this log)."):
-        print("\nScan this with your phone's camera (same Wi-Fi as this computer):\n")
+        print("\nScan this with your phone's camera (same Wi-Fi or hotspot as this computer):\n")
         try:
             from axon.features.qr import qr_terminal
             print(qr_terminal(link))

@@ -144,7 +144,7 @@ OVERRIDES: dict[str, list[Choice]] = {
               ch("Show status", "--status"), ch("Cancel the running dream", "--cancel")],
     "eval": [ch("Run the suite", "run", hint="paid: calls the current model"), ch("List past runs", "list"),
              ch("Show a run…", "show", "Run id"), ch("Rerun what failed…", "rerun-failed", "Run id")],
-    "phone": [ch("Show the QR code", hint="same Wi-Fi only"), ch("Turn phone access off", "stop")],
+    "phone": [ch("Show the QR code", hint="same network only"), ch("Turn phone access off", "stop")],
     "telemetry": [ch("Show status", "status"), ch("Turn on", "on"), ch("Turn off", "off"), ch("Send a test trace", "test")],
     "autofix": [ch("Run it", hint="uses the checks it detects"), ch("Run one command…", ask="Command to run and fix"),
                 ch("Limit the rounds…", "--max", "Maximum rounds")],
