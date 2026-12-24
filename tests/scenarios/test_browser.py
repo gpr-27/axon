@@ -214,6 +214,8 @@ def test_s28_c_write_run_look_fix_and_look_again(world, axon_env, fake_llm):
         results = fake_llm.completion_requests()[-1].tool_results()
         pages = [r for r in fake_llm.completion_requests()[-1].tool_results() if "Total" in r or "loading" in r]
         assert "loading" in pages[0] and "Total: 42" in pages[-1], pages          # broken as seen, then fixed as seen
+        term.sendline("/exit")                             # leaving stops the page server it started
+        assert term.wait(30) == 0
     finally:
         term.proc.kill()
 
