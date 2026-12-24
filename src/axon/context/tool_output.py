@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-# Read pages its own results (whole lines, "continue with offset=N"): cutting out their middle would break that.
-SELF_PAGING = frozenset({"Read"})
+# Read pages its own results (whole lines, "continue with offset=N") and skill instructions must arrive whole: cutting
+# out their middle would break either.
+SELF_PAGING = frozenset({"Read", "Skill"})
 SELF_PAGING_CAP = 150_000
 LONG_LINE = 2_000          # Read shows no more of a line than this
 

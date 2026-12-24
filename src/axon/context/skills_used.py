@@ -1,7 +1,7 @@
 """Instructions of skills already used, so a compaction can attach them again.
 
-They are read from the messages about to be removed (the Skill tool's result, or a ``/name`` the person typed), so they
-are exactly what was shown, and they are kept in the checkpoint. Whether a skill may still be attached is decided when
+They are read from the messages about to be removed (the Skill tool's result, or the ``MARK`` Axon puts on the message
+a ``/name`` produced, never the text itself), so they are exactly what was shown, and they are kept in the checkpoint. Whether a skill may still be attached is decided when
 the summary is written."""
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from axon.context.messages import Exchange, text_of
+from axon.context.messages import Exchange
 
 CHARS_PER_TOKEN = 3.7
 EACH_TOKENS = 5_000
@@ -17,37 +17,17 @@ TOTAL_TOKENS = 25_000
 KEPT = 20                                                   # skills remembered in a checkpoint
 MIN_CHARS = 1_000                                           # less room than this is not worth a part of a skill
 
+MARK = "axon_skills"      # on a ``/name`` message: [{"name", "args", "text"}]. Never sent to a provider.
+
 _TOOL = re.compile(r'<skill name="(?P<name>[^"\n]+)"(?P<attrs>[^\n]*)>\n(?P<body>.*)\n</skill>', re.S)
 _PATH = re.compile(r' path="([^"]*)"')
-_HEADER = re.compile(r"^## Skill: /(\S+)$", re.M)
-_HOOK = "\n\n<user-prompt-submit-hook>"
-
-
-def _typed_sections(text: str) -> list[tuple[str, str, int]]:
-    """(name, instructions, start) of the skills in a message ``/name`` produced; [] for any other message."""
-    heads = list(_HEADER.finditer(text))
-    if not heads:
-        return []
-    first = heads[0]
-    if first.start() and not text[first.end():].startswith("\nBase directory for this skill: "):
-        return []
-    end = text.find(_HOOK, first.start())
-    end = len(text) if end < 0 else end
-    out = []
-    for i, m in enumerate(heads):
-        stop = heads[i + 1].start() if i + 1 < len(heads) else end
-        if m.start() < end:
-            out.append((m.group(1), text[m.start():stop].strip(), m.start()))
-    return out
 
 
 def names_in(messages: list[dict[str, Any]], calls: list[Exchange], start: int = 0) -> set[str]:
     """Skills whose instructions are still readable in ``messages[start:]``."""
     found = {str(ex.input.get("skill") or ex.input.get("name") or "").lstrip("/") for ex in calls
              if ex.name == "Skill" and not ex.is_error and ex.index >= start and ex.result and _TOOL.search(ex.result)}
-    for m in messages[start:]:
-        if m.get("role") == "user":
-            found.update(name for name, _, _ in _typed_sections(text_of(m.get("content"))))
+    found.update(str(e["name"]) for m in messages[start:] for e in m.get(MARK) or [])
     return found
 
 
@@ -64,9 +44,9 @@ def collect(messages: list[dict[str, Any]], calls: list[Exchange], cut: int, hel
             found.append((ex.result_index, {"name": m.group("name"), "text": m.group("body"), "by": "model",
                                             "path": path.group(1) if path else ""}))
     for i in range(cut):
-        if i != held and messages[i].get("role") == "user":
-            for name, body, _ in _typed_sections(text_of(messages[i].get("content"))):
-                found.append((i, {"name": name, "text": body, "by": "user", "path": ""}))
+        if i != held:
+            for e in messages[i].get(MARK) or []:
+                found.append((i, {"name": e["name"], "text": e["text"], "by": "user", "path": ""}))
     skills = {str(s["name"]): {k: v for k, v in s.items() if k != "in_view"} for s in previous or []}
     for _, entry in sorted(found, key=lambda f: f[0]):
         skills.pop(entry["name"], None)                     # used again: the latest rendering, moved to the end
@@ -74,19 +54,20 @@ def collect(messages: list[dict[str, Any]], calls: list[Exchange], cut: int, hel
         skills[entry["name"]] = entry
     shown = names_in(messages, calls, cut)
     if held is not None:
-        shown |= {name for name, _, _ in _typed_sections(text_of(messages[held].get("content")))}
+        shown |= {str(e["name"]) for e in messages[held].get(MARK) or []}
     return [{**s, "in_view": True} if s["name"] in shown else s for s in skills.values()][-KEPT:]
 
 
-def label_typed(text: str) -> str:
+def label_typed(message: dict[str, Any], text: str) -> str:
     """A ``/name`` message without the skill's instructions: they are kept apart and attached only while allowed."""
-    sections = _typed_sections(text)
-    if not sections:
+    used = message.get(MARK)
+    if not used:
         return text
-    names = " ".join(f"/{name}" for name, _, _ in sections)
-    args = next((body.rsplit("\n\nARGUMENTS: ", 1)[1] for _, body, _ in sections if "\n\nARGUMENTS: " in body), "")
-    label = f"(ran {names}" + (f" with: {args.strip()}" if args.strip() else "") + ")"
-    return f"{text[:sections[0][2]]}{label}".strip()
+    args = str(used[0].get("args") or "").strip()
+    label = f"(ran {' '.join('/' + e['name'] for e in used)}" + (f" with: {args}" if args else "") + ")"
+    for i, e in enumerate(used):
+        text = text.replace(str(e["text"]).strip(), "" if i else label, 1)
+    return text.strip()
 
 
 def _allowed(manager: Any, entry: dict[str, Any]) -> bool:

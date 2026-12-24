@@ -186,8 +186,8 @@ def _last_lines(text: str, n: int = 3) -> str:
 
 # ── user messages ───────────────────────────────────────────────────────────
 
-def _typed(content: Any) -> str:
-    text = text_of(content)
+def _typed(message: dict[str, Any]) -> str:
+    text = text_of(message.get("content"))
     for mark in _PAGE:
         at = text.find("\n" + mark)
         if at >= 0:
@@ -195,7 +195,7 @@ def _typed(content: Any) -> str:
     if text.startswith(STEER_PREFIX):
         text = re.sub(r"\n\n\((?:Your previous reply was cut off|Your unfinished reply was discarded)[^\n]*\)$", "", text)
         text = "\n".join(ln[len(STEER_PREFIX):].strip() if ln.startswith(STEER_PREFIX) else ln for ln in text.split("\n"))
-    return skills_used.label_typed(text.strip())
+    return skills_used.label_typed(message, text.strip())
 
 
 def _user_entry(text: str, ref: dict[str, Any]) -> dict[str, Any]:
@@ -270,7 +270,7 @@ def build(messages: list[dict[str, Any]], cut: int, *, held: int | None = None, 
     now = starts[-1] if starts else None
     refs = {i: index.prompt(text_of(messages[i].get("content")))
             for i in range(len(messages) - 1, lead(messages) - 1, -1) if messages[i].get("role") == "user"}
-    objective = _user_entry(_typed(messages[now].get("content")), refs.get(now, {})) if now is not None else prev.get("objective")
+    objective = _user_entry(_typed(messages[now]), refs.get(now, {})) if now is not None else prev.get("objective")
     out["objective"] = objective
 
     calls = exchanges(messages)
@@ -282,8 +282,8 @@ def build(messages: list[dict[str, Any]], cut: int, *, held: int | None = None, 
         m = messages[i]
         text = text_of(m.get("content"))
         if i != held and m.get("role") == "user" and i in refs and (is_prompt(m) or text.startswith(STEER_PREFIX)):
-            if _typed(m.get("content")):
-                constraints.append(_user_entry(_typed(m.get("content")), refs[i]))
+            if _typed(m):
+                constraints.append(_user_entry(_typed(m), refs[i]))
         for ex in answers.get(i, []):
             if ex.name == "AskUserQuestion" and not ex.is_error and ex.result and not ex.result.startswith(_CLEARED):
                 constraints.append(_user_entry(ex.result.strip(), index.result(ex.id)))
@@ -295,7 +295,7 @@ def build(messages: list[dict[str, Any]], cut: int, *, held: int | None = None, 
                     constraints.append(_user_entry(said, index.record(n)))
     old_goal = prev.get("objective")
     if old_goal and old_goal.get("text") and not any(old_goal["text"] == c.get("text") for c in [*constraints, objective or {}]) and \
-            not any(old_goal["text"] == _typed(messages[i].get("content")) for i in starts):
+            not any(old_goal["text"] == _typed(messages[i]) for i in starts):
         constraints.append(dict(old_goal))
     out["constraints"] = constraints[-CAPS["constraints"]:]
 

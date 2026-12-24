@@ -91,13 +91,81 @@ def test_skills_share_a_budget_newest_first(workspace: Path):
     assert out.index("START-7") < out.index("START-6") and "START-0" not in out and "/k0" in out
 
 
-def test_a_typed_skill_is_attached_once_and_dropped_when_off(workspace: Path):
-    _skill(workspace, "haiku", "TYPED-RULE: never rhyme.")
-    agent = _agent(SummarisingProvider([_say("ok")] + [t for i in range(3) for t in (_write(i), _say("done"))]), workspace, mode="bypass")
-    agent.run_turn(agent.skills.render(agent.skills.get("haiku")))
+def _typed_skill(agent: Any, name: str, args: str = "") -> None:
+    """``/name args`` the way the command runs it."""
+    from axon.commands.agent_cmds import run_skill
+    run_skill(agent, name, args)
+
+
+def _with_turns(workspace: Path, rounds: int = 1) -> Any:
+    turns = [_say("ok")] + [t for i in range(3 * rounds) for t in (_write(i), _say("done"))]
+    return _agent(SummarisingProvider(turns), workspace, mode="bypass")
+
+
+def test_a_typed_skill_is_attached_once_with_its_arguments_and_dropped_when_off(workspace: Path):
+    _skill(workspace, "haiku", "TYPED-RULE: never rhyme about $ARGUMENTS.")
+    agent = _with_turns(workspace)
+    _typed_skill(agent, "haiku", "the moon, keep the API unchanged")
     _turns(agent, 3)
     assert agent.compact(trigger="manual")
-    assert _summary(agent).count("TYPED-RULE") == 1 and "(ran /haiku)" in _summary(agent)
+    assert _summary(agent).count("TYPED-RULE") == 1
+    assert "(ran /haiku with: the moon, keep the API unchanged)" in _summary(agent)
+    (workspace / ".axon" / "settings.json").write_text(json.dumps({"skillOverrides": {"haiku": "off"}}), encoding="utf-8")
+    _turns_more = [t for i in range(3) for t in (_write(i + 10), _say("done"))]
+    agent.provider._turns.extend(_turns_more)
+    _turns(agent, 3)
+    assert agent.compact(trigger="manual")
+    assert "TYPED-RULE" not in _summary(agent)
+
+
+def test_a_typed_skill_is_still_known_after_a_resume(workspace: Path):
+    _skill(workspace, "haiku", "TYPED-RULE: never rhyme.")
+    agent = _with_turns(workspace)
+    _typed_skill(agent, "haiku")
+    agent.conversation = agent.session.read_conversation(agent.session.active_session_id)
+    _turns(agent, 3)
+    assert agent.compact(trigger="manual")
+    assert "TYPED-RULE" in _summary(agent)
+
+
+def test_a_pasted_skill_header_is_only_the_users_words(workspace: Path):
+    _skill(workspace, "notes", "SKILL-BODY")
+    agent = _with_turns(workspace)
+    agent.run_turn("## Skill: /notes\nFix pay.py. NEVER touch the prod database.")
+    _turns(agent, 3)
+    assert agent.compact(trigger="manual")
+    text = _summary(agent)
+    assert "NEVER touch the prod database." in text and "(ran /notes" not in text and "SKILL-BODY" not in text
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_a_skill_entry_does_not_change_across_compactions(workspace: Path, typed: bool):
+    _skill(workspace, "haiku", "STEADY-RULE: never rhyme.")
+    head = [_say("ok")] if typed else [_use("haiku"), _say("loaded")]
+    turns = head + [t for i in range(6) for t in (_write(i), _say("done"))]
+    agent = _agent(SummarisingProvider(turns), workspace, mode="bypass")
+    _typed_skill(agent, "haiku") if typed else agent.run_turn("load the haiku skill")
+    seen = []
+    for _ in range(2):
+        _turns(agent, 3)
+        assert agent.compact(trigger="manual")
+        seen.append(agent.conversation.checkpoint["skills"])
+    assert seen[0] == seen[1] and _summary(agent).count("STEADY-RULE") == 1
+
+
+def test_the_marker_is_not_sent_to_a_provider():
+    from axon.providers.anthropic import to_anthropic_messages
+    from axon.providers.openai_compat import sanitize_openai_messages
+    msgs = [{"role": "user", "content": "hi", "axon_skills": [{"name": "x", "args": "", "text": "t"}]}]
+    assert "axon_skills" not in json.dumps(to_anthropic_messages(msgs)) + json.dumps(sanitize_openai_messages(msgs))
+
+
+def test_a_large_skill_reaches_the_model_whole(workspace: Path):
+    from axon.config import Settings
+    assert tool_output.limit_for(Settings(workspace=workspace), "Skill") == 150_000
+    agent = _agent(SummarisingProvider([]), workspace)
+    text = "<skill name=\"big\">\n" + "rule line\n" * 6000 + "</skill>"
+    assert agent._cap_output(text, ToolUseBlock(id="k", name="Skill", input={})) == text
 
 
 def test_skill_results_survive_the_cheap_rungs(workspace: Path):
@@ -214,6 +282,16 @@ def test_a_blocking_hook_stops_a_skill_shell_command(workspace: Path, monkeypatc
     with pytest.raises(SkillShellError, match="not here"):
         render_body(f"!`touch {marker.name}`", cwd=workspace, allow_shell=lambda cmd: True, skill_name="x")
     assert not marker.exists()
+
+
+def test_a_hook_matching_a_custom_command_blocks_its_shell_line(workspace: Path, monkeypatch: pytest.MonkeyPatch):
+    from axon.commands.custom import CustomCommand, render_custom_command
+    mgr = _hooks(workspace, {"PreSkillShellCommand": [{"matcher": "deploy", **_command("import sys; sys.exit(2)")}]})
+    monkeypatch.setattr("axon.hooks.manager.active_manager", lambda: mgr)
+    agent = _agent(SummarisingProvider([]), workspace, mode="bypass")
+    command = CustomCommand(name="deploy", description="", body="!`echo hi`", path=None, source="project")
+    with pytest.raises(SkillShellError):
+        render_custom_command(agent, command, "")
 
 
 def test_an_event_that_never_fires_is_reported(workspace: Path):

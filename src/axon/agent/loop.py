@@ -2243,6 +2243,7 @@ class Agent:
     def _run_turn(self, user_input: str) -> TurnResult:
         total_usage = Usage()
         raw_prompt = user_input
+        skills_run = self.__dict__.pop("_turn_skills", None)      # set by /skill-name for this turn
         # Only a turn the person started changes "what the person asked": a report or a scheduled prompt does not.
         self._turn_from = self.__dict__.pop("_turn_origin", "") or ("schedule" if self._model_written_prompt_flag() else "user")
         if self._turn_from == "user" and not self.is_subagent:
@@ -2317,8 +2318,10 @@ class Agent:
         from axon.tools.pdf_render import agent_vision
         self.conversation.append_user(user_input, attach_images=not model_written, vision=agent_vision(self))
         prompt_message = self.conversation.messages[-1]
+        if skills_run:
+            prompt_message["axon_skills"] = skills_run
         try:
-            self.session.append_user(user_input)
+            self.session.append_user(user_input, *([skills_run] if skills_run else []))
         except Exception:                   # not saved (another process has the session, a full disk): not sent either
             self._drop_from(prompt_message)
             raise
