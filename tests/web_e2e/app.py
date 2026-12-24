@@ -141,7 +141,8 @@ class App:
         p = browser.page(**kw)
         url = f"http://127.0.0.1:{port or self.port}"
         p.cdp("Network.setCookie", {"name": COOKIE, "value": cookie or self.cookie, "url": url, "httpOnly": True, "sameSite": "Strict"})
-        p.cdp("Page.addScriptToEvaluateOnNewDocument", {"source": f"if (!localStorage.getItem('axon-page-key')) localStorage.setItem('axon-page-key', '{self.key}')"})
+        p.cdp("Page.addScriptToEvaluateOnNewDocument", {"source": "try { if (!localStorage.getItem('axon-page-key')) "       # what signing in leaves here
+              f"localStorage.setItem('axon-page-key', '{self.key}'); }} catch (e) {{ /* a frame without storage */ }}"})
         p.goto(url + path)
         ready(p)
         return p

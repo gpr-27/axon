@@ -170,6 +170,9 @@ function phoneMay(cap) { const d = state.info && state.info.device; return !d ||
 function phoneRights() {
   const d = state.info && state.info.device; if (!d) return;
   for (const c of ['chat', 'approve', 'files', 'control']) document.documentElement.classList.toggle('no-' + c, !d.caps.includes(c));
+  // The message box offers "! shell", which the server refuses from a phone without control.
+  const plain = () => { const t = document.querySelectorAll('.composer textarea'); if (!phoneMay('control')) for (const x of t) if (x.placeholder.includes('! shell')) x.placeholder = 'Message Axon   (/ commands, @ files)'; };
+  plain(); new MutationObserver(plain).observe(document.body, { childList: true, subtree: true });
 }
 function onPhone() { return !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname); }
 const PHONE_ONLY_HERE = 'This phone may not do that. It can be allowed on the computer: More, then Open on your phone.';
@@ -237,12 +240,13 @@ async function phoneModal() {
 
 PHONE_CSS = """
 .phone-box h4{margin:18px 0 6px;font-size:14px;font-weight:600}
-.phone-digits{font:600 30px/1.2 var(--font-mono,ui-monospace,Menlo,monospace);letter-spacing:.06em;margin:8px 0}
-.phone-fp{font:12px/1.7 var(--font-mono,ui-monospace,Menlo,monospace);overflow-wrap:anywhere;user-select:all;margin:0 0 10px}
+.phone-digits{font-size:22px;font-weight:600;line-height:1.3;font-variant-numeric:tabular-nums;letter-spacing:.06em;margin:8px 0}
+.phone-fp{font:12px/1.7 ui-monospace,Menlo,monospace;overflow-wrap:anywhere;user-select:all;margin:0 0 10px}
 .phone-dev{border-top:1px solid var(--line);padding:8px 0}
-.phone-cap{display:flex;gap:6px;align-items:baseline;padding:4px 0;font-size:13.5px}
+.phone-cap{display:flex;gap:6px;align-items:baseline;padding:4px 0;font-size:14px}
 html.no-control .cfoot .fw{pointer-events:none}
 html.no-control .approve[id^="ap-"] .acts .btn:not(.primary):not(.danger){display:none}
+html.no-control .tbicons [data-wb="terminal"],html.no-control .tbicons [data-wb="browser"]{display:none}
 html.no-chat .composer{display:none}
 html.no-approve .approve .acts{display:none}
 """

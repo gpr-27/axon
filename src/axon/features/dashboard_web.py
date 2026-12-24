@@ -225,8 +225,8 @@ def asset(name: str) -> tuple[str, str] | None:
     if name == "appearance.js":
         return APPEARANCE_JS, "text/javascript; charset=utf-8"
     if name == "app.css":
-        sheet = d.theme_css() + APP_CSS + APP_LAYOUT_CSS + APPEARANCE_CSS + DESIGN_CSS + WORKBENCH_CSS + CMDCARDS_CSS + COMPARE_CSS + WELCOME_CSS + I18N_CSS + TASKS_CSS + CHATX_CSS + LIBRARY_CSS + CONTEXT_CSS + A11Y_CSS
-        return sheet + type_overrides(sheet) + TYPE_TAIL + FINISH_CSS + lang_type_scale(sheet + FINISH_CSS) + MOBILE_CSS + PHONE_CSS, "text/css; charset=utf-8"
+        sheet = d.theme_css() + APP_CSS + APP_LAYOUT_CSS + APPEARANCE_CSS + DESIGN_CSS + WORKBENCH_CSS + CMDCARDS_CSS + COMPARE_CSS + WELCOME_CSS + I18N_CSS + TASKS_CSS + CHATX_CSS + LIBRARY_CSS + CONTEXT_CSS + PHONE_CSS + A11Y_CSS
+        return sheet + type_overrides(sheet) + TYPE_TAIL + FINISH_CSS + lang_type_scale(sheet + FINISH_CSS) + MOBILE_CSS, "text/css; charset=utf-8"
     if name in ("icon.svg", "logo.svg"):
         svg = d.logo_svg()
         if name == "icon.svg":
