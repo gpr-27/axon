@@ -123,7 +123,7 @@ For "create the file, then run it", the model needs both tools. `Write` makes th
    The sentinel line carries the final directory back to Axon, which records it (`_extract_cwd`, `shell.py:319`). The exit code is preserved.
 4. **Build the argv.** `plat.shell_command_argv` (`src/axon/platform.py:1160`) returns `[shell, "-c", command]` on POSIX. PowerShell gets `-EncodedCommand`, and cmd.exe gets `chcp 65001` plus the command.
 5. **Start the process.** `subprocess.Popen` runs it with `stdin` set to `DEVNULL`, stdout and stderr merged, and its own process group, so a timeout can kill the whole tree.
-6. **Collect output.** Output is read in chunks, and carriage-return progress lines are collapsed. Output is capped at `tool_output_cap` characters (150,000 by default).
+6. **Collect output.** Output is read in chunks, and carriage-return progress lines are collapsed. Output is capped at `tool_output_cap` (50,000 by default); the model reads the start and the end, and the complete output is saved to a file.
 7. **Time out.** The default is 180 seconds, with a maximum of 1800 (`shell.py:38`); the default comes from `bash_timeout_s`. Long-running processes (dev servers, watchers) can use `run_in_background`, which returns a shell id to read with `BashOutput` and stop with `KillShell`.
 8. **Return.** Output and the exit code go back to the model as the tool result.
 

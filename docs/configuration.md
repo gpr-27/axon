@@ -211,6 +211,7 @@ where one exists), or as the environment variable `AXON_<NAME>`.
 | `compact_background` | `AXON_COMPACT_BACKGROUND` | `compactBackground` | `true` |
 | `compact_background_at` | `AXON_COMPACT_BACKGROUND_AT` | `compactBackgroundAt` | `0.8` |
 | `compact_server_side` | `AXON_COMPACT_SERVER_SIDE` | `compactServerSide` | `false` |
+| `compact_idle_minutes` | `AXON_COMPACT_IDLE_MINUTES` | `compactIdleMinutes` | `0` |
 | `large_input_tokens` | `AXON_LARGE_INPUT_TOKENS` | `largeInputTokens` | `0` |
 | `parallel_tools` | `AXON_PARALLEL_TOOLS` | `parallelTools` | `6` |
 | `auto_effort` | `AXON_AUTO_EFFORT` | `autoEffort` | `false` |
@@ -219,7 +220,7 @@ where one exists), or as the environment variable `AXON_<NAME>`.
 | `sandbox_enabled` | `AXON_SANDBOX_ENABLED` | – | `false` |
 | `sandbox_allow_network` | `AXON_SANDBOX_ALLOW_NETWORK` | – | `false` |
 | `lsp_diagnostics_after_edit` | `AXON_LSP_DIAGNOSTICS_AFTER_EDIT` | – | `true` |
-| `tool_output_cap` | `AXON_TOOL_OUTPUT_CAP` | – | `150000` |
+| `tool_output_cap` | `AXON_TOOL_OUTPUT_CAP` | – | `50000` |
 | `pdf_mode` | `AXON_PDF_MODE` | – | `"auto"` |
 | `permissions` | `AXON_PERMISSIONS` | `permissions` | `empty` |
 | `settings_file` | `AXON_SETTINGS_FILE` | – | `none` |
