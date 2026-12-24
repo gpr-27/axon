@@ -4,6 +4,7 @@ guarded by the read-before-edit invariant and checkpointed for /rewind.
 """
 from __future__ import annotations
 
+import difflib
 import re
 import stat
 from pathlib import Path
@@ -110,15 +111,139 @@ def _match_lines(text: str, needle: str) -> list[int]:
             return lines
 
 
+# Typographic quotes as their ASCII forms. One character for one, so positions do not move.
+_QUOTES = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f", "''''\"\"\"\"")
+_TRAILING_WS = re.compile(r"[ \t]+(?=\r?\n)")
+
+
+def _plain(s: str, at_end: bool) -> tuple[str, list[int]]:
+    """*s* with straight quotes and no whitespace before a line end (``at_end``: nor before the end of *s*),
+    and for every remaining character its position in *s*."""
+    cut = [m.span() for m in _TRAILING_WS.finditer(s)]
+    if at_end and len(s.rstrip(" \t")) < len(s):
+        cut.append((len(s.rstrip(" \t")), len(s)))
+    where: list[int] = []
+    last = 0
+    for a, b in cut:
+        where.extend(range(last, a))
+        last = b
+    where.extend(range(last, len(s)))
+    table = s.translate(_QUOTES)
+    return "".join(table[i] for i in where), where
+
+
+def _tolerant_spans(text: str, old: str) -> list[tuple[int, int]]:
+    """Where *old* is in *text* when quote style and trailing whitespace are ignored, as (start, end) in *text*."""
+    hay, where = _plain(text, True)
+    needle = _plain(old, False)[0]
+    if not needle.strip():
+        return []
+    spans: list[tuple[int, int]] = []
+    i = hay.find(needle)
+    while i >= 0 and len(spans) < 10:
+        j = i + len(needle)
+        end = where[j - 1] + 1
+        if not needle.endswith("\n") and (j == len(hay) or hay[j] in "\r\n"):   # the match ends its line
+            end = where[j] if j < len(hay) else len(text)
+        spans.append((where[i], end))
+        i = hay.find(needle, i + 1)
+    return spans
+
+
+_QUOTE_CHARS = frozenset("'\"\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f")
+
+
+def _loose_replacement(found: str, old: str, new: str, label: str) -> str:
+    """What replaces *found*: *new*, with the leading and trailing lines it shares with *old* left as the file has them.
+    When the quotes differ, *new* is written in the file's straight quotes, or refused where the file's are curly."""
+    theirs = [c for c in found if c in _QUOTE_CHARS]
+    other_quotes = theirs != [c for c in old if c in _QUOTE_CHARS]
+    if other_quotes and all(c in "'\"" for c in theirs):
+        old, new, other_quotes = old.translate(_QUOTES), new.translate(_QUOTES), False
+    f, o, n = found.split("\n"), old.split("\n"), new.split("\n")
+    head = 0
+    while head < min(len(o), len(n)) and o[head] == n[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(o), len(n)) - head and o[-1 - tail] == n[-1 - tail]:
+        tail += 1
+    written = n[head:len(n) - tail]
+    if other_quotes and any(c in _QUOTE_CHARS for line in written for c in line):
+        raise ToolError(f"{label}: the file has curly quotes where 'old_string' does not, so the quotes to write are unclear. "
+                        f"Nothing was changed; copy the exact text from a fresh Read.")
+    return "\n".join(f[:head] + written + f[len(f) - tail:])
+
+
+def _added_already(text: str, old: str, new: str) -> bool:
+    """*new* wraps *old* in more text, and every *old* in the file already has that text around it."""
+    if old not in new or len(new.replace(old, "", 1).strip()) < 4:
+        return False
+    offsets = [k for k in range(len(new) - len(old) + 1) if new.startswith(old, k)]
+    i = text.find(old)
+    while i >= 0:
+        if not any(i >= k and text.startswith(new, i - k) for k in offsets):
+            return False
+        i = text.find(old, i + 1)
+    return True
+
+
+def _present_hint(text: str, new: str) -> str:
+    """Says where *new* already is. That is not proof that the edit was made, so it is only ever part of an error."""
+    at = text.find(new)
+    if len(new.strip()) < 4 or at < 0:
+        return ""
+    line = text.count("\n", 0, at) + 1
+    return f" 'new_string' is already present at line {line}; read the file to check."
+
+
+def _closest_lines(text: str, old: str) -> str:
+    """The part of the file that looks most like *old*, with line numbers; "" when nothing is close."""
+    wanted = [ln.strip() for ln in old.split("\n")]
+    first = next((i for i, ln in enumerate(wanted) if ln), None)
+    lines = text.split("\n")
+    if first is None or len(lines) > 20_000:
+        return ""
+    stripped = [ln.strip()[:200] for ln in lines]
+    best = difflib.get_close_matches(wanted[first][:200], stripped, n=1, cutoff=0.6)
+    if not best:
+        return ""
+    start = max(0, stripped.index(best[0]) - first)
+    shown = lines[start:start + min(len(wanted), 8)]
+    return "\nClosest lines in the file:\n" + "\n".join(f"{start + i + 1}| {ln[:160]}" for i, ln in enumerate(shown))
+
+
 def _apply_edit(text: str, old: str, new: str, replace_all: bool, label: str, rel: str,
-                allow_noop: bool = False) -> tuple[str, int]:
+                allow_noop: bool = False, tolerant: bool = True, loose: list[int] | None = None) -> tuple[str, int]:
+    """``tolerant``: a miss may still match one single place that differs only in quote style or trailing
+    whitespace; that place's line number is then added to ``loose``."""
     if old == "":
         raise ToolError(f"{label}: 'old_string' must not be empty. Use Write to create or overwrite files.")
     if old == new and not allow_noop:
         raise ToolError(f"{label}: 'old_string' and 'new_string' are identical; nothing to change.")
     count = text.count(old)
     if count == 0:
-        raise ToolError(f"{label}: 'old_string' was not found in {rel}.{_not_found_hint(text, old)}")
+        spans = _tolerant_spans(text, old) if tolerant else []
+        if len(spans) > 1:
+            at = ", ".join(str(text.count("\n", 0, a) + 1) for a, _ in spans)
+            raise ToolError(f"{label}: 'old_string' was not found exactly in {rel}, and ignoring quote style and trailing "
+                            f"whitespace it matches {len(spans)} places (lines {at}). Nothing was changed; copy the exact "
+                            f"text of the one you mean.")
+        if spans:
+            a, b = spans[0]
+            changed = text[:a] + _loose_replacement(text[a:b], old, new, label) + text[b:]
+            if changed == text:
+                raise ToolError(f"{label}: this would change nothing in {rel}.{_present_hint(text, new.translate(_QUOTES))}")
+            if loose is not None:
+                loose.append(text.count("\n", 0, a) + 1)
+            return changed, 1
+        hint = _not_found_hint(text, old)
+        if "line-number prefix" not in hint:
+            hint += _closest_lines(text, old)
+        if old != new:
+            hint = _present_hint(text, new) + hint
+        raise ToolError(f"{label}: 'old_string' was not found in {rel}.{hint}")
+    if old != new and _added_already(text, old, new):
+        raise ToolError(f"{label}: nothing was changed in {rel}.{_present_hint(text, new)}")
     if count > 1 and not replace_all:
         at = ", ".join(str(n) for n in _match_lines(text, old))
         raise ToolError(
@@ -126,6 +251,13 @@ def _apply_edit(text: str, old: str, new: str, replace_all: bool, label: str, re
             f"Include more surrounding context to make it unique, or set replace_all=true."
         )
     return (text.replace(old, new) if replace_all else text.replace(old, new, 1)), count
+
+
+def _loose_note(lines: list[int]) -> str:
+    if not lines:
+        return ""
+    return (f" Note: old_string did not match exactly; matched at line {', '.join(map(str, lines))} ignoring quote style "
+            f"and trailing whitespace.")
 
 
 def _summarize_change(before: str, after: str) -> str:
@@ -268,9 +400,11 @@ class EditTool(Tool):
             changed = ctx.file_state.changed_since_read(p)
             tf = _load_for_edit(p, raw_path, ctx, allow_changed=changed)
             rel = display_path(p, ctx.workspace)
+            loose: list[int] = []
             try:
                 new_text, count = _apply_edit(
-                    tf.text, _prepare(tf, str(old_str)), _prepare(tf, str(new_str)), replace_all, "Edit failed", rel
+                    tf.text, _prepare(tf, str(old_str)), _prepare(tf, str(new_str)), replace_all, "Edit failed", rel,
+                    tolerant=not changed, loose=loose,     # a file that changed on disk takes exact matches only
                 )
             except ToolError as e:
                 if changed:   # a stale old_string, or one that is ambiguous now: only a fresh read can settle it
@@ -284,7 +418,7 @@ class EditTool(Tool):
                    "on the surrounding content.") if changed else ""
         return (
             f"Successfully applied edit to {rel} ({count} occurrence{'s' if count != 1 else ''} replaced, "
-            f"{_summarize_change(tf.text, new_text)}).{reencoding_note(new_text, tf.encoding)}{memory_note}{carries}"
+            f"{_summarize_change(tf.text, new_text)}).{reencoding_note(new_text, tf.encoding)}{memory_note}{carries}{_loose_note(loose)}"
         )
 
 
@@ -344,6 +478,7 @@ class MultiEditTool(Tool):
 
         text = tf.text
         total = 0
+        loose: list[int] = []
         for idx, ed in enumerate(edits, 1):
             old_s, new_s = ed.get("old_string"), ed.get("new_string")
             if not old_s:
@@ -353,7 +488,7 @@ class MultiEditTool(Tool):
             try:
                 text, cnt = _apply_edit(
                     text, _prepare(tf, str(old_s)), _prepare(tf, str(new_s)),
-                    bool_arg(ed, "replace_all", False), f"Edit #{idx} failed", rel, allow_noop=True,
+                    bool_arg(ed, "replace_all", False), f"Edit #{idx} failed", rel, allow_noop=True, loose=loose,
                 )
             except ToolError as e:
                 raise ToolError(f"{e} No edits were applied (MultiEdit is all-or-nothing).") from e
@@ -364,7 +499,7 @@ class MultiEditTool(Tool):
         ctx.file_state.record_read(p)
         return (
             f"Successfully applied {len(edits)} edits to {rel} ({total} replacement{'s' if total != 1 else ''}, "
-            f"{_summarize_change(tf.text, text)}).{reencoding_note(text, tf.encoding)}{memory_note}"
+            f"{_summarize_change(tf.text, text)}).{reencoding_note(text, tf.encoding)}{memory_note}{_loose_note(loose)}"
         )
 
     def summarize(self, args: dict[str, Any], output: str, is_error: bool = False) -> str:

@@ -169,10 +169,10 @@ def test_capture_streams_every_chunk_to_callback():
 @posix_only
 def test_bash_signal_exit_and_empty_output_are_described(ctx):
     bash = shell_mod.BashTool()
-    out = bash.run({"command": "exit 3", "description": "fail"}, ctx)
-    assert out.startswith("Command exited with non-zero code 3 and no output.")
-    out = bash.run({"command": "kill -9 $$", "description": "die"}, ctx)
-    assert "non-zero code -9 (killed by SIGKILL)" in out
+    with pytest.raises(ToolError, match=r"^Command exited with non-zero code 3 and no output\."):
+        bash.run({"command": "exit 3", "description": "fail"}, ctx)
+    with pytest.raises(ToolError, match=r"non-zero code -9 \(killed by SIGKILL\)"):
+        bash.run({"command": "kill -9 $$", "description": "die"}, ctx)
 
 
 @posix_only

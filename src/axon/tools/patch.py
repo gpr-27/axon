@@ -6,11 +6,14 @@ hunk of every file applies, or nothing is written.
 """
 from __future__ import annotations
 
+import os
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
+from axon.agent.state import path_lock
 from axon.errors import ToolError
 from axon.tools.base import Tool, ToolContext, capture_checkpoint, default_summary, display_path, plural, resolve_path
 from axon.tools.textio import atomic_write_text, normalize_newlines, read_text_file
@@ -40,6 +43,40 @@ class FilePatch:
     old_path: str | None
     new_path: str | None
     hunks: list[Hunk] = field(default_factory=list)
+
+
+@dataclass
+class _Result:
+    """What one file will hold after the patch. ``text`` None: deleted."""
+    text: str | None
+    encoding: str = "utf-8"
+    newline: str = "\n"           # "" = mixed line endings, kept line by line
+
+
+def _restore(touched: list[Path], originals: dict[Path, tuple[bytes, int] | None], made_dirs: list[Path],
+             ctx: ToolContext) -> list[str]:
+    """Put every touched file back as it was. Returns the names of those that could not be restored."""
+    failed: list[str] = []
+    for p in reversed(touched):
+        try:
+            original = originals[p]
+            if original is None:
+                p.unlink(missing_ok=True)
+                ctx.file_state.invalidate(p)
+                continue
+            data, mode = original
+            if not p.exists() or p.read_bytes() != data:
+                p.write_bytes(data)
+                p.chmod(mode)
+            ctx.file_state.record_read(p)
+        except OSError:
+            failed.append(display_path(p, ctx.workspace))
+    for d in sorted(set(made_dirs), key=lambda d: len(d.parts), reverse=True):
+        try:
+            d.rmdir()
+        except OSError:
+            pass  # not empty, or never created
+    return failed
 
 
 def _clean_path(p: str) -> str | None:
@@ -241,8 +278,29 @@ class PatchTool(Tool):
                 if fp.old_path is not None:
                     fp.old_path = raw_path
 
-        # Phase 1: compute every result in memory.
-        plans: list[tuple[str, Path, str | None, str, str]] = []  # (kind, path, new_text, encoding, newline)
+        # Every file any section names is locked (the same locks Edit and Write hold), in one fixed order so that
+        # two calls cannot deadlock.
+        named = {resolve_path(ctx, raw) for fp in files for raw in (fp.old_path, fp.new_path) if raw}
+        locks = [path_lock(p) for p in sorted(named, key=lambda p: os.path.normcase(str(p)))]
+        for lock in locks:
+            lock.acquire()
+        try:
+            done = self._write(self._plan(files, ctx), ctx)
+        finally:
+            for lock in reversed(locks):
+                lock.release()
+        n_hunks = sum(len(f.hunks) for f in files)
+        return f"Successfully applied patch ({n_hunks} hunk{'s' if n_hunks != 1 else ''}): " + ", ".join(done) + "."
+
+    @staticmethod
+    def _plan(files: list[FilePatch], ctx: ToolContext) -> dict[Path, _Result]:
+        """Phase 1: compute the final state of every touched file in memory. A later section for a file starts
+        from the result of the earlier ones."""
+        results: dict[Path, _Result] = {}
+
+        def exists(p: Path) -> bool:
+            return results[p].text is not None if p in results else p.exists()
+
         for fp in files:
             target_raw = fp.new_path or fp.old_path
             if not target_raw:
@@ -250,13 +308,14 @@ class PatchTool(Tool):
             p = resolve_path(ctx, target_raw)
             label = display_path(p, ctx.workspace)
             if fp.new_path is None:  # deletion
-                if not p.exists():
+                if not exists(p):
                     raise ToolError(f"Cannot delete {label}: file does not exist.")
-                ctx.file_state.check_writable(p)
-                plans.append(("delete", p, None, "utf-8", "\n"))
+                if p not in results:
+                    ctx.file_state.check_writable(p)
+                results[p] = _Result(None)
                 continue
             if fp.old_path is None:  # creation
-                if p.exists():
+                if exists(p):
                     raise ToolError(
                         f"Cannot create {label}: the file already exists. Read it and patch it with "
                         f"'--- a/{fp.new_path}' headers (or use Write/Edit)."
@@ -264,38 +323,67 @@ class PatchTool(Tool):
                 body = "\n".join(t for h in fp.hunks for op, t in h.lines if op == "+")
                 if fp.hunks and not fp.hunks[-1].no_eol_new:
                     body += "\n"
-                plans.append(("create", p, body, "utf-8", "\n"))
+                results[p] = _Result(body)
                 continue
             src_path = resolve_path(ctx, fp.old_path) if fp.old_path and fp.old_path != fp.new_path else None
             if src_path == p:
                 src_path = None
-            renaming = src_path is not None and src_path.exists() and not p.exists()
+            renaming = src_path is not None and exists(src_path) and not exists(p)
             source = src_path if renaming else p
-            if not source.exists():
+            if not exists(source):
                 raise ToolError(f"Cannot patch non-existent file: {display_path(source, ctx.workspace)}")
-            ctx.file_state.check_writable(source)
-            tf = read_text_file(source)  # a rename (--- a/old +++ b/new) patches old's content into new
-            new_text = apply_hunks(tf.text, fp.hunks, label, keep_cr=not tf.newline)     # "" = mixed endings
-            plans.append(("create" if renaming else "modify", p, new_text, tf.encoding, tf.newline or "\n"))
-            if src_path is not None and src_path.exists():
-                ctx.file_state.check_writable(src_path)
-                plans.append(("delete", src_path, None, "utf-8", "\n"))  # rename
-
-        # Phase 2: write.
-        done: list[str] = []
-        for kind, p, new_text, enc, nl in plans:
-            capture_checkpoint(ctx, p)
-            label = display_path(p, ctx.workspace)
-            if kind == "delete":
-                p.unlink()
-                ctx.file_state.invalidate(p)
-                done.append(f"deleted {label}")
+            if source in results:
+                before = results[source]
             else:
-                atomic_write_text(p, new_text or "", encoding=enc, newline=nl)
-                ctx.file_state.record_read(p)
-                done.append(f"{'created' if kind == 'create' else 'patched'} {label}")
-        n_hunks = sum(len(f.hunks) for f in files)
-        return f"Successfully applied patch ({n_hunks} hunk{'s' if n_hunks != 1 else ''}): " + ", ".join(done) + "."
+                ctx.file_state.check_writable(source)
+                tf = read_text_file(source)  # a rename (--- a/old +++ b/new) patches old's content into new
+                before = _Result(tf.text, tf.encoding, tf.newline)
+            text = apply_hunks(before.text or "", fp.hunks, label, keep_cr=not before.newline)     # "" = mixed endings
+            results[p] = _Result(text, before.encoding, before.newline)
+            if src_path is not None and exists(src_path):
+                if src_path not in results:
+                    ctx.file_state.check_writable(src_path)
+                results[src_path] = _Result(None)  # rename
+        return results
+
+    @staticmethod
+    def _write(results: dict[Path, _Result], ctx: ToolContext) -> list[str]:
+        """Phase 2: write every file, or put all of them back."""
+        originals: dict[Path, tuple[bytes, int] | None] = {}
+        for p in results:
+            try:
+                originals[p] = (p.read_bytes(), stat.S_IMODE(p.stat().st_mode)) if p.exists() else None
+            except OSError as e:
+                raise ToolError(f"Cannot read {display_path(p, ctx.workspace)}: {e}. No files were changed.") from e
+        done: list[str] = []
+        touched: list[Path] = []
+        made_dirs: list[Path] = []
+        label = ""
+        try:
+            for p, r in results.items():
+                label = display_path(p, ctx.workspace)
+                existed = originals[p] is not None
+                if r.text is None and not existed:
+                    continue  # created and deleted again by the same patch
+                capture_checkpoint(ctx, p)
+                made_dirs += [d for d in p.parents if not d.exists()]
+                touched.append(p)
+                if r.text is None:
+                    p.unlink()
+                    ctx.file_state.invalidate(p)
+                    done.append(f"deleted {label}")
+                else:
+                    atomic_write_text(p, r.text, encoding=r.encoding, newline=r.newline or "\n")
+                    ctx.file_state.record_read(p)
+                    done.append(f"{'patched' if existed else 'created'} {label}")
+        except BaseException as e:  # Esc included: a half-applied patch must not stay behind
+            failed = _restore(touched, originals, made_dirs, ctx)
+            if not isinstance(e, Exception):
+                raise
+            state = (f"These files could not be restored: {', '.join(failed)}. Check them." if failed
+                     else "No files were changed.")
+            raise ToolError(f"Patch could not write {label}: {e}. {state}") from e
+        return done
 
     def summarize(self, args: dict[str, Any], output: str, is_error: bool = False) -> str:
         if is_error:
