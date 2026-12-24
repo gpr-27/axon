@@ -209,8 +209,11 @@ chrome.storage.onChanged.addListener((ch, area) => {
   if (ch.siteLevels) each((ex) => ex.levelsChanged(ch.siteLevels.newValue || {}));      // answered in a panel or in its menu
   if ((ch.serverUrl || ch.token) && panels.size) { link = null; repoll(); }
 });
-chrome.runtime.onMessage.addListener((m, sender) => {
-  if (!m || sender.id !== chrome.runtime.id || m.type !== 'axon-stop') return;
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  if (!m || sender.id !== chrome.runtime.id) return;
+  // A hidden page waits here, where Chrome does not slow the timers down (content.js sleep).
+  if (m.type === 'axon-wait') { setTimeout(() => reply(true), Math.min(Number(m.ms) || 0, 25000)); return true; }
+  if (m.type !== 'axon-stop') return;
   // The Stop button in a page: it is for the Axon that put it there, else for the Axon of that tab.
   const panel = panels.get(m.panel || (sender.tab && 'tab' + sender.tab.id));
   if (panel) stopPanel(panel, true, '', false);
