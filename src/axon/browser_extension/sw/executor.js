@@ -600,12 +600,12 @@ async function waitComplete(tabId, ctx, timeout = 30000) {
 
 // ---------- actions ----------
 // The one thing on the page that these words name. Never a guess: with several, or none, the model gets the candidates.
-async function refByWords(ctx, tab, text) {
+async function refByWords(ctx, tab, text, field) {
   text = String(text == null ? '' : text).trim();
   if (!text) throw new ActionError('say what to click: text="the words on it", or a ref from BrowserRead');
-  await openFrames(ctx, tab, 'click', 0);
+  await openFrames(ctx, tab, field ? 'fill' : 'click', 0);
   const found = (await Promise.all(ctx.open.map(async (f) => {
-    try { return (await patient(f, call(ctx, tab.id, f.frameId, 'find', { text }))).meta.found; } catch (e) { if (!f.frameId || e instanceof StopError) throw e; return []; }
+    try { return (await patient(f, call(ctx, tab.id, f.frameId, 'find', { text, field: !!field }))).meta.found; } catch (e) { if (!f.frameId || e instanceof StopError) throw e; return []; }
   }))).flat().sort((a, b) => b.s - a.s);
   const best = found.filter((f) => f.s === found[0].s);
   if (best.length === 1 && best[0].s >= 2) {
@@ -614,7 +614,8 @@ async function refByWords(ctx, tab, text) {
     return best[0].ref;
   }
   const list = (l) => '\nref | kind | name | address | where\n' + pageText(l.slice(0, 8).map((f) => f.line).join('\n'));
-  if (best.length && best[0].s >= 2) throw new ActionError(best.length + ' things on this page fit these words, so nothing was done. Click the one the user means by its ref:' + list(best));
+  if (best.length && best[0].s >= 2) throw new ActionError(best.length + ' things on this page fit these words, so nothing was done. Use the ref of the one the user means:' + list(best));
+  if (field) throw new ActionError('no field on this page is called ' + pageText(text.slice(0, 60)) + ', so nothing was filled.' + (found.length ? ' The nearest:' + list(found) : ' BrowserRead lists the fields'));
   throw new ActionError('nothing on this page that can be clicked is called that, so nothing was done.' + (found.length ? ' The nearest:' + list(found) : ' Look at the page with BrowserRead, or scroll or open the menu it is in.'));
 }
 async function locatePoint(ctx, tab, x, y) {
@@ -774,6 +775,7 @@ const actions = {
     const tab = await resolveTab(p, 'fill', ctx);
     const fields = Array.isArray(p.fields) ? p.fields : [];
     if (!fields.length) throw new ActionError('no fields given');
+    for (const f of fields) if (f && f.ref && !/^(f\d+\.)?e\d+(_\w+)?$/.test(f.ref)) f.ref = await refByWords(ctx, tab, f.ref, true);      // named by its words
     await approve(ctx, 'fill', p, fields.map((f) => (f && f.ref ? f.ref + ' (' + String(f.value == null ? '' : f.value).length + ' chars)' : '?')));
     await openFrames(ctx, tab, 'fill', 0);
     const lines = new Array(fields.length).fill(null);

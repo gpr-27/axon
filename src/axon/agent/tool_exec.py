@@ -176,11 +176,18 @@ class ToolExecution:
                 raise
             pool.shutdown(wait=True)
         else:
+            failed = ""                      # steps of one plan (see Tool.steps): after one that failed the rest would act on the wrong page
             for idx, tu in enumerate(tool_uses):
+                step = getattr(self.registry.get(tu.name), "steps", False) is True
+                if step and failed:
+                    results[idx] = self._error_result(tu, f"Not done: {failed} before it in this turn failed. Look at that answer first.")
+                    continue
                 try:
                     results[idx] = self._run_one(tu)
                 except Exception as e:
                     results[idx] = self._error_result(tu, f"Tool error: {type(e).__name__}: {e}")
+                if step and results[idx].is_error:
+                    failed = tu.name
 
         final: list[ToolResultBlock] = []
         for r, tu in zip(results, tool_uses):

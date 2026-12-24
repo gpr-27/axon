@@ -1264,7 +1264,14 @@
   // For a click by words: the candidates with their references. The caller decides whether there is only one.
   function doFind(p) {
     const seen = new Set(), out = [];
-    const front = overPage(), hits = seek(p.text).filter((h) => !isTextField(h.el));
+    const front = overPage(), hits = seek(p.text).filter((h) => (p.field ? !h.plain && (isTextField(h.el) || h.el.tagName === 'SELECT' || /^(checkbox|radio|range|combobox|listbox|switch)$/.test(lc(attr(h.el, 'role') || h.el.type))) : !isTextField(h.el)));
+    if (p.field) {                                              // one choice of a group: "Hybrid" of "Work preference"
+      for (const [, members] of listed(Infinity, Infinity).list) for (const m of members || []) {
+        const s = fits(wordsOf(p.text), label(m).replace(/^.*?: /, ''));
+        if (s >= 2) hits.push({ el: m, members: null, s });
+      }
+      hits.sort((a, b) => b.s - a.s);
+    }
     const open = front ? hits.filter((h) => front(h.el)) : [];           // what is behind an open box cannot be pressed
     for (const { el, s, plain } of open.some((h) => h.s >= 2) ? open : hits) {
       const name = one(plain ? textOf(el) : label(el), 80), url = el.tagName === 'A' ? el.href : '', key = url ? name + '|' + url : '';
@@ -1327,10 +1334,16 @@
     for (const [l, n] of count) if (n > 0 && !names.has(one(l, 80))) lines.push([4, null, '- "' + l + '"']);
     if (now.focus && now.focus !== was.focus && !mine.has(now.focus)) lines.push([2, null, 'the cursor is in ' + refFor(now.focus) + ' "' + one(label(now.focus), 40) + '"']);
     const all = first.concat(lines.sort((a, b) => a[0] - b[0]));
+    // The browser itself holds back a form with missing answers and says so only in a bubble that no page text shows.
+    for (const el of mine.keys()) {
+      const f = el.isConnected && lc(el.type) === 'submit' && !el.formNoValidate && el.form;
+      const bad = f && !f.noValidate ? Array.from(f.querySelectorAll('input:invalid,select:invalid,textarea:invalid')) : [];
+      if (bad.length) all.unshift([0, null, 'THE FORM WAS NOT SENT. Still needed: ' + bad.slice(0, 5).map((x) => refFor(x) + ' "' + one(label(x), 30) + '"').join(', ') + (bad.length > 5 ? ' and ' + (bad.length - 5) + ' more' : '')]);
+    }
     const out = [];
     let size = 0;
     for (const [, el, text] of all) {
-      const line = one(text, 160);
+      const line = one(text, text.startsWith('THE FORM') ? 400 : 160);
       if (out.length >= 12 || size + line.length > 700) break;
       out.push(line); size += line.length;
       if (el) told.add(el);
