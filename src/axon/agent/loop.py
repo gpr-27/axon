@@ -3675,7 +3675,7 @@ class Agent:
         snapshot = self._snapshot_files(tool.name, tool_input)
         t_tool = time.monotonic()
         try:
-            out = tool.run(check_args(tool, tool_input), ctx)
+            out = tool.run(check_args(tool, tool_input, block.name), ctx)
             self._note_full_output(block, str(out))
             content, is_error = self._cap_output(str(out), block), False
         except ToolError as e:

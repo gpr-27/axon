@@ -5,6 +5,7 @@ subagents, and provider schema generation (Anthropic / OpenAI function format).
 from __future__ import annotations
 
 import copy
+import math
 from fnmatch import fnmatchcase
 from typing import Any, Iterable, Iterator
 
@@ -316,21 +317,32 @@ def _coerce(value: Any, kind: str) -> Any:
     raise ValueError
 
 
-def check_args(tool: Tool, args: dict[str, Any] | None) -> dict[str, Any]:
+def check_args(tool: Tool, args: dict[str, Any] | None, called: str = "") -> dict[str, Any]:
     """The arguments *tool* should run with, checked against its schema. A missing, unknown or wrongly typed
     argument raises a ToolError that names it. Unambiguous forms ("5" for an integer) are converted. An MCP
-    server gets its arguments as the model sent them; they are only checked."""
+    server gets its arguments as the model sent them; they are only checked. ``called``: the name the model used;
+    under a legacy name, extra arguments are dropped as they always were."""
     merged = tool.canonical_args(args) if isinstance(tool, AliasTool) else dict(args or {})
     name = tool.name
     schema = tool.schema if isinstance(tool.schema, dict) else {}
     props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
     required = [r for r in (schema.get("required") or []) if isinstance(r, str)]
     extras = _EXTRA_ARGS.get(name, {})
+    legacy = called in DEFAULT_ALIASES or isinstance(tool, AliasTool)
+    if name == "Grep" and "context" in merged:
+        merged.setdefault("-C", merged.pop("context"))
+    if name == "Bash" and "timeout" in merged:    # other agents' Bash takes milliseconds
+        ms = merged.pop("timeout")
+        if ms not in (None, "") and "timeout_s" not in merged:
+            try:
+                merged["timeout_s"] = max(1, math.ceil(_coerce(ms, "number") / 1000))
+            except (ValueError, OverflowError):
+                raise ToolError("Bash: argument 'timeout' must be a number of milliseconds.") from None
     out: dict[str, Any] = {}
     for key, value in merged.items():
         canonical = key if key in props else extras.get(key)
         if key not in props and key not in extras and schema.get("additionalProperties") is False:
-            if value is None:
+            if value is None or legacy:
                 continue
             allowed = ", ".join(props) or "none"
             raise ToolError(f"{name}: unknown argument '{str(key)[:60]}'. Allowed: {allowed}.")

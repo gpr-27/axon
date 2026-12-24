@@ -62,3 +62,13 @@ def test_the_agent_checks_before_the_tool_runs(workspace):
     result = agent._run_one_inner(ToolUseBlock(id="t1", name="Grep", input={"pattern": "x", "head_limit": "lots"}))
     assert result.is_error and "'head_limit' must be an integer" in result.content
     assert "Unexpected" not in result.content
+
+
+@pytest.mark.parametrize("called, args, expected", [
+    ("Bash", {"command": "ls", "timeout": 90500}, {"command": "ls", "timeout_s": 91}),
+    ("Grep", {"pattern": "x", "context": "2"}, {"pattern": "x", "-C": 2}),
+    ("view_file", {"AbsolutePath": "a", "StartLine": 1, "EndLine": 9}, {"path": "a"}),
+    ("run_command", {"command": "ls", "Cwd": "/x", "WaitMsBeforeAsync": 5}, {"command": "ls"}),
+])
+def test_arguments_that_used_to_be_ignored_are_taken_or_dropped(called, args, expected):
+    assert check_args(REGISTRY.get(called), args, called) == expected

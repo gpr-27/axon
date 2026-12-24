@@ -150,18 +150,28 @@ def _tolerant_spans(text: str, old: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _keep_untouched(found: str, old: str, new: str) -> str:
-    """*new*, except that the leading and trailing lines it shares with *old* stay as the file has them."""
+_QUOTE_CHARS = frozenset("'\"\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f")
+
+
+def _loose_replacement(found: str, old: str, new: str, label: str) -> str:
+    """What replaces *found*: *new*, with the leading and trailing lines it shares with *old* left as the file has them.
+    When the quotes differ, *new* is written in the file's straight quotes, or refused where the file's are curly."""
+    theirs = [c for c in found if c in _QUOTE_CHARS]
+    other_quotes = theirs != [c for c in old if c in _QUOTE_CHARS]
+    if other_quotes and all(c in "'\"" for c in theirs):
+        old, new, other_quotes = old.translate(_QUOTES), new.translate(_QUOTES), False
     f, o, n = found.split("\n"), old.split("\n"), new.split("\n")
-    if len(f) != len(o):
-        return new
     head = 0
     while head < min(len(o), len(n)) and o[head] == n[head]:
         head += 1
     tail = 0
     while tail < min(len(o), len(n)) - head and o[-1 - tail] == n[-1 - tail]:
         tail += 1
-    return "\n".join(f[:head] + n[head:len(n) - tail] + f[len(f) - tail:])
+    written = n[head:len(n) - tail]
+    if other_quotes and any(c in _QUOTE_CHARS for line in written for c in line):
+        raise ToolError(f"{label}: the file has curly quotes where 'old_string' does not, so the quotes to write are unclear. "
+                        f"Nothing was changed; copy the exact text from a fresh Read.")
+    return "\n".join(f[:head] + written + f[len(f) - tail:])
 
 
 def _added_already(text: str, old: str, new: str) -> bool:
@@ -177,10 +187,13 @@ def _added_already(text: str, old: str, new: str) -> bool:
     return True
 
 
-def _applied_error(label: str, rel: str, text: str, new: str) -> ToolError:
-    at = text.count("\n", 0, max(0, text.find(new))) + 1
-    return ToolError(f"{label}: this edit is already applied: 'new_string' is in {rel} at line {at}. Nothing was changed; "
-                     f"Read the file if you meant a different place.")
+def _present_hint(text: str, new: str) -> str:
+    """Says where *new* already is. That is not proof that the edit was made, so it is only ever part of an error."""
+    at = text.find(new)
+    if len(new.strip()) < 4 or at < 0:
+        return ""
+    line = text.count("\n", 0, at) + 1
+    return f" 'new_string' is already present at line {line}; read the file to check."
 
 
 def _closest_lines(text: str, old: str) -> str:
@@ -217,20 +230,20 @@ def _apply_edit(text: str, old: str, new: str, replace_all: bool, label: str, re
                             f"text of the one you mean.")
         if spans:
             a, b = spans[0]
-            changed = text[:a] + _keep_untouched(text[a:b], old, new) + text[b:]
+            changed = text[:a] + _loose_replacement(text[a:b], old, new, label) + text[b:]
             if changed == text:
-                raise _applied_error(label, rel, text, new)
+                raise ToolError(f"{label}: this would change nothing in {rel}.{_present_hint(text, new.translate(_QUOTES))}")
             if loose is not None:
                 loose.append(text.count("\n", 0, a) + 1)
             return changed, 1
-        if old != new and len(new.strip()) >= 4 and new in text:
-            raise _applied_error(label, rel, text, new)
         hint = _not_found_hint(text, old)
         if "line-number prefix" not in hint:
             hint += _closest_lines(text, old)
+        if old != new:
+            hint = _present_hint(text, new) + hint
         raise ToolError(f"{label}: 'old_string' was not found in {rel}.{hint}")
     if old != new and _added_already(text, old, new):
-        raise _applied_error(label, rel, text, new)
+        raise ToolError(f"{label}: nothing was changed in {rel}.{_present_hint(text, new)}")
     if count > 1 and not replace_all:
         at = ", ".join(str(n) for n in _match_lines(text, old))
         raise ToolError(
