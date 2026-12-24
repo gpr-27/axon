@@ -337,10 +337,11 @@ def _shell(led: Ledger, args: dict[str, Any], content: str, is_error: bool, chan
     before = changed if mutates or any(i < last for i in other) else []
     after = changed if any(i > last for i in other) else []
     out: list[Any] = [Change(next(_order), p) for p in before]
+    started = 0
     if args.get("run_in_background"):
         m = re.match(r"Started background shell (\S+)", content)
         if m and not is_error:
-            led.background[m.group(1)] = next(_order)
+            started = led.background[m.group(1)] = next(_order)
         status, code = RUNNING, None
     else:
         failed = _FAILED_EXIT.match(content)
@@ -360,6 +361,10 @@ def _shell(led: Ledger, args: dict[str, Any], content: str, is_error: bool, chan
         end = next((i for i in range(start, len(segs)) if segs[i][3] != "|"), len(segs) - 1)
         shown = " | ".join(_label(segs[i][1]) for i in range(start, end + 1))
         out.append(Check(next(_order), shown, segs[start][0], HIDDEN))
+    if started:
+        for item in out:
+            if isinstance(item, Check):
+                item.seq = started          # the result, read later, takes this place
     return out + [Change(next(_order), p) for p in after]
 
 
@@ -412,7 +417,7 @@ def _state(led: Ledger) -> dict[str, Any]:
         code = [c for c in led.changes if not is_document(c.path)]
         last = max((c.seq for c in code), default=0)
         latest: dict[str, Check] = {}
-        for c in sorted(led.checks, key=lambda c: c.seq):
+        for c in sorted(led.checks, key=lambda c: (c.seq, c.status != RUNNING)):
             if c.seq > last:
                 latest[c.label] = c
         files = list(dict.fromkeys(c.path for c in code))

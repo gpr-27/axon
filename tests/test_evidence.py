@@ -227,3 +227,17 @@ def test_a_failed_background_check_is_failed_however_the_tool_reports_it(is_erro
     E.record(agent, "Bash", {"command": "pytest -q", "run_in_background": True}, "Started background shell bash_1", False)
     E.record(agent, "BashOutput", {"shell_id": "bash_1"}, "[bash_1] exited with code 1 · 3s · pytest -q\n1 failed", is_error)
     assert E.summary(E.ledger(agent))["state"] == "failed"
+
+
+def test_a_background_check_that_passed_counts_unless_a_file_changed_after_it_started():
+    def run(edit_after: bool) -> str:
+        agent = SimpleNamespace(is_subagent=False)
+        E.start_turn(agent)
+        E.record(agent, "Edit", {"path": "a.py"}, "ok", False)
+        E.record(agent, "Bash", {"command": "pytest -q", "run_in_background": True}, "Started background shell bash_1", False)
+        assert "no result yet" in E.summary(E.ledger(agent))["text"]
+        if edit_after:
+            E.record(agent, "Edit", {"path": "b.py"}, "ok", False)
+        E.record(agent, "BashOutput", {"shell_id": "bash_1"}, "[bash_1] exited with code 0 · 3s · pytest -q\n1 passed", False)
+        return E.summary(E.ledger(agent))["state"]
+    assert run(False) == "passed" and run(True) == "unchecked"
