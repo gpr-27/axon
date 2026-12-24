@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from axon.features import solver
+from axon.hooks import trust
 from axon.features.solver import Check, Failure, detect_checks, parse_failures, run_check
 from axon.providers.base import Usage
 from axon.session.ledger import Ledger
@@ -79,6 +80,7 @@ def test_overrides_from_settings_and_workspace(tmp_path: Path) -> None:
     (tmp_path / ".axon").mkdir()
     (tmp_path / ".axon" / "settings.json").write_text(json.dumps(
         {"verify": ["make check", {"name": "lint", "command": "ruff check .", "kind": "lint"}]}), encoding="utf-8")
+    trust.trust(tmp_path)          # a project's own check commands run once you trust the folder
     checks = detect_checks(tmp_path)
     assert [c.name for c in checks] == ["make check", "lint"] and checks[1].kind == "lint"
     s = SimpleNamespace(verify_commands=["pytest -q"])
@@ -178,6 +180,7 @@ def _workspace_with_flag_check(tmp_path: Path, fail_lines: int = 1) -> tuple[Pat
     (tmp_path / ".axon").mkdir(exist_ok=True)
     (tmp_path / ".axon" / "settings.json").write_text(json.dumps(
         {"verify": [{"name": "flag", "command": py_cmd(code), "kind": "test"}]}), encoding="utf-8")
+    trust.trust(tmp_path)          # a project's own check commands run once you trust the folder
     (tmp_path / "mod.py").write_text("a\nb\nc\n", encoding="utf-8")
     return tmp_path, flag
 
