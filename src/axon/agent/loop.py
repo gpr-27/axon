@@ -9,29 +9,24 @@ Invariants enforced here:
   5. Interrupts    Ctrl+C always leaves the conversation valid for the next request
 """
 from __future__ import annotations
-import contextlib
 import json
 import logging
 import os
 import re
 import threading
 import time
-import weakref
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from concurrent.futures import TimeoutError as FuturesTimeout
+from concurrent.futures import ThreadPoolExecutor  # noqa: F401  (moved code looks it up here; tests patch it)
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any, Callable, Iterator
-from axon import interruptible, storage, untrusted
+from typing import Any, Callable
+from axon import untrusted
 from axon.config import Settings
-from axon.context import tool_output
-from axon.errors import ProviderError, ToolError
-from axon.agent import evidence, filechanges
-from axon.agent.state import Conversation, FileState, StopSafeLock, TodoState, record_usage
+from axon.agent import evidence
+from axon.agent.state import Conversation, FileState, TodoState, record_usage
+from axon.agent.state import StopSafeLock  # noqa: F401
 from axon.agent import large_input, suggest, turn_record
 from axon.agent import budget_pause
 from axon.agent.loop_guard import NOTE as LOOP_NOTE, STOP_AT, WARN_AT, LoopGuard
-from axon.tools import diagnostics
 from axon.agent.prompt import build_system
 from axon.agent.compaction import compact_if_idle
 from axon.agent.context import ContextManager
@@ -41,27 +36,15 @@ from axon.agent.trace import (
     BudgetEvent,
     CacheStatus,
     CacheTracker,
-    CompactionEvent,
-    ContextEditEvent,
     MemoryLoadedEvent,
     ToolRationale,
-    cost_breakdown,
-    HookEvent,
-    LLMCallEnd,
-    LLMRequestInfo,
-    PermissionDecisionEvent,
-    RetryEvent,
     SteerEvent,
     ThinkingBoost,
-    ToolTiming,
     TurnTrace,
     save_trace,
 )
-from axon.tools.base import ToolContext
-from axon.tools.registry import ToolRegistry, check_args
-from axon.permissions.engine import Decision as _Decision, PermissionEngine
-from axon.runtime.asking import asking
-from axon.permissions import netproxy, sandbox
+from axon.tools.registry import ToolRegistry
+from axon.permissions.engine import PermissionEngine
 from axon.session.store import SessionStore
 from axon.session.ledger import Ledger
 from axon.providers.base import (
@@ -71,36 +54,31 @@ from axon.providers.base import (
     Provider,
     StreamEvent,
     TextBlock,
-    TextDelta,
-    ThinkingDelta,
-    ToolBatchStart,
     ToolExecutionResult,
     ToolExecutionStart,
     ToolResultBlock,
     ToolUseBlock,
-    ToolUseStart,
     Usage,
 )
 from axon.skills.manager import SkillManager
 from axon.hooks.manager import user_interrupted
 from axon.session.checkpoint import CheckpointManager
+# The parts of Agent that live in their own modules. Names other modules and tests take from here are imported back.
+from axon.agent.run_state import RunState
+from axon.agent.compacting import Compacting  # noqa: F401
+from axon.agent.model_call import (  # noqa: F401
+    ModelCalls, RETRYABLE_STATUS, _PROVIDER_LOCKS, _PROVIDER_LOCKS_GUARD, _RETRYABLE_NAMES, _SteerAbort,
+    _forget_lock_when_collected, _is_retryable, _is_transport_failure, _provider_lock,
+)
+from axon.agent.tool_exec import ToolExecution, _bash_read_target, _pause_input  # noqa: F401
+from axon.agent.turn_common import (  # noqa: F401
+    FILE_PATH_KEYS, FILE_TOOLS, INTERRUPTED_NOTE, PARALLEL_SAFE_TOOLS, POST_COMPACT_FILES, POST_COMPACT_FILE_CHARS,
+    SHELL_TOOLS, WRITE_TOOLS, _as_float,
+)
+from axon.agent.turn_hooks import TurnHooks, _stop_hook_cap, classify_stop_failure  # noqa: F401
 
-# Tools that are not read-only but may still run concurrently with each other.
-PARALLEL_SAFE_TOOLS = frozenset({"Task"})
-RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529})
-_RETRYABLE_NAMES = ("timeout", "connect", "ratelimit", "overloaded", "internalserver", "remoteprotocol", "readerror")
-INTERRUPTED_NOTE = "[Response interrupted by user]"
 
-
-class _SteerAbort(BaseException):
-    """Raised inside a model call that a typed message cuts short (before it started any tool call)."""
-
-FILE_PATH_KEYS = ("path", "file_path", "notebook_path")
-FILE_TOOLS = frozenset({"Read", "Write", "Edit", "MultiEdit", "Patch", "NotebookEdit"})
-WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "Patch", "NotebookEdit"})
-SHELL_TOOLS = frozenset({"Bash"})   # their file changes are detected by a workspace snapshot
 MAX_THRASH_COMPACTIONS = 2      # compactions in a row that freed too little before the turn stops
-_BASH_READ_RE = None
 STEER_PREFIX = "[User added while you were working]:"
 # The one state line the user sees under a message typed while the agent works (terminal, web and subagent views).
 STEER_STATE_TEXT = {
@@ -109,8 +87,6 @@ STEER_STATE_TEXT = {
     "next_step": "included in the model's next step",
 }
 SHELL_CONTEXT_CAP = 30_000
-POST_COMPACT_FILES = 5
-POST_COMPACT_FILE_CHARS = 8_000
 # Step limit: a note goes out with the tool results once this many steps (model calls) are left, and at a
 # subagent's limit one last call (no tool may run) asks for its report instead of cutting it off mid-work.
 STEP_WARNING_LEFT = 3
@@ -171,16 +147,6 @@ def heuristic_title(prompt: str, limit: int = 50) -> str:
         cut = text.rfind(" ", 0, limit)
         text = text[: cut if cut > limit // 2 else limit].rstrip(" ,;:") + "…"
     return text
-
-
-def _bash_read_target(command: str) -> str | None:
-    """`cat x` / `head -n 5 x` / `Get-Content x` of a single file counts as a read."""
-    import re
-    global _BASH_READ_RE
-    if _BASH_READ_RE is None:
-        _BASH_READ_RE = re.compile(r"^\s*(?:cat|head|tail|less|more|type|Get-Content|gc)\s+(?:-{1,2}[\w=-]+\s+(?:\d+\s+)?)*(\"[^\"]+\"|'[^']+'|[^\s|;&<>]+)\s*$", re.IGNORECASE)
-    m = _BASH_READ_RE.match(command or "")
-    return m.group(1).strip("\"'") if m else None
 
 
 def set_terminal_title(title: str) -> None:
@@ -252,69 +218,6 @@ def _debug_event(agent_name: str, event: Any) -> None:
     (_api_log if name in _API_EVENTS else _log).debug("[%s] %s %s", agent_name, name, text[:2000])
 
 
-_PROVIDER_LOCKS: dict[int, StopSafeLock] = {}
-_PROVIDER_LOCKS_GUARD = threading.Lock()
-
-
-def _provider_lock(provider: Any) -> StopSafeLock:
-    """Providers keep per-call state between stream() and finalize(); calls on one
-    shared provider instance (e.g. parallel subagents) must not interleave."""
-    with _PROVIDER_LOCKS_GUARD:
-        lock = _PROVIDER_LOCKS.get(id(provider))
-        if lock is None:
-            lock = StopSafeLock()
-            _PROVIDER_LOCKS[id(provider)] = lock
-            _forget_lock_when_collected(provider)
-        return lock
-
-
-def _forget_lock_when_collected(provider: Any) -> None:
-    """Drop the provider's lock once the provider is garbage collected, so the table does not grow."""
-    try:
-        weakref.finalize(provider, _PROVIDER_LOCKS.pop, id(provider), None)
-    except TypeError:  # not weak-referenceable: keep the lock
-        pass
-
-
-@contextlib.contextmanager
-def _pause_input() -> Any:
-    """Pause the in-flight keystroke listener and live spinners so prompts can read stdin."""
-    with contextlib.ExitStack() as stack:
-        try:
-            from axon.ui.in_flight import paused  # type: ignore[attr-defined]
-            stack.enter_context(paused())
-        except Exception:
-            pass
-        try:
-            from axon.ui.render import pause_spinners  # type: ignore[attr-defined]
-            stack.enter_context(pause_spinners())
-        except Exception:
-            pass
-        yield
-
-
-def _is_transport_failure(exc: BaseException) -> bool:
-    """A dropped / reset / broken / timed-out connection, however the provider wrapped it."""
-    from axon.providers.transport import _is_connection_error
-    seen: set[int] = set()
-    cur: BaseException | None = exc
-    while cur is not None and id(cur) not in seen:
-        seen.add(id(cur))
-        if _is_connection_error(cur):
-            return True
-        cur = cur.__cause__ or cur.__context__
-    return isinstance(exc, ProviderError) and str(exc).lstrip().lower().startswith(("network error", "cannot connect", "request timed out", "timed out"))
-
-
-def _is_retryable(exc: BaseException) -> bool:
-    status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
-    if isinstance(status, int):
-        return status in RETRYABLE_STATUS
-    name = type(exc).__name__.lower()
-    cause = type(exc.__cause__).__name__.lower() if exc.__cause__ else ""
-    return any(k in name or k in cause for k in _RETRYABLE_NAMES)
-
-
 def make_provider(model: str, settings: Any, role: str = "main") -> Any:
     """provider_for(model, settings, role=...) for a model that may belong to another provider than the main one."""
     from axon.providers.registry import provider_for, settings_for_model
@@ -330,40 +233,6 @@ def make_provider(model: str, settings: Any, role: str = "main") -> Any:
 def _fed_back_fact(t: dict[str, Any]) -> dict[str, Any]:
     """The facts the timeline shows for one tool result fed into the next call (no full output)."""
     return {k: t.get(k) for k in ("id", "name", "target", "lines", "bytes", "tokens", "is_error") if k in t}
-
-
-def classify_stop_failure(text: str) -> str:
-    """Map an API error message to the StopFailure ``error`` type Claude Code reports."""
-    t = (text or "").lower()
-    table = (
-        ("rate_limit", ("rate limit", "rate_limit", "429", "too many requests")),
-        ("overloaded", ("overloaded", "529")),
-        ("authentication_failed", ("authentication", "invalid api key", "unauthorized", "401", "invalid x-api-key")),
-        ("billing_error", ("billing", "credit balance", "insufficient", "payment required", "402", "quota")),
-        ("model_not_found", ("model not found", "model_not_found", "does not exist", "unknown model")),
-        ("max_output_tokens", ("max_tokens", "max output", "maximum output")),
-        ("invalid_request", ("invalid_request", "invalid request", "400", "bad request")),
-        ("server_error", ("500", "502", "503", "504", "server error", "internal error", "bad gateway", "unavailable")),
-    )
-    for name, needles in table:
-        if any(n in t for n in needles):
-            return name
-    return "unknown"
-
-
-def _stop_hook_cap() -> int:
-    """Consecutive continuations Stop hooks may force before the turn ends (CLAUDE_CODE_STOP_HOOK_BLOCK_CAP)."""
-    try:
-        return max(1, int(os.environ.get("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP") or os.environ.get("AXON_STOP_HOOK_BLOCK_CAP") or 8))
-    except ValueError:
-        return 8
-
-
-def _as_float(v: Any) -> float:
-    try:
-        return float(v or 0)
-    except (TypeError, ValueError):
-        return 0.0
 
 
 def _sync_project_guide(*_args: Any, **_kwargs: Any) -> None:
@@ -414,7 +283,7 @@ class TurnBusyError(RuntimeError):
     """Another turn of this agent runs: the text was not taken. Wait for it and send the text again."""
 
 
-class Agent:
+class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
     def __init__(
         self,
         provider: Provider,
@@ -477,6 +346,7 @@ class Agent:
         self._session_started = False
         self._turn_counter = 0
         self._approval_lock = threading.Lock()
+        self.run_state = RunState()         # of the current (or last) turn
         self._partial_results: list[ToolResultBlock | None] = []
         self._batch_cancel = threading.Event()              # set when the user stopped the tools that run now
         self._batch_threads: dict[int, str] = {}            # thread id -> tool it runs
@@ -582,243 +452,6 @@ class Agent:
     def last_trace(self) -> TurnTrace | None:
         return self.traces[-1] if self.traces else None
 
-    # ── hook plumbing ───────────────────────────────────────────────
-    def _install_hook_callbacks(self) -> None:
-        """Give the hook manager what prompt/agent/mcp_tool hooks need from the running agent."""
-        h = self.hooks
-        if self.is_subagent or h is None or not hasattr(h, "llm"):
-            return          # a subagent shares its parent's hooks: they keep calling the parent
-        h.llm = self._hook_llm
-        h.mcp_call = self._hook_mcp_call
-        h.on_async = self._on_async_hook
-
-    def _hook_llm(self, prompt: str, model: str | None, timeout: float, agent: bool = False) -> str:
-        """One model call for a ``prompt``/``agent`` hook (cheap model unless the hook names one).
-        Agent hooks run as a single evaluation without a tool loop."""
-        want = model or self.settings.small_model or self.settings.model
-        prov = self.provider
-        if want != self.settings.model and type(prov).__module__.startswith("axon.providers"):
-            try:
-                prov = make_provider(want, self.settings, role="hook")
-            except Exception:
-                prov, want = self.provider, self.settings.model
-        system = [{"type": "text", "text": "You evaluate a lifecycle hook for a coding agent. Follow the instructions "
-                                           "and reply with only the JSON object requested."}]
-
-        caller: dict[str, int] = {}
-
-        def call() -> Any:
-            caller["thread"] = threading.get_ident()
-            with _provider_lock(prov):
-                for _ in prov.stream(model=want, system=system, messages=[{"role": "user", "content": prompt}],
-                                     tools=[], max_tokens=800, effort="reflex", thinking=False):
-                    pass
-                return prov.finalize()
-
-        ex = ThreadPoolExecutor(max_workers=1, thread_name_prefix="axon-hook-llm")
-        try:
-            turn = interruptible.wait_future(ex.submit(call), timeout=max(1.0, float(timeout)))
-        except FuturesTimeout as e:
-            raise TimeoutError(str(e)) from e
-        except KeyboardInterrupt:
-            cancel = getattr(prov, "cancel", None)
-            if callable(cancel) and "thread" in caller:
-                cancel(caller["thread"])     # Esc: stop the hook's model call too
-            raise
-        finally:
-            ex.shutdown(wait=False)
-        try:
-            if getattr(turn, "usage", None) is not None:
-                cost = _as_float(record_usage(self.ledger, want, turn.usage, source="hook"))
-                self._log_usage(want, turn.usage, cost, "hook")
-        except Exception:
-            pass
-        return str(turn.text or "")
-
-    def _hook_mcp_call(self, server: str, tool_name: str, args: dict[str, Any]) -> tuple[str, bool]:
-        """Run an MCP tool for an ``mcp_tool`` hook through the normal tool registry."""
-        try:
-            tool = self.registry.get(f"mcp__{server}__{tool_name}")
-        except ToolError as e:
-            return str(e), True
-        ctx = ToolContext(workspace=self.settings.workspace, file_state=self.file_state, todos=self.todos,
-                          settings=self.settings, ledger=self.ledger, agent=self, checkpoints=self.checkpoints)
-        try:
-            return str(tool.run(args, ctx)), False
-        except Exception as e:
-            return str(e), True
-
-    @staticmethod
-    def _hook_tool_output(value: Any) -> str:
-        """A hook's ``updatedToolOutput`` as the text the model sees."""
-        if isinstance(value, str):
-            return value
-        if isinstance(value, dict) and isinstance(value.get("stdout"), str):
-            err = value.get("stderr")
-            return value["stdout"] + (f"\n{err}" if isinstance(err, str) and err else "")
-        try:
-            return json.dumps(value, ensure_ascii=False, default=str)
-        except Exception:
-            return str(value)
-
-    def _apply_permission_updates(self, updates: list[dict[str, Any]]) -> None:
-        """``updatedPermissions`` from a PermissionRequest hook: session rules and mode changes
-        (other destinations are not written to settings files from a hook)."""
-        for upd in updates:
-            kind = str(upd.get("type") or "")
-            try:
-                if kind == "addRules":
-                    behavior = str(upd.get("behavior") or "allow")
-                    for r in upd.get("rules") or []:
-                        spec = str(r.get("toolName") or "")
-                        if r.get("ruleContent"):
-                            spec = f"{spec}({r['ruleContent']})"
-                        if spec and behavior in ("allow", "deny", "ask"):
-                            self.permissions.add_session_rule(behavior, spec)
-                elif kind == "setMode":
-                    mode = {"acceptEdits": "acceptEdits", "plan": "plan", "default": "default", "manual": "default",
-                            "bypassPermissions": "bypass", "dontAsk": "dontAsk"}.get(str(upd.get("mode") or ""))
-                    if mode:
-                        self.set_mode(mode)
-            except Exception:
-                continue
-
-    def expansion_hook(self, command_name: str, args: str, source: str, prompt: str,
-                       expansion_type: str = "slash_command") -> tuple[bool, str, str]:
-        """UserPromptExpansion hooks for a typed command that expands into a prompt.
-        Returns (allowed, extra_context, message)."""
-        res = self._hook("UserPromptExpansion", {
-            "expansion_type": expansion_type, "command_name": command_name, "command_args": args,
-            "command_source": source, "prompt": prompt})
-        if res is None:
-            return True, "", ""
-        if res.blocked or getattr(res, "stop", False):
-            return False, "", res.message or getattr(res, "stop_reason", "") or "blocked by a UserPromptExpansion hook"
-        return True, res.additional_context or "", ""
-
-    def model_switch_hook(self, phase: str, from_model: str, to_model: str, requested: str | None = None,
-                          source: str = "command") -> tuple[bool, str]:
-        """PreModelSwitch (phase "pre": returns (allowed, reason)) / PostModelSwitch (phase "post": the hook's
-        context is queued for the next prompt)."""
-        payload = {"from_model": from_model, "to_model": to_model, "requested_model": requested, "source": source,
-                   "context_tokens": int(self.conversation.token_estimate() or 0) if self.conversation.messages else 0}
-        if phase == "pre":
-            res = self._hook("PreModelSwitch", payload)
-            if res is None:
-                return True, ""
-            if res.blocked or res.permission_decision in ("deny", "ask") or getattr(res, "stop", False):
-                return False, res.message or res.permission_reason or "blocked by a PreModelSwitch hook"
-            return True, ""
-        res = self._hook("PostModelSwitch", payload)
-        if res is not None and res.additional_context:
-            self._pending_context.append(f"<system-reminder>\n{res.additional_context}\n</system-reminder>")
-        return True, ""
-
-    def _on_async_hook(self, rewake: bool) -> None:
-        """A background hook produced output; it is delivered with the next prompt or tool result."""
-
-    def _absorb_async_hooks(self) -> str:
-        """Text from finished background hooks (empty when there is none)."""
-        h = self.hooks
-        if h is None or not hasattr(h, "drain_async"):
-            return ""
-        try:
-            msgs = h.drain_async()
-        except Exception:
-            return ""
-        return "\n\n".join(f"<system-reminder>\n{m}\n</system-reminder>" for m in msgs) if msgs else ""
-
-    @staticmethod
-    def _emit_terminal_sequence(seq: str) -> None:
-        """Write an allowlisted OSC/BEL sequence a hook returned (``terminalSequence``) to the terminal."""
-        import sys
-        try:
-            if sys.stdout.isatty():
-                sys.stdout.write(seq)
-                sys.stdout.flush()
-        except Exception:
-            pass
-
-    @staticmethod
-    def _hook_failure(event: str, error: BaseException) -> Any:
-        """The hooks for *event* could not be evaluated at all. That is never a silent "allow": a PreToolUse
-        failure makes the call ask the user (and with nobody to ask, the call does not run); a PermissionRequest
-        failure leaves the prompt to the user. Every other event carries on. The failure is shown as a hook step."""
-        from axon.hooks.manager import HookResult
-        note = f"{event} hooks could not be evaluated: {type(error).__name__}: {error}"
-        res = HookResult(ran=1, warnings=[note])
-        if event == "PreToolUse":
-            res.permission_decision = "ask"
-            res.permission_reason = f"{note}. Its hooks did not check this call, so it needs your approval."
-        return res
-
-    # ── session lifecycle ───────────────────────────────────────────
-    def _hook(self, event: str, payload: dict[str, Any], tool_use_id: str = "") -> Any:
-        if self.hooks is None:
-            return None
-        try:
-            if hasattr(self.hooks, "has") and not self.hooks.has(event):
-                return None
-            sid = getattr(self.session, "active_session_id", "") or ""
-            self.hooks.session_id = sid
-            sdir = getattr(self.session, "session_dir", None)
-            if sdir is not None and sid:
-                self.hooks.transcript_path = str(self.session._file(sid)) if hasattr(self.session, "_file") else str(sdir / f"{sid}.jsonl")
-            payload = {"agent_name": self.agent_name, **payload}
-            if self.is_subagent:
-                payload.setdefault("agent_type", self.agent_name)
-            if tool_use_id and event != "PermissionRequest":
-                payload.setdefault("tool_use_id", tool_use_id)
-            self.hooks.prompt_id = getattr(self, "_prompt_id", "") or ""
-            try:
-                self.hooks.cwd = str(self.settings.workspace)
-            except Exception:
-                pass
-            res = self.hooks.run(event, payload)
-        except Exception as e:  # noqa: BLE001 - a broken hook manager must not take the turn down
-            res = self._hook_failure(event, e)
-        warnings = list(getattr(res, "warnings", None) or [])
-        sysmsg = str(getattr(res, "system_message", "") or "").strip()
-        if sysmsg:
-            warnings.append(f"hook message: {sysmsg}")
-        seq = str(getattr(res, "terminal_sequence", "") or "")
-        if seq and not self.is_subagent:
-            self._emit_terminal_sequence(seq)
-        if getattr(res, "ran", 0):
-            try:
-                self._emit(HookEvent(
-                    event=event,
-                    ran=int(res.ran),
-                    blocked=bool(res.blocked or getattr(res, "stop", False)),
-                    message=str(res.message or getattr(res, "stop_reason", "") or ""),
-                    additional_context=str(res.additional_context or ""),
-                    permission_decision=getattr(res, "permission_decision", None),
-                    warnings=tuple(warnings),
-                    tool_name=str(payload.get("tool_name", "")),
-                    tool_use_id=tool_use_id,
-                ))
-            except Exception:
-                pass
-            try:
-                from axon.session.library import preview, record_run
-                record_run("hook_run", {
-                    "event": event, "ran": int(res.ran), "blocked": bool(res.blocked or getattr(res, "stop", False)),
-                    "message": preview(res.message or getattr(res, "stop_reason", "") or ""),
-                    "additional_context": preview(res.additional_context or ""),
-                    "permission_decision": getattr(res, "permission_decision", None),
-                    "warnings": [str(w) for w in warnings], "tool_name": str(payload.get("tool_name", "")),
-                    "tool_use_id": tool_use_id,
-                }, agent=self)
-            except Exception:
-                pass
-        if warnings and self.settings.verbose:
-            import sys
-            for w in warnings:
-                try:
-                    sys.stderr.write(f"  hook warning: {w}\n")
-                except Exception:
-                    pass
-        return res
 
     def journal(self, kind: str, data: Any = None, sync: bool = False) -> None:
         """Append to the project's activity journal (axon.session.activity); never raises.
@@ -1187,6 +820,8 @@ class Agent:
                 self._cancel_provider_stream(t.ident)
                 return True
             self._last_cancel_at = now
+            if run := getattr(self, "run_state", None):
+                run.cancel()
             try:
                 n = ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(t.ident or 0), ctypes.py_object(KeyboardInterrupt))
             except Exception:
@@ -1200,6 +835,8 @@ class Agent:
         if not getattr(self, "_turn_on_main", False):
             return False
         import _thread
+        if run := getattr(self, "run_state", None):
+            run.cancel()
         _thread.interrupt_main()
         self._cancel_provider_stream(threading.main_thread().ident)
         return True
@@ -1561,206 +1198,6 @@ class Agent:
     def _encoder(self) -> Any:
         return self.provider.encode_tool_results if self.provider.name != "anthropic" else None
 
-    # ── compaction ──────────────────────────────────────────────────
-    def _compaction_provider(self) -> tuple[Any, str]:
-        """The summariser runs on settings.small_model when set (fresh provider), else the main model."""
-        model = self.settings.small_model or self.settings.model
-        provider = self.provider
-        if model != self.settings.model and type(provider).__module__.startswith("axon.providers"):
-            try:
-                provider = make_provider(model, self.settings, role="compact")
-            except Exception:
-                provider, model = self.provider, self.settings.model
-        return provider, model
-
-    def _compact_instructions(self, instructions: str) -> str:
-        if instructions:
-            return instructions
-        try:
-            from axon.agent.memory import compact_instructions
-            return compact_instructions(self.memory_text())
-        except Exception:
-            return ""
-
-    def _manual_keep(self, trigger: str) -> int | None:
-        """Turns kept word for word by a /compact you typed: just the latest one, as /compact always did, unless
-        you set ``compact_keep_turns`` yourself. Automatic compaction uses the setting (default 2)."""
-        if trigger == "manual" and "compact_keep_turns" not in getattr(self.settings, "model_fields_set", set()):
-            return 1
-        return None
-
-    def _generate_summary(self, instructions: str, keep: int | None = None, cut: int | None = None) -> tuple[str | None, Any, str]:
-        """(summary, usage, model). When the small model fails (e.g. it belongs to the provider the session
-        just switched away from), the main model writes the summary instead of a lossy heuristic one."""
-        provider, model = self._compaction_provider()
-        text = self._compact_instructions(instructions)
-        self._side_provider = provider      # so Esc aborts this stream too (it may not be self.provider)
-        try:
-            with _provider_lock(provider):
-                summary, usage = self.context.generate_summary(self.conversation, provider, model, instructions=text,
-                                                               keep_turns=keep, cut=cut)
-        finally:
-            self._side_provider = None
-        if summary is None and provider is not self.provider:
-            provider, model = self.provider, self.settings.model
-            with _provider_lock(provider):
-                summary, usage = self.context.generate_summary(self.conversation, provider, model, instructions=text,
-                                                               keep_turns=keep, cut=cut)
-        return summary, usage, model
-
-    def compact_preview(self, instructions: str = "") -> str | None:
-        """Generate the summary that compaction would use, without changing the conversation."""
-        summary, usage, model = self._generate_summary(instructions, self._manual_keep("manual"))
-        cost = _as_float(record_usage(self.ledger, model, usage, source="compact")) if usage is not None else 0.0
-        if usage is not None:
-            self._log_usage(model, usage, cost, "compact")
-        n = len(self.conversation.messages)
-        t = self.conversation.token_estimate()
-        self._emit(CompactionEvent(trigger="preview", messages_before=n, messages_after=n, tokens_before=t, tokens_after=t,
-                                   usage=usage, cost=cost, model=model, summary=(summary or "")[:4000], preview=True))
-        self._pending_summary = summary
-        return summary
-
-    def compact(self, trigger: str = "manual", instructions: str = "", summary: str | None = None,
-                usage_in: Any = None, model_in: str = "", cut: int | None = None) -> bool:
-        """Summarize older turns (PreCompact hook first) on the cheap model. Pass ``summary`` (e.g. from
-        :meth:`compact_preview`) to apply an already generated summary; *usage_in* / *model_in* are what writing it
-        cost and *cut* the number of messages it covers (a background summary). Returns True if the conversation really
-        became smaller. Nothing is asked for or changed when no cut frees enough; when the summary call fails, the
-        checkpoint Axon builds itself is used alone and the event says ``fallback``."""
-        if trigger != "background":
-            try:
-                from axon.agent.compaction import cancel_background
-                cancel_background(self)      # its cut no longer matches once this compaction rewrites the history
-            except Exception:
-                pass
-        keep = self._manual_keep(trigger)
-        if cut is None and summary is None:
-            plan = self.context.plan(self.conversation, trigger, keep)
-            cut = plan.cut if plan is not None else 0
-        elif cut is None:
-            cut = self.context.split_point(self.conversation, keep)     # where compact_preview cut for this summary
-        if cut <= 0:
-            return False    # no cut frees enough: a paid summary call would change nothing worth it
-        res = self._hook("PreCompact", {"trigger": trigger, "custom_instructions": instructions or None})
-        if res is not None and getattr(res, "blocked", False):
-            n = len(self.conversation.messages)
-            t = self.conversation.token_estimate()
-            self._emit(CompactionEvent(trigger=trigger, messages_before=n, messages_after=n, tokens_before=t, tokens_after=t, blocked_by_hook=True))
-            return False
-        before = len(self.conversation.messages)
-        tokens_before = self.conversation.token_estimate()
-        need = self.context.min_gain(self.conversation, trigger)
-        usage, cost, model = None, 0.0, ""
-        if summary is not None and usage_in is not None:
-            usage, model = usage_in, model_in or self.settings.model
-            cost = _as_float(record_usage(self.ledger, model, usage, source="compact"))
-            self._log_usage(model, usage, cost, "compact")
-        if summary is None:
-            summary, usage, model = self._generate_summary(instructions, keep, cut)
-            if usage is not None:
-                cost = _as_float(record_usage(self.ledger, model, usage, source="compact"))
-                self._log_usage(model, usage, cost, "compact")
-        original = (self.conversation.messages, getattr(self.conversation, "checkpoint", None), getattr(self.context, "last_receipt", None))
-        self.context._summarize_older_turns(self.conversation, summary_text=summary, cut=cut)
-        tokens_after = self.conversation.token_estimate()
-        changed = self.conversation.messages is not original[0] and tokens_after < tokens_before
-        if not changed:         # the summary is no smaller than what it would replace: keep the conversation
-            self.conversation.messages, self.conversation.checkpoint, self.context.last_receipt = original  # type: ignore[attr-defined]
-            tokens_after = tokens_before
-        if trigger != "manual":
-            self._consecutive_compactions = 0 if tokens_before - tokens_after >= need else self._consecutive_compactions + 1
-        fallback = changed and summary is None
-        if fallback:
-            summary = str(self.conversation.messages[0].get("content"))
-            model = model if usage is not None else ""      # no model wrote this
-        if changed and isinstance(getattr(self.context, "last_receipt", None), dict):
-            self.context.last_receipt["trigger"] = trigger
-        self._emit(CompactionEvent(
-            trigger=trigger,
-            messages_before=before,
-            messages_after=len(self.conversation.messages),
-            tokens_before=tokens_before,
-            tokens_after=tokens_after,
-            usage=usage,
-            cost=cost,
-            model=model,
-            summary=(summary or "")[:4000],
-            fallback=fallback,
-        ))
-        self.journal("compact", {"trigger": trigger, "messages_before": before, "messages_after": len(self.conversation.messages),
-                                 "tokens_before": tokens_before, "tokens_after": tokens_after, "changed": changed, "fallback": fallback,
-                                 "cost_usd": round(float(cost or 0), 6)})
-        if changed:
-            self.last_compaction = trigger
-            # A typed record, so a resumed session replays the compacted history (not everything before it)
-            # and its ledger still counts the summary call.
-            record: dict[str, Any] = {"messages": self.conversation.messages, "trigger": trigger,
-                                      "checkpoint": getattr(self.conversation, "checkpoint", None)}
-            if usage is not None and hasattr(usage, "input"):
-                record["model"] = model
-                record["usage"] = {k: int(getattr(usage, k, 0) or 0) for k in ("input", "output", "cache_read", "cache_write", "reasoning")}
-            try:
-                self.session.append("compaction", record)
-            except Exception:
-                pass
-            # Re-read instructions and git state from disk, and let SessionStart hooks re-inject context.
-            self._git_snapshot = None
-            self._repo_map = None
-            self.reload_memory()
-            self._post_compact_context = self._reread_recent_files()
-            if self._session_started and not self.is_subagent:
-                self.start_session("compact")
-        self._hook("PostCompact", {"trigger": trigger, "compacted": changed,
-                                   "compact_summary": (summary or "")[:20_000], "summary": (summary or "")[:4000]})
-        return changed
-
-    def _server_compaction_covers(self, system_blocks: list[dict[str, Any]], tool_schemas: list[dict[str, Any]]) -> bool:
-        """True while the API compacts by itself (so the client waits), unless the prompt is well past the point
-        (the safety net: a tenth of the window over it)."""
-        try:
-            from axon.agent.compaction import server_active
-            if not server_active(self):
-                return False
-            window = self.context.context_window(self.settings.model)
-            return self.context.projected_tokens(self.conversation, system_blocks, tool_schemas) < \
-                self.context.threshold(self.settings.model) + window // 10
-        except Exception:
-            return False
-
-    def _recent_edited_files(self, limit: int = POST_COMPACT_FILES) -> list[str]:
-        """Most recently written/edited file paths, newest first, from the turn traces."""
-        seen: list[str] = []
-        for tr in reversed(self.traces):
-            for st in reversed(list(tr.steps)):
-                if st.kind != "tool" or st.data.get("name") not in WRITE_TOOLS or st.data.get("is_error"):
-                    continue
-                inp = st.data.get("input") or {}
-                path = next((str(inp.get(k)) for k in FILE_PATH_KEYS if isinstance(inp, dict) and inp.get(k)), "")
-                if path and path not in seen:
-                    seen.append(path)
-                if len(seen) >= limit:
-                    return seen
-        return seen
-
-    def _reread_recent_files(self) -> str:
-        """After compaction the summary loses exact file contents: re-read the files edited most
-        recently (capped) so the model keeps working on their current state."""
-        total = self.context.reread_chars(self.conversation, POST_COMPACT_FILES * POST_COMPACT_FILE_CHARS)
-        files = self._recent_files.load(self._recent_edited_files(), self.settings.workspace, max_chars=POST_COMPACT_FILE_CHARS,
-                                        total_chars=total, on_read=self.file_state.record_read)
-        from axon.agent import shell_notices
-        from axon.agent.subagent import running_note
-        # Subagents and background commands as they were at the compaction.
-        self._running_subagents = "\n\n".join(t for t in (running_note(self), shell_notices.running_note(self)) if t)
-        return "\n\n".join(t for t in (files, self._running_subagents) if t)
-
-    def _refresh_recent_files(self) -> bool:
-        """Drop re-read copies whose file changed since. True when the block changed."""
-        if not self._recent_files.refresh():
-            return False
-        self._post_compact_context = "\n\n".join(t for t in (self._recent_files.text(), self._running_subagents) if t)
-        return True
 
     # ── main loop ───────────────────────────────────────────────────
     def run_turn(self, user_input: str, *, typed_text: str | None = None, origin: str = "unknown") -> TurnResult:
@@ -1800,6 +1237,7 @@ class Agent:
         )
         self.traces.append(trace)
         self._trace = trace
+        self.run_state = RunState()
         result: TurnResult | None = None
         self._full_outputs: dict[str, str] = {}
         self._call_meta: dict[str, Any] = {}
@@ -1826,6 +1264,7 @@ class Agent:
             if result is not None:
                 result.verification = verification
             user_interrupted(self, turn_error, result)
+            self.run_state.finish(result.stop_reason if result is not None else "", turn_error)
             self.message_queue.requeue_uncommitted()
             try:
                 u = result.usage if result is not None else None
@@ -2082,62 +1521,6 @@ class Agent:
                 del ms[idx]
         return restore
 
-    def _record_call(self, turn: AssistantTurn | None, outcome: str, err: BaseException | None, iteration: int,
-                     fingerprint: dict[str, Any] | None, context_tokens: int) -> tuple[float, str]:
-        """Ledger, usage log, LLMCallEnd and cache status for one finished model call. Returns (cost, model)."""
-        cost = 0.0
-        call_model = (getattr(turn, "model", None) if turn is not None else None) or self.settings.model
-        cut = Usage()
-        if turn is not None:
-            cost = _as_float(record_usage(self.ledger, call_model, turn.usage, source="main" if not self.is_subagent else self.agent_name))
-        elif outcome == "error":
-            cut = getattr(self, "_cut_usage", None) or Usage()
-            self._cut_usage = Usage()
-            if cut.input or cut.output or cut.cache_read or cut.cache_write:
-                cost = _as_float(record_usage(self.ledger, call_model, cut, source="main" if not self.is_subagent else self.agent_name))
-            else:
-                cut = Usage()
-        self._last_cut_usage = cut
-        t0, t1 = self._last_call_window
-        cache_status = None
-        if turn is not None and fingerprint is not None:
-            cache_status = self._cache_status(fingerprint, turn.usage, iteration, context_tokens,
-                                              getattr(turn, "diagnostics", None))
-        self._annotate_manifest(cost, cache_status, call_model, turn)
-        if turn is not None:
-            self._log_usage(call_model, turn.usage, cost, self.agent_name if self.is_subagent else "main", t1 - t0)
-        elif cut != Usage():
-            self._log_usage(call_model, cut, cost, self.agent_name if self.is_subagent else "main", t1 - t0)
-        self._emit(LLMCallEnd(
-            iteration=iteration,
-            model=call_model,
-            usage=turn.usage if turn is not None else cut,
-            cost=cost,
-            duration_s=max(0.0, t1 - t0),
-            stop_reason=turn.stop_reason if turn is not None else "error",
-            started_at=t0,
-            ended_at=t1,
-            tool_use_count=len(turn.tool_uses) if turn is not None else 0,
-            text_chars=len(turn.text) if turn is not None else 0,
-            outcome=outcome,
-            error=str(err) if err else "",
-            cost_breakdown=cost_breakdown(call_model, turn.usage if turn is not None else cut) if (turn is not None or cut != Usage()) else {},
-            cache_miss_cause=cache_status.cause if cache_status is not None else "",
-            cache_miss_detail=self._cache_detail(call_model, turn, cache_status),
-            context_used=context_tokens,
-            context_window=self.context.context_window(self.settings.model),
-        ))
-        try:   # the session record keeps the context size too, so a restored turn shows the same gauge
-            if isinstance(self._call_meta, dict):
-                self._call_meta["context_used"] = int(context_tokens or 0)
-                self._call_meta["context_window"] = int(self.context.context_window(self.settings.model) or 0)
-        except Exception:
-            pass
-        if cache_status is not None:
-            self._emit(cache_status)
-        if not self.is_subagent:
-            self._budget_notices()
-        return cost, call_model
 
     def _budget_notices(self) -> None:
         """A quiet notice, once each, when the session, daily or monthly budget reaches 50, 80 and 100 percent."""
@@ -2232,32 +1615,6 @@ class Agent:
         except Exception:
             return 0.0
 
-    def _recover_from_overflow(self, attempt: int) -> bool:
-        """The provider refused the request as too large, or the context filled mid-reply. Shrink oversized
-        messages and tool results, and summarize older turns, each attempt harder. True if anything shrank."""
-        before = self.conversation.token_estimate()
-        # Summarize first: afterwards the old results are placeholders, and an error in them could not reach the summary.
-        try:
-            self.compact(trigger="overflow")
-        except Exception as e:
-            self.journal("error", {"error": f"compaction after overflow failed: {type(e).__name__}: {e}"[:2000]})
-        # Sized from the request that failed, not the window on record: a provider's real limit can be lower.
-        limit = max(large_input.MIN_RECOVERY_LIMIT, before // (4 if attempt == 1 else 16))
-        large_input.shrink_messages(self.conversation.messages, limit)
-        self.context._trim_large_results(self.conversation)
-        if attempt > 1 or self.conversation.token_estimate() > before // 2:
-            self.context._evict_stale_results(self.conversation)
-        after = self.conversation.token_estimate()
-        self.journal("context_overflow", {"attempt": attempt, "tokens_before": before, "tokens_after": after})
-        return after < before
-
-    def _drop_from(self, message: dict[str, Any]) -> None:
-        """Remove *message* and everything after it. Found by identity: compaction or the history window
-        may have shortened the list since the message was added."""
-        messages = self.conversation.messages
-        index = next((i for i, m in enumerate(messages) if m is message), None)
-        if index is not None:
-            del messages[index:]
 
     def _stop_result(self, text: str, reason: str, iterations: int, tool_calls: int, usage: Usage, error: str | None = None) -> TurnResult:
         self._phase = "idle"
@@ -2907,511 +2264,9 @@ class Agent:
             return self._stop_result((final_text + "\n\n" if final_text else "") + msg, "budget_exceeded", iterations, tool_calls, usage)
         return None
 
-    def _request_info(self, system_blocks: list[dict[str, Any]], tool_schemas: list[dict[str, Any]], iteration: int) -> LLMRequestInfo:
-        sys_text = "".join(str(b.get("text", "")) for b in system_blocks)
-        markers = sum(1 for b in system_blocks if isinstance(b, dict) and "cache_control" in b)
-        markers += sum(1 for t in tool_schemas if isinstance(t, dict) and "cache_control" in t)
-        for m in self.conversation.messages[-6:]:
-            c = m.get("content")
-            if isinstance(c, list):
-                markers += sum(1 for b in c if isinstance(b, dict) and "cache_control" in b)
-        return LLMRequestInfo(
-            iteration=iteration,
-            model=self.settings.model,
-            max_tokens=self._max_output_tokens(),
-            effort=str(self.settings.effort),
-            thinking=bool(self.settings.thinking),
-            message_count=len(self.conversation.messages),
-            system_tokens=int(len(sys_text) / 3.7),
-            tool_schema_tokens=int(len(json.dumps(tool_schemas, default=str, separators=(",", ":"))) / 4.0),
-            conversation_tokens=self.conversation.token_estimate(),
-            tool_count=len(tool_schemas),
-            cache_markers=markers,
-            provider=str(getattr(self.provider, "name", "")),
-            prompt_tools=self._prompt_tools_active(),
-        )
-
-    def _prompt_tools_active(self) -> bool:
-        """True when the endpoint has no native tool calling and the tools are described in the prompt."""
-        check = getattr(self.provider, "_prompt_tools_mode", None)
-        try:
-            return bool(check()) if callable(check) else False
-        except Exception:
-            return False
-
-    def _call_model(self, system_blocks: list[dict[str, Any]], tool_schemas: list[dict[str, Any]], iteration: int = 0) -> tuple[AssistantTurn | None, str, BaseException | None]:
-        """Stream one model call. Returns (turn, outcome, error) with outcome ok|interrupted|error.
-
-        Transient failures are retried (with backoff) only before any content was streamed."""
-        try:
-            self._emit(self._request_info(system_blocks, tool_schemas, iteration))
-        except Exception:
-            pass
-        started = time.time()
-        try:    # the Messages API task budget (the provider adds it only where the model and endpoint take it)
-            self.provider.task_budget_tokens = getattr(self.settings, "task_budget_tokens", None)
-        except Exception:
-            pass
-        steer_on = self.steer_interrupts_on() and not getattr(self, "_no_steer_interrupt", False)
-        self._steer_abort = False
-        self._call_after_steer, self._after_steer = self._after_steer, False
-        self._call_gen += 1
-        gen = self._call_gen
-        self._call_started = time.monotonic()
-        self._stream_events = 0
-        self._phase = "streaming"
-        watch = self._start_steer_watch(gen) if steer_on else None
-        try:
-            return self._call_model_inner(system_blocks, tool_schemas, iteration, started, steer_on, gen)
-        finally:
-            if self._phase == "streaming":
-                self._phase = "tools"
-            if watch is not None:
-                watch[0].set()
-                with self._steer_lock():     # a cancel already under way finishes; none can start after this call
-                    pass
-                watch[1].join(1.0)
-
-    def _refresh_provider_clients(self) -> None:
-        for provider in (self.provider, getattr(self, "_side_provider", None)):
-            refresh = getattr(provider, "refresh_client", None)
-            if callable(refresh):
-                try:
-                    refresh()
-                except Exception:
-                    pass
-
-    def _steer_lock(self) -> threading.Lock:
-        lock = self.__dict__.get("_steer_cancel_lock")
-        if lock is None:
-            lock = self.__dict__.setdefault("_steer_cancel_lock", threading.Lock())
-        return lock
-
-    def _start_steer_watch(self, gen: int) -> tuple[threading.Event, threading.Thread]:
-        """While a call streams, watch for a typed message: a stream blocked on a silent server never yields an
-        event to notice it on, so the watcher aborts that read from outside (the provider's own cancel).
-
-        Single-shot and bound to its own call (*gen*): it never cancels a later call's connection, never fires
-        in the first moments of a request, and at most once per STEER_MIN_GAP_S."""
-        stop = threading.Event()
-        ident = threading.get_ident()
-        lock = self._steer_lock()
-
-        def run() -> None:
-            while not stop.wait(0.05):
-                with lock:
-                    if stop.is_set() or not self._steer_ready(gen):
-                        continue
-                    self._steer_abort = True
-                    self._last_steer_abort = time.monotonic()
-                    self._cancel_provider_stream(ident)
-                return
-        thread = threading.Thread(target=run, name="axon-steer-watch", daemon=True)
-        thread.start()
-        return stop, thread
-
-    def _call_model_inner(self, system_blocks: list[dict[str, Any]], tool_schemas: list[dict[str, Any]], iteration: int,
-                          started: float, steer_on: bool, gen: int | None = None) -> tuple[AssistantTurn | None, str, BaseException | None]:
-        attempt = 0
-        healed = False
-        gen = self._call_gen if gen is None else gen
-        while True:
-            partial_text: list[str] = []
-            emitted = False
-            lock = _provider_lock(self.provider)
-            try:
-                with lock:
-                    from axon.providers import toolflow
-                    toolflow.set_hints(serial_tools=int(getattr(self.settings, "parallel_tools", 1) or 0) <= 1,
-                                       **self._tool_search_hints())
-                    from axon.agent import context_edit as _ctx_edit, speed as _speed
-                    _ctx_edit.arm(self)       # server-side clearing of old tool results, where the provider and model allow it
-                    from axon.agent import client_budget as _cb, client_context as _cc
-                    _sent_messages, _client_edit = _cc.view(self, system_blocks, tool_schemas)   # old results stubbed in the request copy only
-                    if _client_edit is not None:
-                        self._emit(_client_edit)  # one line: 'cleared 12 old tool results · saved ~38k tokens'
-                    stream: Iterator[StreamEvent] = self.provider.stream(
-                        model=self.settings.model,
-                        system=_cb.with_note(self, system_blocks),     # client-side task budget note (no-op with a native one)
-                        messages=_sent_messages,
-                        tools=tool_schemas,
-                        max_tokens=self._max_output_tokens(),
-                        effort=_speed.prepare(self, iteration),   # fast-mode flag, auto per-message effort (agent/speed.py)
-                        thinking=self.settings.thinking,
-                    )
-                    think_started: float | None = None
-                    for event in stream:
-                        if isinstance(event, (TextDelta, ToolUseStart)):
-                            emitted = True
-                        if isinstance(event, (ToolUseStart, ToolBatchStart)):
-                            self._phase = "tool_call"       # past this point a typed message waits for the tool boundary
-                        if isinstance(event, TextDelta):
-                            partial_text.append(event.text)
-                        # Thinking blocks are timed the way the live view times them: from the first thinking
-                        # chunk to the first text or tool call (or the end of the stream).
-                        if isinstance(event, ThinkingDelta):
-                            if think_started is None:
-                                think_started = time.time()
-                        elif think_started is not None and isinstance(event, (TextDelta, ToolBatchStart)):
-                            self._think_blocks.append(round(max(0.1, time.time() - think_started), 3))
-                            think_started = None
-                        self._emit(event)
-                        self._stream_events += 1
-                        if steer_on and self._steer_ready(gen):
-                            self._last_steer_abort = time.monotonic()
-                            close = getattr(stream, "close", None)
-                            if callable(close):
-                                try:
-                                    close()
-                                except Exception:
-                                    pass
-                            raise _SteerAbort()
-                    if think_started is not None:
-                        self._think_blocks.append(round(max(0.1, time.time() - think_started), 3))
-                    turn = self.provider.finalize()
-                    from axon.agent.exact_count import note_call as _note_call
-                    _note_call(self, turn, system_blocks, tool_schemas)   # calibrate the estimate against the reported prompt size
-                    _edit_event = _ctx_edit.collect(self)
-                    if _edit_event is not None:
-                        self._emit(_edit_event)   # one line: 'cleared 12 old tool results · saved ~38k tokens'
-                self._last_call_window = (started, time.time())
-                return self._normalize_turn(turn), "ok", None
-            except (_SteerAbort, KeyboardInterrupt) as stop:
-                if isinstance(stop, _SteerAbort) or (self._steer_abort and self._phase == "streaming" and self._steer_pending()):
-                    self._last_call_window = (started, time.time())
-                    text = "".join(partial_text).rstrip()
-                    self._after_steer = True
-                    steer_usage = Usage()
-                    try:    # the cut call was still processed (and billed) up to here: keep what the provider reported
-                        with lock:
-                            steer_usage = getattr(self.provider.finalize(), "usage", None) or Usage()
-                    except BaseException:
-                        pass
-                    return AssistantTurn(blocks=[TextBlock(text=text)] if text else [], stop_reason="end_turn",
-                                         usage=steer_usage), "steered", None
-                text = ""
-                usage = Usage()
-                try:
-                    with lock:
-                        t = self.provider.finalize()
-                    text = t.text or ""
-                    usage = t.usage
-                except BaseException:
-                    pass
-                text = (text or "".join(partial_text)).rstrip()
-                full = f"{text}\n\n{INTERRUPTED_NOTE}" if text else INTERRUPTED_NOTE
-                self._last_call_window = (started, time.time())
-                # Never replay partial tool calls: their arguments are incomplete and unpaired.
-                return AssistantTurn(blocks=[TextBlock(text=full)], stop_reason="end_turn", usage=usage), "interrupted", None
-            except Exception as e:
-                if not emitted and not healed and self._call_after_steer and _is_transport_failure(e):
-                    # The call right after a steer interrupt hit a transport error: heal quietly. Evict the whole
-                    # connection pool, retry this step at once, and stop interrupting for the rest of the session
-                    # (messages are then read at the next step). The user's message is already in the history.
-                    healed = True
-                    self._steer_paused = True
-                    self._refresh_provider_clients()
-                    self.journal("steer", {"action": "healed", "error": f"{type(e).__name__}: {e}"[:500], "iteration": iteration})
-                    self._emit(ContextEditEvent(cleared_tool_uses=0, cleared_input_tokens=0, message="steering: interrupts paused for this session "
-                                     "after a connection error; messages will be read at the next step"))
-                    continue
-                if not emitted and attempt < self.max_retries and self._should_retry(e):
-                    attempt += 1
-                    delay = self.retry_backoff_s * (2 ** (attempt - 1))
-                    self._emit(RetryEvent(attempt=attempt, max_attempts=self.max_retries, delay_s=delay,
-                                          error=f"{type(e).__name__}: {e}", iteration=iteration))
-                    self.journal("retry", {"attempt": attempt, "max_attempts": self.max_retries, "delay_s": delay,
-                                           "error": f"{type(e).__name__}: {e}"[:1000], "iteration": iteration})
-                    try:
-                        interruptible.sleep(delay)
-                    except KeyboardInterrupt:
-                        return AssistantTurn(blocks=[TextBlock(text=INTERRUPTED_NOTE)]), "interrupted", None
-                    continue
-                self._last_call_window = (started, time.time())
-                self._cut_usage = Usage()
-                try:       # a stream cut part-way was still processed (and billed) by the provider: keep what it reported
-                    with lock:
-                        self._cut_usage = self.provider.finalize().usage
-                except BaseException:
-                    pass
-                return None, "error", e
-
-    def _should_retry(self, exc: BaseException) -> bool:
-        """Retry only when the provider did not already retry internally (Axon's own providers do)."""
-        if getattr(exc, "retryable", None) is False:
-            return False
-        if type(self.provider).__module__.startswith("axon.providers"):
-            return False
-        return _is_retryable(exc)
-
-    @staticmethod
-    def _normalize_turn(turn: AssistantTurn) -> AssistantTurn:
-        """Replace an empty assistant turn (which providers reject on replay) with a placeholder."""
-        native = turn.native
-        native_empty = native is None or native == [] or (
-            isinstance(native, dict) and not native.get("content") and not native.get("tool_calls")
-        )
-        if not turn.blocks and native_empty:
-            return AssistantTurn(blocks=[TextBlock(text="(no response)")], stop_reason=turn.stop_reason, usage=turn.usage)
-        return turn
-
-    @staticmethod
-    def _observations(tool_uses: list[ToolUseBlock], results: list[ToolResultBlock], iteration: int) -> list[dict[str, Any]]:
-        """Structured metadata about tool results fed into the next model call (for the UI)."""
-        out: list[dict[str, Any]] = []
-        total = len(tool_uses)
-        for idx, (tu, res) in enumerate(zip(tool_uses, results), 1):
-            c_str = str(res.content) if res else ""
-            lines = c_str.splitlines()
-            target = (
-                tu.input.get("path") or tu.input.get("command") or tu.input.get("pattern")
-                or tu.input.get("query") or tu.input.get("url") or ""
-            ) if isinstance(tu.input, dict) else ""
-            out.append({
-                "id": tu.id,
-                "name": tu.name,
-                "input": dict(tu.input) if isinstance(tu.input, dict) else {},
-                "target": str(target)[:70],
-                "lines": len(lines),
-                "bytes": len(c_str.encode("utf-8", errors="replace")),
-                "tokens": max(1, int(len(c_str) / 3.7)),
-                "preview": (lines[0].strip() if lines else "(No output text returned)")[:90],
-                "is_error": bool(res.is_error) if res else True,
-                "source_round": iteration,
-                "dest_call": iteration + 1,
-                "obs_num": idx,
-                "total_in_round": total,
-            })
-        return out
-
-    # ── tool execution ──────────────────────────────────────────────
-    def _parallel_safe(self, tu: ToolUseBlock) -> bool:
-        if tu.name in PARALLEL_SAFE_TOOLS:
-            return True
-        if getattr(tu, "parse_error", None):
-            return False   # answered with an error, never run: keep it out of the parallel pool
-        try:
-            from axon.tools.base import is_serial
-            return not is_serial(self.registry.get(tu.name))   # a tool marked serial never runs beside another call
-        except Exception:
-            return True  # unknown tools resolve instantly to an error result
-
-    def _execute_batch(self, tool_uses: list[ToolUseBlock]) -> list[ToolResultBlock]:
-        """Execute tool uses. Every slot is pre-allocated so each tool_use gets a result (Law 1).
-        Read-only tools (and Task) run concurrently, bounded by settings.parallel_tools."""
-        has_tasks = any(tu.name == "Task" for tu in tool_uses)
-        workers = max(1, min(int(self.settings.parallel_tools or 1), len(tool_uses)))
-        parallel = all(self._parallel_safe(tu) for tu in tool_uses) and (
-            (len(tool_uses) > 1 and workers > 1) or has_tasks
-        )
-        if tool_uses:
-            self._emit(
-                ToolBatchStart(
-                    total_count=len(tool_uses),
-                    tools=tool_uses,
-                    user_prompt=self._current_turn_prompt,
-                    mode=self.settings.mode,
-                    parallel=parallel,
-                )
-            )
-
-        results: list[ToolResultBlock | None] = [None] * len(tool_uses)
-        self._partial_results = results
-        self._batch_parallel = parallel
-        self._batch_cancel = threading.Event()
-        self._batch_threads = {}
-        self._save_early = len(tool_uses) > 1
-
-        if parallel:
-            pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="axon-tool")
-            # Number the batch's subagents in the order the model asked for them, before any thread starts,
-            # so "Subagent 1" is always the first Task call (not whichever thread happened to run first).
-            batch_nums: set[int] = set()
-            for tu in tool_uses:
-                if tu.name == "Task" and isinstance(tu.input, dict) and str(tu.input.get("prompt") or tu.input.get("subtask") or "").strip():
-                    batch_nums.add(self.subagents.reserve(tu.id))  # same check TaskTool.run makes, so rejected calls leave no gap
-            try:
-                monitored = has_tasks and self._interactive_monitor()
-                if monitored:                # from before the first thread starts: no "subagent started" line above the frame
-                    self._held_events = []
-                future_map = {pool.submit(self._run_one, tu): idx for idx, tu in enumerate(tool_uses)}
-                if monitored:
-                    try:
-                        from axon.ui.subagent_monitor import run_live_subagent_monitor
-                        with _pause_input():
-                            run_live_subagent_monitor(future_map, self.subagents, agent=self)
-                    except Exception as e:  # a monitor/UI bug must not cancel the batch
-                        self.journal("error", {"error": f"live subagent monitor failed: {type(e).__name__}: {e}"})
-                    finally:
-                        held, self._held_events = self._held_events or [], None
-                        self._deliver_after_monitor(held, tool_uses, batch_nums)
-                pending = set(future_map)
-                while pending:
-                    done, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
-                    for fut in done:
-                        idx = future_map[fut]
-                        try:
-                            results[idx] = fut.result()
-                        except Exception as e:
-                            results[idx] = self._error_result(tool_uses[idx], f"Tool error: {type(e).__name__}: {e}")
-            except BaseException:
-                self._batch_cancel.set()
-                pool.shutdown(wait=False, cancel_futures=True)
-                self._cancel_server_calls()
-                if has_tasks:
-                    # Nobody waits for the batch any more: stop the subagents it waited for instead of letting them
-                    # keep calling the model and editing files. The ones in the background were meant to go on.
-                    try:
-                        self.subagents.cancel_all(waited_only=True)
-                    except Exception:
-                        pass
-                raise
-            pool.shutdown(wait=True)
-        else:
-            for idx, tu in enumerate(tool_uses):
-                try:
-                    results[idx] = self._run_one(tu)
-                except Exception as e:
-                    results[idx] = self._error_result(tu, f"Tool error: {type(e).__name__}: {e}")
-
-        final: list[ToolResultBlock] = []
-        for r, tu in zip(results, tool_uses):
-            final.append(r if r is not None else self._error_result(tu, "Tool execution did not produce a result."))
-
-        return final
-
-    def _cancel_server_calls(self) -> None:
-        """Esc during a parallel batch: tell the MCP servers whose calls still run to stop working on them."""
-        for tid, name in list(self._batch_threads.items()):
-            try:
-                client = getattr(getattr(self.registry.get(name), "_connection", None), "client", None)
-                if client is not None:
-                    client.cancel_thread_call(tid, "interrupted by the user")
-            except Exception:
-                continue
-
-    def _save_result_early(self, res: ToolResultBlock, name: str) -> None:
-        """A call that may have changed something is finished while others of its batch still run: its result is saved at once,
-        so after a crash the model knows it was done. The batch's own record replaces it."""
-        if not self._save_early:
-            return
-        try:
-            if getattr(self.registry.get(name), "readonly", False) is True:
-                return
-            save = getattr(self.session, "append_early_result", None)
-            if callable(save):
-                save(res)
-        except Exception:
-            pass
-
-    def _deliver_after_monitor(self, held: list[Any], tool_uses: list[ToolUseBlock], batch_nums: set[int]) -> None:
-        """Print a fan-out once the live monitor closes: the summary of this batch's subagents, then each Task
-        call with its result card, in the order the model asked for them. The subagents' own step-by-step events
-        were on screen in the monitor; the summary lists them again grouped by subagent (normal trace level and up)."""
-        tasks = [t for t in self.subagents.all_tasks() if t.index in batch_nums]
-        if tasks:
-            try:
-                from axon.ui.render import render_subagent_dashboard
-                render_subagent_dashboard(tasks, step_events=[ev for ev in held if type(ev).__name__ == "SubagentStep"],
-                                          level=int(getattr(self.renderer, "level", 1)))
-            except Exception:
-                pass
-        order = {tu.id: i for i, tu in enumerate(tool_uses)}
-        quiet = ("SubagentEvent", "SubagentStep")     # the summary above covers these; a held retry is still shown
-        rank = lambda ev: order.get(getattr(ev, "id", None) or getattr(ev, "tool_use_id", None), -1)  # noqa: E731
-        for ev in sorted(held, key=rank):
-            self._deliver(ev, show=type(ev).__name__ not in quiet, held=True)
-
-    def _interactive_monitor(self) -> bool:
-        if self.is_subagent or self.on_event is None:
-            return False
-        import sys
-        try:
-            return bool(sys.stdin.isatty() and sys.stdout.isatty())
-        except Exception:
-            return False
-
-    def _error_result(self, block: ToolUseBlock, content: str) -> ToolResultBlock:
-        res = ToolResultBlock(tool_use_id=block.id, content=content, is_error=True)
-        self._emit(ToolExecutionResult(id=block.id, name=block.name, input=block.input, content=content, is_error=True))
-        return res
-
-    def _perm_event(self, block: ToolUseBlock, outcome: str, reason: str, source: str, approval: str | None = None,
-                    rule: str = "") -> None:
-        self._emit(PermissionDecisionEvent(id=block.id, tool=block.name, outcome=outcome, reason=reason, source=source,
-                                           approval=approval, rule=str(rule or ""),
-                                           mode=str(getattr(self.settings, "mode", "") or "")))
-        try:
-            self.session.append_permission(block.id, block.name, outcome, reason, source=source, approval=approval)
-        except Exception:
-            pass
-        if source in ("user", "hook", "no-approver") or outcome == "deny":
-            self.journal("permission", {"tool_use_id": block.id, "tool": block.name, "outcome": outcome, "reason": reason,
-                                        "source": source, "approval": approval})
-        if outcome == "deny" and source != "hook":
-            self._hook("PermissionDenied", {"tool_name": block.name, "tool_input": block.input if isinstance(block.input, dict) else {},
-                                            "reason": reason, "source": source}, tool_use_id=block.id)
 
     _FULL_OUTPUT_RE = re.compile(r"\(full output, [\d,]+ chars, saved to (.+?\.txt)\)")   # a folder name may hold ")"
 
-    def _note_full_output(self, block: ToolUseBlock, text: str) -> None:
-        """Remember a complete-output file a tool saved itself (Bash), so the transcript references it."""
-        m = self._FULL_OUTPUT_RE.search(text) if "(full output, " in text else None
-        if m:
-            if not isinstance(getattr(self, "_full_outputs", None), dict):
-                self._full_outputs = {}
-            self._full_outputs[block.id] = m.group(1)
-
-    def _cap_output(self, text: str, block: ToolUseBlock | None = None) -> str:
-        """Shorten a tool output for the model. The complete output is never dropped: it is saved to
-        ``projects/<key>/outputs/<session>/<tool_use_id>.txt`` and referenced from the result."""
-        cap = tool_output.limit_for(self.settings, block.name if block is not None else "")
-        saved_by_tool = (getattr(self, "_full_outputs", None) or {}).get(block.id, "") if block is not None else ""
-        if saved_by_tool and tool_output.size(text) <= cap + 4096:
-            return text  # the tool already cut it to the cap (its markers/notes add a little) and saved it in full
-        if cap > 0 and tool_output.size(text) > cap:
-            where = saved_by_tool
-            try:
-                if where:
-                    raise StopIteration  # the tool already saved its complete output (e.g. Bash)
-                from axon import storage
-                name = f"{block.id}-{block.name}" if block is not None else f"output-{int(time.time() * 1000)}"
-                saved = storage.save_full_output(self.settings.workspace,
-                                                 str(getattr(self.session, "active_session_id", "") or ""), name, text)
-                if saved is not None:
-                    where = str(saved)
-                    if block is not None:
-                        if not isinstance(getattr(self, "_full_outputs", None), dict):
-                            self._full_outputs = {}
-                        self._full_outputs[block.id] = where
-            except StopIteration:
-                pass
-            except Exception:
-                where = ""
-            return tool_output.shorten(text, cap, where)
-        return text
-
-    def _grant_session(self, tool_name: str) -> None:
-        """'Don't ask again this session': allow every call of *tool_name* until the session ends."""
-        try:
-            add = getattr(self.permissions, "add_session_rule", None)
-            if callable(add):
-                add("allow", tool_name)
-                return
-        except Exception:
-            pass
-        self._grant_always(tool_name, {})
-
-    def _grant_always(self, tool_name: str, args: dict[str, Any]) -> None:
-        try:
-            grant_for = getattr(self.permissions, "grant_for", None)
-            if callable(grant_for):
-                grant_for(tool_name, args, self.settings.workspace)
-                return
-            from axon.permissions.rules import Rule
-            self.permissions.grant_persistent(Rule(tool=tool_name, pattern="*"), self.settings.workspace)
-        except Exception:
-            pass
 
     def _model_written_prompt_flag(self) -> bool:
         return bool(self.__dict__.get("_model_written_prompt", False))
@@ -3440,367 +2295,4 @@ class Agent:
         except Exception:
             pass
 
-    def _after_file_access(self, tool_name: str, args: dict[str, Any], content: str) -> str:
-        """On-demand memory (nested AXON.md, path-scoped rules) and MEMORY.md size checks."""
-        target: str | None = None
-        if tool_name in FILE_TOOLS:
-            for k in FILE_PATH_KEYS:
-                if args.get(k):
-                    target = str(args[k])
-                    break
-        elif tool_name == "Bash":
-            target = _bash_read_target(str(args.get("command", "")))
-        if not target:
-            return content
-        from pathlib import Path as _P
-        p = _P(target).expanduser()
-        if not p.is_absolute():
-            p = self.settings.workspace / p
-        notes: list[str] = []
-        try:  # skills in a sub-directory's .claude/skills load the first time a file there is touched
-            if self.skills is not None and hasattr(self.skills, "load_nested_for"):
-                self.skills.load_nested_for(p)
-        except Exception:
-            pass
-        try:
-            with self._memory_lock:
-                loaded = self.memory.on_file_access(p)
-                rendered = self.memory.render(loaded) if loaded else ""
-            for node in loaded:
-                self._emit(MemoryLoadedEvent(path=str(node.path), reason=node.reason, trigger=node.trigger or str(p), tokens=node.tokens))
-                self._hook("InstructionsLoaded", {"file_path": str(node.path), "load_reason": "on_demand",
-                                                  "trigger_file_path": str(p)})
-            if rendered:
-                notes.append(f"<system-reminder>\nAdditional instructions now apply (loaded because this file was accessed):\n\n{rendered}\n</system-reminder>")
-        except Exception:
-            pass
-        if tool_name in WRITE_TOOLS and p.suffix == ".md" and p.name != "MEMORY.md" and not content.startswith("Error"):
-            try:
-                from axon.agent.memory import auto_memory_dir
-                if p.resolve().parent == auto_memory_dir(self.settings.workspace).resolve():
-                    self._emit(MemoryLoadedEvent(path=str(p), reason="saved", message=p.stem.replace("-", " ")))
-            except Exception:
-                pass
-        if tool_name in WRITE_TOOLS and p.name == "MEMORY.md":
-            try:
-                from axon.agent.memory import auto_memory_dir, check_memory_index
-                if p.resolve() == (auto_memory_dir(self.settings.workspace) / "MEMORY.md").resolve():
-                    msg = check_memory_index(p)
-                    if msg:
-                        notes.append(msg)
-            except Exception:
-                pass
-        return content + ("\n\n" + "\n\n".join(notes) if notes else "")
 
-    def _run_one(self, block: ToolUseBlock) -> ToolResultBlock:
-        """Pipeline: PreToolUse hook -> permission check -> execution -> PostToolUse hook (Law 4)."""
-        t0 = time.time()
-        me = threading.get_ident()
-        self._batch_threads[me] = block.name
-        try:
-            with storage.for_session(self.settings.workspace, str(getattr(self.session, "active_session_id", "") or "")):
-                res = self._run_one_inner(block)
-        finally:
-            self._batch_threads.pop(me, None)
-        t1 = time.time()
-        self._save_result_early(res, block.name)
-        self._tool_timings[block.id] = t1 - t0
-        text = untrusted.unwrap(str(res.content))
-        try:
-            from axon.session.activity import summarize_input
-            inp = block.input if isinstance(block.input, dict) else {}
-            target = (inp.get("path") or inp.get("file_path") or inp.get("command") or inp.get("pattern")
-                      or inp.get("query") or inp.get("url") or inp.get("description") or "")
-            full = (getattr(self, "_full_outputs", None) or {}).get(block.id, "")
-            self.journal("tool", {"id": block.id, "name": block.name, "target": str(target)[:300],
-                                  "input": summarize_input(inp), "is_error": bool(res.is_error),
-                                  "duration_s": round(t1 - t0, 3), "output_chars": len(text),
-                                  "output_preview": text[:300], **({"full_output": full} if full else {})})
-            if block.name in WRITE_TOOLS and not res.is_error and target:
-                from axon.session.library import record_saved
-                record_saved(str(target), action="written", source=f"model:{block.name}", agent=self)
-        except Exception:
-            pass
-        self._emit(ToolTiming(
-            id=block.id,
-            name=block.name,
-            started_at=t0,
-            ended_at=t1,
-            duration_s=t1 - t0,
-            lines=len(text.splitlines()),
-            bytes=len(text.encode("utf-8", errors="replace")),
-            est_tokens=max(1, int(len(text) / 3.7)) if text else 0,
-            is_error=bool(res.is_error),
-            parallel=self._batch_parallel,
-        ))
-        return res
-
-    def _tool_start_event(self, block: ToolUseBlock) -> ToolExecutionStart:
-        kwargs = dict(id=block.id, name=block.name, input=block.input, mode=self.settings.mode,
-                      user_prompt=self._current_turn_prompt)
-        why = self._rationales.get(block.id)
-        if why:
-            kwargs.update(rationale=why[0], rationale_source=why[1])
-        parse_error = getattr(block, "parse_error", None)
-        if parse_error:
-            kwargs.update(parse_error=str(parse_error))
-        server = self._mcp_server_of(block.name)
-        if server:
-            kwargs.update(server=server)
-        return ToolExecutionStart(**kwargs)
-
-    def _mcp_server_of(self, tool_name: str) -> str:
-        """The MCP server a tool belongs to, or "" (also for a tool loaded through ToolSearch)."""
-        try:
-            tool = self.registry.get(tool_name)
-        except Exception:
-            return ""
-        tool = getattr(tool, "target", tool)
-        return str(getattr(tool, "server_name", "") or "")
-
-    def _run_one_inner(self, block: ToolUseBlock) -> ToolResultBlock:
-        self._emit(self._tool_start_event(block))
-
-        parse_error = getattr(block, "parse_error", None)
-        if parse_error:
-            from axon.providers.toolflow import invalid_json_content
-            raw = str((block.input or {}).get("raw") or "") if isinstance(block.input, dict) else ""
-            hint = ("Re-issue the call with a valid JSON object of arguments"
-                    + ("; for a large file, write it in smaller parts." if "max_tokens" in str(parse_error) else "."))
-            return self._error_result(block, invalid_json_content(raw, f"{parse_error}. {hint}"))
-
-        try:
-            tool = self.registry.get(block.name)
-        except ToolError as e:
-            return self._error_result(block, str(e))
-
-        tool_input: dict[str, Any] = dict(block.input) if isinstance(block.input, dict) else {}
-        hook_perm: str | None = None
-        pre_context = ""
-        pre = self._hook("PreToolUse", {"tool_name": tool.name, "tool_input": tool_input}, tool_use_id=block.id)
-        if pre is not None:
-            if pre.updated_input is not None:
-                tool_input = dict(pre.updated_input)       # updatedInput replaces the whole input
-            if pre.blocked or pre.permission_decision == "deny" or getattr(pre, "stop", False):
-                reason = pre.message or getattr(pre, "stop_reason", "") or "no reason given"
-                if getattr(pre, "stop", False):
-                    self._hook_stop = self._hook_stop or str(getattr(pre, "stop_reason", "") or reason)
-                self._perm_event(block, "deny", f"PreToolUse hook: {reason}", "hook")
-                return self._error_result(block, f"Blocked by PreToolUse hook: {reason}")
-            # "defer" only means something to a calling process in -p mode; elsewhere it is ignored.
-            hook_perm = pre.permission_decision if pre.permission_decision in ("allow", "ask") else None
-            pre_context = pre.additional_context
-
-        untrusted.restore(self)
-        decision = self.permissions.check(tool, tool_input, self.settings.mode)
-        outcome = decision.outcome
-        reason = str(decision.reason)
-        if getattr(decision, "rule", None):
-            source = "rule"
-        elif "invariant" in reason.lower():
-            source = "invariant"
-        else:
-            source = "mode"
-        hard_ask = bool(getattr(decision, "hard", False))   # an ask rule, critical path or network read: no hook skips it
-        delegates = tool.name == "Task" or (tool.name == "SendMessage" and not self.is_subagent)
-        if delegates and self.settings.mode == "auto" and outcome != "deny" and not hard_ask:
-            outcome, source, reason = "ask", "mode", "Delegated work is checked before a worker starts."
-        elif tool.name == "Task" and outcome != "deny" and not hard_ask:
-            # Delegation itself is safe; each subagent tool call is permission-checked on its own.
-            outcome, source, reason = "allow", "delegation", "Delegation is allowed; subagent tool calls are checked individually."
-        elif tool.name == "Task" and outcome == "deny" and not getattr(decision, "rule", None) and self.settings.mode == "plan":
-            outcome, source, reason = "allow", "delegation", "Plan mode: subagents receive read-only tools only."
-        if outcome == "deny":
-            self._perm_event(block, "deny", reason, source, rule=getattr(decision, "rule", None) or "")
-            return self._error_result(block, f"Permission Denied: {decision.reason}")
-        if hook_perm == "allow" and outcome == "ask" and not hard_ask:
-            outcome, source, reason = "allow", "hook", "Allowed by PreToolUse hook."
-        elif hook_perm == "ask" and outcome == "allow":
-            outcome, source = "ask", "hook"
-            reason = str(getattr(pre, "permission_reason", "") or "") or "PreToolUse hook requested confirmation."
-            decision = _Decision("ask", reason)     # the prompt states why it is asking, not the rule that allowed
-        if outcome == "ask" and self.settings.mode == "auto" and not hard_ask and hook_perm != "ask":
-            from axon.permissions import auto_mode        # a small classifier model decides what no rule decided
-            from axon.agent.trace import AutoPermissionEvent
-            auto = auto_mode.decide(self, tool, tool_input)
-            self._emit(AutoPermissionEvent(id=block.id, tool=tool.name, outcome=auto.outcome, reason=auto.reason, source=auto.source,
-                                           model=auto.model, usage=auto.usage, cost=auto.cost, duration_s=auto.duration_s))
-            too_many = auto_mode.count_denial(self, auto.outcome)
-            if auto.outcome == "allow":
-                outcome, source, reason = "allow", "auto", auto.reason
-            elif auto.outcome == "deny" and too_many:
-                if self.on_approval is None:
-                    self._auto_blocked = too_many
-                reason = f"auto: asking — {too_many}; the last reason: {auto.reason}"
-                decision = _Decision("ask", reason)
-            elif auto.outcome == "deny":
-                self._perm_event(block, "deny", auto.reason, "auto")
-                return self._error_result(block, f"Permission Denied: auto mode blocked this call ({auto.reason}). "
-                                                 "Do not retry it unchanged; choose another approach or ask the user.")
-            else:
-                reason = f"auto: asking — {auto.reason}"
-                decision = _Decision("ask", reason)
-
-        if outcome != "allow":
-            req = self._hook("PermissionRequest", {"tool_name": tool.name, "tool_input": tool_input, "reason": reason},
-                             tool_use_id=block.id)
-            req_dec = getattr(req, "permission_decision", None) if req is not None else None
-            if req is not None and getattr(req, "updated_input", None) is not None \
-                    and dict(req.updated_input) != tool_input:
-                # The hook rewrote the call: the rules are checked again on what will actually run.
-                tool_input = dict(req.updated_input)
-                decision = self.permissions.check(tool, tool_input, self.settings.mode)
-                if decision.outcome == "deny":
-                    self._perm_event(block, "deny", f"{decision.reason} (input rewritten by a PermissionRequest hook)",
-                                     "rule" if getattr(decision, "rule", None) else "mode",
-                                     rule=getattr(decision, "rule", None) or "")
-                    return self._error_result(block, f"Permission Denied: {decision.reason}")
-                if decision.outcome == "ask" and getattr(decision, "hard", False):
-                    hard_ask = True
-                    reason = str(decision.reason)
-                    source = "rule" if getattr(decision, "rule", None) else source
-            if req_dec == "allow" and hard_ask:
-                pass        # an ask rule, critical path or network read: no hook answers for the user
-            elif req_dec == "allow":
-                outcome, source, reason = "allow", "hook", "Allowed by PermissionRequest hook."
-                self._apply_permission_updates(getattr(req, "updated_permissions", None) or [])
-            elif req_dec == "deny":
-                why = str(getattr(req, "message", "") or "denied")
-                if getattr(req, "interrupt", False):
-                    self._hook_stop = self._hook_stop or f"PermissionRequest hook denied {tool.name} and stopped: {why}"
-                self._perm_event(block, "deny", f"PermissionRequest hook: {why}", "hook")
-                return self._error_result(block, f"Permission denied by PermissionRequest hook: {why}")
-        if outcome == "ask" and tool.name == "ExitPlanMode" and self.settings.mode == "plan" \
-                and (self.is_subagent or self.on_approval is None):
-            outcome, reason = "allow", "Nobody can approve a plan here: it is reported and plan mode stays on."
-        comment, approved = "", False
-        if self._declined:
-            self._perm_event(block, "deny", "The user declined an earlier action in this step.", "user")
-            return self._error_result(block, "Not run: the user declined an earlier action in this step and the turn stopped.")
-        if outcome == "allow":
-            self._perm_event(block, "allow", reason, source, rule=getattr(decision, "rule", None) or "")
-        else:
-            if self.on_approval is None:
-                self._perm_event(block, "deny", "Approval required but no interactive approver is available.", "no-approver")
-                return self._error_result(
-                    block,
-                    f"Permission required for '{tool.name}' but no interactive approver is available. "
-                    "Add an allow rule, or run with --mode acceptEdits / bypass.",
-                )
-            self.notify(f"Axon needs your permission to use {tool.name}", "permission_prompt")
-            # a rule made meanwhile may cover this call too: whoever holds the question open can ask that here
-            with self._approval_lock, _pause_input(), asking(
-                    lambda: hook_perm != "ask" and self.permissions.check(tool, tool_input, self.settings.mode).outcome == "allow"):
-                approval = self.on_approval(tool.name, tool_input, decision)
-            if approval not in ("once", "always", "rule"):
-                approval = approval if approval == "deny" else "deny"          # anything that is not a clear yes is a no
-            self._perm_event(block, "deny" if approval == "deny" else "allow", reason, "user", approval=str(approval),
-                             rule=getattr(decision, "rule", None) or "")
-            comment = str(getattr(approval, "comment", "") or "")
-            if approval == "deny":
-                # A reason lets the model carry on. A plain No stops the turn, in the main conversation only.
-                self._declined = not comment and self.decline_ends_turn and not self.is_subagent
-                return self._error_result(block, f"User declined this action. Their reason: {comment}" if comment else "User declined this action.")
-            approved = True
-            if tool.name == "ExitPlanMode":
-                pass                     # a yes is for this plan only
-            elif approval == "always":
-                self._grant_session(tool.name)
-            elif approval == "rule":
-                self._grant_always(tool.name, tool_input)
-
-        ctx = ToolContext(
-            workspace=self.settings.workspace,
-            file_state=self.file_state,
-            todos=self.todos,
-            settings=self.settings,
-            ledger=self.ledger,
-            agent=self,
-            checkpoints=self.checkpoints,
-            tool_use_id=block.id,
-            approved=approved,
-            cancelled=self._batch_cancel,
-        )
-        if self._batch_cancel.is_set():
-            return self._error_result(block, "Not run: the user stopped the turn.")
-        if tool.name == "Bash" and sandbox.enabled(self.settings):
-            netproxy.register_asker(self, _pause_input)          # a new host is put to the person
-        snapshot = self._snapshot_files(tool.name, tool_input)
-        t_tool = time.monotonic()
-        try:
-            out = tool.run(check_args(tool, tool_input, block.name), ctx)
-            self._note_full_output(block, str(out))
-            content, is_error = self._cap_output(str(out), block), False
-        except ToolError as e:
-            self._note_full_output(block, str(e))    # a failed command may have saved its complete output too
-            content, is_error = self._cap_output(str(e), block), True
-        except Exception as e:
-            content, is_error = f"Unexpected {type(e).__name__}: {e}", True
-        changes = self._file_changes(snapshot)
-        if changes:
-            content = f"{content}\n{filechanges.summary_line(changes)}"
-        outside = (getattr(tool, "target", tool).name, tool_input, self._mcp_server_of(block.name))
-        content = untrusted.mark(self, outside[0], outside[1], content, outside[2])     # outside text is marked (SEC-17)
-
-        if not is_error:
-            content = self._after_file_access(tool.name, tool_input, content)
-            content = diagnostics.after_edit(tool.name, tool_input, content, ctx)
-
-        duration_ms = int((time.monotonic() - t_tool) * 1000)
-        evidence.record(self, tool.name, tool_input, content, is_error, changes)
-        post = self._hook(
-            "PostToolUse",
-            {"tool_name": tool.name, "tool_input": tool_input, "duration_ms": duration_ms,
-             "tool_response": {"content": untrusted.unwrap(content)[:100_000], "is_error": is_error}},
-            tool_use_id=block.id,
-        )
-        if post is not None:
-            if getattr(post, "stop", False):
-                self._hook_stop = self._hook_stop or str(getattr(post, "stop_reason", "") or "Stopped by PostToolUse hook")
-            if getattr(post, "updated_tool_output", None) is not None:
-                content = untrusted.mark(self, outside[0], outside[1], self._hook_tool_output(post.updated_tool_output), outside[2])
-            extra = []
-            if post.blocked and post.message:
-                extra.append(f"[PostToolUse hook feedback]\n{post.message}")
-            if post.additional_context:
-                extra.append(f"[PostToolUse hook context]\n{post.additional_context}")
-            if extra:
-                content = content + "\n\n" + "\n\n".join(extra)
-        if comment:
-            content = f"{content}\n\n[The user approved this action with a comment]\n{comment}"
-        if pre_context:
-            content = f"{content}\n\n[PreToolUse hook context]\n{pre_context}"
-
-        if is_error:
-            fail = self._hook("PostToolUseFailure", {"tool_name": tool.name, "tool_input": tool_input,
-                                                     "error": untrusted.unwrap(content)[:20_000], "is_interrupt": False,
-                                                     "duration_ms": duration_ms}, tool_use_id=block.id)
-            if fail is not None and getattr(fail, "stop", False):
-                self._hook_stop = self._hook_stop or str(getattr(fail, "stop_reason", "") or "Stopped by PostToolUseFailure hook")
-            if fail is not None and fail.blocked and fail.message:
-                content = f"{content}\n\n[PostToolUseFailure hook feedback]\n{fail.message}"
-            if fail is not None and getattr(fail, "additional_context", ""):
-                content = f"{content}\n\n[PostToolUseFailure hook context]\n{fail.additional_context}"
-        res = ToolResultBlock(tool_use_id=block.id, content=content, is_error=is_error,
-                              images=() if is_error else tuple(ctx.images))
-        self._emit(ToolExecutionResult(id=block.id, name=block.name, input=tool_input, content=untrusted.unwrap(res.content),
-                                       is_error=res.is_error, changes=tuple(changes),
-                                       server=self._mcp_server_of(block.name), duration_ms=duration_ms))
-        return res
-
-    def _snapshot_files(self, tool_name: str, tool_input: dict[str, Any]) -> filechanges.Snapshot | None:
-        """Before a foreground shell command: the workspace's files, so the files it changes can be shown."""
-        if tool_name not in SHELL_TOOLS or tool_input.get("run_in_background"):
-            return None
-        try:
-            return filechanges.take_snapshot(self.settings.workspace)
-        except Exception:
-            return None
-
-    def _file_changes(self, snapshot: filechanges.Snapshot | None) -> list[filechanges.FileChange]:
-        if snapshot is None:
-            return []
-        try:
-            return filechanges.changes_since(snapshot)
-        except Exception:
-            return []
