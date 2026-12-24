@@ -100,10 +100,7 @@ def parse_source(text: str) -> dict[str, Any]:
 
 def _run_git(git: str, args: list[str], cwd: Path | None = None, timeout: int = 180) -> subprocess.CompletedProcess:
     env = {**childenv.without_axon_secrets(), "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true"}
-    # No helper transports (ext::, http): a marketplace entry chooses the URL. No hooks or submodules run or are fetched.
-    allowed = ("https", "ssh", "git", "file")
-    theirs = env.get("GIT_ALLOW_PROTOCOL")
-    env["GIT_ALLOW_PROTOCOL"] = ":".join(p for p in allowed if theirs is None or p in theirs.split(":"))
+    # No hooks of any kind run, and submodules are never fetched. The URL is checked in git_clone.
     args = ["-c", f"core.hooksPath={os.devnull}", "-c", "submodule.recurse=false", *args]
     return subprocess.run([git, *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=timeout, stdin=subprocess.DEVNULL, env=env)
@@ -124,6 +121,9 @@ def git_clone(url: str, dest: Path, ref: str = "", sha: str = "") -> None:
     git = shutil.which("git")
     if not git:
         raise MarketplaceError("git is required for this marketplace or plugin source")
+    # A marketplace entry chooses the URL: "ext::..." and other helper forms run a program.
+    if url.startswith("-") or re.match(r"[\w.+-]*::", url):
+        raise MarketplaceError(f"not a git URL: {url!r}")
     sha = sha.strip().lower()
     if sha and not re.fullmatch(r"[0-9a-f]{7,40}", sha):
         raise MarketplaceError(f"not a commit sha: {sha!r}")
