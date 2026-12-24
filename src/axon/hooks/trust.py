@@ -805,7 +805,11 @@ def _say_once(workspace: Path | str, items: list[Item], full_access: bool) -> No
         parts.append("Axon starts in default mode here, which asks before it edits files or runs commands.")
     how = "/trust changes this." if is_interactive() else "To trust it, start axon here in a terminal and answer the question."
     try:
-        sys.stderr.write(f"  axon: this folder is not trusted: {key}. {' '.join(parts)} {how}\n")
+        text = f"  axon: this folder is not trusted: {key}. {' '.join(parts)} {how}"
+        if is_interactive():
+            from axon.ui.theme import fold_row, term_width
+            text = fold_row(text, term_width())
+        sys.stderr.write(text + "\n")
         sys.stderr.flush()
     except Exception:  # noqa: BLE001 - a notice must not stop the run
         pass
@@ -882,7 +886,8 @@ def prompt_if_needed(workspace: Path | str, *, ask: Callable[[str], str] | None 
     if was_declined(workspace, items):
         _say_once(workspace, items if state != "trusted" else [], full_access)
         return "declined"
-    out = out or print
+    from axon.ui.theme import fold_row, term_width
+    out = out or (lambda text: print(fold_row(text, term_width())))
     answer = _question(workspace, items, state, ask or input, out, full_access)
     if answer:
         return "granted"

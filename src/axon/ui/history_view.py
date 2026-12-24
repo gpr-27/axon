@@ -22,6 +22,7 @@ from axon.ui.theme import (
     ACCENT, BOLD, BORDER, DIM, ERROR, INFO, ITALIC, MUTED, RST, SUBTLE, SUCCESS, TEXT, WARNING,
     display_width, glyph, layout_width, sanitize, truncate, wrap_ansi,
 )
+from axon.untrusted import unwrap
 
 
 def _text_of(content: Any) -> str:
@@ -61,22 +62,21 @@ def _full_output(result: dict[str, Any]) -> str:
             return relocate_recorded_path(full).read_text(encoding="utf-8", errors="replace")
         except OSError:
             pass
-    content = result.get("content", "")
-    return content if isinstance(content, str) else _text_of(content) or json.dumps(content, default=str)
+    return _model_text(result)
 
 
 def _then_text(result: dict[str, Any], next_step: int) -> str:
     """Where a stored result went: the content the model saw, sized like the live timeline sizes it."""
-    content = result.get("content", "")
-    text = content if isinstance(content, str) else _text_of(content) or json.dumps(content, default=str)
+    text = _model_text(result)
     est = max(1, int(len(text) / 3.7)) if text else 0
     return _decision.then_text(len(text.encode("utf-8", errors="replace")), est, next_step)
 
 
 def _model_text(result: dict[str, Any]) -> str:
-    """The tool result exactly as the model received it (the transcript keeps that text)."""
+    """The tool result as the model received it (the transcript keeps that text), without the ``<untrusted>`` markers
+    around it, which the live view does not show or count either."""
     content = result.get("content", "")
-    return content if isinstance(content, str) else _text_of(content) or json.dumps(content, default=str)
+    return unwrap(content if isinstance(content, str) else _text_of(content) or json.dumps(content, default=str))
 
 
 _PAGE_DATA = ("\n[Axon in Chrome observed", "\n[Active tab:")      # page data the side panel adds after the typed text

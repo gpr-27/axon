@@ -568,9 +568,10 @@ def handle_keybindings(agent: Any, arg: str) -> CommandResult:
         print(render_shortcuts_footer())
         print()
         return CommandResult(handled=True)
-    for action, keys in sorted(bindings.items()):
-        shown = ", ".join(keys) if keys else f"{DARK_SLATE}(unbound){RST}"
-        print(f"    {CYAN}{shown:<28}{RST} {WHITE}{action:<22}{RST} {SLATE}{describe_action(action)}{RST}")
+    shown = {action: ", ".join(keys) or "(no key)" for action, keys in sorted(bindings.items())}
+    room = max(map(len, shown.values()), default=0)
+    for action, keys in shown.items():
+        print(f"    {CYAN if bindings[action] else DARK_SLATE}{keys:<{room}}{RST}  {WHITE}{describe_action(action)}{RST} {DARK_SLATE}{action}{RST}")
     for e in errors:
         print(f"    {ROSE}✗{RST} {SLATE}{e}{RST}")
     print()

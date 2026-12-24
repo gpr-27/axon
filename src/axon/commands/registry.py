@@ -402,9 +402,12 @@ def _journal_command(agent: Any, label: str, arg: str, res: CommandResult, start
 
 def _run_handler(fn: Handler, agent: Any, arg: str, label: str) -> CommandResult:
     import time as _time
+
+    from axon.commands.common import folded_output
     started = _time.time()
     try:
-        res = fn(agent, arg)
+        with folded_output():
+            res = fn(agent, arg)
     except KeyboardInterrupt:
         print(f"\n  {SLATE}⏹ {label} cancelled.{RST}\n")
         out = CommandResult(handled=True)

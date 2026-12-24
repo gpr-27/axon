@@ -102,6 +102,7 @@ from axon.ui.theme import (
     sanitize,
     strip_ansi,
     supports_emoji,
+    fold_row,
     layout_width,
     term_height,
     term_width,
@@ -471,7 +472,9 @@ def _doctor_rows(content: str) -> list[str]:
 
 def render_doctor_box(content: str, max_width: int = 88) -> str:
     """Diagnostics panel (key: value rows)."""
-    return box(f"{BOLD}Axon System Diagnostics{RST}", _doctor_rows(content), max_width, wrap=True)
+    max_width = min(max_width, layout_width())
+    rows = [r for row in _doctor_rows(content) for r in fold_row(row, max_width - 3).split("\n")]
+    return box(f"{BOLD}Axon System Diagnostics{RST}", rows, max_width, wrap=True)
 
 
 def render_queue_box(queue: Any, max_width: int = 88) -> str:
@@ -2908,6 +2911,7 @@ class Renderer:
         # Number turns like the session does (/clear and /resume start over); count locally otherwise.
         traces = getattr(getattr(self, "_agent", None), "traces", None)
         self._turn_no = len(traces) if isinstance(traces, list) and traces else self._turn_no + 1
+        self._answer_label_step = 0                 # steps count from 1 again in each turn
         self._t_turn = _record(TranscriptEntry("turn", self._turn_no, title=f'Turn {self._turn_no}' + (f' · "{_one_line(prompt, 80)}"' if prompt else ""),
                                                summary=f"{model}" + (f" · {mode} mode" if mode else ""), body=_plain(prompt),
                                                started_at=time.time(), status="running"))

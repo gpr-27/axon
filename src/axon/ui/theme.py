@@ -396,19 +396,51 @@ def pad(s: str, width: int, align: str = "left") -> str:
     return s + " " * gap
 
 
-def wrap_ansi(s: str, width: int) -> list[str]:
+def wrap_ansi(s: str, width: int, whole_words: bool = False) -> list[str]:
     """Word-wrap a styled string to *width* columns.
 
     Active SGR styles and OSC 8 hyperlinks are closed at the end of each row and re-opened on the
-    next one, so every row is self-contained.  Words longer than *width* are hard-broken.
+    next one, so every row is self-contained.  Words longer than *width* are hard-broken, or with
+    *whole_words* left whole on a row of their own.
     """
     width = max(1, width)
     if display_width(s) <= width and "\n" not in s:
         return [s]
     rows: list[str] = []
     for para in s.split("\n"):
-        rows.extend(_wrap_one(para, width))
+        rows.extend(_wrap_one(para, width, whole_words))
     return rows
+
+
+_RAIL_RE = re.compile(r"\s*(?:[│▎] ?)?\s*")
+_BULLET_RE = re.compile(r"(?:[-•*·✓✗!⚠⚡ℹ→] +|\d+[.)] +)?")
+
+
+def fold_row(s: str, cols: int) -> str:
+    """A printed row that is wider than the window, folded at spaces so that the text lines up under itself, after
+    the rail or label column in front of it. A link or path longer than a row stays whole, so it can still be copied
+    and opened. A row that moves the cursor comes back as it is."""
+    if display_width(s) <= cols or "\x1b" in _OSC_RE.sub("", re.sub(r"\x1b\[[0-9;]*m", "", s)):
+        return s
+    plain = strip_ansi(s)
+    over = display_width(plain) - cols + 1
+    if plain.endswith("─" * over):                              # a rule or the edge of a box: shorter, not folded
+        at = s.rindex("─" * over)
+        return s[:at] + s[at + over:]
+    rail = _RAIL_RE.match(plain).group()                        # type: ignore[union-attr]
+    columns = [m.end() for m in re.finditer(r"\s{2,}(?=\S)", plain) if display_width(plain[:m.end()]) <= cols // 2]
+    start = max([_BULLET_RE.match(plain, len(rail)).end(), *columns])       # type: ignore[union-attr]
+    lead = rail + " " * (display_width(plain[:start]) - display_width(rail))
+    room = max(8, cols - 1 - display_width(lead))
+    at = seen = 0                                               # where the text starts in the styled row
+    styles = ""                                                 # and the colours it starts with
+    for is_esc, tok in _tokens(s):
+        if not is_esc and seen >= start:
+            break
+        at += len(tok)
+        seen += 0 if is_esc else len(tok)
+        styles = "" if tok in ("\x1b[0m", "\x1b[m") else styles + tok if is_esc and tok.endswith("m") else styles
+    return s[:at] + f"\n{lead}".join(wrap_ansi(styles + s[at:], room, whole_words=True))
 
 
 def hard_wrap_ansi(s: str, width: int, first_width: int | None = None) -> list[str]:
@@ -450,7 +482,7 @@ def hard_wrap_ansi(s: str, width: int, first_width: int | None = None) -> list[s
     return rows
 
 
-def _wrap_one(s: str, width: int) -> list[str]:
+def _wrap_one(s: str, width: int, whole_words: bool = False) -> list[str]:
     rows: list[str] = []
     styles: list[str] = []   # active SGR codes
     link: str = ""           # active OSC 8 opener
@@ -495,7 +527,7 @@ def _wrap_one(s: str, width: int) -> list[str]:
                 apply_escape(tok)
                 continue
             w = char_width(tok)
-            if cur_w + w > width and cur_w > 0:
+            if cur_w + w > width and cur_w > 0 and not whole_words:
                 close_row()
             cur.append(tok)
             cur_w += w
