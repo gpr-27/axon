@@ -714,8 +714,8 @@ function applyEvent(C, ev) {
     case 'approval_resolved': approvalDone(C, ev, ts); break;
     case 'question_request': if (askCard(C, ev)) break; askSeen(C, ev, ts); if (C.replaying) { hostOf(C).append(notice('Asked: ' + ev.question)); break; } questionCard(C, ev); break;
     case 'elicit_request': if (askCard(C, ev)) break; askSeen(C, ev, ts); if (C.replaying) { hostOf(C).append(notice('MCP server ' + ev.server + ' asked: ' + ev.message)); break; } elicitCard(C, ev); break;
-    case 'elicit_resolved': askDone(C, ev); document.getElementById('el-' + ev.id)?.replaceWith(notice(ASK_ENDED[ev.by] || 'Answered the MCP request: ' + ev.action, ev.action === 'accept' ? 'ok' : '')); break;
-    case 'question_resolved': askDone(C, ev); document.getElementById('q-' + ev.id)?.replaceWith(notice(ASK_ENDED[ev.by] || 'Answered: ' + (ev.labels ? ev.labels.join(', ') : 'skipped'), ASK_ENDED[ev.by] ? '' : 'ok')); break;
+    case 'elicit_resolved': askDone(C, ev); askSaid(C, 'el-' + ev.id, ASK_ENDED[ev.by] || 'Answered the MCP request: ' + ev.action, ev.action === 'accept' ? 'ok' : ''); break;
+    case 'question_resolved': askDone(C, ev); askSaid(C, 'q-' + ev.id, ASK_ENDED[ev.by] || 'Answered: ' + (ev.labels ? ev.labels.join(', ') : 'skipped'), ASK_ENDED[ev.by] ? '' : 'ok'); break;
     case 'llm_call_end': { const cur = ensureTurn(C, ts); finishThink(C, cur, ts); const u = ev.usage || {};
       const st = cur.step || newStep(C, cur, { iteration: ev.iteration, model: ev.model }, ts);
       st.ended = true; st.expect = ev.stop_reason === 'tool_use'; st.modelDur = ev.duration_s != null ? ev.duration_s : null;
@@ -1020,6 +1020,8 @@ async function answerAsk(C, card, path, body) {
   catch (e) { toast(e.message); if (e.status === 409 || e.status === 404) refreshState(C, true); else off(false); }   // 409: answered somewhere else
 }
 function askDone(C, ev) { const ap = C.aps && C.aps[ev.id]; if (ap) ap.done = true; }
+// The card sits above the message box, which the end of the turn empties: what was answered belongs in the chat.
+function askSaid(C, id, text, cls) { const card = document.getElementById(id); if (!card) return; card.remove(); (C.cur ? hostOf(C) : C.feed).append(notice(text, cls)); }
 const ASK_ENDED = { stop: 'Stopped before an answer', timeout: 'No answer in time, so it was refused', rule: 'Allowed by a rule that was just added', restart: 'Axon was restarted, so it did not run' };
 // Permission: a request waits on its own tool row (pending ones stay prominent); the decision becomes a small note on that row.
 function waitingRow(cur, tool) { return Object.values(cur.tools).reverse().find(c => c.axName === tool && c.axWaitAt == null && c.dataset.state === 'run'); }
