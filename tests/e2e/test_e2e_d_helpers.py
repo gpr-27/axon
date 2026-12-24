@@ -95,6 +95,7 @@ def open_repl(env: AxonEnv, args: tuple[str, ...] = (), rows: int = 40, cols: in
               extra_env: dict[str, str] | None = None, no_color: bool = False) -> Pty:
     if IS_WINDOWS:
         pytest.skip("pty-driven REPL tests are POSIX-only")
+    env.trust(env.workspace)
     s = Pty(list(args), {**env.env, **(extra_env or {})}, env.workspace, rows=rows, cols=cols, no_color=no_color)
     try:
         s.ready(timeout=20)
@@ -113,6 +114,7 @@ def tool_turn(cmd: str = "echo hi-from-tool", answer: str = "FINAL-ANSWER", why:
 def run_script(env: AxonEnv, script_body: str, args: list[str], tmp: Path, extra_env: dict[str, str] | None = None,
                drop: tuple[str, ...] = (), py_flags: tuple[str, ...] = (), timeout: float = 60) -> subprocess.CompletedProcess:
     """Run a small wrapper script (written to its own directory) that boots axon, capturing raw bytes."""
+    env.trust(env.workspace)
     d = tmp / "wrapper"
     d.mkdir(exist_ok=True)
     path = d / "wrap_axon.py"
@@ -127,6 +129,7 @@ def run_script(env: AxonEnv, script_body: str, args: list[str], tmp: Path, extra
 def run_raw(env: AxonEnv, args: list[str], extra_env: dict[str, str] | None = None, drop: tuple[str, ...] = (),
             py_flags: tuple[str, ...] = (), timeout: float = 60, cwd: Path | None = None) -> subprocess.CompletedProcess:
     """Run ``python [flags] -m axon args`` capturing raw bytes (no decoding by the harness)."""
+    env.trust(cwd or env.workspace)
     e = {**env.env, **(extra_env or {})}
     for k in drop:
         e.pop(k, None)

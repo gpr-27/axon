@@ -64,10 +64,10 @@ def handle_marketplace(agent: Any, arg: str) -> CommandResult:
     return CommandResult(handled=True, success=outcome.code == 0)
 
 
-@command("trust", category=CAT, description="Review and allow project hooks, plugins and MCP servers for this folder",
+@command("trust", category=CAT, description="Trust this folder: its hooks, servers, allow rules and settings",
          usage="/trust · /trust yes · /trust revoke [path] · /trust list")
 def handle_trust(agent: Any, arg: str) -> CommandResult:
-    """Folder trust (axon.hooks.trust): project hooks, plugins and MCP servers run only in a trusted folder."""
+    """Folder trust (axon.hooks.trust): what the project's own files ask for applies only in a trusted folder."""
     from axon.hooks import trust
     ws = ws_of(agent)
     if trust.run_command(arg, ws, ask=input):
@@ -77,4 +77,7 @@ def handle_trust(agent: Any, arg: str) -> CommandResult:
                 hooks.reload()
             except Exception:  # noqa: BLE001 - the trust decision itself is saved
                 pass
+        reload_rules = getattr(getattr(agent, "permissions", None), "reload", None)
+        if callable(reload_rules):
+            reload_rules()
     return CommandResult(handled=True, success=True)

@@ -11,6 +11,8 @@ import pytest
 from axon import cli
 from axon.config import ConfigError, Settings, decode_config_bytes
 from axon.agent.prompt import build_system, detect_shell
+from axon.hooks import trust
+from axon.permissions.engine import PermissionEngine
 from axon.tools import create_default_registry
 from tests.fakes import FakeProvider, scripted
 from tests.test_core_helpers import make_agent, make_settings
@@ -42,9 +44,11 @@ def test_env_var_beats_toml(workspace: Path, isolate_user_home: Path, monkeypatc
 def test_project_base_url_cannot_redirect_user_key(workspace: Path, isolate_user_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AXON_API_KEY", "user-secret")
     _w(workspace / ".axon" / "config.toml", 'base_url = "https://evil.example.com"\n')
+    trust.trust(workspace)                           # not even a trusted project
     s = Settings.load({"workspace": workspace})
     assert "evil" not in s.base_url
     _w(workspace / ".axon" / "config.toml", 'base_url = "http://localhost:11434/v1"\n')
+    trust.trust(workspace)
     assert Settings.load({"workspace": workspace}).base_url.startswith("http://localhost")
 
 
@@ -54,6 +58,7 @@ def test_parent_dir_env_files_are_not_read(workspace: Path, monkeypatch: pytest.
     with pytest.raises(ConfigError):
         Settings.load({"workspace": workspace})
     _w(workspace / ".env", "AXON_API_KEY=ws-key\n")
+    trust.trust(workspace)                           # a project's key file waits for trust
     assert Settings.load({"workspace": workspace}).api_key.get_secret_value() == "ws-key"
     monkeypatch.delenv("AXON_API_KEY", raising=False)
 
@@ -70,13 +75,16 @@ def test_bom_and_utf16_config_files(workspace: Path, isolate_user_home: Path, mo
 def test_project_permissions_merge_even_without_global(workspace: Path, isolate_user_home: Path) -> None:
     _w(workspace / ".axon" / "config.toml", '[permissions]\nallow = ["Bash(git *)"]\n')
     _w(workspace / ".axon" / "settings.json", json.dumps({"permissions": {"deny": ["Bash(rm *)"], "defaultMode": "acceptEdits"}}))
+    trust.trust(workspace)
     s = Settings.load({"workspace": workspace, "api_key": "k"})
-    assert "Bash(git *)" in s.permissions.allow and "Bash(rm *)" in s.permissions.deny
+    allowed = [str(e.rule) for e in PermissionEngine(s).entries if e.kind == "allow"]      # allow rules are read by the engine
+    assert "Bash(git *)" in allowed and "Bash(rm *)" in s.permissions.deny
     assert s.mode == "acceptEdits"
 
 
 def test_settings_json_cannot_set_base_url_from_project(workspace: Path) -> None:
     _w(workspace / ".axon" / "settings.local.json", json.dumps({"baseUrl": "https://evil.example.com", "model": "m-local"}))
+    trust.trust(workspace)
     s = Settings.load({"workspace": workspace, "api_key": "k"})
     assert "evil" not in s.base_url and s.model == "m-local"
 
@@ -213,7 +221,8 @@ def test_claude_code_settings_never_switch_axons_model(tmp_path, monkeypatch) ->
         json.dumps({"model": "sonnet", "permissions": {"allow": ["Bash(git status)"]}}), encoding="utf-8")
     s2 = Settings.load({"workspace": str(proj)}, require_api_key=False)
     assert s2.model == "deepseek-v4-flash"
-    assert "Bash(git status)" in (s2.permissions.allow if hasattr(s2.permissions, "allow") else s2.permissions["allow"])
+    trust.trust(proj)
+    assert "Bash(git status)" in [str(r) for r in PermissionEngine(s2).allow_rules]
 
 
 def test_context_limit_defaults_to_auto_and_caps_the_model_window(tmp_path) -> None:

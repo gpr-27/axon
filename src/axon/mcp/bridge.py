@@ -1468,8 +1468,9 @@ def initialize_mcp_bridge(workspace: Path, registry: Any = None,
         bridge.attach_registry(registry)
     if not specs:
         return []
+    from axon.hooks import trust
     from axon.mcp import approval, state
-    if state.can_prompt() and approval.pending(specs):
+    if state.can_prompt() and approval.pending(specs) and not trust.was_declined(workspace):   # the no covers them too
         try:
             approval.review(Path(workspace), specs)
         except Exception:  # a prompt problem must never stop startup

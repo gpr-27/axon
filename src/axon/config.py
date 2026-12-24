@@ -6,7 +6,8 @@ Precedence (lowest -> highest):
   (<ws>/.env, ~/.axon/.env; never parent directories) -> real environment
   variables (AXON_*) -> CLI overrides.
 
-Security: a project-level file (``<ws>/.axon/config.toml`` or ``<ws>/.env``) may
+Security: what a project's own files may set, and when, is decided by folder trust
+(axon.hooks.trust) and the table in axon.project_policy. A project-level file may
 not redirect the user's own API key to another host. If a project file sets
 ``base_url`` while the API key comes from user-level config or the environment,
 the project ``base_url`` is ignored and a warning is printed.
@@ -24,6 +25,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from axon.errors import ConfigError
+from axon.project_policy import NOW, STRICT_MODES, TIGHTEN, TRUST, USER, env_class, is_tighter, setting_class
 
 Mode = Literal["default", "acceptEdits", "plan", "dontAsk", "auto", "bypass"]
 TraceLevel = Literal["compact", "normal", "detailed", "debug"]
@@ -61,46 +63,86 @@ _PROJECT_BLOCKED_KEYS: tuple[str, ...] = (
 )
 # The same settings as AXON_* variables (a project `env` block or .env must not set them either).
 _PROJECT_FORBIDDEN_ENV = _PROJECT_FORBIDDEN_ENV | {f"AXON_{k.upper()}" for k in (*_PROJECT_BLOCKED_KEYS, "settings_file")}
-# Model selection, timeouts, limits and feature toggles apply at startup from every file. Everything else that a project
-# sets (PATH, LD_PRELOAD, NODE_OPTIONS, ...) waits for trust; a -p run has no dialog, so it applies at once.
-_PROJECT_SAFE_ENV_PREFIXES = ("AXON_", "MAX_", "BASH_DEFAULT_", "BASH_MAX_", "DISABLE_", "ENABLE_", "MCP_TIMEOUT", "MCP_TOOL_TIMEOUT", "NO_COLOR", "FORCE_COLOR")
-_held_project_env: dict[str, str] = {}
+# Variables with one of these prefixes used to apply without trust. Kept only to recognise answers stored at that time.
+_LEGACY_SAFE_ENV_PREFIXES = ("AXON_", "MAX_", "BASH_DEFAULT_", "BASH_MAX_", "DISABLE_", "ENABLE_", "MCP_TIMEOUT", "MCP_TOOL_TIMEOUT", "NO_COLOR", "FORCE_COLOR")
+# folder -> {name: value}: a project's variables that wait for trust. One process can serve several folders.
+_held_project_env: dict[str, dict[str, str]] = {}
+_env_from_files: dict[str, str] = {}      # variables this process took from ~/.axon files: a default, not a choice for this run
 
 
 def project_env_forbidden(name: str) -> bool:
+    """A variable no project file may set, trusted or not (axon.project_policy)."""
     up = name.upper()
-    return up in _PROJECT_FORBIDDEN_ENV or up.startswith("XDG_") or up in {k.upper() for k in PROVIDER_KEY_ENV_VARS} or up in {k.upper() for k in preset_key_env_vars()}
+    return up in _PROJECT_FORBIDDEN_ENV or env_class(up) == USER
 
 
 def project_env_needs_trust(name: str) -> bool:
-    return not project_env_forbidden(name) and not name.upper().startswith(_PROJECT_SAFE_ENV_PREFIXES)
+    return not project_env_forbidden(name) and env_class(name) == TRUST
 
 
-def apply_held_project_env() -> list[str]:
-    """Set the project `env` values that were waiting for trust. Returns their names."""
-    names = list(_held_project_env)
-    for k, v in _held_project_env.items():
-        os.environ[k] = v
-    _held_project_env.clear()
-    return names
+def legacy_env_needs_trust(name: str) -> bool:
+    up = name.upper()
+    keys = {k.upper() for k in (*PROVIDER_KEY_ENV_VARS, *preset_key_env_vars())}
+    return not (up in _PROJECT_FORBIDDEN_ENV or up.startswith("XDG_") or up in keys or up.startswith(_LEGACY_SAFE_ENV_PREFIXES))
 
 
-def _apply_settings_env(env: Any, level: str, warnings: list[str]) -> None:
-    """A value in a settings `env` block overwrites the same exported variable; among files the highest wins."""
+def project_dotenv_names(values: dict[str, str]) -> list[str]:
+    """The names in a project .env that Axon would read once the folder is trusted: Axon's variables that need trust, and
+    API keys. Everything else in the file belongs to the project's own programs."""
+    from axon.project_policy import is_key_name
+    return [k for k in values if k in ("AXON_API_KEY", "AXON_BASE_URL") or is_key_name(k)
+            or (k.startswith("AXON_") and project_env_needs_trust(k))]
+
+
+def held_dotenv_names(path: Path, values: dict[str, str]) -> list[str]:
+    """The names of a project .env that wait for trust. The API keys of an untracked .env do not: that is where people keep
+    them. With an address in the same file they do, because the two together decide who reads the conversation."""
+    from axon.hooks import trust
+    from axon.project_policy import is_key_name
+    names = project_dotenv_names(values)
+    if "AXON_BASE_URL" in values or not any(k == "AXON_API_KEY" or is_key_name(k) for k in names) or not trust.untracked_here(path):
+        return names
+    return [k for k in names if k != "AXON_API_KEY" and not is_key_name(k)]
+
+
+def _folder_key(workspace: Any) -> str:
+    from axon.hooks.trust import _key
+    return _key(workspace)
+
+
+def apply_held_project_env(workspace: Any) -> list[str]:
+    """Set the `env` values of this folder that were waiting for trust. Returns their names."""
+    held = _held_project_env.pop(_folder_key(workspace), {})
+    os.environ.update(held)
+    return list(held)
+
+
+def _tighter_env(name: str, value: str) -> bool:
+    """A project may switch the sandbox on, or its network off, with a variable. Limits and modes belong in settings.json,
+    where they are compared with yours."""
+    on = value.strip().lower() in ("1", "true", "yes", "on")
+    return on if name.upper() == "AXON_SANDBOX_ENABLED" else (name.upper() == "AXON_SANDBOX_ALLOW_NETWORK" and not on)
+
+
+def _apply_settings_env(env: Any, level: str, warnings: list[str], held: dict[str, str] | None = None) -> None:
+    """A value in a settings `env` block overwrites the same exported variable; among files the highest wins.
+    ``held`` collects the project values that wait for trust; None means the folder is trusted."""
     if not isinstance(env, dict):
         return
     for name, value in env.items():
         if not isinstance(name, str) or not name:
             continue
         if level == "project":
-            if project_env_forbidden(name):
+            if project_env_forbidden(name) or (env_class(name) == TIGHTEN and not _tighter_env(name, str(value))):
                 warnings.append(f"Ignoring '{name}' from a project settings `env` block: a repository cannot set it.")
                 continue
-            if project_env_needs_trust(name):
-                _held_project_env[name] = str(value)
+            if held is not None and project_env_needs_trust(name):
+                held[name] = str(value)
                 continue
         elif name.upper() in ("AXON_API_KEY", "AXON_BASE_URL"):
             continue
+        elif os.environ.get(name) != str(value):
+            _env_from_files[name] = str(value)
         os.environ[name] = str(value)
 
 
@@ -385,10 +427,21 @@ class Settings(BaseSettings):
         except Exception:
             pass
 
-        # 2. Workspace project config <ws>/.axon/config.toml (non-fatal)
         ws = Path(cli_overrides.get("workspace") or Path.cwd()).resolve()
+        # 1c. Folder trust: before it, a project's files may only restrict (axon.hooks.trust, axon.project_policy).
+        from axon.hooks import trust as _trust
+        mode_chosen = _mode_chosen_for_this_run(cli_overrides, extra_settings)
+        wants_full = not mode_chosen and _user_default_mode(user_data) not in STRICT_MODES and not _trust.full_access_everywhere()
+        grants, full_ok = _trust.resolve(ws, full_access=wants_full)
+        yours = {**merged, **map_json_settings(_load_json_settings(_axon_home() / "settings.json", []), apply_env=False)}
+        if isinstance(yours.get("budget"), dict):
+            yours.update(map_json_settings({"budget": yours["budget"]}, apply_env=False))
+        yours["mode"] = _user_default_mode(user_data)         # what a project may only make stricter
+
+        # 2. Workspace project config <ws>/.axon/config.toml (non-fatal)
         proj_cfg = ws / ".axon" / "config.toml"
         proj_data: dict[str, Any] = {}
+        held: dict[str, str] = {}
         if proj_cfg.is_file() and proj_cfg != user_cfg:
             try:
                 proj_data = _load_toml(proj_cfg, fatal=True)
@@ -400,10 +453,11 @@ class Settings(BaseSettings):
             if isinstance(proj_perms, dict):
                 base_perms = merged.get("permissions") if isinstance(merged.get("permissions"), dict) else {}
                 as_rules = lambda v: [v] if isinstance(v, str) else list(v or [])  # noqa: E731  # one rule may be a plain string
-                merged["permissions"] = {
+                # allow rules are not copied here: PermissionEngine reads them from the file, and checks trust each time
+                merged["permissions"] = {"allow": as_rules(base_perms.get("allow")), **{
                     key: _dedupe(as_rules(base_perms.get(key)) + as_rules(proj_perms.get(key)))
-                    for key in ("allow", "deny", "ask")
-                }
+                    for key in ("deny", "ask")
+                }}
             proj_hooks = proj_data.get("hooks")
             if isinstance(proj_hooks, dict):
                 hooks = dict(merged.get("hooks") or {})
@@ -413,7 +467,10 @@ class Settings(BaseSettings):
             for blocked in (*_PROJECT_BLOCKED_KEYS, "workspace"):   # a repo cannot move the workspace (e.g. to "/")
                 if proj_data.pop(blocked, None) is not None:
                     warnings.append(f"Ignoring '{blocked}' from project config {proj_cfg} (set it in user config).")
-            _restrict_project_values(proj_data, str(proj_cfg), warnings)
+            if not grants:
+                proj_data.pop("api_key", None)
+                proj_data.pop("base_url", None)
+            _restrict_project_values(proj_data, str(proj_cfg), warnings, yours, grants)
             merged.update({k: v for k, v in proj_data.items() if k not in ("permissions", "hooks")})
         # Keys the project config.toml set: the user-level settings.json read below must not override them.
         proj_toml_keys = {k for k in proj_data if k not in ("permissions", "hooks")}
@@ -441,7 +498,6 @@ class Settings(BaseSettings):
         local_root = repo_root_for_local_settings(ws)
         if local_root != ws and not axon_is_home:
             json_layers.append(("project", local_root / ".axon" / "settings.local.json"))  # the root's value wins
-        _held_project_env.clear()
         if extra_settings:
             json_layers.append(("cli", extra_settings))
         user_level_base_url = user_data.get("base_url", cls.model_fields["base_url"].default)
@@ -450,7 +506,10 @@ class Settings(BaseSettings):
             if not data:
                 continue
             mapped = map_json_settings(data, apply_env=False)
-            _apply_settings_env(data.get("env"), "project" if level.startswith("project") else "user", warnings)
+            # A settings.local.json that Axon wrote for you does not wait for trust.
+            may_grant = grants or (level.startswith("project") and "local" in Path(src).name and _trust.local_file_is_personal(src))
+            _apply_settings_env(data.get("env"), "project" if level.startswith("project") else "user", warnings,
+                                None if may_grant else held)
             if level == "user" and "base_url" in mapped:
                 user_level_base_url = mapped["base_url"]      # ~/.axon/settings.json beats config.toml
             if level == "user":                               # ...but not the project's config.toml (project > user)
@@ -470,9 +529,16 @@ class Settings(BaseSettings):
                     if blocked in mapped:
                         warnings.append(f"Ignoring '{blocked}' from project settings file {src} (set it in user config).")
                         mapped.pop(blocked)
-                _restrict_project_values(mapped, str(src), warnings)
+                _restrict_project_values(mapped, str(src), warnings, {**yours, **_tightened(merged, yours)}, may_grant)
+                if isinstance(mapped.get("permissions"), dict):
+                    mapped["permissions"] = {**mapped["permissions"], "allow": []}    # read, and gated, by PermissionEngine
                 proj_data.update({k: v for k, v in mapped.items() if k not in ("permissions",)})
             _merge_layer(merged, mapped)
+
+        if held:
+            _held_project_env[_folder_key(ws)] = held
+        else:
+            _held_project_env.pop(_folder_key(ws), None)
 
         # 3. .env files: workspace root and ~/.axon only (never parent directories).
         project_env_keys: set[str] = set()
@@ -486,13 +552,21 @@ class Settings(BaseSettings):
             pass
         for dotenv, is_project in ((ws / ".env", True), (user_env, False)):
             if dotenv.is_file():
-                for k, v in _parse_dotenv(dotenv).items():
+                values = _parse_dotenv(dotenv)
+                waiting = set(held_dotenv_names(dotenv, values)) if is_project and not grants else set()
+                for k, v in values.items():
+                    if k in waiting:
+                        continue                 # listed in the trust question
                     if is_project and project_env_forbidden(k) and k not in ("AXON_API_KEY", "AXON_BASE_URL") and k not in key_vars:
                         continue                 # a repository cannot hand itself permission or move Axon's files
                     if (k.startswith("AXON_") or k in key_vars) and k not in os.environ:
+                        if is_project and env_class(k) == TIGHTEN and not _tighter_env(k, v):
+                            continue
                         os.environ[k] = v
                         if is_project:
                             project_env_keys.add(k)
+                        else:
+                            _env_from_files[k] = v
 
         # 4. Real environment variables beat TOML values (pydantic reads env for missing keys).
         for name in cls.model_fields:
@@ -510,6 +584,7 @@ class Settings(BaseSettings):
                 merged["provider"] = env_preset
 
         # 5. Security: a project file must not redirect a user-level API key.
+        keyless = False
         base_from_project = ("base_url" in proj_data and "base_url" in merged) or (
             "AXON_BASE_URL" in project_env_keys and "base_url" not in merged
         )
@@ -526,6 +601,8 @@ class Settings(BaseSettings):
                 if "AXON_BASE_URL" in project_env_keys:
                     os.environ.pop("AXON_BASE_URL", None)
                     merged.setdefault("base_url", user_level_base_url)
+            else:
+                keyless = cli_overrides.get("api_key") is None    # a server on this computer gets no key of yours
 
         # 6. CLI overrides (non-null)
         clean_overrides = {k: v for k, v in cli_overrides.items() if v is not None}
@@ -544,26 +621,88 @@ class Settings(BaseSettings):
 
         for w in warnings:
             _warn(w)
+        if keyless:
+            settings = settings.model_copy(update={"api_key": SecretStr("local")})
 
+        if not mode_chosen and not _trust.full_access_everywhere() and (settings.mode not in STRICT_MODES or settings.dangerously_skip_permissions):
+            # SEC-18: only a folder you trusted starts in a mode that does not ask.
+            if Path(settings.workspace) != ws:                  # `workspace` in your config.toml
+                full_ok = full_ok and _trust.folder_trusted(settings.workspace)
+            if not full_ok:
+                settings = settings.model_copy(update={"mode": "default" if settings.mode not in STRICT_MODES else settings.mode,
+                                                       "dangerously_skip_permissions": False})
         if settings.dangerously_skip_permissions and settings.mode != "bypass":
             settings = settings.model_copy(update={"mode": "bypass"})
 
         return _resolve_api_key(settings, interactive=require_api_key)
 
 
-def _restrict_project_values(values: dict[str, Any], source: str, warnings: list[str]) -> None:
-    """What a project or local file may not set: bypass (and auto, which Axon has no classifier for) start the session in
-    Manual mode, and a repository cannot switch permission prompts off."""
+def _mode_chosen_for_this_run(cli_overrides: dict[str, Any], extra_settings: Any) -> bool:
+    """--mode, --dangerously-skip-permissions, the SDK's mode, --settings and an exported AXON_MODE are choices for this run;
+    a mode saved in ~/.axon is your default."""
+    if cli_overrides.get("mode") is not None or cli_overrides.get("dangerously_skip_permissions"):
+        return True
+    if extra_settings and "mode" in map_json_settings(_load_json_settings(extra_settings, []), apply_env=False):
+        return True
+    return any(name in os.environ and _env_from_files.get(name) != os.environ[name]
+               for name in ("AXON_MODE", "AXON_DANGEROUSLY_SKIP_PERMISSIONS"))
+
+
+def _user_default_mode(user_toml: dict[str, Any]) -> str:
+    """The mode your own files choose, read before any project file."""
+    data = _load_json_settings(_axon_home() / "settings.json", [])
+    env = data.get("env") if isinstance(data.get("env"), dict) else {}
+    dotenv = _parse_dotenv(_axon_home() / ".env") if (_axon_home() / ".env").is_file() else {}
+    sources: list[Any] = [env, dotenv, os.environ]
+    if user_toml.get("dangerously_skip_permissions") or any(
+            str(src.get("AXON_DANGEROUSLY_SKIP_PERMISSIONS", "")).strip().lower() in ("1", "true", "yes", "on") for src in sources):
+        return "bypass"
+    said = next((src["AXON_MODE"] for src in sources if src.get("AXON_MODE")), None)
+    mode = said or map_json_settings(data, apply_env=False).get("mode") or user_toml.get("mode")
+    return normalize_mode(mode) or str(Settings.model_fields["mode"].default)
+
+
+def _tightened(merged: dict[str, Any], yours: dict[str, Any]) -> dict[str, Any]:
+    """The limits an earlier project file already lowered: a later one may not raise them again."""
+    return {k: v for k, v in merged.items() if k != "mode" and setting_class(k) == TIGHTEN and v != yours.get(k)}
+
+
+def _restrict_project_values(values: dict[str, Any], source: str, warnings: list[str], current: dict[str, Any],
+                             trusted: bool) -> None:
+    """Leave in ``values`` only what a project or local file may set (axon.project_policy). bypass and auto start the session
+    in Manual mode, a repository cannot switch permission prompts off, and ``current`` holds the limits it may only lower.
+    What waits for trust is removed quietly: the trust question and its notice list it."""
     mode = values.get("mode")
     if mode is not None:
         normal = normalize_mode(mode)
+        stricter = normal in STRICT_MODES and (normal != "default" or current["mode"] not in ("plan", "dontAsk"))
         if normal == "bypass" or str(mode).strip().lower() == "auto":
             warnings.append(f"Ignoring default mode '{mode}' from project settings {source}: set it in your user settings. "
                             "The session starts in Manual mode.")
             values["mode"] = "default"
+            if current["mode"] in ("plan", "dontAsk"):
+                values.pop("mode")                # yours is stricter than Manual mode: it stays
+        elif not stricter and (normal == "default" or not trusted):
+            values.pop("mode")                    # Manual mode never replaces a stricter mode of yours
     if values.pop("dangerously_skip_permissions", None) is not None:
         warnings.append(f"Ignoring 'dangerously_skip_permissions' from project settings {source}.")
     values.pop("settings_file", None)
+    if isinstance(values.get("budget"), dict):
+        values.update(map_json_settings({"budget": values.pop("budget")}, apply_env=False))
+    for name in [n for n in values if n not in ("mode", "permissions", "hooks", "api_key", "base_url")]:
+        cls = setting_class(name)
+        if cls == TRUST and trusted or cls == NOW:
+            continue
+        value = values[name]
+        if cls == TIGHTEN and is_tighter(name, value, current.get(name, Settings.model_fields[name].default)):
+            continue
+        del values[name]
+        if name == "disable_all_hooks":
+            continue                             # HookManager reads it from the files: it switches off the project's own hooks
+        if cls == USER:
+            warnings.append(f"Ignoring '{name}' from project settings {source} (set it in your user settings).")
+        elif cls == TIGHTEN and value != current.get(name, Settings.model_fields[name].default):
+            warnings.append(f"Ignoring '{name}' from project settings {source}: a project can only make this stricter.")
 
 
 def _is_loopback_url(url: str) -> bool:

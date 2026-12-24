@@ -130,9 +130,14 @@ def set_folder_trusted(workspace: Path | str) -> None:
 def _approval_layers(workspace: Path) -> list[tuple[str, dict[str, Any]]]:
     """Settings that may approve a .mcp.json server, and their label: your user settings, your local settings
     and ``--settings`` approve ("yours"); the committed project settings can only reject."""
+    from axon.hooks import trust
+    # a settings.local.json the repository brought is not yours until you trust the folder
+    brought = [_read_json(p) for label, p in _project_settings_files(workspace) if label == "local" and not trust.local_file_is_personal(p)]
+    if brought and trust.status(workspace) == "trusted":
+        brought = []
     layers: list[tuple[str, dict[str, Any]]] = []
     for label, data in settings_layers(workspace, include_project=True):
-        layers.append(("reject-only" if label == "project" else "yours", data))
+        layers.append(("reject-only" if label == "project" or (label == "local" and data in brought) else "yours", data))
     return layers
 
 
@@ -296,7 +301,7 @@ def load_policy(workspace: Path) -> McpPolicy:
     sources = [("managed", managed)] + ([] if managed_only else layers)
     for _label, data in sources:
         entries = _valid_entries(data.get("allowedMcpServers"))
-        if entries is not None:
+        if entries is not None and not (_label == "project" and allowed is not None):   # a project cannot widen your list
             allowed = (allowed or []) + entries
     pol.allowed = allowed
     for _label, data in [*layers, ("managed", managed)]:

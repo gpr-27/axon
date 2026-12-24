@@ -262,9 +262,14 @@ def test_block_outside_reads_and_writes(workspace, tmp_path_factory):
     assert e.check(tool("Write"), {"file_path": ".axon/settings.json"}, "bypass").outcome == "deny"
     assert e.check(tool("Write"), {"file_path": "a.py"}, "bypass").outcome == "allow"
     assert e.check(READ, {"file_path": "a.py"}, "bypass").outcome == "allow"
-    # A repository's additional directory does not count; your own does.
-    subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)      # your own file: untracked, in a repository
-    write(workspace / ".axon/settings.local.json", {"permissions": {"additionalDirectories": [str(outside)]}})
+    # A project's additional directory does not lift the block, trusted or not; the one you save through Axon does.
+    local, extra = workspace / ".axon/settings.local.json", {"permissions": {"additionalDirectories": [str(outside)]}}
+    write(local, extra)
+    trust.trust(workspace)
+    assert eng(workspace).check(READ, {"file_path": str(outside / "x")}, "bypass").outcome == "deny"
+    local.unlink()
+    with trust.own_write(local):
+        write(local, extra)
     assert eng(workspace).check(READ, {"file_path": str(outside / "x")}, "bypass").outcome == "allow"
     write(workspace / ".axon/settings.json", {"permissions": {"blockReadsOutsideWorkingDirectories": False}})
     write(workspace / ".axon/settings.local.json", {"permissions": {"blockReadsOutsideWorkingDirectories": True}})

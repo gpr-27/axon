@@ -258,7 +258,9 @@ def write_rule(path: Path, kind: str, rule: str) -> None:
     perms[kind] = rules
     data["permissions"] = perms
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+    from axon.hooks.trust import own_write
+    with own_write(path):
+        atomic_write_text(path, json.dumps(data, indent=2) + "\n")
 
 
 def set_tool_policy(workspace: Path, server: str, tool: str, policy: str, engine: Any = None,

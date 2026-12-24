@@ -154,9 +154,10 @@ def enqueue_rounds(env: AxonEnv, rounds: Iterable[Round], final: str = "FINAL-AN
 
 
 def run_tools(env: AxonEnv, rounds: Iterable[Round], *extra: str, final: str = "FINAL-ANSWER",
-              prompt: str = "go", timeout: float = 60, run_env: dict[str, str] | None = None) -> tuple[Result, list[dict]]:
+              prompt: str = "go", timeout: float = 60, run_env: dict[str, str] | None = None,
+              trusted: bool = True) -> tuple[Result, list[dict]]:
     enqueue_rounds(env, rounds, final)
-    r = env.run(["-p", "--output-format", "stream-json", *extra, prompt], timeout=timeout, env=run_env)
+    r = env.run(["-p", "--output-format", "stream-json", *extra, prompt], timeout=timeout, env=run_env, trusted=trusted)
     return r, r.json_lines()
 
 

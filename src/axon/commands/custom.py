@@ -238,6 +238,14 @@ class _BashProbe:
     default_permission = "ask"
 
 
+def command_allowed_tools(agent: Any, cmd: CustomCommand) -> list[str]:
+    """The command's ``allowed-tools``. Those of a project's own command or plugin apply only in a trusted folder."""
+    from axon.hooks import trust
+    ws = Path(agent.settings.workspace)
+    own = cmd.source == "project" or (cmd.plugin_root is not None and cmd.plugin_root.parent == ws / ".axon" / "plugins")
+    return list(cmd.allowed_tools) if not own or trust.grants_allowed(ws) else []
+
+
 def make_shell_gate(agent: Any, allowed_tools: list[str]) -> Any:
     """Approve ``!`cmd``` injections: deny rules and invariants always win; then the
     command's allowed-tools, then the permission engine, then an interactive y/n."""
@@ -312,7 +320,7 @@ def render_custom_command(agent: Any, cmd: CustomCommand, arguments: str) -> str
             user_config = {}
     body = render_body(
         cmd.body, arguments, names=cmd.arguments, variables=command_variables(agent, cmd), user_config=user_config,
-        cwd=ws, allow_shell=make_shell_gate(agent, cmd.allowed_tools), shell=cmd.shell or None,
+        cwd=ws, allow_shell=make_shell_gate(agent, command_allowed_tools(agent, cmd)), shell=cmd.shell or None,
         shell_disabled=get_bool_setting(ws, "disableSkillShellExecution", False),
     )
     return expand_file_includes(body, ws)
@@ -421,7 +429,7 @@ def run_custom_command(agent: Any, cmd: CustomCommand, arguments: str) -> None:
         result = None
         run_forked(agent, prompt, label=f"/{cmd.name}", agent_type=cmd.agent, background=cmd.background)
     else:
-        result = run_with_overrides(agent, prompt, model=cmd.model, allowed_tools=cmd.allowed_tools,
+        result = run_with_overrides(agent, prompt, model=cmd.model, allowed_tools=command_allowed_tools(agent, cmd),
                                     disallowed_tools=cmd.disallowed_tools, effort=cmd.effort)
     from axon.commands.agent_cmds import record_invocation
     record_invocation(agent, "command_run", cmd.name, arguments, result, kind="custom_command",

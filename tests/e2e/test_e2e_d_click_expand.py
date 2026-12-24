@@ -20,6 +20,13 @@ from test_e2e_d_helpers import TRACEBACK, Pty, posix_only, tool_turn
 
 pytestmark = [pytest.mark.e2e, posix_only]
 
+
+@pytest.fixture(autouse=True)
+def _trusted_folder(axon_env: AxonEnv) -> None:
+    """These sessions start without the harness's own helpers, so the trust question is answered here."""
+    axon_env.trust(axon_env.workspace)
+
+
 ROWS, COLS = 30, 100
 MOUSE_ON, MOUSE_OFF = "\x1b[?1000h", "\x1b[?1000l"
 

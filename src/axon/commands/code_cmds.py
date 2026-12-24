@@ -258,7 +258,7 @@ def handle_review(agent: Any, arg: str) -> CommandResult:
         if mgr is not None and mgr.get("code-review") is not None:
             from axon.commands.custom import make_shell_gate
             sk = mgr.get("code-review")
-            base = mgr.execute_skill("code-review", "", allow_shell=make_shell_gate(agent, sk.allowed_tools)) + "\n\n" + _DEFAULT_REVIEW
+            base = mgr.execute_skill("code-review", "", allow_shell=make_shell_gate(agent, mgr.allowed_tools_for(sk))) + "\n\n" + _DEFAULT_REVIEW
     except Exception:
         base = _DEFAULT_REVIEW
     prompt, label = build_review_prompt(arg, base)
