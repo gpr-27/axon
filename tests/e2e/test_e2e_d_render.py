@@ -23,7 +23,8 @@ def _width(line: str) -> int:
 
 def _run(axon_env: AxonEnv, scripts, *args: str, env: dict[str, str] | None = None, prompt: str = "hi"):
     axon_env.llm.enqueue(*scripts)
-    r = axon_env.run(["-p", "--mode", "bypass", *args, prompt], env=env)
+    # these tests look at the rendered trace, which a pipe gets only with --verbose
+    r = axon_env.run(["-p", "--verbose", "--mode", "bypass", *args, prompt], env=env)
     assert TRACEBACK not in r.stdout + r.stderr, str(r)
     return r
 
@@ -83,6 +84,13 @@ def test_model_text_escape_sequences_are_sanitized_in_answer(axon_env: AxonEnv) 
     """Raw ESC / OSC sequences inside the model's answer never reach the terminal."""
     r = _run(axon_env, [[{"text": "evil \x1b[31mRED\x1b[0m \x1b]0;pwned\x07 end"}]], "--trace", "compact")
     assert "\x1b" not in r.stdout and "\x07" not in r.stdout, repr(r.stdout[:300])
+
+
+def test_model_text_escape_sequences_are_sanitized_in_piped_answer(axon_env: AxonEnv) -> None:
+    """The bare answer of a piped run (no trace) carries no raw escape sequences either."""
+    axon_env.llm.enqueue([{"text": "evil \x1b[31mRED\x1b[0m \x1b]0;pwned\x07 end\x9b"}])
+    r = axon_env.run(["-p", "hi"])
+    assert r.stdout == "evil RED  end\n", repr(r.stdout)
 
 
 def test_tool_output_escape_sequences_are_sanitized(axon_env: AxonEnv) -> None:
@@ -200,7 +208,7 @@ def test_rail_wrapping_narrow_widths_sweep(axon_env: AxonEnv) -> None:
         axon_env.llm.enqueue([{"text": "ok"}, {"tool": "Bash", "args": {"command": "seq 1 300", "description": "x"}},
                               {"usage": {"input": 8600, "output": 20}}],
                              [{"text": "fin"}, {"usage": {"input": 8700, "output": 3}}])
-        r = axon_env.run(["-p", "--mode", "bypass", "hi"], env={"COLUMNS": str(cols)})
+        r = axon_env.run(["-p", "--verbose", "--mode", "bypass", "hi"], env={"COLUMNS": str(cols)})
         over = _overflow(r.stdout, cols)
         if over:
             bad[cols] = over
@@ -398,7 +406,9 @@ def test_huge_tool_output_head_and_tail_sent_to_model(axon_env: AxonEnv) -> None
     """A huge Bash output is cut in the middle: the model receives both head and tail plus an elision marker."""
     _seq_turn(axon_env, 200000, "compact")
     res = axon_env.llm.completion_requests()[-1].tool_results()[0]
-    assert res.startswith("1\n2\n3\n") and res.rstrip().endswith("199999\n200000")
+    assert res.startswith("<untrusted "), res[:100]          # command output is marked as data
+    body = re.sub(r"\A<untrusted [^>]*>\n|\n?</untrusted[^>]*>\s*\Z", "", res)
+    assert body.startswith("1\n2\n3\n") and body.rstrip().endswith("199999\n200000")
     assert "elided" in res and len(res) < 400_000
 
 

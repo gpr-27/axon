@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import time
+from urllib.parse import urlparse
 
 import pytest
 
@@ -225,10 +226,15 @@ def _html(handler, method, body):
                               "<body><h1>Hello Heading</h1><p>Para WEB-MARKER</p><ul><li>item1</li></ul></body></html>")
 
 
+def _allow_local(srv) -> dict[str, str]:
+    """A server on this computer is fetched only when the owner names its port."""
+    return {"AXON_FETCH_LOCAL": str(urlparse(srv.url).port)}
+
+
 def test_webfetch_html_converted_to_text(axon_env: AxonEnv) -> None:
     """WebFetch against a local HTTP server returns title + markdown-ish text, scripts stripped."""
     with local_http(_html) as srv:
-        r, ev = run_tools(axon_env, [("WebFetch", {"url": srv.url + "/page", "prompt": "find marker"})])
+        r, ev = run_tools(axon_env, [("WebFetch", {"url": srv.url + "/page", "prompt": "find marker"})], run_env=_allow_local(srv))
     _ok(r)
     c = results(ev, "WebFetch")[0]["content"]
     assert "Title: E2E Page" in c and "# Hello Heading" in c and "WEB-MARKER" in c
@@ -239,7 +245,7 @@ def test_webfetch_html_converted_to_text(axon_env: AxonEnv) -> None:
 def test_webfetch_json_pretty_printed(axon_env: AxonEnv) -> None:
     """A JSON response is pretty-printed."""
     with local_http(_html) as srv:
-        r, ev = run_tools(axon_env, [("WebFetch", {"url": srv.url + "/json"})])
+        r, ev = run_tools(axon_env, [("WebFetch", {"url": srv.url + "/json"})], run_env=_allow_local(srv))
     _ok(r)
     c = results(ev, "WebFetch")[0]["content"]
     assert '"name": "JSON-VALUE"' in c and "application/json" in c
@@ -248,7 +254,7 @@ def test_webfetch_json_pretty_printed(axon_env: AxonEnv) -> None:
 def test_webfetch_http_error_status_is_error_result(axon_env: AxonEnv) -> None:
     """A 404 from the server becomes an error tool result mentioning the status."""
     with local_http(_html) as srv:
-        r, ev = run_tools(axon_env, [("WebFetch", {"url": srv.url + "/missing"})])
+        r, ev = run_tools(axon_env, [("WebFetch", {"url": srv.url + "/missing"})], run_env=_allow_local(srv))
     _ok(r)
     res = results(ev, "WebFetch")[0]
     assert res["is_error"] and "404" in res["content"]
@@ -266,7 +272,8 @@ def test_webfetch_rejects_non_http_scheme(axon_env: AxonEnv) -> None:
 def test_websearch_failure_message_when_network_unreachable(axon_env: AxonEnv) -> None:
     """With every backend unreachable (dead proxy), WebSearch fails with an actionable error result."""
     dead = {"HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
-            "https_proxy": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
+            "https_proxy": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
+            "AXON_OFFLINE": ""}   # offline mode refuses before any backend is tried
     r, ev = run_tools(axon_env, [("WebSearch", {"query": "python asyncio tutorial"})], run_env=dead, timeout=60)
     _ok(r)
     res = results(ev, "WebSearch")[0]

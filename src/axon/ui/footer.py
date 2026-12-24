@@ -115,7 +115,8 @@ class PinnedFooter:
         other = len(items) - len(mine)
         rows: list[str] = []
         if mine:
-            rows.append(truncate(f"  {CYAN}queued ({len(mine)}){RST} {DARK_SLATE}read at the next step \u00b7 "
+            when = "read at the next step" if any(getattr(it, "steer", True) for it in mine) else "runs after this answer"
+            rows.append(truncate(f"  {CYAN}queued ({len(mine)}){RST} {DARK_SLATE}{when} \u00b7 "
                                  f"/q edit, up, down, drop, now{RST}", w))
         buttons = "  ".join(_QUEUE_BUTTONS) if self.clickable else ""
         for it in mine[:_QUEUE_ROWS]:

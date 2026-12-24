@@ -108,8 +108,8 @@ def test_permission_flow_once_deny_always(axon_env: AxonEnv) -> None:
         s.expect(r"⚠ Allow Bash\?", timeout=15, since=m)
         s.expect("quick pick", timeout=5, since=m)   # keys before the picker opens are dropped on purpose (they may be type-ahead)
         s.send("3")
-        s.expect("Denied", timeout=8, since=m)
-        s.expect("tell Axon what to do instead", timeout=15, since=m)
+        s.expect("declined by you", timeout=8, since=m)
+        s.expect("Tell Axon what to do instead", timeout=15, since=m)
         s.ready(since=m)
         assert (axon_env.workspace / "log.txt").read_text() == "one\n"
 

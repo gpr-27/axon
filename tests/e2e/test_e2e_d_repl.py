@@ -328,7 +328,7 @@ def test_plan_mode_blocks_write_interactively(axon_env: AxonEnv) -> None:
     """In plan mode a Write tool call is refused and the file is not created."""
     axon_env.llm.enqueue([{"tool": "Write", "args": {"path": "nope.txt", "content": "x"}}], [{"text": "fine"}])
     with open_repl(axon_env, ("--mode", "plan")) as s:
-        s.turn("write it")
+        assert "Permission Denied: Plan mode" in s.turn("write it")
     assert not (axon_env.workspace / "nope.txt").exists()
 
 
@@ -457,12 +457,14 @@ def test_ctrl_d_with_draft_does_not_exit(idle) -> None:
         assert s.proc.poll() is None
 
 
-def test_exit_command_exits_zero_with_goodbye(axon_env: AxonEnv) -> None:
-    """`/exit` ends the session with code 0 and prints the session total."""
-    with open_repl(axon_env) as s:
+@pytest.mark.parametrize("summary", [False, True])
+def test_exit_command_exits_zero_with_goodbye(axon_env: AxonEnv, summary: bool) -> None:
+    """`/exit` ends the session with code 0; the goodbye names the session total only with usageSummary."""
+    with open_repl(axon_env, ("--settings", '{"usageSummary": true}') if summary else ()) as s:
         s.submit("/exit")
         assert s.wait(10) == 0
-        assert re.search(r"(Goodbye|Session closed).*Total cost: \$", s.screen), s.screen[-600:]
+        assert re.search(r"Goodbye|Session closed", s.screen), s.screen[-600:]
+        assert bool(re.search(r"(Goodbye|Session closed).*Total cost: \$", s.screen)) == summary, s.screen[-600:]
 
 
 def test_type_ahead_enter_right_after_turn_submits(axon_env: AxonEnv) -> None:
@@ -966,9 +968,9 @@ def test_approval_quick_pick_3_denies(axon_env: AxonEnv) -> None:
     s, m = _approval(axon_env)
     with s:
         s.send("3")
-        s.expect("Denied", timeout=8, since=m)
-        s.expect("Declined", timeout=8, since=m)
-        s.expect("tell Axon what to do instead", timeout=8, since=m)
+        s.expect("declined by you", timeout=8, since=m)
+        s.expect("Declined after", timeout=8, since=m)
+        s.expect("Tell Axon what to do instead", timeout=8, since=m)
         assert len(axon_env.llm.completion_requests()) == 1                # the turn stopped at the answer
         s.sendline("never mind")
         s.expect(r"✓ Done", timeout=15, since=m)
@@ -982,7 +984,7 @@ def test_approval_esc_denies(axon_env: AxonEnv) -> None:
     s, m = _approval(axon_env)
     with s:
         s.send(ESC)
-        s.expect("Denied", timeout=8, since=m)
+        s.expect("declined by you", timeout=8, since=m)
     assert not (axon_env.workspace / "approved.txt").exists()
 
 

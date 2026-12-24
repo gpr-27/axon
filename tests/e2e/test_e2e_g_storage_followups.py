@@ -25,7 +25,7 @@ def _fail_first_turn(env: AxonEnv) -> None:
     env.llm.enqueue({"error": 500}, {"error": 500}, {"error": 500}, {"error": 500})
     r = env.run(["-p", "first q"])
     no_crash(r)
-    assert "Provider error" in r.output, str(r)
+    assert r.code == 1 and r.stdout == "" and "axon: HTTP 500" in r.stderr, str(r)
 
 
 def test_failed_first_turn_is_not_replayed_after_continue(axon_env: AxonEnv) -> None:
@@ -35,7 +35,7 @@ def test_failed_first_turn_is_not_replayed_after_continue(axon_env: AxonEnv) -> 
     assert r.code == 0 and "second ok" in r.stdout, str(r)
     msgs = _chat(axon_env.llm.completion_requests()[-1])
     assert len(msgs) == 1, msgs
-    assert "Provider error" not in json.dumps(msgs) and "first q" not in json.dumps(msgs)
+    assert "HTTP 500" not in json.dumps(msgs) and "first q" not in json.dumps(msgs)
     # nothing is lost: the transcript still records the failed prompt
     text = "".join(p.read_text(encoding="utf-8") for p in axon_env.transcripts())
     assert '"turn_failed"' in text and "first q" in text

@@ -77,7 +77,7 @@ class Pty(PtySession):
     def turn(self, text: str, timeout: float = 25.0) -> str:
         """Submit a prompt and wait for the turn footer and the next idle prompt; returns the new screen text."""
         m = self.submit(text)
-        self.expect(r"✓ Done|✗ Failed|\+ \+ Done", timeout=timeout, since=m)
+        self.expect(r"✓ Done|└ · Done|✗ Failed|\+ \+ Done", timeout=timeout, since=m)   # "· Done": a call was denied
         self.ready(since=m, timeout=timeout)
         return self.screen[m:]
 
