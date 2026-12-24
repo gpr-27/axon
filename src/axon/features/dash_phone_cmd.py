@@ -153,18 +153,20 @@ def _pair(srv: Any, ip: str | None) -> None:
     from axon.features.dashboard import _unrecorded
     link = srv.phone.pairing_url()
     with _unrecorded(sys.stdout, "The phone pairing code was shown here (it is not kept in this log)."):
-        print("\nScan this with your phone's camera (same Wi-Fi or hotspot as this computer):\n")
+        # The notes come first: under the code they would push its top out of a small window.
+        print("\n  The code works once and expires in 10 minutes; type /phone again for a new one.")
+        print("  The first time, the phone warns that it does not know this certificate: this computer made it. To be sure "
+              "it is the right one, open the certificate's details in that warning and compare its SHA-256 fingerprint "
+              "with this one, then go on:")
+        print(f"  {srv.phone.fingerprint}")
+        print("  '/phone devices' lists paired phones. '/phone stop' turns phone access off.\n")
+        print("Scan this with your phone's camera (same Wi-Fi or hotspot as this computer):")
         try:
             from axon.features.qr import qr_terminal
             print(qr_terminal(link))
         except Exception:
             pass                                     # the link below does the same
-        print(f"\n  {link}")
-    print("  The code works once and expires in 10 minutes; type /phone again for a new one.")
-    print("  The first time, the phone warns that it does not know this certificate: this computer made it. To be sure it is the right one,")
-    print("  open the certificate's details in that warning and compare its SHA-256 fingerprint with this one, then go on:")
-    print(f"  {srv.phone.fingerprint}")
-    print("  '/phone devices' lists paired phones. '/phone stop' turns phone access off.\n")
+        print(f"  {link}")
     from axon.commands.common import is_tty
     if is_tty():
         _wait(srv.phone)
@@ -172,21 +174,32 @@ def _pair(srv: Any, ip: str | None) -> None:
         print("  When the phone shows six digits, let it in with /phone allow <six digits>.")
 
 
+def _esc_pressed(secs: float) -> bool:
+    """Wait *secs* for Esc; other keys are not echoed."""
+    from axon import platform as plat
+    try:
+        with plat.raw_terminal(isig=True):
+            return plat.read_key(timeout=secs) == "esc"
+    except EOFError:
+        time.sleep(secs)
+        return False
+
+
 def _wait(phone: Any) -> None:
-    """Stay until a phone asked and somebody here answered, the code ran out, or Ctrl+C."""
+    """Stay until a phone asked and somebody here answered, the code ran out, or Esc / Ctrl+C."""
     from axon.ui.menus import confirm
-    print("  Waiting for the phone. Ctrl+C goes back to the prompt; the code keeps working, and /phone allow <six digits> answers then.")
+    print("  Waiting for the phone. Esc goes back; then /phone allow <six digits>.")
     end = time.monotonic() + CODE_TTL + 5
     before = {d.id for d in phone.store.all()}
     try:
         while time.monotonic() < end and phone.active:
-            with phone.pairing.changed:
-                waiting = phone.pairing.waiting()
-                if not waiting:
-                    if not phone.pairing.code:
-                        break                        # used up and answered elsewhere, for example in the web page
-                    phone.pairing.changed.wait(0.5)
-                    continue
+            waiting = phone.pairing.waiting()
+            if not waiting:
+                if not phone.pairing.code:
+                    break                            # used up and answered elsewhere, for example in the web page
+                if _esc_pressed(0.3):
+                    raise KeyboardInterrupt
+                continue
             w = waiting[0]
             print(f"\n  {w.name} at {w.peer} wants to pair. Its screen shows: {_digits(w)}")
             yes = confirm(f"Allow {w.name}? Only if the phone in your hand shows {_digits(w)}")

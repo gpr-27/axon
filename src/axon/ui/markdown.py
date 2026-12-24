@@ -977,6 +977,7 @@ class MarkdownStream:
         self._math: list[str] | None = None
         self._last_blank = True
         self._emitted_any = False
+        self._item_lead = ""                       # indent of the text of the list item being written
 
     # public API ---------------------------------------------------------------
     def feed(self, text: str) -> str:
@@ -1115,9 +1116,17 @@ class MarkdownStream:
                 marker = f"{PRIMARY}{nm.group(2)}{nm.group(3)}{RST}"
             lead = " " * (self.indent + 2 * depth)
             mw = display_width(marker) + 1
+            self._item_lead = lead + " " * mw
             return f"{lead}{marker} ", lead + " " * mw, max(10, self.width - len(lead) - mw), start
         start = len(line) - len(line.lstrip())
-        return base, base, self.width - self.indent, start
+        base = self._text_lead(line)
+        return base, base, self.width - len(base), start
+
+    def _text_lead(self, line: str) -> str:
+        """Indent of a plain line: an indented one below a list item belongs to that item."""
+        if not line.startswith((" ", "\t")):
+            self._item_lead = ""
+        return self._item_lead or " " * self.indent
 
     def _finish_para(self, line: str) -> list[str]:
         """Render the not-yet-emitted remainder of a paragraph whose first rows went out early."""
@@ -1300,6 +1309,7 @@ class MarkdownStream:
         rows: list[str] = []
         hm = _HEADING_RE.match(line)
         if hm:
+            self._item_lead = ""
             level = len(hm.group(1))
             title = _style_inline(hm.group(2).rstrip().rstrip("#").rstrip())       # drop the closing ``##``
             if self._emitted_any and not self._last_blank:
@@ -1362,7 +1372,8 @@ class MarkdownStream:
             avail = self.width - self.indent - 2 * level
             rows = [base + bar + r for r in wrap_ansi(styled, max(10, avail))] if styled else [base + bar.rstrip()]
         else:
-            rows = [base + r for r in wrap_ansi(_style_inline(st), self.width - self.indent)]
+            lead = self._text_lead(line)
+            rows = [lead + r for r in wrap_ansi(_style_inline(st), self.width - len(lead))]
         self._last_blank = False
         self._emitted_any = True
         return rows
@@ -1375,6 +1386,7 @@ class MarkdownStream:
         lead = " " * (self.indent + 2 * depth)
         mw = display_width(marker) + 1
         avail = max(10, self.width - len(lead) - mw)
+        self._item_lead = lead + " " * mw
         wrapped = wrap_ansi(body, avail) if body else [""]
         rows = [f"{lead}{marker} {wrapped[0]}"]
         rows += [f"{lead}{' ' * mw}{r}" for r in wrapped[1:]]

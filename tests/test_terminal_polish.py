@@ -90,6 +90,10 @@ def test_a_command_never_prints_over_the_edge_of_the_window(monkeypatch):
         print("  " + LONG)
         print("  one", end=" ")
         print("two")
+        print("prompt> ", end="")
+        print("\n  " + LONG.strip())
+        print("  one", end=" ")
+        print("two")
     registry._run_handler(handler, None, "", "/x")
     rows = window.getvalue().splitlines()
     assert len(rows) > 2 and all(display_width(r) <= 60 for r in rows)
@@ -360,3 +364,61 @@ def test_the_saved_run_time_leaves_out_the_open_question(tmp_path):
     agent.run_turn("write it")
     times = [e.duration_s for e in seen if type(e).__name__ == "ToolTiming"]
     assert times and times[0] < 0.35
+
+
+# ─── the prompt, lists, the phone code ──────────────────────────────────────
+
+def test_the_prompt_breaks_long_text_at_spaces():
+    from axon.ui.input import layout_rows, visual_cells
+    text = "some draft text that is rather long so it wraps, https://example.com/" + "a" * 40 + " end"
+    for width in (20, 33, 60):
+        for pos in range(len(text) + 1):
+            rows, row, col = layout_rows(text, width, pos)
+            assert visual_cells(text, width)[pos] == (row, col)            # the cursor is where the text is
+        assert "".join(rows) == text and all(display_width(r) <= width for r in rows)
+    assert layout_rows("some draft text that is rather long", 20, 0)[0] == ["some draft text ", "that is rather long"]
+
+
+@pytest.mark.parametrize("char", ["\U0001f1ee\U0001f1f3", "\U0001f44d\U0001f3fd", "\U0001f468\u200d\U0001f4bb", "\u2764\ufe0f", "é", "世"])
+def test_backspace_deletes_one_visible_character(char):
+    from axon.ui.input import EditorState
+    ed = EditorState()
+    ed.set_text("ok" + char)
+    ed.backspace()
+    assert ed.buf == "ok"
+    ed.set_text("\U0001f1ee\U0001f1f3" * 2)
+    ed.backspace()
+    assert ed.buf == "\U0001f1ee\U0001f1f3"
+
+
+def test_an_indented_line_stays_in_its_list_item():
+    from axon.ui.markdown import format_markdown
+    text = "1. One\n2. Two\n   continued text " + "word " * 12 + "\n\n   second paragraph\n\nAfter the list."
+    rows = strip_ansi(format_markdown(text, max_width=40)).splitlines()
+    start = next(r for r in rows if "Two" in r).index("Two")
+    inside = rows[next(i for i, r in enumerate(rows) if "continued" in r):next(i for i, r in enumerate(rows) if "After" in r)]
+    assert len(inside) > 3 and all(len(r) - len(r.lstrip()) == start for r in inside if r.strip())
+    assert next(r for r in rows if "After" in r).startswith("  After")
+
+
+def test_the_phone_code_is_the_last_thing_shown_and_esc_leaves(monkeypatch, capsys):
+    from types import SimpleNamespace as N
+
+    from axon.features import dash_phone_cmd
+    monkeypatch.setattr("axon.features.qr.qr_terminal", lambda _link: "QR-CODE")
+    monkeypatch.setattr("axon.commands.common.is_tty", lambda: True)
+    monkeypatch.setattr(dash_phone_cmd, "_esc_pressed", lambda _secs: True)
+    phone = N(start=lambda ip: None, pairing_url=lambda: "https://phone.example/x", fingerprint="AA:BB", active=True,
+              store=N(all=lambda: []), pairing=N(waiting=lambda: [], code="1"))
+    dash_phone_cmd._pair(N(phone=phone), None)
+    out = capsys.readouterr().out
+    after = out[out.index("QR-CODE"):out.index("Back to the prompt")]
+    assert out.index("AA:BB") < out.index("QR-CODE") and len([r for r in after.splitlines() if r.strip()]) <= 3
+
+
+def test_no_dollar_figures_unless_you_ask_for_them(monkeypatch):
+    from axon.providers.base import Usage
+    monkeypatch.setattr(render, "USAGE_SUMMARY", False)
+    assert "$" not in render._usage_line(Usage(input=10, output=1), cost=0.02)
+    monkeypatch.setattr(render, "USAGE_SUMMARY", True)
+    assert "$0.0200" in render._usage_line(Usage(input=10, output=1), cost=0.02)

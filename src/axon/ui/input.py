@@ -661,6 +661,20 @@ class Popup:
     highlighted: bool = True   # False: Enter sends the text as typed (no name matched; or a mid-prompt list)
 
 
+def _char_start(text: str, pos: int) -> int:
+    """Where the character that ends at *pos* begins: a flag, a skin tone or a joined emoji is one character on screen."""
+    i = pos - 1
+    if "\U0001f1e6" <= text[i] <= "\U0001f1ff":            # flags are pairs of these letters
+        n = 1
+        while n <= i and "\U0001f1e6" <= text[i - n] <= "\U0001f1ff":
+            n += 1
+        return i - 1 if n % 2 == 0 else i
+    while i > 0 and ("\U0001f3fb" <= text[i] <= "\U0001f3ff" or text[i] in "\ufe0f\u20e3\u200d"
+                     or (text[i - 1] == "\u200d" and ord(text[i]) >= 0x2190)):
+        i -= 1
+    return i
+
+
 @dataclass
 class EditorState:
     mode: str = "default"
@@ -813,7 +827,7 @@ class EditorState:
                     break
             else:
                 m = None
-            start = m.start() if m else self.pos - 1
+            start = m.start() if m else _char_start(self.buf, self.pos)
             self.buf = self.buf[:start] + self.buf[self.pos:]
             self.pos = start
             self._changed()
@@ -1165,14 +1179,38 @@ def _save_paste(text: str, replaces: str | None = None) -> None:
 # Rendering
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _soft_breaks(text: str, width: int) -> set[int]:
+    """Indexes in *text* where a new row starts because the row before is full: after the last space when there is one
+    in the second half of the row, else in the middle of the word."""
+    breaks: set[int] = set()
+    start, col, space = 0, 0, -1               # first index of the row, its width so far, index after its last space
+    cols: list[int] = []                       # column of each character on its row
+    for i, ch in enumerate(text):
+        w = 0 if ch == "\n" else (4 if ch == "\t" else plat.char_width(ch))
+        if ch != "\n" and col + w > width:
+            at = space if space > start and cols[space - 1] >= width // 2 else i
+            breaks.add(at)
+            col = sum(4 if c == "\t" else plat.char_width(c) for c in text[at:i])
+            start, space = at, -1
+        cols.append(col)
+        if ch == "\n":
+            start, col, space = i + 1, 0, -1
+        else:
+            col += w
+            if ch == " ":
+                space = i + 1
+    return breaks
+
+
 def visual_cells(text: str, width: int) -> list[tuple[int, int]]:
     """(row, column) of every cursor position in *text* soft-wrapped like :func:`layout_rows`."""
     width = max(4, width)
     out: list[tuple[int, int]] = []
     row, col = 0, 0
-    for ch in text:
+    breaks = _soft_breaks(text, width)
+    for i, ch in enumerate(text):
         w = 0 if ch == "\n" else (4 if ch == "\t" else plat.char_width(ch))
-        if ch != "\n" and col + w > width:
+        if i in breaks:
             row, col = row + 1, 0
         out.append((row, col))
         if ch == "\n":
@@ -1189,6 +1227,7 @@ def layout_rows(text: str, width: int, pos: int) -> tuple[list[str], int, int]:
     rows: list[str] = [""]
     row_w = 0
     cur_row, cur_col = 0, 0
+    breaks = _soft_breaks(text, width)
     for i, ch in enumerate(text):
         if i == pos:
             cur_row, cur_col = len(rows) - 1, row_w
@@ -1197,7 +1236,7 @@ def layout_rows(text: str, width: int, pos: int) -> tuple[list[str], int, int]:
             row_w = 0
             continue
         w = plat.char_width(ch) if ch != "\t" else 4
-        if row_w + w > width:
+        if i in breaks:
             rows.append("")
             row_w = 0
             if i == pos:

@@ -42,7 +42,7 @@ def test_existing_themes_still_work(name: str):
 
 def test_axon_palette_is_its_own(colors):
     assert theme.PRIMARY == "\033[38;2;56;232;198m"
-    assert theme.ACCENT == "\033[38;2;255;111;181m"
+    assert theme.ACCENT == "\033[38;2;206;209;216m"        # neutral gray: teal is the only accent colour
     assert theme.TEAL == theme.PRIMARY
 
 
@@ -52,7 +52,7 @@ def test_every_theme_defines_the_same_tokens():
 
 @pytest.mark.parametrize("name,page", [("axon", "#0B1117"), ("axon-light", "#FFFFFF")])
 @pytest.mark.parametrize("token,minimum", [("TEXT", 7.0), ("PRIMARY", 4.5), ("ACCENT", 4.5), ("SUCCESS", 4.5),
-                                           ("WARNING", 4.5), ("ERROR", 4.5), ("INFO", 4.5), ("LINK", 4.5), ("MUTED", 4.5)])
+                                           ("WARNING", 4.5), ("ERROR", 4.5), ("INFO", 4.5), ("LINK", 4.5), ("MUTED", 4.5), ("SUBTLE", 4.5)])
 def test_text_colours_are_readable(name: str, page: str, token: str, minimum: float):
     assert _contrast(brand.palette_hex(name)[token], page) >= minimum
 

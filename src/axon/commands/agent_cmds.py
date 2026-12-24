@@ -18,6 +18,7 @@ from axon.commands.common import (
     typed_only,
 )
 from axon.commands.registry import CommandResult, command
+from axon.tools.base import plural
 from axon.ui.theme import BOLD, CYAN, DARK_SLATE, GOLD, MINT, PURPLE, ROSE, RST, SLATE, TEAL, WHITE
 
 CAT = "Agents, Skills & Tools"
@@ -856,7 +857,7 @@ def handle_tasks(agent: Any, arg: str) -> CommandResult:
         from axon.ui.agent_panel import open_console
         if open_console(agent, everything=True):
             return CommandResult(handled=True)
-    header("Tasks", f"{len(shells)} shell(s) · {len(turns)} background turn(s) · {len(tasks)} subagent task(s)")
+    header("Tasks", f"{plural(len(shells), 'shell')} · {plural(len(turns), 'background turn')} · {plural(len(tasks), 'subagent task')}")
     colors = {"running": GOLD, "completed": MINT, "error": ROSE, "exhausted": ROSE, "pending": SLATE, "queued": SLATE, "interrupted": ROSE}
     if shells:
         section("Background shells", TEAL)

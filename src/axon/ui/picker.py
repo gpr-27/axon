@@ -311,7 +311,7 @@ class Selector:
         """Where the hints start: 34, further right for longer labels, further left when a narrow window needs the room."""
         widest = 2 + max((plat.str_width((f"{it.badge} " if it.badge else "") + it.label)
                           for it in self._base or self.items if it.hint and it.render is None), default=0)
-        return min(widest, width - 20) if widest > 34 or width < 60 else 34
+        return (widest if widest <= width - 10 else width - 20) if widest > 34 or width < 60 else 34
 
     def _row(self, it: SelectItem, selected: bool, width: int) -> str:
         if it.render is not None:

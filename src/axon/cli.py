@@ -1421,10 +1421,11 @@ def render_turn_footer(renderer: Any, agent: Any, res: Any, elapsed: float) -> b
             spinner.stop()
     except Exception:
         pass
+    from axon.tools.base import plural
     from axon.ui.theme import ROSE, RST, SLATE
     detail = " ".join(error.split())[:160]
-    print(f"  {ROSE}✗ Failed{RST} {SLATE}· {elapsed:.1f}s · {res.iterations} LLM call(s) · "
-          f"{res.tool_calls_count} tool call(s){(' · ' + detail) if detail else ''}{RST}\n")
+    print(f"  {ROSE}✗ Failed{RST} {SLATE}· {elapsed:.1f}s · {plural(res.iterations, 'LLM call')} · "
+          f"{plural(res.tool_calls_count, 'tool call')}{(' · ' + detail) if detail else ''}{RST}\n")
     _print_verification(res)
     return True
 

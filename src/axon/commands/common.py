@@ -36,11 +36,11 @@ class _Folded:
         self.active = True
 
     def write(self, text: str) -> int:
-        if self.active and self._at_start and len(text) > 20:
-            cols = term_width()
-            text_out = "\n".join(fold_row(row, cols) for row in text.split("\n"))
-        else:
-            text_out = text
+        text_out = text
+        if self.active and len(text) > 20:
+            cols, rows = term_width(), text.split("\n")
+            first = 0 if self._at_start else 1           # the end of a row that is partly written stays as it is
+            text_out = "\n".join(rows[:first] + [fold_row(row, cols) for row in rows[first:]])
         if text:
             self._at_start = text.endswith("\n")
         self._real.write(text_out)

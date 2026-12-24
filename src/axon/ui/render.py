@@ -915,7 +915,7 @@ def _usage_line(usage: Any, *, duration: float | None = None, cost: Any = None, 
     parts.append(f"{_fmt_tokens(out)} out" + (f" ({_fmt_tokens(reasoning)} reasoning)" if reasoning else ""))
     if duration is not None:
         parts.append(f"{duration:.1f}s")
-    if cost is not None:
+    if cost is not None and USAGE_SUMMARY:
         try:
             parts.append(f"${float(cost):.4f}")
         except (TypeError, ValueError):

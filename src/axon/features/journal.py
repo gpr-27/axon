@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from axon.features import FeatureCommand
+from axon.tools.base import plural
 
 ACTIVITY_USAGE = """/activity                      the last 30 events of this project
 /activity <N>                  the last N events
@@ -143,10 +144,10 @@ def run_activity(q: ActivityQuery, workspace: Path, out: Any = None) -> int:
         if not path.is_absolute():
             path = Path.cwd() / path
         activity.export(entries, path, q.fmt or "md")
-        p(f"  {MINT}✓ Exported {len(entries)} event(s) to{RST} {WHITE}{path}{RST}")
+        p(f"  {MINT}✓ Exported {plural(len(entries), 'event')} to{RST} {WHITE}{path}{RST}")
         return 0
     where = "all projects" if q.all_projects else str(activity.journal_path(workspace))
-    p(f"\n  {GOLD}Activity{RST} {SLATE}· {len(entries)} event(s) · {where}{RST}")
+    p(f"\n  {GOLD}Activity{RST} {SLATE}· {plural(len(entries), 'event')} · {where}{RST}")
     if not entries:
         p(f"    {SLATE}Nothing recorded yet{' for this filter' if (q.kinds or q.text or q.session) else ''}.{RST}\n")
         return 0
@@ -198,12 +199,12 @@ def handle_restore(agent: Any, arg: str) -> bool:
     items = store.list_trash()
     a = arg.strip()
     if not a or a in ("list", "ls"):
-        print(f"\n  {GOLD}Trash{RST} {SLATE}· {len(items)} deleted session(s) · {store.trash_root()}{RST}")
+        print(f"\n  {GOLD}Trash{RST} {SLATE}· {plural(len(items), 'deleted session')} · {store.trash_root()}{RST}")
         if not items:
             print(f"    {SLATE}Empty. Deleted sessions are moved here; nothing is destroyed.{RST}\n")
             return True
         for m in items:
-            print(f"    {CYAN}{m['id']}{RST}  {SLATE}deleted {_fmt_ts(m['deleted_at'])} · {m['files']} file(s){RST}  "
+            print(f"    {CYAN}{m['id']}{RST}  {SLATE}deleted {_fmt_ts(m['deleted_at'])} · {plural(m['files'], 'file')}{RST}  "
                   f"{WHITE}{(m['title'] or '')[:50]}{RST}")
         print(f"\n  {SLATE}/restore <id> moves one back · /restore --all restores everything{RST}\n")
         if is_tty() and not a:
@@ -253,7 +254,7 @@ def handle_project(agent: Any, arg: str) -> bool:
         ("Opened in", _link(str(ws)) if str(ws) != info["workspace"] else "(project root)"),
         ("Data folder", _link(info["data_dir"])),
         ("Sessions", f"{info['sessions']} saved · {info['trash']} in trash · current {agent.session.active_session_id}"),
-        ("Journal", f"{info['journal_entries']:,} event(s) · activity.jsonl"),
+        ("Journal", f"{plural(info['journal_entries'], 'event')} · activity.jsonl"),
         ("Screen logs", str(info["screen_logs"])),
         ("Size", info["size"]),
         ("Last opened", info["last_opened"] or "now"),
@@ -270,10 +271,10 @@ def handle_project(agent: Any, arg: str) -> bool:
     except Exception:
         loaded = []
     proj_mem, glob_mem = info.get("memory_paths") or [], info.get("global_memory_paths") or []
-    print(f"    {SLATE}{'project':<12}{RST} {len(proj_mem)} file(s) in {_link(str(Path(info['data_dir']) / 'memory'))}")
+    print(f"    {SLATE}{'project':<12}{RST} {plural(len(proj_mem), 'file')} in {_link(str(Path(info['data_dir']) / 'memory'))}")
     for pth in proj_mem[:12]:
         print(f"      {DARK_SLATE}{Path(pth).name}{RST}")
-    print(f"    {SLATE}{'global':<12}{RST} {len(glob_mem)} file(s) (shared by all projects)")
+    print(f"    {SLATE}{'global':<12}{RST} {plural(len(glob_mem), 'file')} (shared by all projects)")
     for pth in glob_mem[:12]:
         print(f"      {DARK_SLATE}{Path(pth).name}{RST}")
     if loaded:
