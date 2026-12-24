@@ -265,7 +265,8 @@ def _analyse(command: str, depth: int = 0) -> list[tuple[str, list[str], bool, s
     segs = _segments(command)
     errexit = any(w[0] == "set" and any(a.startswith("-") and "e" in a for a in w[1:]) for w, _ in segs)
     pipefail = any(w[0] == "set" and "pipefail" in w for w, _ in segs)
-    either = any(op == "||" for _, op in segs)
+    # `||`, or a line that redefines a command or its exit status: what the check returned cannot be read off the line
+    either = any(op == "||" or w[0] in ("alias", "trap", "function") or w[1:2] == ["{"] for w, op in segs)
     out = []
     for i, (words, op) in enumerate(segs):
         kind = "" if words[0] in ("!", "if", "while", "until") else _kind(words, depth)

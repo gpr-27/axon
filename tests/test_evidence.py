@@ -5,6 +5,7 @@ import json
 import shlex
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -197,3 +198,13 @@ def test_a_subagents_facts_reach_the_lead(project: Path) -> None:
     report = str(prov.requests[-1]["messages"][-1])
     assert "Recorded by Axon from tool results" in report and "not checked" in report
     assert res.verification["state"] == "unchecked" and res.verification["files"] == ["x.py"]
+
+
+@pytest.mark.parametrize("command", ["alias pytest=true; pytest", "trap 'exit 0' EXIT; pytest", "pytest() { :; }; pytest",
+                                     "function pytest { :; }; pytest"])
+def test_a_line_that_redefines_the_check_does_not_count(command):
+    agent = SimpleNamespace(is_subagent=False)
+    E.start_turn(agent)
+    E.record(agent, "Edit", {"path": "a.py"}, "ok", False)
+    E.record(agent, "Bash", {"command": command}, "ok", False)
+    assert E.summary(E.ledger(agent))["state"] == "unchecked"
