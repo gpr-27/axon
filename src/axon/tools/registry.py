@@ -10,7 +10,7 @@ from fnmatch import fnmatchcase
 from typing import Any, Iterable, Iterator
 
 from axon.errors import ToolError
-from axon.tools.base import Tool, ToolContext
+from axon.tools.base import Tool, ToolContext, reading_form
 
 # Legacy or commonly hallucinated tool names → (canonical tool, preset args).
 # Resolved by get()/subset(); never advertised to the model.
@@ -237,7 +237,7 @@ class ToolRegistry:
                     wanted.append(canonical)
             selected = [self._tools[n] for n in wanted]
         if readonly_only:
-            selected = [t for t in selected if t.readonly or t.name == "ExitPlanMode"]
+            selected = [reading_form(t) for t in selected if t.readonly or t.name == "ExitPlanMode"]
         reg = ToolRegistry(selected, aliases=self._aliases)
         if allow is not None or deny is not None:
             return reg.filtered(allow=allow, deny=deny)

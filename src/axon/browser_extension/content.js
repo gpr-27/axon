@@ -4,7 +4,7 @@
 // Entry point: window.__axon.run(action, params, frameId) -> Promise<{ok,result?,error?,meta?}>
 (() => {
   'use strict';
-  if (window.__axon && window.__axon.version === 4) return;
+  if (window.__axon && window.__axon.version === 5) return;
 
   const S = {
     frame: 0,
@@ -71,9 +71,17 @@
     })(root);
     return out;
   }
+  // Something that is pressed without saying so in its markup: a plain box with a hand cursor and a few words or a picture.
+  const wordy = (el) => clean(el.textContent).length;
+  function loose(el) {
+    if (getComputedStyle(el).cursor !== 'pointer' || /^(HTML|BODY|LABEL|OPTION|IFRAME)$/.test(el.tagName) || el.ownerSVGElement) return false;
+    if (el.closest(SEL) || el.querySelector(SEL) || wordy(el) > 100 || !(wordy(el) || el.querySelector('img[alt]:not([alt=""])') || attr(el, 'alt'))) return false;
+    const up = el.parentElement;
+    return !up || getComputedStyle(up).cursor !== 'pointer' || wordy(up) > 100 || !!up.querySelector(SEL);
+  }
   function walkAll(root, out) {
     for (const el of root.querySelectorAll('*')) {
-      if (el.matches(SEL)) out.push(el);
+      if (el.matches(SEL) || loose(el)) out.push(el);
       if (el.shadowRoot) walkAll(el.shadowRoot, out);
     }
   }
@@ -136,7 +144,7 @@
     if (!r) { r = 'e' + (++S.counter); S.rev.set(el, r); S.refs.set(r, el); note(el); }
     return (S.frame ? 'f' + S.frame + '.' : '') + r + '_' + S.mark;
   }
-  const AGAIN = 'nothing was done. Read the page again with BrowserRead and use the new references';
+  const AGAIN = 'nothing was done. To press something, use BrowserClick with text="its words". Else read the page again with BrowserRead and copy a reference exactly';
   // The element of a reference, or why there is none: {el} or {err}. Pages reuse their elements (a list that scrolls, an
   // app that changes its view), so one that now shows something else than the model was told counts as gone too.
   function findRef(ref) {
@@ -181,6 +189,7 @@
         (tag === 'INPUT' && /^(submit|button|reset|image)$/i.test(el.type))) {
       return (clean(attr(el, 'aria-label')) || textOf(el) || clean(el.value) || clean(el.title) || clean(el.alt) || el.id || el.name || '').slice(0, 80);
     }
+    if (tag !== 'BODY' && !el.matches(SEL)) return (clean(attr(el, 'aria-label')) || textOf(el) || attr(el, 'alt') || attr(el.querySelector('img[alt]'), 'alt') || clean(el.title)).slice(0, 80);
     let l = '';
     if (el.labels && el.labels.length) l = clean(Array.from(el.labels).map(textOf).join(' '));
     if (!l) {
@@ -217,7 +226,7 @@
     if (tag === 'button') return 'button';
     if (tag === 'a') return 'link';
     if (el.isContentEditable || tag === 'body') return 'contenteditable';
-    return role || tag;
+    return role || (el.matches(SEL) ? tag : 'clickable');
   }
   function groupMembers(el) {
     if (!el.name) return [el];
@@ -1185,6 +1194,92 @@
     }
     return { list, links, capped };
   }
+  // ---------- finding something by its words ----------
+  const wordsOf = (s) => lc(s).split(/[^\p{L}\p{N}+#]+/u).filter(Boolean).map((w) => (w.length > 3 ? w.replace(/s$/, '') : w));
+  // The part of the page something is in, as a person would name it.
+  function area(el) {
+    for (let n = el; n && n !== document.body; n = parentOf(n)) {
+      if (!n.tagName) continue;
+      const role = attr(n, 'role'), name = attr(n, 'id') + ' ' + attr(n, 'class');
+      if (n.tagName === 'DIALOG' || /dialog$/.test(role)) return 'dialog';
+      if (/(^|[\s_-])(side-?(bar|nav|menu)|left-?(menu|nav|col|column))/i.test(name) || n.tagName === 'ASIDE' || role === 'complementary') return 'sidebar';
+      if (n.tagName === 'MAIN' || n.tagName === 'ARTICLE' || role === 'main' || n.id === 'main') return 'main part';
+      if (n.tagName === 'FOOTER' || role === 'contentinfo') return 'footer';
+      if (n.tagName === 'NAV' || role === 'navigation' || n.tagName === 'HEADER' || role === 'banner' || /(^|[\s_-])top-?(bar|nav|menu)/i.test(name)) return 'menu';
+    }
+    return 'page';
+  }
+  // A box that is open over the whole page (a dialog, a city picker, a cookie wall): a test for what is in it, or null.
+  function overPage() {
+    if (S.frame !== 0) return null;
+    const layer = (n) => closestUp(n, (x) => x.tagName && (x.tagName === 'DIALOG' || attr(x, 'aria-modal') === 'true' || getComputedStyle(x).position === 'fixed'));
+    const W = innerWidth, H = innerHeight, layers = new Set();
+    for (const [x, y] of [[0.5, 0.5], [0.04, 0.3], [0.96, 0.3], [0.04, 0.9], [0.96, 0.9]]) {
+      const hit = deepFromPoint(W * x, H * y), l = hit && layer(hit);
+      if (!l) return null;                                    // here the page itself can be reached
+      layers.add(l);
+    }
+    const some = Array.from(layers);
+    if (some.some((l) => l.contains(document.body))) return null;
+    const free = (el) => { const b = seenBox(el); return !!b && !b.out && inside(topAt(document, b.x + b.w / 2, b.y + b.h / 2) || document.body, el); };
+    return (el) => some.some((l) => inside(el, l)) || free(el);
+  }
+  // How well words fit a name: 4 the same, 3 one after the other in it, 2 all in it, below 1 only some of them.
+  function fits(want, name) {
+    const have = wordsOf(name), all = ' ' + have.join(' ') + ' ', phrase = want.join(' ');
+    if (!want.length || !have.length) return 0;
+    if (have.join(' ') === phrase) return 4;
+    if (all.includes(' ' + phrase + ' ')) return 3;
+    const n = want.filter((w) => have.includes(w)).length;
+    return n === want.length ? 2 : n / (want.length + 1);
+  }
+  // Everything visible that carries these words, best first. No cap on what is looked at: what is missing here is
+  // missing on the page. Plain text is the last resort: some pages react to a click on it without any sign of that.
+  function seek(text) {
+    const all = listed(Infinity, Infinity).list, found = [];
+    const look = (want) => {
+      found.length = 0;
+      for (const [el, members] of all) { const s = fits(want, label(el)); if (s) found.push({ el, members, s }); }
+      if (found.some((f) => f.s >= 2)) return true;
+      const tw = document.createTreeWalker(document.body || document, NodeFilter.SHOW_TEXT);
+      for (let t = tw.nextNode(); t; t = tw.nextNode()) {
+        const el = t.parentElement, s = el && t.nodeValue.length < 200 ? fits(want, t.nodeValue) : 0;
+        if (s < 3 || !visible(el) || /^(SCRIPT|STYLE|NOSCRIPT|TITLE)$/.test(el.tagName) || found.some((f) => f.el === el || f.el.contains(el))) continue;
+        found.push({ el, members: null, s, plain: true });
+      }
+      return found.some((f) => f.s >= 2);
+    };
+    const want = wordsOf(text), cut = /^(.{4,}?)\s*(…|\.\.\.)\s*$/.exec(clean(text));
+    if (cut) {                                         // a name copied from a list that shortened it
+      const same = all.filter(([el]) => lc(label(el)).startsWith(lc(cut[1])));
+      if (same.length) return same.map(([el, members]) => ({ el, members, s: 4 }));
+    }
+    const core = want.filter((w) => !/^(the|page|link|button|tab|menu|sidebar|section|option|icon)$/.test(w));
+    if (!look(want) && core.length && core.length < want.length && look(core)) {
+      const at = ['sidebar', 'menu'].find((a) => want.includes(a));          // "HTML Images sidebar": the one that is there
+      for (const f of found) if (f.s >= 2 && at && area(f.el) === at) f.s += 0.5;
+    }
+    return found.sort((a, b) => b.s - a.s);
+  }
+  // For a click by words: the candidates with their references. The caller decides whether there is only one.
+  function doFind(p) {
+    const seen = new Set(), out = [];
+    const front = overPage(), hits = seek(p.text).filter((h) => !isTextField(h.el));
+    const open = front ? hits.filter((h) => front(h.el)) : [];           // what is behind an open box cannot be pressed
+    for (const { el, s, plain } of open.some((h) => h.s >= 2) ? open : hits) {
+      const name = one(plain ? textOf(el) : label(el), 80), url = el.tagName === 'A' ? el.href : '', key = url ? name + '|' + url : '';
+      if (key && seen.has(key)) continue;                     // the same link twice is one thing
+      if (key) seen.add(key);
+      if (out.length >= 12) break;
+      note(el);
+      out.push({ ref: refFor(el), s, url, line: [refFor(el), plain ? 'text' : kindOf(el), name, bare(url).slice(0, 120) || '-', area(el)].join(' | ') });
+    }
+    // Two links with the same name: the one in the part of the site that is open, if only one is. The other is mentioned.
+    const same = out.filter((f) => f.s === (out[0] || {}).s), dir = location.origin + location.pathname.replace(/[^/]*$/, '');
+    const here = same.filter((f) => f.url.startsWith(dir));
+    if (same.length > 1 && here.length === 1 && dir !== location.origin + '/') here[0].s += 0.1;
+    return { ok: true, result: '', meta: { found: out.map((f) => ({ ...f, line: withoutSecrets(f.line) })) } };
+  }
   // ---------- what an action changed ----------
   function outline() {
     const rows = new Map();
@@ -1266,6 +1361,16 @@
     if (seen('input[autocomplete~=one-time-code]').length) what.push('a one-time code');
     return what.length ? 'HUMAN STEP on this page: ' + what.join(', ') : '';
   }
+  // A few lines of the text that have all these words.
+  function linesWith(text, want) {
+    const out = [];
+    for (const l of text.split('\n')) {
+      const have = want.length && l.trim() ? wordsOf(l) : [];
+      if (have.length && want.every((w) => have.includes(w))) out.push('  ' + one(l, 160));
+      if (out.length >= 5) break;
+    }
+    return out.join('\n');
+  }
   function doRead(p) {
     const mode = p.mode === 'text' ? 'text' : 'fields';
     const top = S.frame === 0;
@@ -1275,18 +1380,58 @@
     const meta = { url: location.href, title: document.title, frame: S.frame, injection: inj.found, injection_hidden: inj.hidden };
     let body = '';
     if (mode === 'text') {
-      const t = allText();
+      let t = allText();
       meta.chars = t.length;
+      // What the page is about comes first: long menus would else use up what the model gets to see.
+      const main = Array.from(document.querySelectorAll('main,[role=main],article,#main')).find(visible);
+      const own = main ? withoutSecrets(main.innerText || '').trim() : '';
+      if (own.length > 200 && t.indexOf(own) > 300) t = own + '\n\n[the rest of the page]\n' + t.replace(own, () => '');
       body = t.slice(0, 20000) + (t.length > 20000 ? '\n[truncated]' : '');
       if (!top && !clean(body)) body = '';
     } else {
-      const { list, links, capped } = listed(300, 40);
-      const lines = list.map(([el, members]) => describeLine(el, members));
-      meta.count = lines.length; meta.capped = capped;
-      if (lines.length) {
-        body = (top ? 'ref | kind | label | type | required | value | options | state\n' : '') + lines.join('\n') + (capped ? '\n[capped at 300 elements]' : '');
-      } else if (top) body = '(no interactive elements found)';
-      if (links > 40) meta.links_omitted = links - 40;
+      const plain = (el) => el.tagName === 'A' && attr(el, 'role') === '';
+      const head2 = top ? 'ref | kind | label | type | required | value | options | state\n' : '';
+      let { list } = listed(Infinity, Infinity), names = '';
+      if (p.find) {
+        const cells = (el, members) => lc(describeCells(el, members).join(' '));
+        const hits = seek(p.find), good = hits.filter((h) => h.s >= 2), want = wordsOf(p.find);
+        if (!good.length) for (const [el, members] of list) { const c = cells(el, members); if (want.length && want.every((w) => c.includes(w))) good.push({ el, members }); }
+        const show = (good.length ? good : hits).slice(0, 40).map((h) => describeLine(h.el, h.members));
+        const said = linesWith(allText(), want);
+        if (good.length) body = head2 + show.join('\n') + '\n[search: ' + good.length + ' found on the whole page' + (good.length > 40 ? ', the first 40 shown' : '') + ']';
+        else if (top || show.length || said) body = head2 + '[search: Nothing on this page matches “' + one(p.find, 60) + '”' + (show.length ? '. The nearest:]\n' + show.slice(0, 8).join('\n') : ']');
+        if (said) body += '\nIn the text of the page:\n' + said;
+        meta.count = good.length;
+      } else {
+        const front = overPage(), within = front ? list.filter(([el]) => front(el)) : [];
+        if (within.length && within.length < list.length) {
+          names = 'A box is open over the page. Only what is in it can be pressed; use or close it first (' + (list.length - within.length) + ' things behind it are left out):\n';
+          list = within;
+        }
+        // With many links a row for each would bury the page, and leaving some out makes the model believe they are not
+        // there. So all of them are named, by the part of the page they are in, and pressed by their words.
+        if (list.filter(([el]) => plain(el)).length > 40) {
+          const parts = new Map();
+          let n = 0, more = 0;
+          for (const [el] of list) {
+            if (!plain(el)) continue;
+            const name = one(label(el), 60).replace(/ · /g, ' '), at = area(el);
+            if (!name) continue;
+            if (!parts.has(at)) parts.set(at, new Set());
+            if (parts.get(at).has(name)) continue;
+            if ((n += name.length + 3) > 6000) { more++; continue; }
+            parts.get(at).add(name);
+          }
+          names += Array.from(parts).filter(([, s]) => s.size).map(([at, s]) => 'Links in the ' + at + ' (press one with BrowserClick text="its words"): ' + Array.from(s).join(' · ') + '\n').join('')
+            + (more ? '[' + more + ' more links; look for one with filter]\n' : '');
+          list = list.filter(([el]) => !plain(el));
+        }
+        const capped = list.length > 300;
+        const lines = list.slice(0, 300).map(([el, members]) => describeLine(el, members));
+        meta.count = lines.length; meta.capped = capped;
+        if (lines.length || names) body = head2 + names + lines.join('\n') + (capped ? '\n[capped at 300 elements; look for one with filter]' : '');
+        else if (top) body = '(no interactive elements found)';
+      }
     }
     const parts = [];
     if (head) parts.push(head);
@@ -2262,6 +2407,7 @@
         case 'before': r = doBefore(); break;
         case 'changes': r = await doChanges(p); break;
         case 'inspect': r = doInspect(p); break;
+        case 'find': r = doFind(p); break;
         case 'click': r = await doClick(p); break;
         case 'click_at': r = await doClickAt(p); break;
         case 'type': r = await doType(p); break;
@@ -2296,5 +2442,5 @@
     }
   }
 
-  window.__axon = { run, cancel, version: 4 };
+  window.__axon = { run, cancel, version: 5 };
 })();

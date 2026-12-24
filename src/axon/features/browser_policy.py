@@ -15,7 +15,7 @@ RISKY2 = re.compile(r"\b(erase|wipe|deactivate|close account|withdraw|approve|po
 
 # A row of BrowserRead: ref | kind | name | ...  Only things that are pressed, not fields. An action's answer lists a new
 # one with "+ " in front, and a changed one as: ref kind "name" ...; its first line follows the page-text mark.
-_PRESSED = r"(?:button|link|menuitem\w*|tab|option|div|span)"
+_PRESSED = r"(?:button|link|menuitem\w*|tab|option|div|span|clickable)"
 _ROW = re.compile(rf'^(?:<page-text \w+>)?(?:\+ )?((?:f\d+\.)?e\w+)(?: \| {_PRESSED} \| ([^|\n]+?)(?=\||</page-text |$)| {_PRESSED} "([^"\n]+)")', re.M)
 
 
@@ -31,6 +31,11 @@ def risky_rows(text: str) -> dict[str, str]:
 
 def pressed(refs: dict[str, str], tool: str, args: dict[str, Any]) -> str:
     """The risky name this call presses, or ''."""
+    if tool == "BrowserClick" and not args.get("ref"):          # by its words: any risky button they may mean
+        text = " ".join(str(args.get("text") or "").split())
+        if RISKY.search(text) or RISKY2.search(text):
+            return text
+        return next((n for n in refs.values() if text and text.lower() in n.lower()), "")
     if tool == "BrowserClick" or (tool == "BrowserAct" and args.get("action") == "key" and args.get("key") in ("Enter", " ", "Space")):
         return refs.get(str(args.get("ref") or ""), "")
     return ""

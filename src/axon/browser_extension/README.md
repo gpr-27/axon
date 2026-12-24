@@ -114,6 +114,14 @@ stored conversation and is pruned the same way.
 - Page actions run in the extension's service worker, so they work with the panel closed. A question about one (a
   delete, an upload, a new site) waits until you open the panel of that tab; Chrome shows a notification. Unanswered,
   it counts as No. Screenshot cards are only kept while the panel is open.
-- Closing a tab cancels its running turn and fails what was waiting on it at once; **Stop** cancels the turn on the
+- **A chat owns the tab it was started in and every tab it opened** (`BrowserNavigate new_tab`, or a tab its click opened).
+  They share one conversation: opening Axon in any of them shows the same chat, live, and the header lists them. Chrome
+  opens a side panel only on a click, so a new tab shows it after a click on the Axon icon or on the tab in that list.
+  "New chat" keeps the tabs. Every other tab keeps an Axon of its own.
+- Commands without `tab_id` go to the chat's working tab: the one it opened or navigated last, or the tab of the chat that
+  is in front when you send a message. `BrowserTabs close=<tab_id>` closes a tab the chat opened, never its first or last
+  one; when the page has something unsaved, or Axon cannot see it, you are asked.
+- Closing the first tab does not end the chat while it has others (without the daemon, a turn that runs in that tab's panel
+  ends). Closing its last tab cancels its running turn and fails what was waiting on it at once; **Stop** cancels the turn on the
   server immediately.
 - An Axon may **read** other tabs (compare, summarise) but only **change** its own tab and tabs it opened.

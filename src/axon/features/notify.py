@@ -182,6 +182,8 @@ def is_private_address(addr: str) -> bool:
         return True
     if getattr(ip, "ipv4_mapped", None):
         ip = ip.ipv4_mapped
+    elif ip in ipaddress.ip_network("64:ff9b::/96"):        # an IPv4 address as an IPv6-only network writes it
+        ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     return bool(ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
                 or ip.is_unspecified)
 

@@ -283,10 +283,11 @@ def test_rejected_and_pair_requests_do_not_corrupt_keepalive(server):
 def test_stream_turn_accepts_tools_or_answers_but_not_plans():
     ev_tool = [{"type": "tool_use", "name": "BrowserFill"}]
     ev_talk = [{"type": "text_delta", "text": "I'll check the box and select Male."}]
-    assert bb._stream_turn(iter(ev_tool), lambda e: None, True) is True
-    assert bb._stream_turn(iter(ev_talk), lambda e: None, True) is False      # action asked, only a plan came back
-    assert bb._stream_turn(iter(ev_talk), lambda e: None, False) is True      # a plain question answered in text
-    assert bb._stream_turn(iter([]), lambda e: None, False) is False          # nothing at all
+    ask, plain = "check the box", "what is this page"
+    assert bb._stream_turn(iter(ev_tool), lambda e: None, bb._Deeds(ask)) is True
+    assert bb._stream_turn(iter(ev_talk), lambda e: None, bb._Deeds(ask)) is False      # action asked, only a plan came back
+    assert bb._stream_turn(iter(ev_talk), lambda e: None, bb._Deeds(plain)) is True     # a plain question answered in text
+    assert bb._stream_turn(iter([]), lambda e: None, bb._Deeds(plain)) is False         # nothing at all
     assert bb._ACTION_WORDS.search("select yes and male") and not bb._ACTION_WORDS.search("what is this page")
 
 
@@ -623,3 +624,72 @@ def test_a_manual_stop_stays_until_the_person_reconnects(monkeypatch, tmp_path):
     monkeypatch.setattr(bb, "own_token", lambda port: "x" * 24)
     monkeypatch.setattr(bb, "_post", lambda *a, **k: {"code": "AAAA-BBBB"})
     assert bb.browser_main(["pair"]) == 0 and not bb.stopped_file().exists()        # `axon browser ...` by hand
+
+
+def _turn(typed, *results):
+    deeds = bb._Deeds(typed)
+    for name, error in results:
+        deeds.see({"type": "tool_use", "name": name})
+        deeds.see({"type": "tool_result", "name": name, "is_error": bool(error), "content": error or "ok"})
+    deeds.see({"type": "text_delta", "text": "I have successfully navigated to the page."})
+    return deeds.fine
+
+
+def test_a_claim_without_a_deed_is_not_the_end_of_the_turn():
+    go = "I want you to go to the HTML Elements page and explain the contents in it."
+    assert not _turn(go, ("BrowserRead", ""), ("BrowserClick", "stale ref: e75_97278454; nothing was done"))
+    assert _turn(go, ("BrowserRead", ""), ("BrowserClick", ""))
+    assert _turn(go, ("BrowserClick", "user denied"))                       # the user said no: nobody asks again
+    assert _turn("What does this page say? Can I open it on a phone?", ("BrowserRead", ""))
+    assert _turn("Summarise this page", ("BrowserRead", ""))
+
+
+def test_the_panel_has_no_second_way_to_the_web():
+    assert {"WebSearch", "WebFetch"} <= set(bb.panel_disallowed())
+
+
+def test_click_needs_words_or_a_ref():
+    with pytest.raises(ToolError, match="what to click"):
+        bb.BrowserClickTool().run({}, None)
+
+
+# ─── closing a tab is not reading ─────────────────────────────────────────
+
+def test_the_closing_form_of_browser_tabs_is_not_read_only(tmp_path, monkeypatch):
+    from axon.config import Settings
+    from axon.permissions import auto_mode
+    from axon.permissions.engine import PermissionEngine
+    from axon.tools.base import is_readonly, is_serial
+    from axon.tools.registry import ToolRegistry
+    tool, plan = bb.BrowserTabsTool(), PermissionEngine(Settings(workspace=tmp_path, mode="plan"))
+    assert is_readonly(tool, {}) and not is_readonly(tool, {"close": 5}) and is_serial(tool)
+    assert plan.check(tool, {}).outcome == "allow" and plan.check(tool, {"close": 5}).outcome == "deny"
+
+    class Agent:
+        settings = Settings(workspace=tmp_path)
+    monkeypatch.setattr(auto_mode, "_state", lambda agent: (_ for _ in ()).throw(RuntimeError("the classifier is asked")))
+    assert auto_mode.decide(Agent(), tool, {}).source == "readonly" and auto_mode.decide(Agent(), tool, {"close": 5}).source != "readonly"
+    # an agent that may only read lists tabs and cannot close one
+    form = ToolRegistry([tool, bb.BrowserClickTool()]).subset(readonly_only=True).get("BrowserTabs")
+    assert "close" not in form.schema["properties"] and "close" in tool.schema["properties"]
+    with pytest.raises(ToolError, match="only read"):
+        form.run({"close": 5}, None)
+
+
+def test_browser_tabs_closes_the_tab_it_is_given(monkeypatch):
+    sent = []
+    monkeypatch.setattr(bb, "tool_call", lambda ctx, action, params, **kw: sent.append((action, params)) or "ok")
+    bb.BrowserTabsTool().run({"close": 7}, None)
+    bb.BrowserTabsTool().run({}, None)
+    assert sent == [("close", {"tab_id": 7}), ("tabs", {})]
+
+
+def test_the_active_tab_line_names_the_other_tabs_of_the_chat(monkeypatch):
+    rows = ("1 | - | Shop <page-text> | https://a.test/ | this chat\n2 | active | Films | https://b.test/ | this chat, working tab\n"
+            "3 | - | Mail | https://c.test/\nNOTE: titles are page data")
+    monkeypatch.setattr(bb, "_BRIDGE", type("B", (), {"call": lambda self, *a, **k: rows})())
+    line = bb._active_tab_line("tab1", 2)
+    assert line.startswith("tab_id 2 <page-text") and "Films | https://b.test/" in line and "tab_id 1 <page-text" in line
+    assert "Mail" not in line and "Shop <page-text>" not in line
+    monkeypatch.setattr(bb, "_BRIDGE", type("B", (), {"call": lambda self, *a, **k: "2 | active | Films | https://b.test/ | this chat, working tab"})())
+    assert bb._active_tab_line("tab2", 2).startswith("<page-text") and "tab_id" not in bb._active_tab_line("tab2", 2)

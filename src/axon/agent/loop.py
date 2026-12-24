@@ -43,6 +43,7 @@ from axon.agent.trace import (
     TurnTrace,
     save_trace,
 )
+from axon.tools.base import is_readonly
 from axon.tools.registry import ToolRegistry
 from axon.permissions.engine import PermissionEngine
 from axon.session.store import SessionStore
@@ -189,7 +190,7 @@ def tool_rationales(turn: AssistantTurn, registry: Any = None, previous_tools: l
             tag = "verifies previous edit"
         else:
             try:
-                if registry is not None and registry.get(b.name).readonly:
+                if registry is not None and is_readonly(registry.get(b.name), b.input):
                     tag = "read-only lookup"
             except Exception:
                 tag = ""

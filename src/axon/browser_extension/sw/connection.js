@@ -3,7 +3,7 @@
 'use strict';
 const WORKER_ID = 'sw-' + Math.random().toString(36).slice(2) + Date.now().toString(36);   // a restarted worker is a new one
 const POLL_ALARM = 'axon-poll';
-const panels = new Map();          // panel id -> {id, executor, ports, tab, own, working, openers, lost, lead, note} (see "the tabs of a chat")
+const panels = new Map();          // panel id -> {id, executor, ports, tab, own, working, openers, lost, closing, lead, note} (see "the tabs of a chat")
 let link = null;                   // {base, token} of the program that has proved it is the Axon we are paired with
 let poll = null;                   // AbortController of the running poll loop
 let linkUp = null;
@@ -88,7 +88,7 @@ function panelFor(id, saved) {
     return panel;
   }
   const tab = /^tab\d+$/.test(id) ? Number(id.slice(3)) : null;
-  panel = { id, ports: new Set(), tab, own: new Set(saved ? saved.own : tab == null ? [] : [tab]), working: saved ? saved.working : tab, openers: new Map(saved ? saved.openers : []), lost: false, lead: null, note: '', executor: null };
+  panel = { id, ports: new Set(), tab, own: new Set(saved ? saved.own : tab == null ? [] : [tab]), working: saved ? saved.working : tab, openers: new Map(saved ? saved.openers : []), lost: false, closing: null, lead: null, note: '', executor: null };
   panel.executor = makeExecutor(id, tab, {
     api: bridgeApi,
     journal: writeJournal,
@@ -100,6 +100,10 @@ function panelFor(id, saved) {
     work: (id) => workIn(panel, id),
     working: () => panel.working,
     lost: () => { const l = panel.lost; panel.lost = false; return l; },
+    closing: (id) => { panel.closing = id; },
+    // Why this Axon may not close a tab ('' when it may): only the ones it opened, and never its last one.
+    keep: (id) => (tab == null || !panel.own.has(id) ? 'Axon closes only tabs that this chat opened, and this is not one of them'
+      : id === tab ? 'this chat was started in that tab' : panel.own.size === 1 ? 'it is the last tab of this chat, which would end with it' : ''),
     homeOf: (id) => { const o = ownerOf(id); return o ? o.tab : id; },
   });
   panels.set(id, panel);
@@ -153,7 +157,7 @@ async function tabGone(tabId) {
     panel.own.delete(tabId);
     const running = panel.executor.current;
     if (running && running.ctx && running.ctx.tabId === tabId) running.stop('the tab was closed');
-    if (panel.working === tabId) { workIn(panel, panel.own.has(panel.tab) ? panel.tab : [...panel.own].pop()); panel.lost = true; }
+    if (panel.working === tabId) { workIn(panel, panel.own.has(panel.tab) ? panel.tab : [...panel.own].pop()); panel.lost = panel.closing !== tabId; }
     tellTabs(panel);
   }
   each((ex) => ex.tabRemoved(tabId));

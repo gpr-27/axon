@@ -275,6 +275,52 @@ def test_the_tabs_of_a_chat_survive_a_restart_of_the_worker(world):
     assert "opened from " + world.site.origin() in world.call("click", {"ref": "e1"}, p).done().err
 
 
+# ─── closing a tab ────────────────────────────────────────────────────────
+
+def test_axon_closes_only_a_tab_it_opened(world):
+    _sites(world)
+    mine = world.tab("/")                                          # the person's own tab
+    home = world.tab("/first")
+    p = world.panel(home)
+    other = world.panel(mine)
+    theirs = _open(world, other)
+    second = _open(world, p)
+    for tab, why in ((mine, "not one of them"), (theirs, "not one of them"), (home, "started in that tab"), (999999, "no such tab")):
+        assert why in world.call("close", {"tab_id": tab}, p).done().err
+    assert "last tab" not in world.call("tabs", {}, p).done().ok
+    out = world.call("close", {"tab_id": second}, p).done().ok
+    assert f"Closed tab_id {second}" in out and "Second page" in out and f"You work in tab_id {home} now" in out and p.cards() == []
+    assert "words of the first page" in world.call("read", {"mode": "text"}, p).done().ok      # it knows: no "was closed" here
+    left = world.ext("chrome.tabs.query({}).then((t) => t.map((x) => x.id))")
+    assert second not in left and {mine, home, theirs} <= set(left)
+    last = _open(world, p)
+    world.ext(f"chrome.tabs.remove({home}).then(() => 1)")
+    wait_for(lambda: p.eval("ownTabs") == [last], 10, "the first tab to go")
+    assert "last tab" in world.call("close", {"tab_id": last}, p).done().err
+
+
+def test_a_page_with_something_unsaved_is_not_closed_without_the_person(world):
+    _sites(world)
+    world.site.pages["/draft"] = "<title>Draft</title><script>onbeforeunload = () => 'You have unsaved changes';</script>"
+    world.site.pages["/draft2"] = "<title>Draft two</title><script>addEventListener('beforeunload', (e) => e.preventDefault());</script>"
+    p = world.panel(world.tab("/first"))
+    for path in ("/draft", "/draft2"):
+        tab = _open(world, p, path)
+        c = world.call("close", {"tab_id": tab}, p)
+        assert "not saved" in p.wait_card() and "Draft" in p.cards()[0]
+        p.press("Deny")
+        assert "denied" in c.done().err and world.ext(f"chrome.tabs.get({tab}).then(() => true, () => false)")
+    c = world.call("close", {"tab_id": tab}, p)
+    p.wait_card()
+    p.press("Allow")
+    assert f"Closed tab_id {tab}" in c.done().ok
+    world.allow("off", "127.0.0.1")                                # a page Axon may not look into: it cannot know
+    c = world.call("close", {"tab_id": p.eval("ownTabs")[1]}, p)
+    assert "cannot see" in p.wait_card()
+    p.press("Deny")
+    assert "denied" in c.done().err
+
+
 # ─── the header ───────────────────────────────────────────────────────────
 
 LONG = "<!doctype html><title>&lt;img src=x onerror=\"document.title='run'\"&gt; A very long title of a page about films, tickets and seats in the city</title>x"
