@@ -195,3 +195,13 @@ def test_the_chosen_tab_of_a_long_strip_is_in_sight(app, browser):
     p.js("location.hash = '#/insights/compaction'")
     p.wait(seen % "Compaction")
     p.close()
+
+
+@pytest.mark.parametrize("phone", [True, False])
+def test_enter_is_a_new_line_on_a_phone_and_sends_on_a_computer(app, browser, phone):
+    sid, p = new_chat(app, browser, width=390 if phone else 1280, height=844, phone=phone)
+    put(p, "hello")
+    kept = p.js(f"(() => {{ const e = new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true, cancelable: true }}); {BOX}.dispatchEvent(e); return !e.defaultPrevented; }})()")
+    assert kept is phone                                              # not prevented: the browser puts the new line in
+    assert ("Enter sends" in p.js("document.querySelector('.pane.on #cstatus').textContent")) is not phone
+    p.close()

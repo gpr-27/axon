@@ -1197,7 +1197,7 @@ function buildComposer(C) {
   const send = h('button', { class: 'btn primary', id: 'send-btn', type: 'button' }, 'Send');
   const queueBtn = h('button', { class: 'btn', type: 'button', hidden: true, title: 'Wait until the current turn ends, then send' }, 'Send after this turn');
   const sendNow = h('button', { class: 'btn', type: 'button', hidden: true, title: 'Stop the current turn and send this message now' }, 'Stop and send now');
-  const status = h('span', { class: 'muted', id: 'cstatus' }, 'Enter sends · Shift+Enter for a new line');
+  const status = h('span', { class: 'muted', id: 'cstatus' }, SEND_HINT);
   const banner = h('div', { class: 'notice warn provider-banner', hidden: true });
   const heldEl = h('div', { class: 'heldbox', hidden: true });
   const root = h('div', { class: 'composer' }, banner, heldEl, chips, h('div', { class: 'box' }, pop, ta), status, h('div', { class: 'cbar' }, wbPlus(C, ta), wbFooter(C), h('span', { class: 'sp' }), C.head, wbMic(C, ta), h('span', { class: 'csend' }, queueBtn, sendNow, send)));
@@ -1217,7 +1217,7 @@ function buildComposer(C) {
   const auto = () => {
     ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px';
     C.shellMode = ta.value.startsWith('!'); ta.classList.toggle('shellmode', C.shellMode); status.classList.toggle('on', C.shellMode);
-    status.textContent = C.shellMode ? 'Shell mode: runs the command in the project folder, then Axon sees the output.' : 'Enter sends · Shift+Enter for a new line';
+    status.textContent = C.shellMode ? 'Shell mode: runs the command in the project folder, then Axon sees the output.' : SEND_HINT;
   };
   let width = 0; new ResizeObserver(() => { if (root.clientWidth !== width) { width = root.clientWidth; auto(); } }).observe(root);      // a turned phone or a side panel wraps the lines anew
   const redrawChips = () => {
@@ -1296,7 +1296,7 @@ function buildComposer(C) {
     }
     if (e.key === 'ArrowUp' && !ta.value && C.hist.length) { e.preventDefault(); C.hpos = Math.min(C.hist.length - 1, C.hpos + 1); ta.value = C.hist[C.hist.length - 1 - C.hpos]; auto(); return; }
     if (e.key === 'ArrowDown' && C.hpos >= 0) { e.preventDefault(); C.hpos--; ta.value = C.hpos >= 0 ? C.hist[C.hist.length - 1 - C.hpos] : ''; auto(); return; }
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(true); }
+    if (isSendKey(e)) { e.preventDefault(); go(true); }
   });
   // A file typed as @name (not picked as a chip) is sent like any other: warn before it goes if it looks like it holds a secret.
   async function typedFilesAreSafe(text) {

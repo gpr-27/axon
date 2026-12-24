@@ -318,7 +318,7 @@ class ModelCalls:
                 if empty:
                     turn = replace(turn, usage=spent + turn.usage)
                 self._last_call_window = (started, time.time())
-                return self._normalize_turn(turn), "ok", None
+                return self._normalize_turn(turn, self._silence(iteration)), "ok", None
             except (_SteerAbort, KeyboardInterrupt) as stop:
                 if isinstance(stop, _SteerAbort) or (self._steer_abort and self._phase == "streaming" and self._steer_pending()):
                     self._last_call_window = (started, time.time())
@@ -387,13 +387,27 @@ class ModelCalls:
             return False
         return _is_retryable(exc)
 
+    def _silence(self, iteration: int) -> str:
+        """What stands in for the words of a model that wrote none. It says only what is known: how the last step went."""
+        if iteration < 2 or not self._last_batch:
+            return "The model gave no answer. Ask again, or choose another model with /model."
+        call, result = self._last_batch[-1]
+        if result.is_error:
+            return "The last step failed and the model wrote no answer. Ask again."
+        words = call.input if isinstance(call.input, dict) else {}
+        if call.name == "BrowserClick" and words.get("text"):
+            return f"Clicked “{words['text']}”."
+        if call.name == "BrowserNavigate" and words.get("url"):
+            return f"Opened {words['url']}."
+        return "The last step ran without an error, but the model wrote no answer. Ask again if you expected one."
+
     @staticmethod
-    def _normalize_turn(turn: AssistantTurn) -> AssistantTurn:
+    def _normalize_turn(turn: AssistantTurn, words: str) -> AssistantTurn:
         """Replace an empty assistant turn (which providers reject on replay) with a placeholder."""
         native = turn.native
         native_empty = native is None or native == [] or (
             isinstance(native, dict) and not native.get("content") and not native.get("tool_calls")
         )
         if not turn.blocks and native_empty:
-            return AssistantTurn(blocks=[TextBlock(text="(no response)")], stop_reason=turn.stop_reason, usage=turn.usage)
+            return AssistantTurn(blocks=[TextBlock(text=words)], stop_reason=turn.stop_reason, usage=turn.usage)
         return turn

@@ -192,6 +192,7 @@ class ToolExecution:
         final: list[ToolResultBlock] = []
         for r, tu in zip(results, tool_uses):
             final.append(r if r is not None else self._error_result(tu, "Tool execution did not produce a result."))
+        self._last_batch = list(zip(tool_uses, final))
 
         return final
 

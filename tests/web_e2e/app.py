@@ -162,7 +162,10 @@ def ready(p: Page) -> None:
 def send(p: Page, text: str) -> None:
     p.js(f"{BOX}.focus()")
     p.type(text)
-    p.key("Enter")
+    if p.js("matchMedia('(pointer: coarse) and (hover: none)').matches"):                                   # there Enter is a new line
+        p.js("document.querySelector('.pane.on #send-btn').click()")
+    else:
+        p.key("Enter")
 
 
 def new_chat(app: App, browser: Browser, **kw: Any) -> tuple[str, Page]:

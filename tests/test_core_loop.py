@@ -326,7 +326,7 @@ def test_an_empty_reply_is_asked_again(workspace) -> None:
 
 def test_a_model_that_stays_silent_is_not_asked_for_ever(workspace) -> None:
     provider = FakeProvider([AssistantTurn(blocks=[], stop_reason="end_turn") for _ in range(4)])
-    assert make_agent(provider, workspace).run_turn("hi").final_text == "(no response)"
+    assert make_agent(provider, workspace).run_turn("hi").final_text.startswith("The model gave no answer.")
     assert len(provider.requests) == 3
 
 

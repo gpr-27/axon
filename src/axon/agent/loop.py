@@ -349,6 +349,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self._approval_lock = threading.Lock()
         self.run_state = RunState()         # of the current (or last) turn
         self._partial_results: list[ToolResultBlock | None] = []
+        self._last_batch: list[tuple[ToolUseBlock, ToolResultBlock]] = []
         self._batch_cancel = threading.Event()              # set when the user stopped the tools that run now
         self._batch_threads: dict[int, str] = {}            # thread id -> tool it runs
         self._save_early = False                            # keep each finished result at once: a crash must not lose it

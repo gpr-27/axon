@@ -7,6 +7,10 @@ for (const proto of [Element.prototype, DocumentFragment.prototype]) {
   }
 }
 const app = document.getElementById('app');
+// A phone keyboard has no Shift+Enter, so there Enter is a new line and the Send button (or Cmd/Ctrl+Enter) sends.
+const TOUCH_KEYS = matchMedia('(pointer: coarse) and (hover: none)').matches;
+const isSendKey = (e) => e.key === 'Enter' && (TOUCH_KEYS ? e.metaKey || e.ctrlKey : !e.shiftKey);
+const SEND_HINT = TOUCH_KEYS ? 'Enter makes a new line' : 'Enter sends · Shift+Enter for a new line';
 const state = { info: null, scope: 'project', period: '30d', sessions: null, q: '', starred: false, tag: '', model: '', sessionScope: 'project', ext: null, ws: null, chat: null, trace: 'normal' };
 const NAV = [['chat', 'Chat', 'g c'], ['commands', 'Commands', 'g m'], ['sessions', 'Sessions', 'g s'], ['usage', 'Usage', 'g u'], ['insights', 'Insights', 'g i'], ['memory', 'Memory', 'g y'], ['extensions', 'Extensions', 'g e'], ['settings', 'Settings', 'g t']];
 // Not in the rail, still one Cmd+K or one key away: Files and Terminal are right-hand panels, Shell is the line-based fallback inside the Terminal panel.

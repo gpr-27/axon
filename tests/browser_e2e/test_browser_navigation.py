@@ -432,3 +432,13 @@ def test_a_frame_that_was_asked_for_is_waited_for(world):
     world.chrome.eval(world.page(panel.tab), "document.getElementById('f').contentWindow.postMessage(1, '*')")
     c = world.call("read", {"frame": frame}, panel).done()
     assert "In the frame" in (c.ok or ""), c.err or c.ok
+
+
+def test_a_model_that_says_nothing_after_a_click_leaves_a_plain_sentence(world, lessons):
+    from axon.providers.base import AssistantTurn, ToolUseBlock
+    _, panel = lessons
+    world.model._turns = [AssistantTurn(blocks=[ToolUseBlock(id="a", name="BrowserClick", input={"text": "HTML Images"})], stop_reason="tool_use"),
+                          *(AssistantTurn(blocks=[], stop_reason="end_turn") for _ in range(3))]
+    panel.send("open HTML Images")
+    bh.wait_for(lambda: "Clicked “HTML Images”." in panel.steps(), 40, "the sentence")
+    assert "no response" not in panel.steps() and world.site.count("/html_images") == 1

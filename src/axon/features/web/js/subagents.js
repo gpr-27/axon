@@ -170,7 +170,7 @@ async function viewAgent(subSid) {
       try { const res = await api('/api/subagent/say', { session: parent, n: num, text: t }); box.value = ''; toast(res.kind === 'resumed' ? 'Resumed subagent ' + num : 'Sent: it reads this before its next step'); follow(); }
       catch (er) { toast(er.message); } finally { box.disabled = sendBtn.disabled = !!(D && D.lease); box.focus(); }
     });
-    box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); composer.requestSubmit(); } });
+    box.addEventListener('keydown', (e) => { if (isSendKey(e) && !e.isComposing) { e.preventDefault(); composer.requestSubmit(); } });
     // live: the parent's own event stream carries this subagent's steps (subagent_step) and its end (subagent)
     if (D && D.subagent && D.subagent.live) {
       let timer = 0;
