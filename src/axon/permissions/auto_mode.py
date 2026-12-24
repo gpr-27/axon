@@ -220,7 +220,7 @@ def earlier_messages(agent: Any) -> list[str]:
     said = [str(c.get("text") or "") for c in [ckpt.get("objective") or {}, *(ckpt.get("constraints") or [])] if isinstance(c, dict)]
     for m in list(getattr(conv, "messages", None) or []):
         if m.get("role") == "user" and is_prompt(m) and not is_summary(m):
-            said.append(_typed(m.get("content")))
+            said.append(_typed(m))
     said += list(getattr(main, "_earlier_requests", None) or [])        # with what was typed while a turn ran
     notes = tuple(n[:24] for n in (AGENT_NOTE, LEAD_NOTE, SCHEDULE_NOTE, SYSTEM_NOTE))
     now = str(getattr(main, "_user_request", "") or "")
