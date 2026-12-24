@@ -957,6 +957,8 @@ class Agent:
         self.journal("clear", {"old_session": old_id, "messages": len(self.conversation.messages),
                                "transcript": str(getattr(self.session, "active_file", "") or "")}, sync=True)
         self.conversation = Conversation([])
+        if isinstance(self.permissions, PermissionEngine):
+            self.permissions.seen = untrusted.Seen()      # nothing has been read in the new conversation
         if getattr(self, "ledger", None) is not None:
             self.ledger.clear()
         else:
@@ -2628,7 +2630,7 @@ class Agent:
                 calls = []
                 for tu, r in zip(tool_uses, results):
                     calls.append({"tool_name": tu.name, "tool_input": tu.input if isinstance(tu.input, dict) else {},
-                                  "tool_use_id": tu.id, "tool_response": str(r.content)[:20_000]})
+                                  "tool_use_id": tu.id, "tool_response": untrusted.unwrap(str(r.content))[:20_000]})
                 batch = self._hook("PostToolBatch", {"tool_calls": calls, "errors": sum(1 for r in results if r.is_error)})
                 if batch is not None:
                     if batch.additional_context:
@@ -2636,7 +2638,7 @@ class Agent:
                     if batch.blocked or getattr(batch, "stop", False):
                         batch_stop = batch_stop or batch.message or getattr(batch, "stop_reason", "") or "Stopped by PostToolBatch hook"
             repeated, times = ("", 0) if cut_by else guard.note(
-                (tu.name, tu.input, str(r.content), bool(r.is_error)) for tu, r in zip(tool_uses, results))
+                (tu.name, tu.input, untrusted.unwrap(str(r.content)), bool(r.is_error)) for tu, r in zip(tool_uses, results))
             if WARN_AT <= times < STOP_AT:
                 results = self._with_note(results, LOOP_NOTE.format(n=times, tool=repeated, stop=STOP_AT))
             late = self._absorb_async_hooks()
