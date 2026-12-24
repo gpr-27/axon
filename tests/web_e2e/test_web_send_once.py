@@ -18,6 +18,7 @@ def test_a_lost_answer_does_not_send_the_message_twice(app, browser):
     p.js(LOSE % 2)
     send(p, "only once please")
     p.wait(f"{FEED}.innerText.includes('OK, noted.')", timeout=60)
+    p.wait("window.__sent.length === 3", timeout=30)     # the answer can show before the last retry is sent
     idle(app, sid)
     p.pause(0.6)
     ids = p.js("window.__sent")

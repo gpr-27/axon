@@ -2542,22 +2542,26 @@ def _configure_gates() -> Callable[[], None]:
     return restore
 
 
-def _stop_on_signals() -> Callable[[], None]:
+def _stop_on_signals() -> tuple[Callable[[], None], Callable[[], None]]:
     """A closed terminal (SIGHUP) and a polite kill (SIGTERM) stop the dashboard as Ctrl+C does: turns end and save what they
-    have, and the commands they started do not go on alone. Returns what makes the clean-up safe from a second one."""
+    have, and the commands they started do not go on alone. Returns (make the clean-up safe from a second one, put the old
+    handlers back). Ignored signals are inherited by child processes, so they must not stay ignored."""
     if threading.current_thread() is not threading.main_thread():
-        return lambda: None
+        return lambda: None, lambda: None
 
     def stop(*_: Any) -> None:
         raise KeyboardInterrupt
     names = [getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)]
-    for sig in names:
-        signal.signal(sig, stop)
+    old = {sig: signal.signal(sig, stop) for sig in names}
 
     def ignore() -> None:
         for sig in names:
             signal.signal(sig, signal.SIG_IGN)
-    return ignore
+
+    def restore() -> None:
+        for sig, handler in old.items():
+            signal.signal(sig, signal.SIG_DFL if handler is None else handler)
+    return ignore, restore
 
 
 def dash_main(argv: list[str]) -> int:
@@ -2582,7 +2586,7 @@ def dash_main(argv: list[str]) -> int:
     _new_link_on_enter(server, args.no_open)
     sys.stdout.write("  Press Ctrl+C to stop.\n")
     sys.stdout.flush()
-    restore_signals = _stop_on_signals()
+    ignore_signals, restore_signals = _stop_on_signals()
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
@@ -2590,10 +2594,11 @@ def dash_main(argv: list[str]) -> int:
             sys.stdout.write("\nStopping the dashboard.\n")
             sys.stdout.flush()
     finally:
-        restore_signals()
+        ignore_signals()
         server.shutdown_runs()
         server.server_close()
         restore_gates()
+        restore_signals()
     return 0
 
 
