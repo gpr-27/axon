@@ -4,16 +4,214 @@ Creates lightweight, isolated worktrees for subagents to safely read and edit
 code without colliding with the main working tree or other concurrent subagents.
 """
 from __future__ import annotations
+import json
 import logging
 import os
+import tempfile
+import threading
+import uuid
+from contextlib import contextmanager
 from axon import childenv
 from axon.platform import IS_WINDOWS, rmtree as _rmtree
-from typing import Any
+from typing import Any, Iterator
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# Ignored folders that tools make by themselves: losing them with the worktree loses no work.
+_CACHES = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".DS_Store"}
+_LOCKS: dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+class _NotApplied(Exception):
+    pass
+
+
+def _git(cwd: Path, *args: str, timeout: float = 30, data: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(["git", "-c", "core.longpaths=true", *args], cwd=str(cwd), capture_output=True, input=data,
+                          timeout=timeout, env=childenv.without_axon_secrets())
+
+
+def _common_dir(workspace: Path) -> Path:
+    raw = _git(workspace, "rev-parse", "--git-common-dir").stdout.decode("utf-8", "replace").strip()
+    return (workspace / raw).resolve() if raw else workspace.resolve()
+
+
+@contextmanager
+def _repo_lock(workspace: Path) -> Iterator[None]:
+    """One writer per repository, across threads and (where the system has flock) across Axon processes."""
+    common = _common_dir(workspace)
+    with _LOCKS_GUARD:
+        lock = _LOCKS.setdefault(str(common), threading.Lock())
+    with lock:
+        handle = None
+        try:
+            import fcntl
+            handle = open(common / "axon-worktrees.lock", "a")
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass            # no flock here (Windows) or a read-only .git: the thread lock still holds
+        try:
+            yield
+        finally:
+            if handle is not None:
+                handle.close()
+
+
+def _names(paths: list[str]) -> str:
+    return ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+
+
+# A file's state: None (absent), ("link", target), ("file", bytes, executable) or ("dir",).
+def _state(path: Path) -> tuple | None:
+    if path.is_symlink():
+        return ("link", os.fsencode(os.readlink(path)))
+    if path.is_dir():
+        return ("dir",)
+    if not path.exists():
+        return None
+    return ("file", path.read_bytes(), bool(path.stat().st_mode & 0o100) and not IS_WINDOWS)
+
+
+def _committed(tree: Path, commit: str, name: str, mode: str) -> tuple | None:
+    if mode == "000000":
+        return None
+    link = mode == "120000"
+    res = _git(tree, "cat-file", "blob" if link else "--filters", f"{commit}:{name}")
+    if res.returncode != 0:
+        raise _NotApplied(f"git could not read {name}: {res.stderr.decode('utf-8', 'replace').strip()}")
+    return ("link", res.stdout) if link else ("file", res.stdout, mode == "100755" and not IS_WINDOWS)
+
+
+def _merge(current: tuple, base: tuple, new: tuple) -> tuple | None:
+    """Three-way merge of two edits of one file; None when they overlap or it is not text."""
+    if not (current[0] == base[0] == new[0] == "file") or any(b"\0" in s[1][:8000] for s in (current, base, new)):
+        return None
+    with tempfile.TemporaryDirectory(prefix="axon-merge-") as folder:
+        paths = []
+        for label, state in (("current", current), ("base", base), ("new", new)):
+            path = Path(folder) / label
+            path.write_bytes(state[1])
+            paths.append(str(path))
+        res = _git(Path(folder), "merge-file", "-p", *paths)
+    if res.returncode != 0:
+        return None
+    return ("file", res.stdout, new[2] if new[2] != base[2] else current[2])
+
+
+def _put(path: Path, state: tuple | None) -> None:
+    """Make *path* hold *state*, replacing it in one step so that no file is ever half written."""
+    if state is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.parent / f".axon-apply-{uuid.uuid4().hex[:12]}"
+    try:
+        if state[0] == "link":
+            os.symlink(os.fsdecode(state[1]), temp)
+        else:
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o777 if state[2] else 0o666)
+            with os.fdopen(fd, "wb") as out:
+                out.write(state[1])
+            if path.is_file() and not path.is_symlink() and not IS_WINDOWS:     # keep the permissions the file had
+                mode = path.stat().st_mode & 0o7777
+                os.chmod(temp, mode | 0o100 if state[2] else mode & ~0o111)
+        os.replace(temp, path)
+    finally:
+        if temp.is_symlink() or temp.exists():
+            temp.unlink()
+
+
+def _step(root: Path, name: str, state: tuple | None) -> None:
+    _put(root / name, state)
+    if state is None:                 # like git: folders left empty by a removed file go too
+        for parent in (root / name).parents:
+            if parent == root or not parent.is_dir() or any(parent.iterdir()):
+                break
+            parent.rmdir()
+
+
+def _plan(info: WorktreeInfo, head: str, root: Path) -> list[tuple[str, tuple | None, tuple | None]]:
+    """(name, what is there now, what to write) for every file to change; raises when any change cannot be applied."""
+    raw = _git(info.worktree_path, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", info.base_commit, head)
+    if raw.returncode != 0:
+        raise _NotApplied(raw.stderr.decode("utf-8", "replace").strip())
+    parts = raw.stdout.decode("utf-8", "surrogateescape").split("\0")
+    changes = [(parts[i].lstrip(":").split(), parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
+    deleted = {name for meta, name in changes if meta[1] == "000000"}
+    plan, problems = [], []
+    for meta, name in changes:
+        old_mode, new_mode = meta[0], meta[1]
+        if "160000" in (old_mode, new_mode):
+            problems.append(f"{name} (a submodule or nested repository)")
+            continue
+        parents = list(Path(name).parents)[:-1]
+        if any((root / p).is_symlink() or ((root / p).is_file() and p.as_posix() not in deleted) for p in parents):
+            problems.append(f"{name} (part of its folder path is a file or a link in your folder)")
+            continue
+        base, new = _committed(info.worktree_path, info.base_commit, name, old_mode), _committed(info.worktree_path, head, name, new_mode)
+        under_file = any((root / p).is_file() for p in parents)     # a file that becomes a folder in this same change
+        current = None if under_file else _state(root / name)
+        if current == new:
+            continue
+        if current == base:
+            plan.append((name, current, new))
+            continue
+        merged = _merge(current, base, new) if current and base and new else None
+        if merged is not None:
+            plan.append((name, current, merged))
+        elif base is None:
+            problems.append(f"{name} (you have your own file of that name)")
+        else:
+            problems.append(f"{name} (it changed in your folder in the same place)")
+    if problems:
+        raise _NotApplied(f"these would conflict with your files: {_names(problems)}.")
+    return sorted(plan, key=lambda step: step[2] is not None)     # deletions first
+
+
+def _apply(info: WorktreeInfo, head: str) -> int:
+    top = _git(info.base_workspace, "rev-parse", "--show-toplevel").stdout.decode("utf-8", "surrogateescape").strip()
+    if not top:
+        raise _NotApplied("the project folder is no longer a git repository.")
+    root = Path(top)
+    plan = _plan(info, head, root)
+    # The originals are saved first: if this process is killed half-way, they are all still there.
+    backup = _common_dir(info.base_workspace) / "axon-apply" / (info.branch_name or info.worktree_path.name).replace("/", "-")
+    backup.mkdir(parents=True, exist_ok=True)
+    manifest = []
+    for i, (name, current, _new) in enumerate(plan):
+        if current is not None:
+            (backup / str(i)).write_bytes(current[1])
+        manifest.append({"path": name, "was": current[0] if current else None, "copy": str(i) if current else None})
+    (backup / "manifest.json").write_text(json.dumps({"root": str(root), "worktree": str(info.worktree_path), "files": manifest}),
+                                          encoding="utf-8")
+    done: list[tuple[str, tuple | None]] = []
+    try:
+        for name, current, new in plan:
+            if _state(root / name) != current:
+                raise _NotApplied(f"{name} changed while the changes were being applied.")
+            done.append((name, current))
+            _step(root, name, new)
+    except BaseException as e:
+        failed = []
+        for name, current in reversed(done):
+            try:
+                _step(root, name, current)
+            except OSError:
+                failed.append(name)
+        if failed:
+            raise _NotApplied(f"{e}. These could not be restored: {_names(failed)}; their originals are in {backup}.") from e
+        _rmtree(backup, ignore_errors=True)
+        if isinstance(e, Exception):
+            raise _NotApplied(str(e)) from e
+        raise
+    _rmtree(backup, ignore_errors=True)
+    return len(plan)
+
+
 
 @dataclass
 class WorktreeInfo:
@@ -24,6 +222,8 @@ class WorktreeInfo:
     created: bool = False
     by_hook: bool = False       # made by a WorktreeCreate hook (git is not involved; see hook_remove_worktree)
     base_commit: str = ""       # the commit the worktree branched from (what merge_back diffs against)
+    workspace: Path | None = None    # where the subagent works: the same folder of the copy as base_workspace is of the repository
+    merged_commit: str = ""     # the worktree commit whose changes are in the user's folder
 
 
 class WorktreeManager:
@@ -74,7 +274,6 @@ class WorktreeManager:
         if not cls.is_git_repo(workspace):
             return None
 
-        import uuid
         # Task ids ("sub-1") repeat across sessions and /clear: a unique suffix keeps another session's live
         # worktree from being found "existing" below and wiped.
         clean_id = "".join(c for c in task_id if c.isalnum() or c in ("-", "_")) + f"-{uuid.uuid4().hex[:8]}"
@@ -84,30 +283,22 @@ class WorktreeManager:
         except Exception:
             worktree_dir = workspace / ".axon" / "worktrees" / clean_id
 
-        # Clean existing if dirty
-        if worktree_dir.exists():
-            cls.cleanup_worktree_path(workspace, worktree_dir, branch_name)
-
         worktree_dir.parent.mkdir(parents=True, exist_ok=True)
 
         try:
             # Create worktree on a new branch from HEAD
             cmd = ["git", "-c", "core.longpaths=true", "worktree", "add", "-b", branch_name, str(worktree_dir), "HEAD"]
-            res = subprocess.run(cmd, cwd=str(workspace), capture_output=True, text=True,
-                encoding="utf-8",
-                errors="replace", timeout=10, env=childenv.without_axon_secrets())
+            with _repo_lock(workspace):
+                res = subprocess.run(cmd, cwd=str(workspace), capture_output=True, text=True,
+                                     encoding="utf-8", errors="replace", timeout=60, env=childenv.without_axon_secrets())
             if res.returncode != 0:
-                # If branch already exists, try without -b
-                if "already exists" in res.stderr:
-                    cmd = ["git", "-c", "core.longpaths=true", "worktree", "add", "--force", str(worktree_dir), "HEAD"]
-                    res = subprocess.run(cmd, cwd=str(workspace), capture_output=True, text=True,
-                encoding="utf-8",
-                errors="replace", timeout=10, env=childenv.without_axon_secrets())
-                if res.returncode != 0:
-                    logger.debug(f"Failed to create git worktree: {res.stderr}")
-                    cls.cleanup_worktree_path(workspace, worktree_dir, branch_name)
-                    return None
+                logger.debug(f"Failed to create git worktree: {res.stderr}")
+                cls.cleanup_worktree_path(workspace, worktree_dir, branch_name)
+                return None
 
+            prefix = _git(workspace, "rev-parse", "--show-prefix").stdout.decode("utf-8", "replace").strip()
+            inside = worktree_dir / prefix if prefix else worktree_dir
+            inside.mkdir(parents=True, exist_ok=True)
             return WorktreeInfo(
                 task_id=task_id,
                 worktree_path=worktree_dir,
@@ -115,6 +306,7 @@ class WorktreeManager:
                 base_workspace=workspace,
                 created=True,
                 base_commit=cls.head_commit(worktree_dir),
+                workspace=inside,
             )
         except Exception as e:
             logger.debug(f"Exception creating worktree: {e}")
@@ -141,67 +333,91 @@ class WorktreeManager:
             return ""
 
     @classmethod
+    def extras(cls, info: WorktreeInfo) -> list[str]:
+        """Files in the worktree that a commit cannot hold: ignored ones (caches aside) and anything inside a submodule."""
+        found: list[str] = []
+        res = _git(info.worktree_path, "status", "--porcelain", "-z", "--ignored", "--untracked-files=normal")
+        for entry in res.stdout.decode("utf-8", "surrogateescape").split("\0"):
+            if entry.startswith("!! "):
+                name = entry[3:]
+                if not (set(Path(name).parts) & _CACHES or name.endswith((".pyc", ".pyo"))):
+                    found.append(name)
+        for entry in _git(info.worktree_path, "ls-files", "-s", "-z").stdout.decode("utf-8", "surrogateescape").split("\0"):
+            if entry.startswith("160000 "):
+                name = entry.split("\t", 1)[1]
+                folder = info.worktree_path / name
+                if folder.is_dir() and any(folder.iterdir()):
+                    found.append(name)
+        return found
+
+    @classmethod
+    def commit_all(cls, info: WorktreeInfo) -> str:
+        """Commit whatever is uncommitted in the worktree and make sure its branch holds it. Returns '' or why it failed."""
+        try:
+            if _git(info.worktree_path, "status", "--porcelain").stdout.strip():
+                added = _git(info.worktree_path, "add", "-A", timeout=120)
+                if added.returncode != 0:
+                    return added.stderr.decode("utf-8", "replace").strip() or "git add failed"
+                res = _git(info.worktree_path, "-c", "user.name=Axon", "-c", "user.email=axon@localhost", "-c", "commit.gpgsign=false",
+                           "-c", f"core.hooksPath={os.devnull}", "commit", "--no-verify", "-m",
+                           f"subagent({info.task_id}): automated modifications", timeout=120)
+                if res.returncode != 0 and _git(info.worktree_path, "diff", "--cached", "--quiet").returncode != 0:
+                    return (res.stderr or res.stdout).decode("utf-8", "replace").strip() or "git commit failed"
+            head = cls.head_commit(info.worktree_path)
+            ref = f"refs/heads/{info.branch_name}"
+            if head and info.branch_name and _git(info.worktree_path, "rev-parse", ref).stdout.decode().strip() != head:
+                if _git(info.worktree_path, "merge-base", "--is-ancestor", ref, head).returncode != 0:
+                    ref += "-head"                       # the branch has commits of its own: leave them where they are
+                _git(info.worktree_path, "update-ref", ref, head)
+        except Exception as e:  # noqa: BLE001 - the worktree stays as it is, which loses nothing
+            return str(e)
+        return ""
+
+    @classmethod
+    def keep(cls, info: WorktreeInfo) -> str:
+        """For a run that did not finish: nothing is applied. Returns where its work is, or '' when it left none."""
+        if not info.created or not info.worktree_path.exists():
+            return ""
+        failed = cls.commit_all(info)
+        try:
+            extras = cls.extras(info)
+            if not failed and not extras and cls.head_commit(info.worktree_path) == info.base_commit:
+                return ""
+        except Exception as e:  # noqa: BLE001
+            failed = failed or str(e)
+        note = f"Nothing was applied to your files. Its changes are kept in {info.worktree_path} (branch {info.branch_name})."
+        return note + (f" They could not be committed ({failed}); they are there as files." if failed else "")
+
+    @classmethod
     def merge_back(cls, info: WorktreeInfo) -> tuple[bool, str]:
         """
-        Merge changes made inside the worktree back into the main workspace: edits left uncommitted and
-        commits the subagent made itself are applied together as one patch (git diff / git apply).
+        Put the changes made inside the worktree (committed or not) into the user's folder, all or nothing. The user's
+        index is not touched, and a file they changed or own is only written when a three-way merge is clean.
+        On False nothing was applied and the worktree still holds everything.
         """
         if not info.created or not info.worktree_path.exists():
             return False, "Worktree does not exist"
 
         try:
-            status_res = subprocess.run(
-                ["git", "status", "--porcelain"],
-                cwd=str(info.worktree_path),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5, env=childenv.without_axon_secrets(),
-            )
-            has_uncommitted = bool(status_res.stdout.strip())
-            has_commits = bool(info.base_commit) and cls.head_commit(info.worktree_path) != info.base_commit
-            if not has_uncommitted and not has_commits:
-                return True, "No changes made in worktree"
-
-            if has_uncommitted:
-                subprocess.run(["git", "add", "-A"], cwd=str(info.worktree_path), capture_output=True, timeout=30, env=childenv.without_axon_secrets())
-                commit_res = subprocess.run(
-                    ["git", "-c", "user.name=Axon", "-c", "user.email=axon@localhost", "commit", "--no-verify", "-m", f"subagent({info.task_id}): automated modifications"],
-                    cwd=str(info.worktree_path),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=5, env=childenv.without_axon_secrets(),
-                )
-                if commit_res.returncode != 0:
-                    # Without a fresh commit, the diff below would re-apply the user's last real commit.
-                    return False, f"Could not commit worktree changes: {(commit_res.stderr or commit_res.stdout).strip()}"
-
-            # Bytes both ways: text mode turns CRLF into LF on the way out and LF into CRLF on the way in
-            # (Windows), which corrupts a patch for any file that has CRLF line endings.
-            patch_res = subprocess.run(
-                ["git", "diff", "--binary", info.base_commit or "HEAD~1", "HEAD"],
-                cwd=str(info.worktree_path),
-                capture_output=True,
-                timeout=30, env=childenv.without_axon_secrets(),
-            )
-            if patch_res.returncode == 0 and patch_res.stdout.strip():
-                apply_res = subprocess.run(
-                    ["git", "apply", "--3way", "--whitespace=nowarn"],
-                    input=patch_res.stdout,
-                    cwd=str(info.base_workspace),
-                    capture_output=True,
-                    timeout=30, env=childenv.without_axon_secrets(),
-                )
-                if apply_res.returncode == 0:
-                    return True, "Changes successfully applied to workspace"
-                return False, f"Merge conflict applying worktree changes: {apply_res.stderr.decode('utf-8', 'replace')}"
-
-            return True, "Worktree committed"
+            failed = cls.commit_all(info)
+            if failed:
+                return False, f"Nothing was applied: the worktree changes could not be committed ({failed})."
+            head = cls.head_commit(info.worktree_path)
+            extras = cls.extras(info)
+            left = (f" Not applied, because git does not record them: {_names(extras)} (in {info.worktree_path})."
+                    if extras else "")
+            if head == info.base_commit:
+                return True, "No changes made in worktree" + (f".{left}" if left else "")
+            if _git(info.worktree_path, "merge-base", "--is-ancestor", info.base_commit, head).returncode != 0:
+                return False, "Nothing was applied: the worktree was moved to a commit that does not follow the one it started from."
+            with _repo_lock(info.base_workspace):
+                count = _apply(info, head)
+            info.merged_commit = info.base_commit = head      # a resumed run applies only what it does after this
+            return True, f"Changes successfully applied to workspace ({count} file{'' if count == 1 else 's'}).{left}"
+        except _NotApplied as e:
+            return False, f"Nothing was applied: {e}"
         except Exception as e:
-            return False, f"Failed to merge worktree changes: {e}"
+            return False, f"Nothing was applied: failed to merge worktree changes: {e}"
 
     @classmethod
     def cleanup_worktree_path(cls, base_workspace: Path, worktree_path: Path, branch_name: str | None = None) -> None:
@@ -234,9 +450,22 @@ class WorktreeManager:
                 pass
 
     @classmethod
-    def cleanup(cls, info: WorktreeInfo) -> None:
-        """Clean up an active WorktreeInfo."""
+    def cleanup(cls, info: WorktreeInfo) -> bool:
+        """Remove the worktree and its branch, but only when nothing in them is missing from the user's folder.
+        False when it was left in place."""
+        if info.worktree_path.exists():
+            try:
+                head = cls.head_commit(info.worktree_path)
+                if not head or head not in (info.base_commit, info.merged_commit) or cls.extras(info) \
+                        or _git(info.worktree_path, "status", "--porcelain").stdout.strip():
+                    return False
+                ahead = _git(info.worktree_path, "rev-list", "-n", "1", f"refs/heads/{info.branch_name}", f"^{head}")
+                if ahead.stdout.strip():
+                    return False
+            except Exception:
+                return False
         cls.cleanup_worktree_path(info.base_workspace, info.worktree_path, info.branch_name)
+        return True
 
 
 def _worktree_hooks(workspace: Path) -> Any:
@@ -279,7 +508,7 @@ def hook_create_worktree(workspace: Path, name: str) -> WorktreeInfo | None | bo
     if not path.is_dir():
         return None
     return WorktreeInfo(task_id=name, worktree_path=path, branch_name="", base_workspace=workspace,
-                        created=True, by_hook=True)
+                        created=True, by_hook=True, workspace=path)
 
 
 def hook_remove_worktree(info: WorktreeInfo) -> bool:
