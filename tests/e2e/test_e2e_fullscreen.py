@@ -32,6 +32,8 @@ def tool(cmd: str = LOOP) -> dict:
 def opened(axon_env: AxonEnv):
     """A session with one finished turn: a long thought, a tool call with 30 rows of output, an answer."""
     axon_env.llm.enqueue([{"thinking": THOUGHT}, {"text": "Running it."}, tool()], [{"text": "ALL-DONE"}])
+    axon_env.axon_home.mkdir(parents=True, exist_ok=True)
+    (axon_env.axon_home / "mode-notice-shown").touch()      # the first-run notice would push the block off the screen
     s = open_full(axon_env)
     try:
         s.ask("go")

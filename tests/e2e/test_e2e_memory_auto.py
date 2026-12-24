@@ -12,7 +12,7 @@ def _auto_dir(env: AxonEnv):
 
 def test_session_one_saves_session_two_reads_back(axon_env: AxonEnv) -> None:
     axon_env.llm.enqueue([{"text": "noted"}])
-    r1 = axon_env.run(["-p", "We use pytest, not unittest. Never push to main without asking."])
+    r1 = axon_env.run(["-p", "We use pytest, not unittest. Never push to main without asking.", "--verbose"])   # piped -p prints only the answer
     assert r1.code == 0, str(r1)
     notes = _auto_dir(axon_env) / "conventions.md"
     assert notes.is_file(), list(_auto_dir(axon_env).glob("*"))

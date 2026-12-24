@@ -1107,6 +1107,17 @@ def run_print_mode(agent: Any, prompt: str, fmt: str, renderer: Any = None, type
     return _print_turn(agent, prompt, fmt, renderer, typed_text=typed_text)
 
 
+def _write_answer(text: str) -> None:
+    """The bare answer on stdout. A console that cannot encode a character gets '?' instead of a crash."""
+    text = text if text.endswith("\n") else text + "\n"
+    try:
+        sys.stdout.write(text)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding or "ascii"
+        sys.stdout.write(text.encode(encoding, "replace").decode(encoding))
+    sys.stdout.flush()
+
+
 def _print_error(fmt: str, message: str, code: int, subtype: str) -> int:
     """A print-mode failure: text on stderr, plus one JSON error object on stdout for --output-format
     json / stream-json, so scripts always get parseable output."""
@@ -1231,16 +1242,15 @@ def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None, plain: 
         shown = render_turn_footer(renderer, agent, result, elapsed)
         if result.stop_reason in _FAILED_STOPS and result.final_text and not (shown and sys.stderr.isatty()):
             sys.stderr.write(f"\n{result.final_text}\n")
-    else:
-        if result.stop_reason in _FAILED_STOPS:       # stdout holds answers only: the error is said once, on stderr
-            if result.stop_reason == "declined":
-                why = "stopped: an action was declined"
-            else:
-                why = str(result.error or result.final_text or f"stopped: {result.stop_reason}")
-            sys.stderr.write(f"axon: {why}\n")
-        elif result.final_text:
-            sys.stdout.write(result.final_text if result.final_text.endswith("\n") else result.final_text + "\n")
-            sys.stdout.flush()
+    elif result.stop_reason in _FAILED_STOPS:       # stdout holds answers only: the error is said once, on stderr
+        if result.stop_reason == "declined":
+            why = "stopped: an action was declined"
+        else:
+            why = str(result.error or result.final_text or f"stopped: {result.stop_reason}")
+        sys.stderr.write(f"axon: {why}\n")
+    elif result.final_text:
+        _write_answer(result.final_text)
+    if fmt not in ("json", "stream-json") and renderer is None:
         _print_verification(result, sys.stderr)        # stderr: piped output stays the answer alone
     return 1 if result.stop_reason in _FAILED_STOPS else 0
 
