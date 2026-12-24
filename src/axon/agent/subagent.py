@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 from axon import interruptible
+from axon.agent import evidence
 from axon.agent.state import Conversation, StopSafeLock, record_usage
 from axon.errors import ToolError
 from axon.providers.base import Usage
@@ -1564,7 +1565,8 @@ def _for_lead(task: Any, text: str) -> str:
         left = len(text) - REPORT_HEAD - REPORT_TAIL
         text = (f"{text[:REPORT_HEAD].rstrip()}\n\n[... {left:,} characters left out here. The full report is in "
                 f"{task.report_path}: Read it before relying on details ...]\n\n{text[-REPORT_TAIL:].lstrip()}")
-    return f"{text}\n\n[Run: {run_facts(task)}]"
+    recorded = evidence.handoff(*task.__dict__.pop("evidence_of")) if "evidence_of" in task.__dict__ else ""
+    return f"{text}\n\n[Run: {run_facts(task)}]" + (f"\n{recorded}" if recorded else "")
 
 
 def _agent_file(store: Any, parent_sess: str, index: int, name: str) -> Path:
@@ -2073,6 +2075,7 @@ def run_subagent(
         sub_agent.parent_agent = parent
         sub_agent.subagents = parent.subagents      # siblings can reach each other with SendMessage
         sub_agent.subagent_task = task
+        task.evidence_of = (sub_agent, parent)     # its facts go to the lead with its report
         if resume is not None and getattr(resume.conversation, "messages", None):
             sub_agent.conversation = Conversation(list(resume.conversation.messages))
 

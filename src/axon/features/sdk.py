@@ -451,6 +451,7 @@ def result_to_dict(agent: Any, result: Any, elapsed: float, cost_usd: float | No
         "tool_calls": int(getattr(result, "tool_calls_count", 0) or 0),
         "usage": usage_to_dict(getattr(result, "usage", None)),
         "duration_s": round(float(elapsed), 3),
+        "verification": getattr(result, "verification", None),
     }
 
 

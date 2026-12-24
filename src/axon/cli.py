@@ -1084,6 +1084,7 @@ def _result_payload(agent: Any, result: Any, elapsed: float) -> dict[str, Any]:
             "cache_write_tokens": result.usage.cache_write,
         },
         "elapsed_seconds": round(elapsed, 3),
+        "verification": getattr(result, "verification", None),
     }
 
 
@@ -1220,6 +1221,7 @@ def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None, plain: 
             sys.stderr.write(f"\n{result.final_text}\n")
     else:
         print(f"\n{result.final_text}\n")
+        _print_verification(result, sys.stderr)        # stderr: piped output stays the answer alone
     return 1 if result.stop_reason in _FAILED_STOPS else 0
 
 
@@ -1332,6 +1334,7 @@ def render_turn_footer(renderer: Any, agent: Any, res: Any, elapsed: float) -> b
                                   elapsed=elapsed, llm_calls=res.iterations)
     if res.stop_reason not in _FAILED_STOPS:
         renderer.turn_footer(**kwargs)
+        _print_verification(res)
         return False
     error = "" if res.stop_reason == "declined" else str(res.error or res.final_text or "")
     if getattr(agent, "budget_pause", None) is not None:
@@ -1342,6 +1345,7 @@ def render_turn_footer(renderer: Any, agent: Any, res: Any, elapsed: float) -> b
         params = {}
     if "stop_reason" in params or any(p.kind == p.VAR_KEYWORD for p in params.values()):
         renderer.turn_footer(**kwargs, stop_reason=res.stop_reason, error=error)
+        _print_verification(res)
         return True
     try:
         spinner = getattr(renderer, "spinner", None)
@@ -1353,7 +1357,17 @@ def render_turn_footer(renderer: Any, agent: Any, res: Any, elapsed: float) -> b
     detail = " ".join(error.split())[:160]
     print(f"  {ROSE}✗ Failed{RST} {SLATE}· {elapsed:.1f}s · {res.iterations} LLM call(s) · "
           f"{res.tool_calls_count} tool call(s){(' · ' + detail) if detail else ''}{RST}\n")
+    _print_verification(res)
     return True
+
+
+def _print_verification(res: Any, out: Any = None) -> None:
+    """The turn's one line about what checked its changes (agent/evidence.py); nothing for a turn without changes."""
+    from axon.agent.evidence import line_text
+    from axon.ui.theme import MUTED, RST
+    text = line_text(getattr(res, "verification", None))
+    if text:
+        print(f"  {MUTED}{text}{RST}\n", file=out or sys.stdout)
 
 
 def show_suggestions(agent: Any, res: Any) -> str:
@@ -1390,7 +1404,8 @@ def _interrupted_result(agent: Any) -> Any:
                   output=int(getattr(trace, "output_tokens", 0) or 0),
                   cache_read=int(getattr(trace, "cache_read_tokens", 0) or 0),
                   cache_write=int(getattr(trace, "cache_write_tokens", 0) or 0))
-    return TurnResult(final_text=INTERRUPTED_NOTE, stop_reason="interrupted",
+    from axon.agent.evidence import ledger, summary
+    return TurnResult(final_text=INTERRUPTED_NOTE, stop_reason="interrupted", verification=summary(ledger(agent)),
                       iterations=int(getattr(trace, "llm_calls", 0) or 0),
                       tool_calls_count=int(getattr(trace, "tool_calls", 0) or 0), usage=usage)
 

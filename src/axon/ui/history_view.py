@@ -461,6 +461,8 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
                         f"{RST}{TEXT}{data.get('name', '')}{RST} {MUTED}({data.get('scope', '')}) "
                         f"{dot} copy kept: {data.get('copy') or data.get('path', '')}{RST}")
             add_many(wrap_rows(line, lead, lead + "    "))
+        elif t == "verification" and isinstance(data, dict):
+            add_many(wrap_rows(f"{MUTED}{_one_line(data.get('text', ''), 300)}{RST}", f"{rail}  ", f"{rail}  "))
         elif t == "turn_failed" and isinstance(data, dict):
             if not state["open"]:
                 open_turn(str(data.get("prompt") or ""))
