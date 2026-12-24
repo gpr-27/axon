@@ -2,6 +2,11 @@
 palette at serve time) and the client script. No external loads; the CSP allows only same-origin."""
 from __future__ import annotations
 
+import gzip
+import hashlib
+import re
+from functools import lru_cache
+
 from axon.features.dash_web_files import web_file  # noqa: E402
 
 INDEX_HTML = """<!doctype html>
@@ -24,7 +29,37 @@ INDEX_HTML = """<!doctype html>
 def index_html() -> str:
     """The page shell; ``cost-on`` on <body> when the usage_summary setting shows dollar figures in the chat."""
     from axon.ui import render
-    return INDEX_HTML.replace("<body>", '<body class="cost-on">', 1) if render.USAGE_SUMMARY else INDEX_HTML
+    page = INDEX_HTML.replace("<body>", '<body class="cost-on">', 1) if render.USAGE_SUMMARY else INDEX_HTML
+    for name in _HASHED:                                   # the name changes with the content, so the browser may keep the file
+        stem, ext = name.split(".")
+        page = page.replace(f'/static/{name}"', f'/static/{stem}.{_digest(asset(name)[0])}.{ext}"')  # type: ignore[index]
+    return page
+
+
+_HASHED = ("app.css", "appearance.js", "app.js")
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+@lru_cache(maxsize=16)                                     # app.js and app.css are about 1 MB together: compress each once
+def _gzipped(data: bytes) -> bytes:
+    return gzip.compress(data, 9, mtime=0)
+
+
+def static_response(name: str, accept_encoding: str) -> tuple[bytes, str, dict[str, str]] | None:
+    """(body, type, extra headers) of ``/static/<name>``, by its plain or its hashed name."""
+    m = re.fullmatch(r"(app|appearance)\.([0-9a-f]{12})\.(js|css)", name)
+    found = asset(f"{m.group(1)}.{m.group(3)}" if m else name)
+    if found is None:
+        return None
+    body, headers = found[0].encode("utf-8"), {"Vary": "Accept-Encoding"}
+    if m and m.group(2) == _digest(found[0]):              # a name from before an update gets today's file, uncached
+        headers["Cache-Control"] = "private, max-age=31536000, immutable"
+    if "gzip" in accept_encoding.lower() and len(body) > 1024:
+        body, headers["Content-Encoding"] = _gzipped(body), "gzip"
+    return body, found[1], headers
 
 
 APP_CSS = web_file("css/app.css")

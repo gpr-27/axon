@@ -534,7 +534,7 @@ def test_app_pages_escape_and_stay_offline(c):
     assert not re.search(r"""(fetch|src=|href=|import|url\()\s*\(?['"]?https?://""", js + css)
     assert "innerHTML = " in js and "eval(" not in js and "new Function" not in js and "document.write" not in js
     page = c.get("/")[2].decode()
-    assert page.count("<script") == 2 and 'src="/static/app.js"' in page and 'src="/static/appearance.js"' in page   # both same-origin files, no inline script
+    assert page.count("<script") == 2 and re.search(r'src="/static/app\.[0-9a-f]{12}\.js"', page) and re.search(r'src="/static/appearance\.[0-9a-f]{12}\.js"', page)   # both same-origin files, no inline script
 
 
 def test_transcript_ids_for_subagents_cannot_traverse(c, env):

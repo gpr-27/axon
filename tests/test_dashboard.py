@@ -142,7 +142,7 @@ def test_token_exchange_cookie_and_redirect(server):
     assert "HttpOnly" in sc and "SameSite=Strict" in sc and server.token not in sc
     cl.cookie = re.search(rf"{dash.COOKIE_NAME}=([^;]+)", sc).group(1)  # type: ignore[union-attr]
     st, h, body = cl.get("/")
-    assert st == 200 and b"/static/app.js" in body
+    assert st == 200 and re.search(rb"/static/app\.[0-9a-f]{12}\.js", body)
     assert cl.get("/api/info", cookie=False)[0] == 401
     assert cl.get("/api/info")[0] == 200
     assert cl.get("/api/info", headers={"Cookie": f"{dash.COOKIE_NAME}=forged"}, cookie=False)[0] == 401

@@ -2180,11 +2180,11 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if route.startswith("/static/"):
                 from axon.features import dashboard_web as web
-                asset = web.asset(route[len("/static/"):])
+                asset = web.static_response(route[len("/static/"):], self.headers.get("Accept-Encoding", ""))
                 if asset is None:
                     self._err(404, "not found")
                 else:
-                    self._send(200, asset[0].encode("utf-8"), asset[1])
+                    self._send(200, *asset)
                 return
             self._api_get(route, qs)
         except DashError as e:
