@@ -58,6 +58,7 @@ from axon.agent.trace import (
 from axon.tools.base import ToolContext
 from axon.tools.registry import ToolRegistry
 from axon.permissions.engine import Decision as _Decision, PermissionEngine
+from axon.permissions import netproxy, sandbox
 from axon.session.store import SessionStore
 from axon.session.ledger import Ledger
 from axon.providers.base import (
@@ -3676,6 +3677,8 @@ class Agent:
         )
         if self._batch_cancel.is_set():
             return self._error_result(block, "Not run: the user stopped the turn.")
+        if tool.name == "Bash" and sandbox.enabled(self.settings):
+            netproxy.register_asker(self, _pause_input)          # a new host is put to the person
         snapshot = self._snapshot_files(tool.name, tool_input)
         t_tool = time.monotonic()
         try:

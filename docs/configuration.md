@@ -402,6 +402,13 @@ Off by default. `/sandbox on` runs every Bash command under the operating system
 [the architecture notes](architecture.md#shell-guard-and-the-sandbox) for what it does and does not cover.
 `settings.json` form: `{"sandbox": {"enabled": true, "allowNetwork": false}}`.
 
+On macOS you can allow network by destination instead, in your own `~/.axon/settings.json` only (a project's file is not
+read for this): `{"sandbox": {"enabled": true, "allowedHosts": ["pypi.org", "**.github.com"]}}`. Commands then reach the
+network only through a proxy Axon starts: listed hosts connect (`*.name` means subdomains, `**.name` the name too), any
+other host is put to you once per session, private and local addresses are refused, and a program that ignores the proxy
+variables has no network. Only HTTP and HTTPS get through, so `git` over ssh does not, and a company proxy set in your
+environment is not used. While `allowedHosts` is present it replaces `allowNetwork`. On Linux it blocks the network.
+
 ### Automation
 
 The `automation` block turns on the automatic parts of the marketplace: background connecting and
