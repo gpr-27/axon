@@ -10,10 +10,16 @@ try { chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).c
 // ---------- one Axon per tab ----------
 // There is no global panel. Every tab gets its own panel page (sidepanel.html?tab=<id>): its own chat, bound to that
 // tab. Clicking the Axon icon (or Cmd+E, or the right-click menu) on a tab opens that tab's Axon; switching to
-// another tab shows that tab's own Axon, not a shared one that follows you around.
-function panelPath(tabId) { return 'sidepanel.html?tab=' + tabId; }
-function enableTab(tabId) {
+// another tab shows that tab's own Axon, not a shared one that follows you around. A tab that a chat opened belongs to
+// that chat (sw/connection.js): its panel is a second page of the same one (?tab=<the chat's first tab>&at=<this tab>).
+// Chrome opens a panel only on a click, so a new tab shows it after a click on the icon or on the tab in the panel.
+function panelPath(tabId) {
+  const owner = ownerOf(tabId);
+  return 'sidepanel.html?tab=' + (owner && owner.tab !== tabId ? owner.tab + '&at=' + tabId : tabId);
+}
+async function enableTab(tabId) {
   if (tabId == null || tabId < 0) return;
+  await restored;
   try { chrome.sidePanel.setOptions({ tabId, path: panelPath(tabId), enabled: true }).catch(() => {}); } catch (e) { /* ignore */ }
 }
 function enableAllTabs() {
@@ -26,7 +32,7 @@ function enablePanel() {
   } catch (e) { /* ignore */ }
   enableAllTabs();
 }
-// A closed tab's Axon must stop: its running turn is cancelled and what was waiting on it fails now, not after a timeout.
+// An Axon whose last tab was closed must stop: its running turn is cancelled and what was waiting on it fails now, not after a timeout.
 async function tellBridgeTabClosed(tabId) {
   try {
     const c = await chrome.storage.local.get(['serverUrl', 'token']);
@@ -42,10 +48,6 @@ try {
   chrome.tabs.onCreated.addListener((t) => enableTab(t.id));
   chrome.tabs.onActivated.addListener((i) => { lastTabId = i.tabId; enableTab(i.tabId); });
   chrome.tabs.onUpdated.addListener((id, change) => { if (change.status === 'loading' || change.url) enableTab(id); });
-  chrome.tabs.onRemoved.addListener((id) => {
-    try { chrome.storage.session.remove('tabChat:' + id); } catch (e) { /* ignore */ }
-    tellBridgeTabClosed(id);
-  });
 } catch (e) { /* ignore */ }
 
 // ---------- context menu ----------
@@ -166,7 +168,7 @@ try {
 try {
   chrome.notifications.onClicked.addListener((id) => {
     const waiting = id.startsWith('axon-wait:') ? Number(id.slice(10)) : 0;
-    if (waiting) { enableTab(waiting); chrome.sidePanel.open({ tabId: waiting }).catch(() => {}); return; }
+    if (waiting) { chrome.sidePanel.open({ tabId: waiting }).catch(() => {}); chrome.tabs.update(waiting, { active: true }).catch(() => {}); return; }
     if (id !== NOTE_ID) return;
     try { chrome.notifications.clear(id); } catch (e) { /* ignore */ }
     // Called inside the click handler so the side panel is allowed to open.

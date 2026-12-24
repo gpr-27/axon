@@ -29,6 +29,17 @@ button.icon{width:28px;height:28px;padding:0;justify-content:center;border-radiu
 button.icon:hover{background:var(--raised);color:var(--ink)}
 button.icon:active{background:var(--raised2)}
 button.icon[aria-pressed=true]{background:var(--raised2);color:var(--ink)}
+/* the tabs of a chat: one line each, three in view, the rest scrolls */
+.tabs{display:flex;flex-direction:column;gap:1px;max-height:86px;overflow-y:auto;margin:6px -4px 0;position:relative}
+.tab{display:flex;align-items:center;gap:8px;flex:none;width:100%;height:28px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:var(--ink2);font-size:12px;font-weight:400;text-align:left}
+.tab:hover{background:var(--raised);color:var(--ink)}
+.tab[aria-current]{background:var(--raised);color:var(--ink);box-shadow:inset 2px 0 0 var(--primary)}
+.tab:focus-visible{outline-offset:-2px}
+.tab-icon{flex:none;width:16px;height:16px;border-radius:4px;background:var(--raised2);color:var(--ink2);font-size:10px;font-weight:600;line-height:16px;text-align:center;overflow:hidden}
+.tab-icon img{display:block;width:16px;height:16px;object-fit:contain}
+.tab-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab-site{flex:none;max-width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink2);font-size:11px}
+#siteFor{flex:none}
 .row.site{flex-wrap:nowrap;margin:6px 0 2px;gap:6px}
 .origin{font-size:11.5px;max-width:none;flex:1 1 auto;min-width:0}
 #sens{flex:none;border-color:rgba(244,194,94,.4);color:var(--warn);background:rgba(244,194,94,.08);border-radius:999px;font-size:10.5px;padding:0 8px}
@@ -112,6 +123,7 @@ footer{background:var(--page);border-top:0;padding:6px 12px 12px}
 .composer:focus-within{border-color:rgba(79,227,196,.5);box-shadow:0 6px 20px rgba(0,0,0,.4),0 0 0 3px var(--soft)}
 .composer textarea{font-size:14px;line-height:1.5;padding:4px 6px;margin:0 0 4px;border:0;box-shadow:none;min-height:44px}
 .composer .tools{gap:4px}
+.composer .popwrap:has(#modelBtn){min-width:0;max-width:140px}
 #send{height:30px;padding:0 16px;border-radius:999px;background:var(--primary);color:var(--on-primary);border:0;font-weight:650;letter-spacing:.01em}
 #send:hover:not(:disabled){background:#6df0d3}
 #send:disabled{background:var(--raised2);color:var(--ink2);opacity:1}
@@ -122,5 +134,6 @@ footer{background:var(--page);border-top:0;padding:6px 12px 12px}
 .empty .logo{height:44px;width:auto;opacity:.95;filter:drop-shadow(0 0 18px rgba(56,232,198,.18))}
 .empty{padding-bottom:24px}
 
-@media (max-width:360px){#connLabel{display:none}#dot{border-radius:11px;border-right:1px solid var(--pl);margin-left:4px}.origin{max-width:40%}}
+@media (max-width:360px){#connLabel{display:none}#dot{border-radius:11px;border-right:1px solid var(--pl);margin-left:4px}#siteFor{display:none}}
+@media (max-width:400px){.composer .tools{flex-wrap:wrap;justify-content:flex-end}}      /* else Send is pushed out of the panel */
 @media (prefers-reduced-motion:reduce){html,main{scroll-behavior:auto}*{transition:none!important}}
