@@ -465,7 +465,9 @@ def _iter_groups(event_cfg: Any) -> Iterable[tuple[str, list[dict[str, Any]]]]:
             group = group.model_dump()
         if not isinstance(group, dict):
             continue
-        matcher = str(group.get("matcher") or group.get("tool") or "")
+        matcher = group.get("matcher") or group.get("tool") or ""
+        # ["Edit", "Write"] means either; as text it would be a regular expression matching almost any name
+        matcher = "|".join(map(str, matcher)) if isinstance(matcher, list) else str(matcher)
         inner = group.get("hooks")
         if isinstance(inner, list) and inner:
             hooks = [h.model_dump() if hasattr(h, "model_dump") else h for h in inner]
@@ -888,6 +890,10 @@ class HookManager:
             event = normalize_event(raw_event)
             if event in NEVER_FIRES:
                 self.load_errors.append(f"{event} hooks never fire: {NEVER_FIRES[event]} ({source})")
+            elif event not in EVENTS and isinstance(event_cfg, list):
+                self.load_errors.append(f"'{raw_event}' is not a hook event, so its hooks never run ({source})")
+            if event in EVENTS and not isinstance(event_cfg, list):
+                self.load_errors.append(f"{event} hooks must be a list, like [{{\"matcher\": \"Bash\", \"hooks\": [...]}}] ({source})")
             for matcher, items in _iter_groups(event_cfg):
                 for h in items:
                     hook = self._parse_handler(event, matcher, h, source)
@@ -897,6 +903,7 @@ class HookManager:
     def _parse_handler(self, event: str, matcher: str, h: dict[str, Any], source: str) -> HookCommand | None:
         htype = str(h.get("type", "command") or "command")
         if htype not in HOOK_TYPES:
+            self.load_errors.append(f"{event}: '{htype}' is not a hook type; skipped ({source})")
             return None
         if htype in _NO_REMOTE_TYPES.get(event, ()):
             self.load_errors.append(f"{event} runs command hooks only; skipped a {htype} hook ({source})")
