@@ -129,3 +129,18 @@ def test_every_view_has_blue_turns_and_steps_and_pink_work(tmp_path, monkeypatch
     monkeypatch.undo()
     theme.set_theme("mono")
     theme.set_theme("axon")                                  # colour off again for the tests that follow
+
+
+def test_code_and_typed_paths_use_the_turn_colour_not_orange(monkeypatch):
+    from axon.ui import input as ui_input
+    monkeypatch.setattr(theme, "COLOR_ENABLED", True)
+    monkeypatch.setattr(theme, "COLOR_LEVEL", 2)
+    try:
+        for name in ("dark", "light", "axon", "axon-light"):
+            theme.set_theme(name)
+            assert theme.CODE_FG == theme.PRIMARY, name
+            assert f"{theme.PRIMARY}'/a b/c.py'" in ui_input.highlight_prompt_syntax("'/a b/c.py' summarize"), name
+    finally:
+        monkeypatch.undo()
+        theme.set_theme("mono")
+        theme.set_theme("axon")

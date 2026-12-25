@@ -27,6 +27,7 @@ from axon.ui.picker import LiveFrame as _LiveFrame
 from axon.ui.theme import (
     AMBER, BOLD, CYAN, DARK_SLATE, GOLD, GRAY_BG, MINT, PURPLE, ROSE, RST, SLATE, TEAL, UNDER, WHITE,
     glyph, term_width,
+    PRIMARY,
 )
 
 _HAS_TERMIOS = plat.HAS_TERMIOS  # back-compat flag
@@ -98,7 +99,7 @@ def highlight_prompt_syntax(text: str, allow_prefix: bool = True) -> str:
     styled = re.sub(r"(\[Image\s*#\d+\])", f"{CYAN}{BOLD}\\1{base}", text)
     styled = re.sub(r"((?<![\w])@[\w\-./\\:]+)", f"{CYAN}{UNDER}\\1{base}", styled)
     styled = re.sub(r"(`[^`]+`)", f"{TEAL}\\1{base}", styled)
-    styled = re.sub(r"(\"[^\"\n]*\"|'[^'\n]*')", f"{GOLD}\\1{base}", styled)
+    styled = re.sub(r"(\"[^\"\n]*\"|'[^'\n]*')", f"{PRIMARY}\\1{base}", styled)
     styled = THINK_KEYWORD_RE.sub(lambda m: f"{PURPLE}{BOLD}{m.group(0)}{base}", styled)
     return f"{WHITE}{styled}{RST}"
 

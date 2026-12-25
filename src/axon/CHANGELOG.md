@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Terminal: code, file names and quoted paths use the Turn and Step colour instead of orange.
+
 ## 0.35.1
 
 - Terminal: one colour rule. Turn and Step are sky blue; THINKING, TOOLS, ANSWER, subagents and the answer bar are pink. fourth-level headings are white instead of gray, and `\le`, `\ge`, `\ne` in math show as ≤, ≥, ≠.
