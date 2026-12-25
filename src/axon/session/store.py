@@ -46,7 +46,7 @@ _RETRY_DELAYS = (0.02, 0.05, 0.1, 0.2, 0.4)
 _CONTENT_TYPES = ("user_message", "assistant_turn", "tool_results")
 # Notes about a session, not part of its conversation. One such line does no harm in a session another process is
 # writing, and lists let you rename, tag and star a chat that is open elsewhere.
-_LABEL_TYPES = ("session_rename", "session_tag", "session_star")
+_LABEL_TYPES = ("session_rename", "session_tag", "session_star", "session_archive")
 _LEGACY_ERROR_PREFIX = "[Provider error:"
 
 
@@ -283,6 +283,7 @@ class SessionMeta:
     total_cost: float = 0.0
     is_starred: bool = False
     tags: list[str] = field(default_factory=list)
+    archived: bool = False
 
 
 @dataclass
@@ -299,6 +300,7 @@ class DashboardSession:
     tags: list[str] = field(default_factory=list)
     is_starred: bool = False
     total_cost: float = 0.0
+    archived: bool = False
 
 
 @dataclass
@@ -315,6 +317,7 @@ class _Summary:
     last_stop: str = ""
     tags: list[str] = field(default_factory=list)
     starred: bool = False
+    archived: bool = False
     tokens: int = 0
     cost: float = 0.0
 
@@ -347,8 +350,19 @@ def _scan(path: Path, default_model: str | None) -> _Summary:
     if hit and (hit[0], hit[1]) == key:
         return hit[2]
 
+    from axon.session.crypto import read_lines
     s = _Summary()
-    for entry in iter_records(path):
+    for line in read_lines(path):
+        if line.startswith('{"type": "tool_results"') and line.endswith("}"):     # most of the bytes, and only counted here
+            s.count += 1
+            s.last_type = "tool_results"
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
         t = entry.get("type")
         data = entry.get("data", {})
         if not isinstance(data, dict):
@@ -367,6 +381,9 @@ def _scan(path: Path, default_model: str | None) -> _Summary:
             continue
         if t == "session_star":
             s.starred = bool(data.get("starred", False))
+            continue
+        if t == "session_archive":
+            s.archived = bool(data.get("archived", False))
             continue
         if t == "compaction" and isinstance(data.get("usage"), dict):  # /compact summary call
             usage = _usage_from(data["usage"])
@@ -609,7 +626,11 @@ class SessionStore:
         if record_type in _LABEL_TYPES:
             if target == self.active_file:
                 self._ensure_lease()
+            before = target.stat() if target.exists() else None
             self._put(target, record_type, data)
+            if before is not None:           # a star or a new name does not make an old chat the latest one (--continue, lists)
+                with contextlib.suppress(OSError):
+                    os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
             return
         with self._writing(target):
             self._put(target, record_type, data)
@@ -752,6 +773,19 @@ class SessionStore:
         new_status = not self.is_starred(session_id)
         self._meta_record("session_star", {"starred": new_status}, session_id)
         return new_status
+
+    def is_archived(self, session_id: str | None = None) -> bool:
+        target = self._file(session_id or self.active_session_id)
+        return _scan(target, self.model).archived if target.exists() else False
+
+    def archive_session(self, session_id: str | None = None, archived: bool = True) -> bool:
+        """Put a chat away, or take it back out (``archived=False``). It stays where it is and can be resumed; only lists
+        asked to ``hide_archived`` leave it out. False when there is no such chat."""
+        if not self._file(session_id or self.active_session_id).exists():
+            return False
+        if self.is_archived(session_id) != archived:
+            self._meta_record("session_archive", {"archived": archived}, session_id)
+        return True
 
     def star_all_sessions(self, starred: bool | None = None) -> bool:
         """Toggle or set star status across all listed sessions."""
@@ -1028,9 +1062,11 @@ class SessionStore:
             pass
         return idx
 
-    def list_recent(self, limit: int | None = None, all_workspaces: bool = False) -> list[SessionMeta]:
+    def list_recent(self, limit: int | None = None, all_workspaces: bool = False, hide_archived: bool = False) -> list[SessionMeta]:
         """Sessions of this workspace (legacy unscoped transcripts included), newest first."""
         files = self._main_files(all_workspaces)
+        if hide_archived:
+            files = [f for f in files if not _scan(f[0], self.model).archived]
         if limit is not None:
             files = files[:limit]
         subs = self._sub_index()
@@ -1049,12 +1085,14 @@ class SessionStore:
             items.append(SessionMeta(
                 session_id=session_id_of(f), created_at=st.st_mtime, model=s.model, message_count=s.count,
                 path=f, first_prompt=title, total_tokens=tokens, total_cost=round(cost, 5),
-                is_starred=s.starred, tags=list(s.tags),
+                is_starred=s.starred, tags=list(s.tags), archived=s.archived,
             ))
         return items
 
-    def dashboard_sessions(self, active_id: str, limit: int | None = None) -> list[DashboardSession]:
+    def dashboard_sessions(self, active_id: str, limit: int | None = None, hide_archived: bool = False) -> list[DashboardSession]:
         files = self._main_files()
+        if hide_archived:
+            files = [f for f in files if not _scan(f[0], self.model).archived]
         if limit is not None:
             files = files[:limit]
         subs = self._sub_index()
@@ -1093,7 +1131,7 @@ class SessionStore:
             out.append(DashboardSession(
                 id=session_id_of(f), title=title, last_message=last_msg or "Ready for prompt", status=status,
                 updated_at=st.st_mtime, is_current=is_curr, path=f, total_tokens=tokens,
-                message_count=s.count, tags=list(s.tags), is_starred=s.starred, total_cost=round(cost, 5),
+                message_count=s.count, tags=list(s.tags), is_starred=s.starred, total_cost=round(cost, 5), archived=s.archived,
             ))
         return out
 

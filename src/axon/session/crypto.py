@@ -139,17 +139,48 @@ def _digest(line: str) -> str:
 
 
 def _last_line(path: Path) -> str:
+    parts: list[bytes] = []                   # from the end of the file backwards; one record can be many megabytes
     try:
         with open(path, "rb") as f:
-            pos, tail = f.seek(0, os.SEEK_END), b""
-            while pos > 0 and b"\n" not in tail.rstrip():
+            pos = f.seek(0, os.SEEK_END)
+            while pos > 0:
                 step = min(65_536, pos)
                 pos -= step
                 f.seek(pos)
-                tail = f.read(step) + tail
+                chunk = f.read(step)
+                if not parts and not (chunk := chunk.rstrip()):
+                    continue
+                head, newline, tail = chunk.rpartition(b"\n")
+                parts.append(tail)
+                if newline:
+                    break
     except OSError:
         return ""
-    return tail.rstrip().rpartition(b"\n")[2].decode("utf-8", "replace").strip()
+    return b"".join(reversed(parts)).decode("utf-8", "replace").strip()
+
+
+_plain_to: dict[str, tuple[int, int]] = {}    # transcript -> (inode, bytes from its start that hold no encrypted record)
+
+
+def _all_plain(path: Path) -> bool:
+    """No record of this transcript is encrypted. What was looked at once is not read again: this runs at every append."""
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            inode, done = _plain_to.get(str(path), (0, 0))
+            if inode == st.st_ino and done <= st.st_size:
+                f.seek(done)
+            else:
+                done = 0
+            for raw in f:
+                if raw.lstrip().startswith(b"ENC:"):
+                    return False
+                if raw.endswith(b"\n"):       # a line still being written is looked at again
+                    done += len(raw)
+            _plain_to[str(path)] = (st.st_ino, done)
+    except OSError:
+        pass                                  # not there: nothing is encrypted
+    return True
 
 
 def _lines(path: Path) -> Iterator[str]:
@@ -165,6 +196,8 @@ def _lines(path: Path) -> Iterator[str]:
 
 def require_passphrase(path: Path, secret: str | None = None) -> None:
     """Raise PassphraseError when *path* holds encrypted records and none of them opens."""
+    if _all_plain(path):
+        return
     secret = passphrase() if secret is None else secret
     last = _last_line(path)
     if last.startswith("ENC:") and open_record(last, secret) is not None:
@@ -193,6 +226,9 @@ def transcript_line(path: Path, text: str) -> str:
 
 def read_lines(path: Path, secret: str | None = None) -> Iterator[str]:
     """The plain text of each record of a transcript. What was tampered with is reported, and left in the file."""
+    if _all_plain(path):
+        yield from _lines(path)
+        return
     secret = passphrase() if secret is None else secret
     name = record_name(path)
     # a chat whose first v2 record says nothing came before it was encrypted from its first line: no plain line belongs in it

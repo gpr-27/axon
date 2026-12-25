@@ -1,0 +1,64 @@
+"""What Axon keeps survives daily use: broken files, two writers, long chats, moved folders, clean-up."""
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+from axon.providers.base import AssistantTurn, TextBlock
+from axon.session.store import SessionStore
+
+
+def _chat(ws: Path, prompt: str, age_s: float = 0.0) -> str:
+    store = SessionStore(ws)
+    sid = store.open()
+    store.append_user(prompt)
+    store.append_turn(AssistantTurn(blocks=[TextBlock("answer")]))
+    store.release()
+    if age_s:
+        when = time.time() - age_s
+        for p in store.active_file.parent.rglob("*"):
+            os.utime(p, (when, when))
+    return sid
+
+
+def test_a_star_or_a_new_name_does_not_make_an_old_chat_the_latest(tmp_path: Path) -> None:
+    old = _chat(tmp_path, "old", age_s=5000)
+    new = _chat(tmp_path, "new", age_s=50)
+    store = SessionStore(tmp_path)
+    store.star_session(old)
+    store.rename_session("Renamed", old)
+    assert store.latest() == new                       # what `axon --continue` opens
+    assert [(m.session_id, m.first_prompt) for m in store.list_recent()] == [(new, "new"), (old, "Renamed")]
+
+
+def test_an_append_does_not_read_the_whole_chat_again(tmp_path: Path, monkeypatch) -> None:
+    from axon.session import crypto
+    store = SessionStore(tmp_path)
+    store.open()
+    for i in range(3):
+        store.append_user(f"prompt {i}")
+    monkeypatch.setattr(crypto, "_lines", lambda path: (_ for _ in ()).throw(AssertionError("read again")))
+    store.append_user("one more")                      # 50 MB chats took 0.1 s per record
+    monkeypatch.undo()
+    monkeypatch.setenv("AXON_SESSION_PASSPHRASE", "x")
+    store.append_user("now encrypted")
+    monkeypatch.delenv("AXON_SESSION_PASSPHRASE")
+    try:
+        store.append_user("plain after encrypted")
+    except crypto.PassphraseError:
+        pass
+    else:
+        raise AssertionError("a plain record was added to an encrypted chat")
+
+
+def test_an_archived_chat_is_hidden_only_when_asked(tmp_path: Path) -> None:
+    kept, away = _chat(tmp_path, "kept", age_s=50), _chat(tmp_path, "away", age_s=10)
+    store = SessionStore(tmp_path)
+    assert store.archive_session(away) and store.is_archived(away) and not store.is_archived(kept)
+    assert [(m.session_id, m.archived) for m in store.list_recent()] == [(away, True), (kept, False)]
+    assert [m.session_id for m in store.list_recent(limit=1, hide_archived=True)] == [kept]
+    assert [d.id for d in store.dashboard_sessions("", limit=1, hide_archived=True)] == [kept]
+    assert len(store.load(away).messages) == 2         # an archived chat still opens
+    assert store.archive_session(away, archived=False) and not store.is_archived(away)
+    assert not store.archive_session("no_such_chat")
