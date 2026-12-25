@@ -176,7 +176,7 @@ def test_the_agent_asks_its_own_permission_check(c, env, llm, server, by_hook, m
     def approve(*_a):
         q = dr.allowed_now()
         seen.append(q())
-        agent._grant_session("Bash")
+        agent._grant_session("Bash", {"command": "touch a.txt"})
         seen.append(q())
         return "deny"
     monkeypatch.setattr(rt, "approver", approve)

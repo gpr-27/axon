@@ -73,8 +73,8 @@ def test_a_phone_pairs_chats_and_is_signed_out(app, browser, link):
     send(p, "hello from the phone")
     p.wait(f"{FEED}.innerText.includes('OK, noted.')")
     shot(p, "phone-3-chat")
-    p.wait("!!document.querySelector('.pane.on .mxa button[aria-haspopup]')")       # a change of model is refused from a phone
-    assert p.js("getComputedStyle(document.querySelector('.pane.on .mxa button[aria-haspopup]')).display") == "none"
+    p.wait("!!document.querySelector('.pane.on .mxa')")        # a change of model is refused from a phone: no visible button offers it
+    assert p.js("[...document.querySelectorAll('.pane.on .mxa button[aria-haspopup]')].every(b => getComputedStyle(b).display === 'none')")
     desk.wait("document.querySelector('.phone-box .phone-dev') && document.querySelector('.phone-box').innerText.includes('connected now')")
     desk.click(".phone-dev summary")
     shot(desk, "desk-2-devices")
