@@ -1,6 +1,7 @@
 """The whole agent against a model server that misbehaves the way real ones do (tests/bad_model_server.py)."""
 from __future__ import annotations
 
+import email.utils
 import json
 import select
 import socket
@@ -281,3 +282,17 @@ def test_a_long_limit_is_waited_for_only_when_the_person_says_so(play: Any, monk
     assert (len(seen), len(server.bodies)) == (asked, requests)
     assert (result.final_text == "All done.") is (requests == 2)
     assert not seen or "ends in 60 minutes" in seen[0]
+
+
+def test_an_overloaded_server_a_date_to_wait_for_and_an_answer_without_done(play: Any) -> None:
+    soon = email.utils.formatdate(time.time() + 8, usegmt=True)
+    result, server, retries, slept = play(status(529), status(503, Retry_After=soon), stream(delta(content="Fine."), delta("stop")))
+    assert result.final_text == "Fine." and len(server.bodies) == 3 and len(retries) == 2
+    assert 5 <= slept[-1] <= 8.5
+
+
+def test_the_thought_signature_of_a_call_goes_back_with_it(play: Any) -> None:
+    signed = {"google": {"thought_signature": "sig-1"}}
+    _, server, _, _ = play(tool(READ, extra_content=signed), model="gemini-3-pro")
+    sent = next(m for m in server.bodies[1]["messages"] if m.get("tool_calls"))
+    assert sent["tool_calls"][0]["extra_content"] == signed
