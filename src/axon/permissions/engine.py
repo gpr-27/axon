@@ -40,7 +40,7 @@ from typing import Any, Literal
 from axon import untrusted
 from axon.storage import axon_home as _axon_home, secret_home_kind
 from axon.config import Mode, Settings
-from axon.permissions.paths import additional_dirs, critical_removal_targets, is_network_path, is_protected_path, is_within, named, outside_allowlist, protected_write, same_place
+from axon.permissions.paths import _expand, additional_dirs, critical_removal_targets, is_network_path, is_protected_path, is_within, named, outside_allowlist, protected_write, same_place
 from axon.permissions.rules import (EDIT_TOOLS, QUIET_REDIRECT, READ_TOOLS, Rule, all_subcommands, apply_carve_outs, bare_simple_command, bash_file_targets, git_call, inner_commands, input_redirect_targets, parse_rule, prefix_rule_cannot_approve, primary_param_rule, redirect_targets, split_shell_commands,
                                     strip_allow_wrappers, strip_wrappers, tool_paths, validate_rule_spec, web_address)
 
@@ -733,6 +733,9 @@ class PermissionEngine:
         found: list[str] = []
         for t in dict.fromkeys(targets):
             found.append(t)
+            here = re.sub(r"^(?:\$PWD|\$\{PWD\}|~\+)(?=/|$)", ".", t)
+            if here != t:
+                found.append(t := here)
             path = os.path.expanduser(t)
             for f in folders:
                 if f != self.workspace and not os.path.isabs(path):
@@ -786,13 +789,13 @@ class PermissionEngine:
         return additional_dirs(extra)
 
     def _outside_block(self, raw: str) -> bool:
-        p = Path(raw).expanduser()
+        p = _expand(raw)
         if not p.is_absolute():
             p = self.workspace / p
         return not (is_within(self.workspace, p) or any(is_within(d, p) for d in self._block_dirs()))
 
     def _is_settings_file(self, raw: str) -> bool:
-        p = Path(raw).expanduser()
+        p = _expand(raw)
         if not p.is_absolute():
             p = self.workspace / p
         last = len(p.parts) - 1
@@ -836,7 +839,7 @@ class PermissionEngine:
         # 1a. The file tools stay inside the working directories, in every mode, when a settings file says so.
         if getattr(self, "block_reads", False) and name in BLOCK_READ_TOOLS:
             for p in paths:
-                if self._outside_block(p) and not any(is_within(a, Path(p).expanduser()) for a in outside_allowlist()):
+                if self._outside_block(p) and not any(is_within(a, _expand(p)) for a in outside_allowlist()):
                     return Decision("deny", f"permissions.blockReadsOutsideWorkingDirectories refuses reads outside the working directories: {p}. "
                                             "Ask the user to add the directory with /add-dir.")
         if getattr(self, "block_writes", False) and name in BLOCK_WRITE_TOOLS:
@@ -1000,7 +1003,7 @@ class PermissionEngine:
         return True
 
     def _inside_or_allowlisted(self, raw: str, tool_name: str) -> bool:
-        p = Path(raw).expanduser()
+        p = _expand(raw)
         if not p.is_absolute():
             p = self.workspace / p
         if is_within(self.workspace, p):
@@ -1112,7 +1115,7 @@ class PermissionEngine:
             return Rule(tool_name, f"domain:{host}") if host else Rule(tool_name)
         paths = tool_paths(tool_name, args)
         if paths and (tool_name in EDIT_TOOLS or tool_name in READ_TOOLS):
-            p = Path(paths[0]).expanduser()
+            p = _expand(paths[0])
             if not p.is_absolute():
                 p = Path(workspace) / p
             sel = "Edit" if tool_name in EDIT_TOOLS else "Read"

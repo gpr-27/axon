@@ -76,3 +76,21 @@ def test_the_shell_folder_name_may_end_in_a_space_and_so_may_a_command(tmp_path)
     bash.run({"command": "cd 'my files '"}, ctx)
     assert bash.run({"command": "cat f"}, ctx).startswith("inside")
     assert bash.run({"command": "echo hi \\"}, ctx).splitlines()[0].strip() == "hi"
+
+
+HIDDEN = ["r\\\nm x", "echo a # it's\nrm x", "cat <<EOF\ndon't\nEOF\nrm x", "cat <<E\n'\nE\nrm x\ncat <<E\n'\nE", "echo # \\\nrm x",
+          "FOO+=1 rm x", "a[0]=1 rm x", "rm${IFS}x", "nocorrect rm x", "=rm x", "cat $PWD/.env", "cat ~+/.env", "X=.env; cat $X", "source .env"]
+
+
+@pytest.mark.parametrize("cmd", HIDDEN)
+def test_comments_heredocs_and_joined_lines_hide_nothing(tmp_path, cmd):
+    (tmp_path / ".env").write_text("K=1")
+    assert outcome(engine(tmp_path, deny=["Bash(rm:*)", "Read(./.env)"]), cmd) == "deny"
+    if "rm" in cmd:
+        assert outcome(engine(tmp_path, "default", allow=["Bash(echo:*)", "Bash(cat:*)"]), cmd) != "allow"
+    assert engine(tmp_path).check(REG.get("Read"), {"file_path": "~nobody_here/x"}, "default").outcome == "allow"
+
+
+def test_a_function_definition_is_not_the_command_it_is_named_after(tmp_path):
+    assert outcome(engine(tmp_path, "default", allow=["Bash(echo:*)"]), "echo () ( rm x ); echo") == "ask"
+    assert outcome(engine(tmp_path, "default", allow=["Bash(echo:*)"]), "echo ok # it's fine") == "allow"

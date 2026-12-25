@@ -173,12 +173,83 @@ def _opens_ansi_c(cmd: str, quote_at: int) -> bool:
     return slashes % 2 == 0
 
 
+_HEREDOC = re.compile(r"""<<(-?)[ \t]*(['"]?)\\?([A-Za-z_]\w*)\2""")
+
+
+def _ends_inside_a_quote(text: str) -> bool:
+    quote, i = None, 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            quote = None if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        i += 1
+    return quote is not None
+
+
+def _as_the_shell_reads(cmd: str) -> str:
+    """``cmd`` for the scanners below: a quote in a comment or a here-document opens nothing (``# don't`` must not
+    hide the next line), and a backslash at the end of a line joins it to the next one."""
+    if "#" not in cmd and "<<" not in cmd and "\\\n" not in cmd:
+        return cmd
+    out, quote, pending = list(cmd), None, []
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\" and quote != "'":
+            if cmd[i + 1:i + 2] == "\n":
+                out[i] = out[i + 1] = ""
+            i += 2
+            continue
+        if quote:
+            if ch == quote or (quote == "$'" and ch == "'"):
+                quote = None
+        elif ch in "'\"":
+            quote = "$'" if ch == "'" and _opens_ansi_c(cmd, i) else ch
+        elif ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+            while i < n and cmd[i] != "\n":
+                if cmd[i] in "'\"\\":
+                    out[i] = " "
+                i += 1
+            continue
+        elif cmd.startswith("<<<", i):
+            i += 3
+            continue
+        elif ch == "<" and (m := _HEREDOC.match(cmd, i)):
+            pending.append((m.group(3), bool(m.group(1))))
+            i = m.end()
+            continue
+        elif ch == "\n" and pending:
+            for word, tabs in pending:
+                start = end = i + 1
+                while end < n:
+                    stop = cmd.find("\n", end)
+                    stop = n if stop < 0 else stop
+                    if (cmd[end:stop].lstrip("\t") if tabs else cmd[end:stop]) == word:
+                        break
+                    end = stop + 1
+                if _ends_inside_a_quote(cmd[start:end]):
+                    for j in range(start, min(end, n)):
+                        if cmd[j] in "'\"":
+                            out[j] = " "
+                stop = cmd.find("\n", end)
+                i = n if stop < 0 else stop
+            pending = []
+            continue
+        i += 1
+    return "".join(out)
+
+
 def split_shell_commands(cmd: str) -> list[str]:
     """Split a shell line into sub-commands on ; && || | & and newlines, honouring quotes."""
     parts: list[str] = []
     buf: list[str] = []
     quote: str | None = None
     i = 0
+    cmd = _as_the_shell_reads(cmd)
     n = len(cmd)
     while i < n:
         ch = cmd[i]
@@ -264,6 +335,7 @@ def redirect_targets(cmd: str) -> list[str]:
 def has_substitution(cmd: str) -> bool:
     """True if the command contains command/process substitution outside single quotes."""
     quote: str | None = None
+    cmd = _as_the_shell_reads(cmd)
     i, n = 0, len(cmd)
     while i < n:
         ch = cmd[i]
@@ -291,7 +363,7 @@ def has_substitution(cmd: str) -> bool:
             return True
         if ch == "$" and i < n and cmd[i] == "(":
             return True
-        if ch in "<>" and i < n and cmd[i] == "(" and quote is None:
+        if (ch in "<>" or (ch == "=" and (i == 1 or cmd[i - 2] in " \t"))) and i < n and cmd[i] == "(" and quote is None:
             return True
     return False
 
@@ -300,6 +372,7 @@ def substitution_bodies(cmd: str) -> list[str]:
     """Inner commands of $( ), backticks, <( ) and >( ) outside single quotes (nesting-aware)."""
     out: list[str] = []
     quote: str | None = None
+    cmd = _as_the_shell_reads(cmd)
     i, n = 0, len(cmd)
     while i < n:
         ch = cmd[i]
@@ -328,7 +401,7 @@ def substitution_bodies(cmd: str) -> list[str]:
             out.append(cmd[i + 1:end])
             i = end + 1
             continue
-        elif ch in "$<>" and i + 1 < n and cmd[i + 1] == "(" and (ch == "$" or quote is None):
+        elif (ch in "$<>" or (ch == "=" and (i == 0 or cmd[i - 1] in " \t"))) and i + 1 < n and cmd[i + 1] == "(" and (ch == "$" or quote is None):
             if ch == "$" and i + 2 < n and cmd[i + 2] == "(":  # $(( arithmetic )) is not a command
                 i += 3
                 continue
@@ -383,11 +456,11 @@ def plain_words(sub: str) -> list[str]:
 
 def _named_words(text: str) -> list[str]:
     try:
-        words = shlex.split(_plain_quotes(text), posix=True)
+        words = shlex.split(_plain_quotes(re.sub(r"\$\{IFS\}|\$IFS\b", " ", text)), posix=True)
     except ValueError:
         return []
     if words:
-        words[0] = words[0].rsplit("/", 1)[-1]
+        words[0] = words[0].rsplit("/", 1)[-1].lstrip("=")       # zsh: =rm is rm
     return words
 
 
@@ -395,7 +468,7 @@ def _named_words(text: str) -> list[str]:
 _RUN_THEIR_ARGUMENTS = frozenset({
     "timeout", "gtimeout", "time", "nice", "nohup", "stdbuf", "command", "builtin", "noglob", "sudo", "exec", "env", "doas", "setsid",
     "ionice", "watch", "busybox", "toybox", "coproc", "unbuffer", "caffeinate", "arch", "xcrun", "xargs", "parallel", "strace",
-    "flock", "chroot", "runuser", "chronic", "cgexec", "systemd-run"})
+    "flock", "chroot", "runuser", "chronic", "cgexec", "systemd-run", "nocorrect", "repeat", "-"})
 _GIT_OPTIONS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"})
 _OPTION_OR_NUMBER = re.compile(r"-|[\d.]+[smhd]?$|[A-Za-z_][A-Za-z0-9_]*=")
 
@@ -473,7 +546,7 @@ def _payload(words: list[str]) -> str | None:
     return None                                # a script file: its contents are not visible here
 
 
-_ENV_ASSIGN = re.compile(r"""^[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\S)*\s+""")
+_ENV_ASSIGN = re.compile(r"""^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s]*\])?\+?=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\S)*\s+""")
 _SAFE_ENV = frozenset({"NODE_ENV", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "NO_COLOR", "FORCE_COLOR", "TERM",
                        "TZ", "CI", "DEBUG", "RUST_BACKTRACE", "RUST_LOG", "PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE",
                        "GOOS", "GOARCH", "CGO_ENABLED", "PAGER", "GIT_PAGER", "PYTHONUTF8", "COLUMNS"})
@@ -661,12 +734,14 @@ def prefix_rule_cannot_approve(sub: str) -> bool:
     words = sub.split()
     if not words:
         return False
+    if _FUNCTION_HEAD.match(sub):
+        return True                            # "echo () (rm x)" redefines the command the rule names
     prog = words[0].rsplit("/", 1)[-1]
     return prog in EXEC_WRAPPERS or (prog == "find" and any(w in FIND_ACTIONS for w in words[1:]))
 
 
 _READ_COMMANDS = frozenset({"cat", "head", "tail", "less", "more", "wc", "grep", "egrep", "fgrep", "rg", "diff", "stat", "file", "nl", "sort", "uniq", "cut", "od", "xxd", "strings", "md5sum", "sha1sum", "sha256sum", "sha512sum", "base64",
-                            "tac", "rev", "hexdump", "hd", "cmp", "comm", "paste", "join", "column", "fold", "fmt", "bat", "zcat", "awk", "gawk", "jq", "yq"})
+                            "tac", "source", ".", "rev", "hexdump", "hd", "cmp", "comm", "paste", "join", "column", "fold", "fmt", "bat", "zcat", "awk", "gawk", "jq", "yq"})
 _WRITE_COMMANDS = frozenset({"tee", "touch", "rm", "rmdir", "mkdir", "truncate", "shred"})
 
 
@@ -682,7 +757,7 @@ def bash_file_targets(cmd: str) -> tuple[list[str], list[str]]:
     reads, writes = [], list(redirect_targets(cmd))
     for text in [cmd, *substitution_bodies(cmd)]:
         reads += input_redirect_targets(text)
-    for sub in all_subcommands(cmd):
+    for sub in _with_variables(all_subcommands(cmd)):
         c = strip_wrappers(bare_simple_command(sub))
         words = [w for w in _words(re.sub(r"\d*(?:>>?|>\||&>>?|<)\s*\S+", " ", c)) if w]
         if not words:
@@ -873,7 +948,8 @@ def path_matches(pattern: str, path: str, workspace: Path | None = None, *, anch
     file it resolves to to match; a deny or ask rule needs either."""
     if pattern.strip() in ("*", "**"):
         return True
-    raw = Path(path.strip()).expanduser()
+    from axon.permissions.paths import _expand
+    raw = _expand(path)          # "~+/x" or "~nobody/x" must not raise
     if not raw.is_absolute():
         raw = (Path(workspace) if workspace is not None else Path.cwd()) / raw
     requested, resolved = _requested_posix(raw), _abs_posix(raw)
