@@ -2,6 +2,7 @@
 Internal normalized data model and Provider Protocol.
 """
 from __future__ import annotations
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Literal, Protocol
@@ -68,6 +69,9 @@ def load_image_refs(refs: Any) -> list[tuple[str, str]]:
 Block = TextBlock | ThinkingBlock | ToolUseBlock | ToolResultBlock
 
 StopReason = Literal["end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal", "model_context_window_exceeded"]
+
+BAD_CALL = "malformed_tool_call"      # AssistantTurn.stop_details["reason"]: the reply ended in a tool call nobody could read
+
 
 def _sum_speed(a: Any, b: Any) -> str:
     """Speed of a summed usage: that of the non-empty side, "" (standard) when fast and standard calls mix."""
@@ -232,17 +236,75 @@ def retry_event(attempt: int, max_attempts: int, delay_s: float, error: str) -> 
 
 
 # ─── Shared helpers ───────────────────────────────────────────────────────
-def parse_tool_arguments(raw: str | dict[str, Any] | None) -> tuple[dict[str, Any], str | None]:
-    """Parse streamed tool-call arguments. Returns (input_dict, parse_error)."""
-    import json
+_ARGS_FENCE = re.compile(r"^```\w*\s*\n?(.*?)\n?```$", re.DOTALL)
 
+
+# Some models put the name of the tool list in front of the tool: "default_api.Read" (Gemini), "functions.Read" (gpt-oss, Kimi).
+_NAME_PREFIX = re.compile(r"^(?:default_api|functions|tools?)[.:/](?=\w)")
+
+
+def plain_tool_name(name: str) -> str:
+    return _NAME_PREFIX.sub("", name)
+
+
+def _read_arguments(text: str) -> Any:
+    import ast
+    import json
+    import warnings
+    fence = _ARGS_FENCE.match(text)
+    text = fence.group(1) if fence else text
+    try:
+        val = json.loads(text, strict=False)              # raw line breaks inside a string
+    except ValueError:
+        docs = _json_documents(text)
+        if docs is not None:                              # "{}{...}", or the whole arguments sent twice
+            return docs
+        try:                                              # a Python literal: single quotes, None, a trailing comma
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                val = json.loads(json.dumps(ast.literal_eval(text)))
+        except Exception:
+            val = None
+        if not isinstance(val, dict):
+            raise
+        return val
+    if isinstance(val, str) and val.lstrip().startswith("{"):
+        val = json.loads(val, strict=False)               # encoded twice
+    if isinstance(val, list) and len(val) == 1 and isinstance(val[0], dict):
+        val = val[0]
+    return {} if val is None else val
+
+
+def _json_documents(text: str) -> dict[str, Any] | None:
+    """The one object that several JSON objects written after each other stand for, or None."""
+    import json
+    decoder, at, found = json.JSONDecoder(strict=False), 0, []
+    while at < len(text):
+        try:
+            val, at = decoder.raw_decode(text, at)
+        except ValueError:
+            return None
+        if not isinstance(val, dict):
+            return None
+        if val and val not in found:
+            found.append(val)
+        while at < len(text) and text[at].isspace():
+            at += 1
+    return found[0] if len(found) == 1 else None
+
+
+def parse_tool_arguments(raw: str | dict[str, Any] | None) -> tuple[dict[str, Any], str | None]:
+    """Parse streamed tool-call arguments. Returns (input_dict, parse_error).
+
+    Small models and some servers wrap complete arguments in a way that is not strict JSON; those are read as what they
+    are. Incomplete arguments are never completed: they stay an error."""
     if isinstance(raw, dict):
         return raw, None
     text = (raw or "").strip()
     if not text:
         return {}, None
     try:
-        val = json.loads(text)
+        val = _read_arguments(text)
     except (ValueError, TypeError) as e:
         return {"raw": text}, f"Tool arguments are not valid JSON ({e})"
     if not isinstance(val, dict):
@@ -258,6 +320,7 @@ class StreamState:
         self.text_parts: list[str] = []
         self.thinking_parts: list[str] = []
         self.usage: Usage = Usage()
+        self.bad_call = False                  # the model tried to call a tool and its server could not read the call
         self.turn: AssistantTurn | None = None
 
     @property

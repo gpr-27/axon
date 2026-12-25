@@ -207,8 +207,30 @@ def note_rate_limits(headers: Any, provider: str = "") -> None:
         pass
 
 
-def parse_retry_after(headers: Any) -> float | None:
-    """Seconds to wait according to retry-after-ms / retry-after (seconds or HTTP-date)."""
+_WAIT_IN_BODY = re.compile(r'"retryDelay"\s*:\s*"([\d.]+)s"|(?:retry|try again) in ((?:[\d.]+\s?(?:ms|h|m|s)\s?)+)', re.IGNORECASE)
+_WAIT_UNITS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def wait_from_body(body: Any) -> float | None:
+    """The wait an error body asks for: Gemini's ``retryDelay``, or "try again in 2m59.5s" (OpenAI, Groq)."""
+    m = _WAIT_IN_BODY.search(_body_text(body))
+    if not m:
+        return None
+    try:
+        if m.group(1):
+            return float(m.group(1))
+        return sum(float(n) * _WAIT_UNITS[u.lower()] for n, u in re.findall(r"([\d.]+)\s?(ms|h|m|s)", m.group(2), re.IGNORECASE))
+    except ValueError:
+        return None
+
+
+def parse_retry_after(headers: Any, body: Any = None) -> float | None:
+    """Seconds to wait according to retry-after-ms / retry-after (seconds or HTTP-date), else what *body* says."""
+    wait = _retry_after_header(headers)
+    return wait if wait is not None else wait_from_body(body)
+
+
+def _retry_after_header(headers: Any) -> float | None:
     ms = _header(headers, "retry-after-ms")
     if ms:
         try:
@@ -323,6 +345,52 @@ def is_agentrouter_5xx(status: int | None, base_url: str | None) -> bool:
             and is_agentrouter(base_url))
 
 
+_QUOTA_MARKERS = ("insufficient_quota", "perday", "per day", "credit balance is too low", "insufficient balance", "insufficient credits",
+                  "insufficient_credits", "billing_hard_limit", "key limit exceeded")
+
+
+def is_quota_used_up(body: Any) -> bool:
+    """The account or the day's allowance is spent (not a limit per minute): asking again in a moment cannot work."""
+    text = _body_text(body).lower()
+    return any(m in text for m in _QUOTA_MARKERS)
+
+
+# A wait longer than this is not sat out: the person is told when the limit ends and decides.
+LONGEST_WAIT_S = 2 * MAX_RETRY_AFTER_S
+
+
+def worth_waiting(status: int | None, headers: Any, body: Any) -> bool:
+    return not (status == 429 and is_quota_used_up(body)) and (parse_retry_after(headers, body) or 0) <= LONGEST_WAIT_S
+
+
+# A computer without a network (Wi-Fi changing to a phone's hotspot, waking up) is back within half a minute or so. The
+# request never left, so trying longer costs nothing.
+OFFLINE_RETRIES = 10
+OFFLINE_CAP_S = 6.0
+_OFFLINE_WORDS = ("getaddrinfo", "name or service not known", "nodename nor servname", "name resolution", "network is unreachable",
+                  "no route to host", "network is down", "host is down", "can't assign requested address", "errno 11001")
+
+
+def is_offline_error(exc: BaseException | None) -> bool:
+    return exc is not None and any(w in str(exc).lower() for w in _OFFLINE_WORDS)
+
+
+def retry_after_failure(exc: BaseException, attempt: int, retries: int) -> tuple[int, float]:
+    """(retries, wait in seconds) after a request failed without an answer. *attempt* is the 0-based failed try."""
+    offline = retries > 0 and is_offline_error(exc)
+    if offline:
+        retries = max(retries, OFFLINE_RETRIES)
+    # the first retry goes at once: the usual cause is a kept connection that died meanwhile
+    return retries, 0.0 if attempt == 0 else backoff_delay(attempt, cap=OFFLINE_CAP_S if offline else 20.0)
+
+
+def failure_reason(exc: BaseException, base_url: str) -> str:
+    """One line for the retry notice: what went wrong, in words."""
+    if is_offline_error(exc):
+        return f"no connection to {host_of(base_url) or base_url} (is this computer online?)"
+    return f"{type(exc).__name__}: {exc}"
+
+
 def retry_budget(retries: int, status: int | None, body: Any, base_url: str | None) -> int:
     """How many retries a failed answer gets: *retries* (the setting), raised for AgentRouter's 5xx answers."""
     if is_agentrouter_5xx(status, base_url) and not is_bad_image_body(body) and not is_passback_complaint(body):
@@ -380,6 +448,21 @@ def openai_reasoning_effort(effort: str | None) -> str | None:
 
 
 # ─── Error classification ───────────────────────────────────────────────────
+_HTML = re.compile(r"\s*<(?:!doctype|html|head|body)\b", re.IGNORECASE)
+
+CONTEXT_OVERFLOW = re.compile(
+    r"context[_ ]length|context window|prompt is too long|maximum context|too many tokens|"
+    r"reduce the length|request too large|input is too long|payload too large|"
+    r"input token count|maximum prompt length|context limit|context size|exceed_context|too large for model|"
+    r"longer than the model|tokens exceeds? the", re.IGNORECASE)
+_NOT_OVERFLOW = frozenset({401, 402, 403, 404, 429})      # "too many tokens per minute" is a rate limit
+
+
+def is_context_overflow(status: int | None, text: str) -> bool:
+    """True when a provider refused a request for being too large for the model."""
+    return status == 413 or (status not in _NOT_OVERFLOW and bool(CONTEXT_OVERFLOW.search(text)))
+
+
 def extract_error_detail(body: Any) -> str:
     """Pull the human-readable message out of a JSON or text error body."""
     if body is None:
@@ -392,6 +475,9 @@ def extract_error_detail(body: Any) -> str:
         try:
             data = json.loads(txt)
         except (ValueError, TypeError):
+            if _HTML.match(txt):       # a proxy's error page: its title is all there is to say
+                title = re.search(r"<title[^>]*>(.*?)</title>", txt, re.IGNORECASE | re.DOTALL)
+                return " ".join(title.group(1).split())[:200] if title else "the server answered with a web page"
             return txt[:500]
     if isinstance(data, dict):
         err = data.get("error", data)
@@ -474,6 +560,7 @@ def classify_error(
     model: str = "",
     url: str = "",
     exc: BaseException | None = None,
+    headers: Any = None,
 ) -> ProviderError:
     """Build a ProviderError with an actionable message, keyed on the HTTP status code.
 
@@ -521,7 +608,7 @@ def classify_error(
 
     suffix = f"\n  Details: {detail}" if detail else ""
     if status == 400:
-        if any(k in text for k in ("context_length", "context length", "prompt is too long", "maximum context", "too many tokens", "reduce the length")):
+        if is_context_overflow(400, text):
             return err(f"HTTP 400 from {label}: the conversation exceeds the model's context window.\n  How to fix: run `/compact` or `/clear`, or pick a model with a larger window via `/model`.{suffix}")
         return err(_bad_request_message(text, label, model, base_url, suffix))
     if status == 401:
@@ -534,6 +621,9 @@ def classify_error(
             f"HTTP 401 Unauthorized from {label}: API key missing, invalid, or expired.\n"
             f"  How to fix: set {_key_hint(base_url)} (or run `/keys` / `/provider` to update credentials).{hint}{suffix}"
         )
+    if status in (402, 403, 429) and is_quota_used_up(body):
+        return err(f"HTTP {status} from {label}: the credit or the daily quota of this key is used up, so trying again now will not help.\n"
+                   f"  How to fix: pick another model or provider with `/model`, or check the plan and billing of this account.{suffix}")
     if status == 402:
         return err(f"HTTP 402 Payment Required from {label}: the account is out of credits or billing is not set up.{suffix}")
     if status == 403:
@@ -548,6 +638,11 @@ def classify_error(
     if status == 413:
         return err(f"HTTP 413 from {label}: request too large. Remove large attachments or run `/compact`.{suffix}")
     if status == 429:
+        wait = parse_retry_after(headers, body)
+        if wait is not None and wait > LONGEST_WAIT_S:
+            until = time.strftime("%H:%M", time.localtime(time.time() + wait))
+            return err(f"HTTP 429 Rate limited by {label}: the limit ends in about {max(1, round(wait / 60))} minutes (at {until}).\n"
+                       f"  How to fix: /retry then, or switch models with `/model` now.{suffix}")
         return err(f"HTTP 429 Rate limited by {label} after several retries. Wait a moment and try again, or switch models with `/model`.{suffix}")
     if is_bad_image_body(body if body is not None else detail):
         e = err(f"{label} could not decode an image attached to the request (HTTP {status}). Retrying would send "
@@ -615,7 +710,8 @@ def connection_error(exc: BaseException, base_url: str) -> ProviderError:
     elif timeout:
         msg = f"Request to {_provider_label(base_url)} timed out ({exc}). Check your network or try again."
     elif dns:
-        msg = f"Cannot resolve host '{host}' for {base_url}. Check the base URL and your network connection."
+        msg = (f"Cannot resolve host '{host}' for {base_url}. This computer seems to be offline, or the address is wrong.\n"
+               f"  How to fix: check your network connection, then /retry; or check the base URL with `/provider`.")
     else:
         msg = f"Network error talking to {_provider_label(base_url)} at {base_url}: {exc}"
     e = ProviderError(msg, status=None, body=str(exc))

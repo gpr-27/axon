@@ -633,7 +633,7 @@ def test_failover_switches_model_on_overload(monkeypatch):
                                                 "usage": {"prompt_tokens": 5, "completion_tokens": 2}}))
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(httpx, "stream", client.stream)
+    monkeypatch.setattr(httpx.Client, "stream", staticmethod(client.stream))
     monkeypatch.setenv("OPENAI_API_KEY", "sk-oai")
     settings = Settings(base_url="https://agentrouter.org", api_key=SecretStr("ar")).model_copy(update={"fallback_model": "openai/gpt-5"})
     prov = provider_for("deepseek-v4-flash", settings)

@@ -172,7 +172,7 @@ def test_gpt6_astra_routes_to_responses_protocol(workspace):
     mock_stream_ctx = MagicMock()
     mock_stream_ctx.__enter__.return_value = mock_resp
 
-    with patch("httpx.stream", return_value=mock_stream_ctx) as mock_stream:
+    with patch("httpx.Client.stream", return_value=mock_stream_ctx) as mock_stream:
         events = list(provider.stream(
             model="gpt-6-astra",
             system=[{"type": "text", "text": "You are a helpful assistant"}],
@@ -224,7 +224,7 @@ def test_gpt6_astra_chat_completions_omits_reasoning_effort_with_tools(workspace
 
     with patch.object(provider, "_responses_url", provider._url):
         # Force provider to think responses_url is chat completions
-        with patch("httpx.stream", return_value=mock_stream_ctx) as mock_stream:
+        with patch("httpx.Client.stream", return_value=mock_stream_ctx) as mock_stream:
             # 1. Other reasoning model with tools keeps reasoning_effort
             list(provider.stream(
                 model="o3-mini",
@@ -281,7 +281,7 @@ def test_gpt6_astra_responses_sse_parsing(workspace):
     mock_stream_ctx = MagicMock()
     mock_stream_ctx.__enter__.return_value = mock_resp
 
-    with patch("httpx.stream", return_value=mock_stream_ctx):
+    with patch("httpx.Client.stream", return_value=mock_stream_ctx):
         events = list(provider.stream(
             model="gpt-6-astra",
             system=[],
@@ -338,7 +338,7 @@ def test_gpt6_astra_error_recovery_to_responses(workspace):
             return err_ctx
         return succ_ctx
 
-    with patch("httpx.stream", side_effect=fake_stream):
+    with patch("httpx.Client.stream", side_effect=fake_stream):
         events = list(provider.stream(
             model="gpt-6-astra",
             system=[],
@@ -378,7 +378,7 @@ def test_openai_streaming_null_fields_resilience():
     mock_ctx = MagicMock()
     mock_ctx.__enter__.return_value = mock_resp
 
-    with patch("httpx.stream", return_value=mock_ctx):
+    with patch("httpx.Client.stream", return_value=mock_ctx):
         events = list(provider.stream(
             model="deepseek-v4-flash",
             system=[],

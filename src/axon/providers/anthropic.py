@@ -32,6 +32,7 @@ from axon.providers.base import (
     Usage,
     parse_tool_arguments,
 )
+from axon.providers import net
 from axon.providers import transport as _transport
 from axon.providers.base import StreamCanceller, refresh_http_pool, retry_event
 from axon.providers.transport import (
@@ -543,6 +544,8 @@ class AnthropicProvider:
         if http_client is not None:
             kwargs["http_client"] = http_client
         self._client = Anthropic(**kwargs)
+        if http_client is None:
+            net.tune(self._client._client, local=net.is_loopback(base))
         self._local = threading.local()
 
     @property
@@ -760,24 +763,26 @@ class AnthropicProvider:
                 base_url = str(self.settings.base_url)
                 retryable = should_retry_status(status, text, retry_no, base_url) if isinstance(status, int) else is_retryable_exception(e)
                 budget = retry_budget(self._max_retries, status, text, base_url)
-                if not emitted[0] and retryable and retry_no < budget:
-                    resp = getattr(e, "response", None)
-                    delay = backoff_delay(min(retry_no, 4), parse_retry_after(getattr(resp, "headers", None)))
-                    if status is None and retry_no == 0:
-                        delay = 0.0             # the pool was just refreshed: the first retry of a transport error goes at once
+                headers = getattr(getattr(e, "response", None), "headers", None)
+                cause = e.__cause__ if status is None and e.__cause__ is not None else e       # the SDK's own words are only "Connection error."
+                if status is None:
+                    budget, delay = _transport.retry_after_failure(cause, retry_no, budget)
+                else:
+                    delay = backoff_delay(min(retry_no, 4), parse_retry_after(headers, body))
+                if not emitted[0] and retryable and retry_no < budget and _transport.worth_waiting(status, headers, body):
                     retry_no += 1
                     state.text_parts.clear()  # unshown leftovers of the failed attempt (thinking when hidden)
                     state.thinking_parts.clear()
                     if status is None:
                         self.refresh_client()   # a transport error: never retry on the (possibly dead) pooled connection
                     yield retry_event(retry_no, budget, delay,
-                                      f"HTTP {status} from anthropic" if status else f"{type(e).__name__}: {e}")
+                                      f"HTTP {status} from {_transport._provider_label(base_url)}" if status else _transport.failure_reason(cause, base_url))
                     _transport._sleep(delay)
                     continue
                 if status is None and is_retryable_exception(e):
-                    raise connection_error(e, str(self.settings.base_url)) from e
+                    raise connection_error(cause, str(self.settings.base_url)) from e
                 raise classify_error(status=status, body=body if body is not None else getattr(e, "message", None),
-                                     base_url=str(self.settings.base_url), model=model,
+                                     base_url=str(self.settings.base_url), model=model, headers=headers,
                                      exc=e if status is None and not in_stream else None) from e
 
     def cancel(self, thread_ident: int | None = None) -> bool:

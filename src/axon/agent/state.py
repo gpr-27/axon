@@ -14,37 +14,30 @@ from typing import Any, Callable, Iterator
 from axon.errors import StaleFileError
 from axon.providers.base import AssistantTurn, TextBlock, ToolResultBlock, ToolUseBlock
 
-class StopSafeLock:
+class StopSafeLock(type(threading.RLock())):  # type: ignore[misc]
     """A re-entrant lock for ``with``, for state that threads share which can be stopped.
 
     Stopping a turn or a subagent raises KeyboardInterrupt in its thread. When that thread is waiting for a plain lock,
     Python raises right after the lock was taken and before the ``with`` block begins, so nothing releases it, and
-    everybody else waits forever. This one gives it back, and waits in short slices, so the stop lands at once."""
-
-    def __init__(self) -> None:
-        self._lock = threading.RLock()
+    everybody else waits forever. This one gives it back, and waits in short slices, so the stop lands at once.
+    ``release`` and ``__exit__`` are the C ones of the base on purpose: a stop can land on the first instruction of a
+    Python method, before it released anything."""
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
-        held = self._lock._is_owned()              # type: ignore[attr-defined]
+        held = self._is_owned()
+        take = super().acquire
         try:
             if not blocking or timeout >= 0:
-                return self._lock.acquire(blocking, timeout)
-            while not self._lock.acquire(timeout=0.1):
+                return take(blocking, timeout)
+            while not take(timeout=0.1):
                 pass
             return True
         except BaseException:
-            if not held and self._lock._is_owned():    # type: ignore[attr-defined]
-                self._lock.release()
+            if not held and self._is_owned():
+                self.release()
             raise
 
-    def release(self) -> None:
-        self._lock.release()
-
-    def __enter__(self) -> bool:
-        return self.acquire()
-
-    def __exit__(self, *_exc: Any) -> None:
-        self._lock.release()
+    __enter__ = acquire
 
 
 def _extract_images_and_text(text: str, vision: bool = True) -> list[dict[str, Any]] | str:
