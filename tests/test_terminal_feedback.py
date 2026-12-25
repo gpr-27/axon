@@ -67,3 +67,18 @@ def test_a_near_miss_of_a_subcommand_is_not_a_prompt(capsys):
 def test_an_error_says_each_step_once():
     rows = error_lines("Cannot reach it.\nFix: start it.\nFix: start it.")
     assert len(rows) == len(set(rows))
+
+
+def test_a_usage_limit_wait_counts_down():
+    from axon.ui import live_status as ls
+    v = ls.View(retry=ls.RetryView(until=3900.0, attempt=1, max_attempts=1, reason="usage limit; going on at 14:00"))
+    assert "goes on in 1h05m" in ls._retry_lines(v, 0.0)[0]
+
+
+def test_the_rewind_menu_goes_back_to_the_chat_before_clear(monkeypatch):
+    from axon.ui import picker
+    old = SimpleNamespace(index=0, prompt="Chat before /clear", ts=0.0, files_changed=0, resume="s1")
+    monkeypatch.setattr(picker.plat, "is_interactive", lambda: True)
+    monkeypatch.setattr(picker.Selector, "run", lambda self: self.items[0])
+    assert picker.run_rewind_menu([old]) == (old, "")
+    assert picker.rewind_point_items([old])[0].badge == ""
