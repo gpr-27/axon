@@ -859,26 +859,60 @@ def _without_tools(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _everything_said(agent: Any) -> list[dict[str, Any]]:
+    """The whole chat: also what a compaction replaced by a summary, which only the transcript still has."""
+    live = list(agent.conversation.messages)
+    try:
+        saved = agent.session.read_conversation(agent.session.active_session_id, whole=True).messages
+    except Exception:
+        return live                                # not saved, or not readable: what is in memory
+    return saved if len(saved) > len(live) else live
+
+
+def _no_secrets(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """(the messages with keys, tokens and passwords taken out, how many)."""
+    from axon.features import chat_export as cx
+    fn = cx.default_redactor()
+
+    def clean(v: Any) -> Any:
+        if isinstance(v, str):
+            return fn(v)
+        if isinstance(v, dict):
+            blob = v.get("type") in ("base64", "redacted_thinking")     # encoded bytes: not text to search
+            return {k: x if k in ("images", "signature") or (blob and k == "data") else clean(x) for k, x in v.items()}
+        return [clean(x) for x in v] if isinstance(v, list) else v
+    out = clean(messages)
+    return out, max(0, json.dumps(out, default=str).count(cx.REDACTED) - json.dumps(messages, default=str).count(cx.REDACTED))
+
+
 def export_page(agent: Any, fmt: str, include_tools: bool = True) -> tuple[str, int]:
     """(standalone HTML, secrets removed) for ``html`` and ``pdf``: the file the app's Export dialog writes too."""
     from axon.features import chat_export as cx
     meta = {"id": agent.session.active_session_id, "title": f"Axon session {agent.session.active_session_id}",
             "model": agent.settings.model}
-    out = cx.build(cx.items_from_messages(list(agent.conversation.messages)), meta, "html", include_tools, True)
+    out = cx.build(cx.items_from_messages(_everything_said(agent)), meta, "html", include_tools, True)
     return out["content"], out["redacted"]
 
 
 def export_payload(agent: Any, fmt: str, include_tools: bool = True) -> str:
-    msgs = None if include_tools else _without_tools(list(agent.conversation.messages))
     if fmt in ("html", "pdf"):
         return export_page(agent, fmt, include_tools)[0]
+    return _export_data(agent, fmt, include_tools)[0]
+
+
+def _export_data(agent: Any, fmt: str, include_tools: bool) -> tuple[str, int]:
+    msgs, removed = _no_secrets(_everything_said(agent))
+    return _export_as(agent, fmt, msgs if include_tools else _without_tools(msgs)), removed
+
+
+def _export_as(agent: Any, fmt: str, msgs: list[dict[str, Any]]) -> str:
     if fmt == "json":
         return json.dumps({
             "session_id": agent.session.active_session_id,
             "model": agent.settings.model,
             "workspace": str(agent.settings.workspace),
             "cost_usd": float(agent.ledger.total()),
-            "messages": agent.conversation.messages if msgs is None else msgs,
+            "messages": msgs,
         }, indent=2, ensure_ascii=False, default=str)
     if fmt == "txt":
         return _export_text(agent, msgs)
@@ -889,7 +923,7 @@ _FMT_ALIASES = {"md": "md", "markdown": "md", "json": "json", "txt": "txt", "tex
 
 
 @command("export", category=CAT, description="Export the conversation (Markdown, web page, PDF, JSON, text) to a file or the clipboard",
-         usage="/export [md|html|pdf|json|txt] [path]   default path: ~/.axon/projects/<project>/exports/<session>.<ext>\n/export [md|json|txt] clipboard   copy instead of saving\n/export html|pdf                 one file with secrets removed (pdf: open it in a browser and print)\n/export <format> --no-tools      leave out tool calls and results\n/export                          on a terminal: choose clipboard or file")
+         usage="/export [md|html|pdf|json|txt] [path]   default path: ~/.axon/projects/<project>/exports/<session>.<ext>\n/export [md|json|txt] clipboard   copy instead of saving\nKeys, tokens and passwords are taken out of every format.\n/export html|pdf                 one file for reading (pdf: open it in a browser and print)\n/export <format> --no-tools      leave out tool calls and results\n/export                          on a terminal: choose clipboard or file")
 def handle_export(agent: Any, arg: str) -> CommandResult:
     words = arg.split()
     include_tools = "--no-tools" not in words
@@ -924,15 +958,12 @@ def handle_export(agent: Any, arg: str) -> CommandResult:
             return CommandResult(handled=True)
         to_clipboard = choice == "clip"
         fmt = choice if choice in ("json", "txt", "html", "pdf") else "md"
-    removed = None
-    if fmt in ("html", "pdf"):
-        payload, removed = export_page(agent, fmt, include_tools)
-    else:
-        payload = export_payload(agent, fmt, include_tools)
+    payload, removed = export_page(agent, fmt, include_tools) if fmt in ("html", "pdf") else _export_data(agent, fmt, include_tools)
+    count = len(_everything_said(agent))
     if to_clipboard:
         from axon.ui.clipboard import copy_to_clipboard
         if copy_to_clipboard(payload):
-            ok(f"Copied {len(agent.conversation.messages)} messages ({len(payload):,} chars, {fmt}) to the clipboard")
+            ok(f"Copied {count} messages ({len(payload):,} chars, {fmt}) to the clipboard")
         else:
             err("No clipboard utility available (pbcopy, clip, xclip, wl-copy)." + typed_only(" Use /export <path>."))
         return CommandResult(handled=True)
@@ -957,8 +988,8 @@ def handle_export(agent: Any, arg: str) -> CommandResult:
         return CommandResult(handled=True)
     from axon.session.store import atomic_write_text
     atomic_write_text(out_path, payload)
-    ok(f"Exported {len(agent.conversation.messages)} messages to {WHITE}{out_path}{RST}")
-    if removed is not None:
+    ok(f"Exported {count} messages to {WHITE}{out_path}{RST}")
+    if removed or fmt in ("html", "pdf"):
         print(f"  {SLATE}{removed} secret{'s' if removed != 1 else ''} (keys, tokens, passwords) removed. Read it through before you share it; nothing was uploaded.{RST}")
     if fmt == "pdf":
         print(f"  {SLATE}Open it in a browser and print it (Save as PDF): it has a print layout.{RST}")

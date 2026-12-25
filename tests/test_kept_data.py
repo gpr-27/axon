@@ -325,3 +325,27 @@ def test_a_list_of_all_projects_has_what_a_preview_needs_and_can_rename(tmp_path
     assert other.prompts == ["in b"] and other.last_message
     here.rename_session("Shop", path=other.path)
     assert [m.first_prompt for m in SessionStore(tmp_path / "b").list_recent()] == ["Shop"]
+
+
+def test_an_export_has_the_messages_a_compaction_replaced_and_no_keys(tmp_path: Path) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from axon.commands.session_cmds import export_payload
+    store = SessionStore(tmp_path)
+    said = [f"question {i}" for i in range(4)] + ["my key is sk-ant-api03-" + "Ab1" * 20]
+    for t in said:
+        store.append_user(t)
+    msgs = store.read_conversation(store.active_session_id).messages
+    short = [{"role": "user", "content": "Summary of before"}, *msgs[-1:]]
+    store.append("compaction", {"messages": short})
+    assert store.read_conversation(store.active_session_id).messages == short
+    agent = SimpleNamespace(session=store, conversation=SimpleNamespace(messages=short), ledger=SimpleNamespace(total=lambda: 0.0),
+                            settings=SimpleNamespace(model="m", workspace=tmp_path))
+    texts = [m["content"] for m in json.loads(export_payload(agent, "json"))["messages"]]
+    assert texts[:5] == [*said[:4], "Summary of before"] and len(texts) == 6
+    for fmt in ("md", "txt", "json", "html"):
+        out = export_payload(agent, fmt)
+        assert "question 0" in out and "sk-ant-api03" not in out
+    store.append_rewind(msgs[:2], "conversation", 2)
+    assert [m["content"] for m in store.read_conversation(store.active_session_id, whole=True).messages] == said[:2]

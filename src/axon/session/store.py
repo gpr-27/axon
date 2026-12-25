@@ -859,8 +859,9 @@ class SessionStore:
         return target_status
 
     # ── reading ──
-    def read_conversation(self, session_id: str) -> Conversation:
-        """Reconstruct a Conversation without changing the active session."""
+    def read_conversation(self, session_id: str, whole: bool = False) -> Conversation:
+        """Reconstruct a Conversation without changing the active session. ``whole``: with the messages that a compaction
+        replaced by its summary, for reading and exporting; the model must get the short form."""
         target = self._file(session_id)
         if not target.exists():
             raise FileNotFoundError(f"Session transcript not found: {target}")
@@ -872,6 +873,7 @@ class SessionStore:
         checkpoint: Any = None    # what the last compaction kept besides its messages (absent in older sessions)
         early: dict[str, dict[str, Any]] = {}     # results saved before their batch ended; needed only when it never did
         damaged: list[str] = []
+        summarized: list[dict[str, Any]] = []     # what compactions took out, oldest first
         for entry in iter_records(target, damaged=damaged):
             t = entry.get("type")
             data = entry.get("data", {})
@@ -919,9 +921,19 @@ class SessionStore:
                             blocks.append({"type": "text", "text": native})
                         messages.append({"role": "assistant", "content": blocks or data.get("text", "")})
                 elif t in ("compaction", "rewind") and isinstance(data, dict) and isinstance(data.get("messages"), list):
-                    messages = [dict(m) for m in data["messages"] if isinstance(m, dict)]
+                    before, messages = messages, [dict(m) for m in data["messages"] if isinstance(m, dict)]
                     if t == "compaction":
+                        if whole:
+                            kept = 0
+                            while kept < min(len(before), len(messages)) and before[-1 - kept].get("content") == messages[-1 - kept].get("content"):
+                                kept += 1
+                            summarized += before[:len(before) - kept]
                         checkpoint = data.get("checkpoint")
+                    else:      # a rewind to before a compaction brings those messages back: not twice
+                        first = messages[0].get("content") if messages else None
+                        cut = next((i for i, m in enumerate(summarized) if m.get("content") == first), None) if messages else 0
+                        if cut is not None:
+                            del summarized[cut:]
                     # A compaction at a turn's first model call keeps that turn's prompt as the last message: a
                     # rolled-back failure that follows must cut there, not at the length before the compaction.
                     prompt_start = next((i for i in range(len(messages) - 1, -1, -1) if is_user_prompt(messages[i])),
@@ -951,7 +963,7 @@ class SessionStore:
             messages = _drop_unasked_results(messages)
             notices.post(f"{len(damaged)} damaged line{'s' if len(damaged) != 1 else ''} in this chat could not be read (Axon or the "
                          "computer stopped while saving). The rest of the chat is here.")
-        conv = Conversation(messages)
+        conv = Conversation([*summarized, *messages] if summarized else messages)
         conv.checkpoint = checkpoint if isinstance(checkpoint, dict) else None  # type: ignore[attr-defined]
         return conv
 

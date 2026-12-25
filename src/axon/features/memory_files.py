@@ -162,7 +162,8 @@ value known unknown available unavailable supported ignored checked rejected acc
 random generated per in on at from for by to with without via of as and or but if when where what which that this these those then it its always never
 only also just still now here there my your our their his her good bad ok okay fine true false yes str string int bytes bool text varchar char object
 hash bcrypt scrypt argon kerberos ldap oauth saml username email name password passphrase passcode token key secret admin-only case-sensitive below
-above first last next default defaults better best worse simple complex important sensitive confidential typed entered asked prompted sync async""".split())
+above first last next default defaults better best worse simple complex important sensitive confidential typed entered asked prompted sync async gone lost done open free seen dead late easy hard next back
+sent safe same fine zero null once""".split())
 _TECH = re.compile(r"(?i)^(?:sha-?\d[\w/-]*|md5|pbkdf2[\w-]*|argon2\w*|bcrypt[\w-]*|scrypt[\w-]*|aes-?\d*[\w-]*|rsa-?\d*|ed25519|base-?\d+[\w-]*|utf-?\d+"
                    r"|oauth-?\d?|auth0|saml-?\d?|oidc|rfc-?\d+|[hrep]s\d{3}|hmac[\w-]*|x-?509|jwt|2fa|mfa|1password|lastpass|bitwarden|keepass\w*|http[s2]?"
                    r"|v?\d+(?:\.\d+)+|v\d+|\d+(?:st|nd|rd|th)|(?:min|max|at)-?\d+|\d+[-+]?(?:bits?|bytes?|chars?|characters?|digits?|days?|hours?|h|minutes?"
@@ -281,7 +282,7 @@ def _is_secret_value(kind: str, raw: str, before: str, after: str, in_words: boo
         return bool(re.fullmatch(r"[\w-]+(?: [\w-]+){0,7}", v)) and v.split()[0].lower() not in _NOT_VALUE - {"correct"}
     # One plain word that ends the sentence ("the password is banana"), said as a fact and not as a condition.
     ends = not after.strip() or after.lstrip(" \t")[:1] in "\n" or raw[-1] in ".,;!)" or bool(re.match(r"\s*(?:[).,;!]|(?:and|but|now|for|on)\b)", after))
-    return (in_words and ends and len(word) >= 5 and bool(re.fullmatch(r"[A-Za-z]+(?:-[A-Za-z]+)*", word)) and not _WORDY_END.search(word.lower())
+    return (in_words and ends and len(word) >= 4 and bool(re.fullmatch(r"[A-Za-z]+(?:-[A-Za-z]+)*", word)) and not _WORDY_END.search(word.lower())
             and not _SUPPOSED.search(before))
 
 
@@ -291,6 +292,24 @@ _CARD = re.compile(r"(?<![\w.-])(?:\d{13,19}|\d{4}([ -])\d{4}\1\d{4}\1\d{4}|\d{4
 _CARD_PREFIX = re.compile(r"^(?:4\d{15}|5[1-5]\d{14}|2(?:2[2-9]|[3-6]\d|7[01])\d{13}|2720\d{12}|3[47]\d{13}|6(?:011|5\d\d|4[4-9]\d)\d{12}|3(?:0[0-5]|[68]\d)\d{11}"
                           r"|35(?:2[89]|[3-8]\d)\d{12}|62\d{14,17})$")
 _IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b")
+
+
+# What opens something, a login written as two fields, a Wi-Fi key, a security answer, a long random key after its name.
+_OPENS = r"(?:alarm|door|gate|garage|safe|lock|locker|building|entry|entrance|lift|elevator|suitcase|padlock|front door|office door|phone|tablet|sim)"
+_MORE = [(re.compile(rx), label) for rx, label in (
+    (rf"(?i)\b{_OPENS}[ -]code[ \t]{{1,4}}(?P<v>\d{{3,10}}#?)(?![\w]|\.\d)", "PIN or code"),
+    (rf"(?i)\b{_OPENS}[ \t]{{1,4}}(?:opens|unlocks|is[ \t]{{1,4}}(?:opened|unlocked))[ \t]{{1,4}}(?:with|by)[ \t]{{1,4}}(?P<v>\d{{3,10}}#?)(?![\w]|\.\d)", "PIN or code"),
+    (r"(?i)\b(?:login|user(?:[ _-]?name)?|account)\s{0,4}[:=]\s{0,4}[^\s,;/|]{1,64}[ \t,;/|]{1,4}(?:and[ \t]{1,4})?(?:pw|pwd|pass|password)\s{0,4}[:=]\s{0,4}(?P<v>[^\s,;\"'`]{4,64})", "password"),
+    (r"(?i)\b(?:wi-?fi|wlan|ssid)\b[^.\n]{0,80}?\bkey(?:[ \t]{1,4}is|[ \t]{0,4}[:=])?[ \t]{1,4}(?P<v>(?=[^\s]*[\d-])[^\s,;]{8,64})", "password"),
+    (r"(?i)\bsecurity[ \t]{1,4}(?:question[ \t]{1,4})?answer(?:[ \t]{1,4}is\b|[ \t]{0,4}[:=])[ \t]{0,4}(?P<v>[^\n]{3,120})", "security answer"),
+    (r"(?i:\b(?:secret|token|key|password)\b[ \t:=]{1,4})(?P<v>(?=[^\s]*[a-z])(?=[^\s]*[A-Z])(?=[^\s]*\d)[A-Za-z0-9][A-Za-z0-9+/_=-]{31,200})(?![\w.])", "key or token"),
+)]
+
+
+def _more(text: str) -> list[tuple[int, int, str]]:
+    return [(*m.span("v"), label) for rx, label in _MORE for m in rx.finditer(text)
+            if (v := m.group("v").split()[0].lower().rstrip(".,;")) not in _NOT_VALUE and _REFERENCE.match(m.group("v"))
+            and not _NOT_SHOWN.match(v) and not _NAME_LIKE.match(m.group("v")) and not _TECH.match(v)]
 
 
 def _luhn(digits: str) -> bool:
@@ -315,7 +334,7 @@ def _said_secrets(text: str) -> list[tuple[int, int, str]]:
             out.append((m.start(), m.end(), "card number"))
     out += [(m.start(), m.end(), "account number") for m in _IBAN.finditer(text) if _iban_ok(m.group(0))]
     out += [(*m.span("v"), "password in a command") for rx in _IN_COMMAND for m in rx.finditer(text) if _REFERENCE.match(m.group("v")) and not m.group("v").isdigit()]
-    out += _near_a_cue(text) + _word_after(text)
+    out += _near_a_cue(text) + _word_after(text) + _more(text)
     out += [(*m.span("v"), "PIN or code") for m in _CODE.finditer(text)
             if not {(m.group("pre") or "").lower(), (m.group("post") or "").lower()} & _OTHER_CODES]
     low = text.lower()
