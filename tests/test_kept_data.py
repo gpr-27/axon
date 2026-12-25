@@ -321,7 +321,7 @@ def test_a_list_of_all_projects_has_what_a_preview_needs_and_can_rename(tmp_path
     _chat(tmp_path / "a", "in a")
     _chat(tmp_path / "b", "in b")
     here = SessionStore(tmp_path / "a")
-    other = next(m for m in here.list_recent(all_workspaces=True) if m.workspace.endswith("/b"))
+    other = next(m for m in here.list_everywhere() if m.workspace.endswith("/b"))
     assert other.prompts == ["in b"] and other.last_message
     here.rename_session("Shop", path=other.path)
     assert [m.first_prompt for m in SessionStore(tmp_path / "b").list_recent()] == ["Shop"]

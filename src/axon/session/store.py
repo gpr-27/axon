@@ -1136,25 +1136,39 @@ class SessionStore:
         if limit is not None:
             files = files[:limit]
         subs = self._sub_index()
-        items: list[SessionMeta] = []
-        for f, st in files:
-            s = _scan(f, self.model)
-            tokens, cost = s.tokens, s.cost
-            for sub in subs.get(session_id_of(f), []):
-                ss = _scan(sub, self.model)
-                tokens += ss.tokens
-                cost += ss.cost
-            title = s.custom_title or s.first_prompt
-            if not title:
-                from datetime import datetime
-                title = f"New Session ({datetime.fromtimestamp(st.st_mtime).strftime('%I:%M %p')})"
-            items.append(SessionMeta(
-                session_id=session_id_of(f), created_at=st.st_mtime, model=s.model, message_count=s.count,
-                path=f, first_prompt=title, total_tokens=tokens, total_cost=round(cost, 5),
-                is_starred=s.starred, tags=list(s.tags), archived=s.archived, workspace=s.workspace or "",
-                prompts=list(s.user_prompts), first_answer=s.first_assistant, last_message=s.last_msg,
-            ))
-        return items
+        return [self._listed(f, st, subs.get(session_id_of(f), [])) for f, st in files]
+
+    def _listed(self, f: Path, st: os.stat_result, subs: list[Path]) -> SessionMeta:
+        s = _scan(f, self.model)
+        tokens, cost = s.tokens, s.cost
+        for sub in subs:
+            ss = _scan(sub, self.model)
+            tokens += ss.tokens
+            cost += ss.cost
+        title = s.custom_title or s.first_prompt
+        if not title:
+            from datetime import datetime
+            title = f"New Session ({datetime.fromtimestamp(st.st_mtime).strftime('%I:%M %p')})"
+        return SessionMeta(
+            session_id=session_id_of(f), created_at=st.st_mtime, model=s.model, message_count=s.count,
+            path=f, first_prompt=title, total_tokens=tokens, total_cost=round(cost, 5),
+            is_starred=s.starred, tags=list(s.tags), archived=s.archived, workspace=s.workspace or "",
+            prompts=list(s.user_prompts), first_answer=s.first_assistant, last_message=s.last_msg)
+
+    def list_everywhere(self, limit: int = 100, hide_archived: bool = False) -> list[SessionMeta]:
+        """The newest chats of all projects. Each says its ``workspace``: resuming one means starting Axon in that folder."""
+        found: list[tuple[Path, os.stat_result]] = []
+        for f in (storage.axon_home() / "projects").glob(f"*/sessions/[!_.]*/{storage.SESSION_FILE}"):
+            with contextlib.suppress(OSError):
+                found.append((f, f.stat()))
+        found.sort(key=lambda x: x[1].st_mtime, reverse=True)
+        out: list[SessionMeta] = []
+        for f, st in found:
+            if len(out) >= limit:
+                break
+            if not (hide_archived and _scan(f, self.model).archived):
+                out.append(self._listed(f, st, [p for p in (f.parent / "subagents").glob("*.jsonl") if p.stem.isdigit()]))
+        return out
 
     def dashboard_sessions(self, active_id: str, limit: int | None = None, hide_archived: bool = False) -> list[DashboardSession]:
         files = self._main_files()
