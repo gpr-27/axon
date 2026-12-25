@@ -187,3 +187,25 @@ def test_only_chats_that_do_nothing_are_closed(tmp_path):
     srv.default_rt = rts["5"]
     assert evict_idle(srv, keep=5) == []
     assert evict_idle(srv, keep=1) == ["6"] and rts["6"].hub.closed and "7" in srv.rts
+
+
+def test_a_running_command_shows_its_last_lines_and_leaves_no_record(tmp_path):
+    from types import SimpleNamespace
+
+    from axon.features.dash_runtime import Runtime
+    rt = Runtime("", SimpleNamespace(on_event=None, settings=SimpleNamespace(workspace=tmp_path)), tmp_path)
+    rt.attach()
+    for i in range(3000):
+        rt.agent.on_tool_output("c1", f"line {i}\n")
+    rt.agent.on_tool_output("c1", "10%\r55%")
+    end = time.monotonic() + 5
+    while time.monotonic() < end and not any("55%" in d.get("text", "") for _, d in rt.hub.buf):
+        time.sleep(0.02)
+    sent = [d for _, d in rt.hub.buf if d["type"] == "tool_output"]
+    assert len(sent) <= 6 and all(len(d["text"]) <= Runtime.OUTPUT_TAIL for d in sent)      # not one event per line
+    assert sent[-1]["text"].endswith("line 2999\n55%") and sent[-1]["lines"] == 3000
+    log = EventLog(tmp_path / "log")
+    log.append("tool_output", sent[-1])
+    assert log.read() == []
+    rt.detach()
+    assert rt.agent.on_tool_output is None

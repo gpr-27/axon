@@ -134,17 +134,11 @@ def test_model_picker_lists_current_provider_first_and_links_to_providers():
 
 
 @pytest.mark.skipif(not NODE, reason="node is not installed")
-def test_always_allow_names_the_exact_rule():
-    out = _node("""
-const state = { ws: { workspace: '/w/proj' } };
-const EDIT_NAMES = ['Write', 'Edit', 'MultiEdit', 'Patch', 'NotebookEdit', 'Notebook'];
-%s
-%s
-console.log(JSON.stringify([narrowRule('Bash', { command: 'git status --short' }), narrowRule('Bash', { command: 'ls -la' }), narrowRule('Bash', { command: 'a && b' }),
-  narrowRule('Write', { file_path: '/w/proj/notes.txt' }), narrowRule('WebFetch', { url: 'https://example.com/x' }), narrowRule('Git', { subcommand: 'diff' }), narrowRule('Foo', {})]));
-""" % (_fn("relPath"), _fn("narrowRule")))
-    assert json.loads(out) == ["Bash(git status:*)", "Bash(ls:*)", "Bash(a && b)", "Edit(notes.txt)", "WebFetch(domain:example.com)", "Git(diff:*)", "Foo (every call)"]
-    assert "'Always allow ' + narrowRule(ev.tool, a)" in APP_JS
+def test_the_approval_card_says_in_words_what_a_rule_covers():
+    out = _node(_fn("ruleCovers") + """
+console.log(JSON.stringify(['Bash(git status:*)', 'Bash(a && b)', 'Edit(./notes.txt)', 'Edit', 'Edit(//tmp/x)', 'WebFetch(domain:example.com)', 'Git(diff:*)', 'mcp__a-b__c', ''].map(ruleCovers)));""")
+    assert json.loads(out) == ["commands that start with \u201cgit status\u201d", "exactly this command", "changes to notes.txt", "every file change in this project",
+                               "changes to /tmp/x", "every address on example.com", "every git diff", "every use of mcp__a-b__c", ""]
 
 
 def test_turn_controls_are_one_hover_button():
@@ -249,14 +243,21 @@ def test_jump_to_latest_is_styled_by_the_stylesheet_not_a_script_made_style_elem
 
 @pytest.mark.skipif(not NODE, reason="node is not installed")
 def test_markdown_lists_nest_by_indent():
-    out = _node(_fn("mdEsc") + _fn("mdInline") + _fn("mdLite") + _fn("mdLiveTable") + """
+    from axon.features.dash_js_md import JS_MD
+    out = _node(JS_MD + """
 const r = (s) => mdLite(s, false);
 console.log(JSON.stringify([
   r('- a\\n- b\\n  - c\\n  - d\\n- e'),
   r('1. x\\n   - y\\n2. z'),
   r('- one\\n- two'),
+  r('1. x\\n\\n   ```sh\\n   ls\\n   ```\\n\\n2. y\\n- [x] z'),
+  r('| a | b |\\n|:-:|--:|\\n| `x|y` | z\\\\|w |'),
+  r('see https://a.b/c_(d). and [app](src/a.py#L3) ***x*** snake_case_name [no](javascript:x)'),
 ]));""")
-    a, b, c = json.loads(out)
+    a, b, c, d, e, f = json.loads(out)
     assert a == "<ul><li>a</li><li>b<ul><li>c</li><li>d</li></ul></li><li>e</li></ul>"
     assert b == "<ol><li>x<ul><li>y</li></ul></li><li>z</li></ol>"
     assert c == "<ul><li>one</li><li>two</li></ul>"
+    assert d.startswith("<ol><li>x<div") and "<span>sh</span>" in d and "<code>ls</code>" in d and "<li>y</li></ol><ul><li class=" in d      # one list, its code inside
+    assert '<td style="text-align:center"><code>x|y</code></td><td style="text-align:right">z|w</td>' in e
+    assert '<a href="https://a.b/c_(d)"' in f and '#/files/src%2Fa.py?line=3' in f and "<strong><em>x</em></strong> snake_case_name [no](javascript:x)" in f

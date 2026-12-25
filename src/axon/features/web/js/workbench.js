@@ -206,7 +206,7 @@ function wbTitleMenu(anchor) {
     { label: 'Compare models…', need: 'control', disabled: !sid, title: 'Ask two to four models the same question side by side. Read-only: nothing in your project changes.', run: () => cfCompareOpen(C) },
     '-', { head: 'Trace detail' }, ...trace.map(([v, l]) => ({ label: l, on: state.trace === v, keep: true, run: () => { state.trace = v; lsSet('axon-trace2', v); document.querySelectorAll('.feed').forEach(f => { f.className = 'feed t-' + v; }); drawStatus(); document.querySelectorAll('.wbmenu .on').forEach(x => x.classList.remove('on')); } })),
     '-', { label: 'Notification settings…', need: 'control', title: 'Choose when Axon tells you a turn finished or needs you', run: () => { location.hash = '#/settings/notifications'; } },
-    '-', { label: 'Delete this chat…', need: 'control', cls: 'danger', disabled: !sid, run: () => wbDelete(C) }]);
+    '-', { label: 'Delete this chat', need: 'control', cls: 'danger', disabled: !sid, run: () => wbDelete(C) }]);
 }
 async function wbRename(C) {
   const cur = (C.meta && C.meta.title) || '';
@@ -215,10 +215,8 @@ async function wbRename(C) {
   if (!ok || !input.value.trim()) return;
   try { const r = await api('/api/workbench/session_rename', { session: C.sid, title: input.value }); C.meta = Object.assign(C.meta || {}, { title: r.title }); if (C.tab) setTabTitle(C.tab, r.title.slice(0, 26)); wbTitleSync(); } catch (e) { toast(e.message); }
 }
-async function wbDelete(C) {
-  const ok = await wbConfirm('Delete this chat?', 'It moves to the project trash and nothing is destroyed. /restore brings it back.', 'Delete', true);
-  if (!ok) return;
-  try { await api('/api/workbench/session_delete', { session: C.sid, confirm: true }); toast('Moved to the trash. /restore undoes it.'); const t = C.tab; if (t) closeTab(t); location.hash = '#/chat'; route(); } catch (e) { toast(e.message); }
+function wbDelete(C) {
+  return mgDelete([C.sid], { after: (d, back) => { if (back || d.deleted.length) { location.hash = back ? '#/chat/' + encodeURIComponent(C.sid) : '#/chat'; route(); } axReload(); } });
 }
 // ----- folder, branch, worktrees -----
 async function wbSwitchFolder(path) {

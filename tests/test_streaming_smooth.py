@@ -74,7 +74,7 @@ def test_handler_disables_nagle():
 # ─── the page script, run in node against a small fake DOM ───────────────────────────────────────────────────────────
 
 PRELUDE = r"""
-const BLOCK = /<(p|h\d|pre|ul|ol|table|blockquote)>[\s\S]*?<\/\1>|<hr>/g;
+const BLOCK = /<div class="cblk">[\s\S]*?<\/pre><\/div>|<(p|h\d|ul|ol|table|blockquote)(?: [^>]*)?>[\s\S]*?<\/\1>|<hr>/g;
 function fakeEl() {
   const el = { childNodes: [], style: {}, ops: 0,
     get lastChild() { return this.childNodes[this.childNodes.length - 1]; },
@@ -111,7 +111,7 @@ def _run_js(body: str) -> str:
 
 SAMPLE = ("## Heading\n\nSome **bold** text with `code` and a [link](https://example.com) here.\nSecond line.\n\n"
           "- item one\n- item two\n\n```py\nfor i in range(3):\n\n    print(i)\n```\n\n"
-          "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n> quote\n\n1. one\n2. two\n\nlast paragraph <script>alert(1)</script>\n")
+          "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n> quote\n\n1. one\n\n2. two\n\n   more of two\n\nlast paragraph <script>alert(1)</script>\n")
 
 
 def test_incremental_render_equals_the_full_render():

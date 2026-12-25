@@ -34,6 +34,8 @@ async function cxCopy(text) {
   const ta = h('textarea', { style: 'position:fixed;opacity:0', 'aria-hidden': 'true' }); ta.value = text; document.body.append(ta); ta.select();
   try { document.execCommand('copy'); toast('Copied'); } catch (e) { toast('Could not copy'); } ta.remove();
 }
+// The Copy button on a block of code: one listener, since blocks are drawn as text and redrawn while they stream.
+document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('.cblk-c'); if (b) cxCopy(b.closest('.cblk').querySelector('code').textContent); });
 async function cxCopyMsg(C, art, isUser) {
   try {
     const map = await cxMap(C, true); const t = cxTurnFor(C, art, map);
@@ -151,12 +153,13 @@ function cxDecorate(C, art) {
   if (art.querySelector(':scope > .mxa')) return;
   const user = art.classList.contains('u'); const b = (label, fn, extra) => h('button', Object.assign({ type: 'button', onclick: fn }, extra || {}), label);
   let bar;
-  if (user) bar = h('div', { class: 'mxa', role: 'toolbar', 'aria-label': 'Message actions' }, b('Copy', () => cxCopyMsg(C, art, true)), b('Edit and resend', () => cxEdit(C, art), { title: 'Go back to this message, change it and send it again' }));
+  const back = phoneMay('files');      // going back rewrites the chat and its files: a phone without that right is not offered it
+  if (user) bar = h('div', { class: 'mxa', role: 'toolbar', 'aria-label': 'Message actions' }, b('Copy', () => cxCopyMsg(C, art, true)), back ? b('Edit and resend', () => cxEdit(C, art), { title: 'Go back to this message, change it and send it again' }) : null);
   else {
     const bm = b('Bookmark', () => cxBookmark(C, art, bm), { 'aria-pressed': 'false', title: 'Keep a link to this reply in Chat options > Bookmarks' });
     const more = b('with another model', (e) => cxModelMenu(C, art, e.currentTarget), { 'aria-haspopup': 'menu', title: 'Regenerate with a different model' });
     bar = h('div', { class: 'mxa', role: 'toolbar', 'aria-label': 'Reply actions' }, b('Copy', () => cxCopyMsg(C, art, false)),
-      b('Regenerate', () => cxRegenerate(C, art, ''), { title: 'Go back to the message above and answer it again' }), more, bm,
+      back ? b('Regenerate', () => cxRegenerate(C, art, ''), { title: 'Go back to the message above and answer it again' }) : null, back ? more : null, bm,
       b('Branch from here', () => cxBranch(C, art), { title: 'Continue from this reply in a new chat; this one stays as it is' }));
     const paint = () => { if (C.sid) cxMap(C).then(() => cxPaintBar(C, art, bm)).catch(() => { }); };
     art.addEventListener('mouseenter', paint); art.addEventListener('focusin', paint);

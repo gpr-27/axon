@@ -97,7 +97,7 @@ def test_a_question_leaves_the_cursor_where_it_is(app, browser):
     _stop(app, sid, p)
 
 
-@pytest.mark.parametrize("word, said", [("PLAN first", "exitplanmode"), ("PICK one", "tracker")])
+@pytest.mark.parametrize("word, said", [("PLAN first", "plan is ready"), ("PICK one", "tracker")])
 def test_plan_and_mcp_cards_behave_the_same(app, browser, word, said):
     sid, p = new_chat(app, browser)
     send(p, word)

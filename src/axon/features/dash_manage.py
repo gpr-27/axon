@@ -11,12 +11,14 @@ Routes live under ``/api/manage/`` and run after the Host, cookie and (for POST)
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
 import os
 import re
 import shutil
+import threading
 import time
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -33,6 +35,7 @@ if TYPE_CHECKING:  # pragma: no cover
 SID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,199}")
 NAME_RE = re.compile(r"[A-Za-z0-9_\-][A-Za-z0-9_.\-]{0,259}")       # a trash folder name or a project key (those start with "-")
 MAX_BATCH = 5000
+_ARCHIVE_LOCK = threading.Lock()
 SORTS = ("newest", "oldest", "cost", "length", "name")
 USAGE_TABLES = ("days", "models", "sources", "tools", "sessions", "projects", "turns", "calls")
 CLEAR_ALL_PHRASE = "clear all usage"
@@ -154,6 +157,23 @@ def _clean_title(raw: str) -> str:
     return redact_text(raw)[:200]
 
 
+def archived(project_key: str) -> set[str]:
+    """The chats of a project that were put away: kept whole, only left out of the page's chat list."""
+    try:
+        ids = json.loads((storage.axon_home() / "projects" / project_key / "archived.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {i for i in ids if isinstance(i, str)} if isinstance(ids, list) else set()
+
+
+def _archive(project_key: str, sid: str, on: bool) -> None:
+    from axon.session.store import atomic_write_text
+    with _ARCHIVE_LOCK:
+        ids = archived(project_key)
+        (ids.add if on else ids.discard)(sid)
+        atomic_write_text(storage.axon_home() / "projects" / project_key / "archived.json", json.dumps(sorted(ids)))
+
+
 def _rows(srv: "DashServer", scope: str, fresh: bool) -> list[dict[str, Any]]:
     live = srv.live_session_id() if callable(srv.live_session_id) else srv.live_session_id
     out = []
@@ -255,6 +275,10 @@ def update_session(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
         raise DashError(why, 409)
     store = _store_for(srv, ref)
     done: dict[str, Any] = {}
+    try:
+        was = ref.path.stat()
+    except OSError:
+        was = None
     if "title" in body:
         title = " ".join(_s(body, "title", 400).split())
         if not title or any(ord(c) < 32 for c in title):
@@ -271,8 +295,17 @@ def update_session(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
         if store.is_starred(ref.id) != body["starred"]:
             store.star_session(ref.id)
         done["starred"] = body["starred"]
+    if "archived" in body:
+        if not isinstance(body["archived"], bool):
+            raise DashError("'archived' must be true or false")
+        keep = getattr(store, "archive_session", None)      # the chat file's own flag, which the terminal reads too
+        keep(ref.id, body["archived"]) if keep else _archive(ref.project_key, ref.id, body["archived"])
+        done["archived"] = body["archived"]
     if not done:
         raise DashError("nothing to change")
+    if was is not None and _own_runtime(srv, ref.id) is None:      # a name or a star is not activity: the chat keeps its place in the list
+        with contextlib.suppress(OSError):
+            os.utime(ref.path, ns=(was.st_atime_ns, was.st_mtime_ns))
     _bust(srv)
     return {"ok": True, "id": ref.id, **done}
 

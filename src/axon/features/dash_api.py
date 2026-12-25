@@ -549,8 +549,9 @@ def chat_send(srv: "DashServer", body: dict[str, Any], client: str = "this compu
 def _command_send(srv: "DashServer", rt: Any, body: dict[str, Any], text: str, key: str | None, client: str) -> dict[str, Any]:
     if rt.busy:
         from axon.ui.in_flight import is_instant_command
-        if not is_instant_command(text):
-            raise DashError("A turn is running. Stop it first, or wait; only read-only commands run now.", 409)
+        # a side question touches nothing the turn uses, so it is answered beside it, as in the terminal
+        if not (is_instant_command(text) or text.split(None, 1)[0].lower() in ("/btw", "/ptw")):
+            raise DashError("A turn is running. Stop it first, or wait. Only /btw and commands that just show something run now.", 409)
     row = None
     if key:
         try:

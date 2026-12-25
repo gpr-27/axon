@@ -13,7 +13,8 @@ function toolSummary(name, inp) {
   return '';
 }
 function lineDiff(a, b) {
-  const A = a.split('\n'), B = b.split('\n'); const n = A.length, m = B.length;
+  if (/^$|\n$/.test(a) && /^$|\n$/.test(b)) { a = a.slice(0, -1); b = b.slice(0, -1); }      // the newline at the end is not a line of its own
+  const A = a ? a.split('\n') : [], B = b ? b.split('\n') : []; const n = A.length, m = B.length;
   if (n * m > 400000) return A.map(x => '-' + x).concat(B.map(x => '+' + x));
   const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
@@ -57,11 +58,17 @@ function changesBlock(changes) {
   }
   return box;
 }
-function turnError(msg) {
-  const box = errorBox(msg);
-  if (/401|403|unauthori[sz]ed|invalid[ _-]*(api)?[ _-]*key|incorrect api key|authentication|forbidden|api key|no api key/i.test(msg)) box.append(' ', h('a', { class: 'btn', href: '#/settings/providers' }, 'Check the provider and key'));
+function turnError(msg, C) {
+  msg = String(msg || ''); const again = /\/retry\b/.test(msg);
+  if (again) msg = msg.replace(/;? \/retry sends it again\./, '.').replace(/; type 'continue' or \/retry to resume\./, '.');      // the button does it
+  const box = errorBox(''), acts = h('div', { class: 'acts' });
+  box.append(...msg.split(/\n+/).filter(l => l.trim()).map(l => h('p', { html: mdInline(l) })));
+  if (/401|403|unauthori[sz]ed|invalid[ _-]*(api)?[ _-]*key|incorrect api key|authentication|forbidden|api key|no api key/i.test(msg)) acts.append(h('a', { class: 'btn', href: '#/settings/providers' }, 'Check the provider and key'));
+  if (again && C && C.sid) acts.append(h('button', { class: 'btn', type: 'button', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { await runCmd(C, '/retry'); refreshState(C, true); } catch (x) { b.disabled = false; toast(x.message); } } }, 'Try again'));
+  if (acts.firstChild) box.append(acts);
   return box;
 }
+function sendError(msg) { const box = errorBox(msg); box.classList.add('send-err'); return box; }      // goes away with the next try
 function notice(text, cls, detail) {
   const n = h('div', { class: 'notice ' + (cls || '') }, text);
   if (detail) { const d = h('details', null, h('summary', null, 'Details')); d.append(pagedPre(detail, 'out')); n.append(d); }
@@ -133,9 +140,9 @@ async function viewChat(sid) {
         h('div', { class: 'formrow' }, h('button', { class: 'btn primary', type: 'button', onclick: () => newChat(C) }, 'New chat'), h('button', { class: 'btn', type: 'button', onclick: () => closeTab(tab) }, 'Close tab'))));
     }
     if (!C.feed.children.length) feed.append(emptyChat(C));
-    feed.scrollTop = feed.scrollHeight;
+    followEnd(C);
     const poll = setInterval(() => { if (!C.closed && C.runtime && !document.hidden) refreshState(C, true); }, 4000);
-    onLeave(() => clearInterval(poll));
+    tab.cleanup.push(() => clearInterval(poll));      // not onLeave: another tab may be the newest by now
   }, { wide: true, persist: true, key: 'chat:' + (sid || 'new'), hash: '#/chat' + (sid ? '/' + encodeURIComponent(sid) : ''), title: sid ? 'Chat' : 'New chat' });
 }
 
@@ -159,6 +166,9 @@ async function loadHistory(C, redraw) {
   try { await drawSaved(C, redraw); }
   finally { if (C.loading === held) { C.loading = null; for (const [id, ev] of held) liveEvent(C, id, ev); } }
 }
+// A chat without an answer yet has only a stand-in name with the time in it: the page says "New chat", or the first message.
+const realName = (t) => /^New Session \(/.test(t || '') ? '' : t || '';
+const chatMeta = (m) => Object.assign(m || {}, { title: realName(m && m.title) });
 async function drawSaved(C, redraw) {
   let log = null, page = null, fail = null;
   try { log = await api(sessPath(C, '/events?tail=1')); } catch (e) { if (redraw && !e.status) throw e; }   // no record yet; without a server a page keeps what it shows
@@ -169,7 +179,7 @@ async function drawSaved(C, redraw) {
   if (log) { C.epoch = log.epoch || ''; C.lastSeq = log.seq || 0; C.streamed = true; }
   C.logFrom = old ? evs[0].seq : 0; C.logTs = evs.length ? log.first_ts : null;
   if (page) {
-    C.meta = page.meta;
+    C.meta = chatMeta(page.meta);
     if (old || page.has_before) C.feed.append(h('button', { class: 'btn earlier', onclick: (e) => loadEarlier(C, e.target) }, 'Load earlier messages'));
     if (old) C.first = nextIndex(page);
     else { C.first = page.first; C.feed.append(...historyNodes(page.entries, C)); }
@@ -212,7 +222,7 @@ async function resync(C) {
     if (C.es) { C.es.close(); C.es = null; }
     await loadHistory(C, true);
     if (!C.feed.children.length) C.feed.append(emptyChat(C));
-    if (bottom) { C.atBottom = true; C.feed.scrollTop = C.feed.scrollHeight; }
+    if (bottom) followEnd(C);
   } catch (e) { console.warn('resync', e); } finally { C.resyncing = false; }      // no answer: the state poll finds out again
   await refreshState(C, true);
 }
@@ -308,6 +318,7 @@ async function refreshState(C, quiet) {
     C.epoch = st.epoch || C.epoch; C.st = st; const first = !C.runtime; drawQueue(C);
     C.runtime = true;
     settleSpinners(C, !!st.busy);
+    for (const o of st.output || []) liveOutput(C, o);      // a page opened meanwhile has not seen the events
     // A browser keeps about six connections per site, and every open stream takes one: with a handful of chat tabs open,
     // every other request (even Send) waits forever. A tab that is hidden and idle lets its stream go; it is picked up
     // again when the tab is shown or starts working (this poll runs every few seconds).
@@ -342,32 +353,24 @@ function connectEvents(C, st) {
     try { const id = Number(m.lastEventId) || 0, ev = JSON.parse(m.data); if (C.loading) C.loading.push([id, ev]); else liveEvent(C, id, ev); } catch (e) { console.warn('bad event', e); }
   };
   es.addEventListener('gap', () => { if (C.es === es) resync(C); });
-  es.onerror = async () => {
+  es.onerror = () => {
     if (C.closed) return;
     if (es.readyState === 2 && C.es === es) setTimeout(async () => {   // the browser gave up: resume from the last event id
       if (C.closed || C.es !== es) return;
       // the server may have restarted and forgotten this chat: stop asking (each try is a logged 404) until a message wakes it
-      try { const s = await api('/api/chat/state?session=' + encodeURIComponent(C.sid) + '&create=0'); if (s.none) { C.es = null; C.runtime = false; C.st = null; C.offline = false; C.offlineSince = 0; C.epoch = ''; drawHeadStatus(C); resync(C); return; } } catch (e) { /* server down: keep trying */ }
+      try { const s = await api('/api/chat/state?session=' + encodeURIComponent(C.sid) + '&create=0'); if (s.none) { C.es = null; C.runtime = false; C.st = null; C.epoch = ''; drawHeadStatus(C); resync(C); return; } } catch (e) { /* server down: keep trying */ }
       if (!C.closed && C.es === es) connectEvents(C, C.st || { busy: false, seq: C.lastSeq });
     }, 1500);
-    C.offline = true; C.offlineSince = C.offlineSince || Date.now(); drawHeadStatus(C);
-    try { const r = await fetch('/api/info', { credentials: 'same-origin' }); if (r.status === 401) authLost(); } catch (e) { /* server down: the pill says so */ }
+    netState(false);      // asks the server; without an answer a bar over the page says so
   };
-  es.onopen = () => { if (C.offline) { C.offline = false; C.offlineSince = 0; drawHeadStatus(C); refreshState(C, true); } };   // missed events arrive by number; only a 'gap' reads the record again
+  es.onopen = () => { netState(true); };   // missed events arrive by number; only a 'gap' reads the record again
 }
 
 function drawHeadStatus(C) {
   const el = C.head && C.head.querySelector('.chat-status'); if (!el) return;
   const st = C.st || {};
   el.replaceChildren();
-  if (C.offline) {
-    const long = Date.now() - (C.offlineSince || Date.now()) > 15000;
-    el.append(h('span', { class: 'pill' }, long ? 'Connection lost' : h('span', null, h('span', { class: 'spin' }), ' reconnecting'),
-      h('button', { class: 'mini', style: 'margin-left:8px', onclick: () => { C.offline = false; C.offlineSince = 0; connectEvents(C, C.st || { busy: false, seq: 0 }); refreshState(C); } }, 'Retry now'),
-      h('button', { class: 'mini', onclick: () => location.reload() }, 'Reload page')));
-    setTimeout(() => { if (C.offline) drawHeadStatus(C); }, 5000);
-  }
-  if (st.busy && !C.offline) {
+  if (st.busy) {
     const quiet = C.lastEv ? Date.now() - C.lastEv : 0;
     const ask = C.dock && C.dock.querySelector('.approve');
     if (ask) {
@@ -381,8 +384,9 @@ function drawHeadStatus(C) {
   }
   if (st.external) el.append(h('span', { class: 'term-note', title: 'Events from the terminal session this page is attached to' }, 'Terminal session'));
   const stop = C.head.querySelector('.stop-btn'); if (stop) stop.hidden = !st.busy;
-  C.head.classList.add('slim'); C.head.classList.toggle('idle', !st.busy && !C.offline && !st.external);
+  C.head.classList.add('slim'); C.head.classList.toggle('idle', !st.busy && !st.external);
   if (UI.chat === C) setStatus(st);
+  axStateSeen(C);
 }
 
 function drawHead(C) {
@@ -408,6 +412,7 @@ function lockNote(C) {
 function ensureChat(C) {
   if (C.sid) return Promise.resolve(C.sid);
   return C.making = C.making || api('/api/chat/new', {}).then((st) => {
+    lsDel('axon-draft:new:' + ((state.ws || {}).workspace || ''));      // from here on what is typed belongs to this chat
     C.sid = st.session; C.st = st; C.runtime = true; C.epoch = st.epoch || ''; C.lastSeq = st.seq || 0; C.streamed = true;
     const hash = '#/chat/' + encodeURIComponent(C.sid), here = !location.hash || /^#\/chat\/?$/.test(location.hash);
     if (C.tab) { C.tab.hash = hash; C.tab.key = 'chat:' + C.sid; }
@@ -707,6 +712,7 @@ function applyEvent(C, ev) {
       if (ev.clipped) cur.answer.append(h('div', { class: 'muted' }, 'Showing the first ' + ev.text.length.toLocaleString() + ' of ' + ev.clipped.total.toLocaleString() + ' characters.'));
       break; }
     case 'tool_write': liveWrite(C, ev); break;
+    case 'tool_output': liveOutput(C, ev); break;
     case 'tool_use': (C.uses = C.uses || {})[ev.id] = ev; toolStart(C, ev, ts); break;
     case 'tool_result': trackTouched(C, ev); toolDone(C, ev, ts); liveFiles(C, ev); break;
     case 'tool_timing': toolTiming(C, ev); break;
@@ -725,7 +731,8 @@ function applyEvent(C, ev) {
       st.got.append(h('b', null, 'Got'), h('span', null, tok(u.input_tokens || 0) + ' in / ' + tok(u.output_tokens || 0) + ' out'), u.cache_read_tokens ? h('span', null, tok(u.cache_read_tokens) + ' cached') : null, u.cache_write_tokens ? h('span', null, tok(u.cache_write_tokens) + ' written to cache') : null, u.reasoning_tokens ? h('span', null, tok(u.reasoning_tokens) + ' reasoning') : null, ev.stop_reason ? h('span', null, 'stop: ' + ev.stop_reason) : null);
       if (!st.sent.firstChild && ev.model) st.sent.append(h('b', null, 'Sent'), h('span', null, ev.model));
       st.hd.title = [ev.model || st.model, tok(u.input_tokens || 0) + ' in / ' + tok(u.output_tokens || 0) + ' out tokens', u.cache_read_tokens ? tok(u.cache_read_tokens) + ' cached' : ''].filter(Boolean).join(' · ');
-      if (ev.outcome && ev.outcome !== 'ok') { st.bad = true; st.got.append(h('span', { class: 'bad', title: ev.error || '' }, ev.outcome + (ev.error ? ': ' + String(ev.error).slice(0, 160) : ''))); st.sub.textContent = ev.outcome; st.sub.classList.add('bad'); }
+      if (ev.outcome === 'steered') st.sub.textContent = 'started again with your message';
+      else if (ev.outcome && ev.outcome !== 'ok') { st.bad = true; st.got.append(h('span', { class: 'bad', title: ev.error || '' }, ev.outcome + (ev.error ? ': ' + String(ev.error).slice(0, 160) : ''))); st.sub.textContent = ev.outcome; st.sub.classList.add('bad'); }
       const sd = Object.assign({ n: ev.iteration, model: ev.model, tin: u.input_tokens || 0 }, { dur: ev.duration_s || 0, cost: ev.cost || 0, tout: u.output_tokens || 0, cread: u.cache_read_tokens || 0, stop: ev.stop_reason, miss: ev.cache_miss_cause || '', detail: ev.cache_miss_detail || '' });
       C.steps.push(sd); (cur.stepData = cur.stepData || []).push(sd); maybeFinishStep(cur, st); headMeta(cur, false); drawRail(C); break; }
     case 'cache_status': axCacheStatus(C, ev); { const last = C.steps[C.steps.length - 1]; if (last && ev.miss) { last.miss = ev.cause || 'cache miss'; } const cst = C.cur && C.cur.step; if (cst && !cst.cacheEl && (ev.miss || ev.cached_tokens)) { cst.cacheEl = ev.miss ? h('span', { class: 'miss' }, 'cache miss: ' + (ev.cause || 'unknown') + (ev.resent_tokens ? ' (' + tok(ev.resent_tokens) + ' re-sent)' : '')) : h('span', { class: 'chit', title: tok(ev.cached_tokens) + ' of ' + tok(ev.input_tokens || 0) + ' input tokens were read from the prompt cache' }, 'cache hit ' + Math.round(ev.hit_pct || 0) + '%'); cst.got.append(cst.cacheEl); } break; }
@@ -737,7 +744,7 @@ function applyEvent(C, ev) {
     case 'large_input': hostOf(C).append(notice((ev.spilled ? 'Large input: only its start and end were sent. ' : 'Large input sent whole. ') + ev.lines.toLocaleString() + ' lines, ~' + tok(ev.tokens_full) + ' tokens' + (ev.spilled ? ' (sent ~' + tok(ev.tokens_sent) + ')' : '') + (ev.path ? '. Full text saved at ' + ev.path : '') + (ev.cost_full && COST_ON ? '. ~' + usd(ev.cost_full) : ''), ev.spilled ? 'warn' : '')); break;
     case 'notify': budgetNotify(C, ev); break;      // dash_js_budget.py
     case 'budget': if (ev.action === 'paused') { budgetPaused(C, ev); break; } hostOf(C).append(notice(ev.message || ('Budget ' + ev.scope + ': ' + ev.action + ' at ' + usd(ev.spent_usd) + ' of ' + usd(ev.limit_usd)), ev.action === 'notice' ? (ev.percent >= 100 ? 'warn' : '') : 'warn')); break;
-    case 'retry': axRetry(C, ev); hostOf(C).append(notice('Retrying the model request (' + ev.attempt + '/' + ev.max_attempts + ') in ' + (Math.round(Number(ev.delay_s || 0) * 10) / 10) + 's: ' + ev.error, 'warn')); break;
+    case 'retry': axRetry(C, ev); hostOf(C).append(notice(String(ev.error).startsWith('usage limit') ? 'Waiting: ' + ev.error : 'Retrying the model request (' + ev.attempt + '/' + ev.max_attempts + ') in ' + (Math.round(Number(ev.delay_s || 0) * 10) / 10) + 's: ' + ev.error, 'warn')); break;
     case 'thinking_boost': hostOf(C).append(notice('"' + (ev.keyword || 'think') + '" raised the effort from ' + (ev.previous_effort || '?') + ' to ' + (ev.effort || '?') + (ev.thinking ? ' and turned thinking on' : '') + ' for this turn.', 'ok')); break;
     case 'goal_check': goalCheckEvent(C, ev); break;      // dash_js_goal.py
     case 'advisor': break;   // the consult_advisor tool card already shows the question and the advice; its cost is in the turn's usage table
@@ -759,7 +766,7 @@ function applyEvent(C, ev) {
         ev.effort ? h('span', null, 'effort ' + (typeof effortWord === 'function' ? effortWord(ev.effort) : ev.effort)) : null, h('span', null, ev.thinking ? 'thinking on' : 'thinking off')); } break;
     case 'turn_end': finishTurn(C, ev, ts); break;
     case 'interrupted': if (C.cur) hostOf(C).append(notice(ev.by === 'restart' ? ev.message : 'Stopped', '')); if (C.cur && ev.verification) hostOf(C).append(notice(ev.verification.text, '')); finishTurn(C, null, ts); break;
-    case 'error': (C.cur ? C.cur.answer : C.feed).append(turnError(ev.message)); finishTurn(C, null, ts, 'error'); break;
+    case 'error': (C.cur ? C.cur.answer : C.feed).append(turnError(ev.message, C)); finishTurn(C, null, ts, 'error'); break;
     case 'idle': if (!C.replaying) refreshState(C, true); break;
     case 'stop_requested': break;
     case 'note': C.feed.append(notice(ev.message)); break;
@@ -773,7 +780,7 @@ function applyEvent(C, ev) {
       hostOf(C).append(card); decorate(card); if (failed) cur.nFail++; headMeta(cur, false); liveFiles(C, { changes: [1] }); break; }
     default: if (C.cur) hostOf(C).append(h('details', { class: 'rawev dtl' }, h('summary', null, 'event: ' + t), h('pre', { class: 'out nolink' }, JSON.stringify(ev, null, 1).slice(0, 4000))));
   }
-  if (!C.replaying && ['tool_result', 'llm_call_end', 'compaction'].includes(t)) refreshState(C, true);
+  if (!C.replaying && ['turn_start', 'tool_result', 'llm_call_end', 'compaction', 'approval_request', 'question_request', 'elicit_request'].includes(t)) refreshState(C, true);
   if (!C.replaying) stick(C);
 }
 
@@ -865,6 +872,14 @@ function liveWrite(C, ev) {
   row.querySelector('.lwn').textContent = ev.lines + (ev.lines === 1 ? ' line' : ' lines') + ' so far';
   row.querySelector('.lwt').textContent = ev.tail || '';
 }
+// What a command has printed so far: its last lines, in the card the result will take over.
+function liveOutput(C, ev) {
+  const card = C.cur && C.cur.tools[ev.id]; if (!card || card.axText != null || !ev.text) return;
+  if (!card.axLive) { card.axLive = h('pre', { class: 'out nolink livetail' }); card.axPanes.out.replaceChildren(card.axLive, h('div', { class: 'muted' })); }
+  if (card.axLive.textContent !== ev.text) card.axLive.textContent = ev.text;
+  card.axLive.scrollTop = card.axLive.scrollHeight;
+  card.axLive.nextSibling.textContent = 'Still running. ' + (ev.lines > 12 ? 'The last of ' + ev.lines.toLocaleString() + ' lines so far.' : '');
+}
 function liveWriteDone(cur, id) {
   if (!cur || !cur.lw) return;
   if (id == null) { for (const r of Object.values(cur.lw)) r.remove(); cur.lw = {}; return; }
@@ -920,7 +935,7 @@ function toolChip(card, key, text, title, bad) {
 }
 function mcpOf(name) { const m = /^mcp__(.+?)__(.+)$/.exec(String(name || '')); return m ? { server: m[1], tool: m[2] } : null; }
 function permNote(card, text, bad) { const n = card.querySelector('.pnote'); n.hidden = !text; n.textContent = text || ''; n.classList.toggle('bad', !!bad); }
-const CHOICE_NOTE = { once: 'You allowed this once', always: 'You allowed this for the session', rule: 'You allowed this and saved a rule', deny: 'You denied this' };
+const CHOICE_NOTE = { once: 'You allowed this once', always: 'You allowed this kind of call in this chat', rule: 'You allowed this and saved a rule', deny: 'You denied this' };
 const PERM_SRC = { rule: 'a saved rule', mode: 'the current mode', hook: 'a hook', user: 'you', invariant: 'a built-in safety rule', 'no-approver': 'no approver available', delegation: 'delegation' };
 function permInfo(card, ev) {
   const src = PERM_SRC[ev.source] || ev.source || '';
@@ -929,9 +944,9 @@ function permInfo(card, ev) {
   card.axWhyText = (card.axWhyText ? card.axWhyText + '\n' : '') + line;
   // who decided, on the row itself: the rule that matched, the mode in force, a hook, or you
   const by = ev.source === 'rule' ? 'rule' + (ev.rule ? ' ' + ev.rule : '') : ev.source === 'mode' ? (ev.mode ? ev.mode + ' mode' : 'mode') : ev.source === 'user' ? 'you' : (PERM_SRC[ev.source] || ev.source || '');
-  if (ev.outcome && by) toolChip(card, 'perm', (ev.outcome === 'deny' ? 'denied by ' : ev.outcome === 'ask' ? 'asked: ' : 'allowed by ') + by, line, ev.outcome === 'deny');
+  if (ev.outcome && by && ev.source !== 'user') toolChip(card, 'perm', (ev.outcome === 'deny' ? 'denied by ' : ev.outcome === 'ask' ? 'asked: ' : 'allowed by ') + by, line, ev.outcome === 'deny');
   if (ev.outcome === 'deny') { card.classList.add('denied'); setToolState(card, 'bad'); permNote(card, ev.source === 'user' ? CHOICE_NOTE.deny : 'Blocked' + (src ? ' by ' + src : '') + (ev.reason ? ': ' + ev.reason : ''), true); }
-  else if (ev.source === 'user') permNote(card, CHOICE_NOTE[ev.approval] || 'You allowed this');
+  else if (ev.source === 'user' && !card.axApproved) permNote(card, CHOICE_NOTE[ev.approval] || 'You allowed this');
 }
 function toolTiming(C, ev) {
   const cur = C.cur; const card = cur && cur.tools[ev.id || ev.tool_use_id]; if (!card) return;
@@ -973,24 +988,15 @@ function toolDone(C, ev, ts) {
   if (!C.replaying && (ev.name === 'TodoWrite' || ev.name === 'Task')) refreshState(C, true);
 }
 
-// The exact allow rule "Always allow" saves (mirrors PermissionEngine.narrow_rule_for).
-function narrowRule(tool, a) {
-  a = a || {};
-  if (tool === 'Bash') {
-    const cmd = String(a.command || '').split(/\s+/).filter(Boolean).join(' ');
-    if (cmd && !/[;&|`$<>\n]/.test(cmd) && !/["']/.test(cmd)) {
-      const argv = cmd.split(' '); const w = [argv[0]];
-      if (argv.length > 1 && !argv[1].startsWith('-') && !argv[1].includes('/') && !argv[1].includes('\\') && !argv[1].includes('.')) w.push(argv[1]);
-      return 'Bash(' + w.join(' ') + ':*)';
-    }
-    return 'Bash(' + cmd + ')';
-  }
-  if (tool === 'Git') { const sub = String(a.subcommand || '').trim(); return sub ? 'Git(' + sub + ':*)' : 'Git'; }
-  if (tool === 'WebFetch' || tool === 'Http') { let host = ''; try { host = new URL(String(a.url || '')).hostname; } catch (e) { /* none */ } return host ? tool + '(domain:' + host + ')' : tool; }
-  const path = a.path || a.file_path || a.notebook_path;
-  if (path && EDIT_NAMES.includes(tool)) return 'Edit(' + relPath(path) + ')';
-  if (path && ['Read', 'Ls', 'Glob', 'Grep'].includes(tool)) return 'Read(' + relPath(path) + ')';
-  return tool + ' (every call)';
+// What an allow rule covers, in words. The rule itself comes with the request.
+function ruleCovers(rule) {
+  const m = /^([\w-]+)(?:\(([^]*)\))?$/.exec(rule || ''); if (!m) return '';
+  const [, tool, what = ''] = m, start = what.endsWith(':*') ? what.slice(0, -2) : '';
+  if (!what) return tool === 'Edit' ? 'every file change in this project' : 'every use of ' + tool;
+  if (tool === 'Bash') return start ? 'commands that start with \u201c' + start + '\u201d' : 'exactly this command';
+  if (tool === 'Git') return 'every git ' + (start || what);
+  if (what.startsWith('domain:')) return 'every address on ' + what.slice(7);
+  return (tool === 'Edit' ? 'changes to ' : tool === 'Read' ? 'reading ' : tool + ' on ') + what.replace(/^\.?\/(?!\/)/, '').replace(/^\/\//, '/');
 }
 // Requests that wait for an answer: a permission, a question, an MCP server's form. C.aps knows every one this page has drawn.
 const ASK_ID = { approval_request: 'ap-', question_request: 'q-', elicit_request: 'el-' };
@@ -1016,6 +1022,7 @@ function syncAsks(C, st) {
 }
 async function answerAsk(C, card, path, body) {
   const off = (v) => card.querySelectorAll('button').forEach(b => { b.disabled = v; });
+  if (card.contains(document.activeElement) && !TOUCH_KEYS) C.ta.focus({ preventScroll: true });      // the card goes away: what is typed next is a message, not a shortcut
   off(true);
   try { await api(path, Object.assign({ session: C.sid }, body)); }
   catch (e) { toast(e.message); if (e.status === 409 || e.status === 404) refreshState(C, true); else off(false); }   // 409: answered somewhere else
@@ -1032,7 +1039,7 @@ function approvalCard(C, ev, ts) {
   const row = waitingRow(cur, ev.tool);
   (C.aps = C.aps || {})[ev.id] = { row: row || null, ev, ts };
   if (row) {
-    row.axWaitAt = ts != null ? ts : 0; setToolState(row, 'wait'); row.classList.add('hp');
+    row.axWaitAt = ts != null ? ts : 0; setToolState(row, 'wait'); row.querySelector('.ta').textContent = axRunning(ev.tool, row.axIn, true); row.classList.add('hp');
     const td = row.querySelector('.td'); td.removeAttribute('data-t0'); td.textContent = '';
     const st = row.axStep; if (st) { st.waiting++; st.hp = true; st.el.classList.add('hp'); st.time.dataset.paused = '1'; }
   }
@@ -1042,23 +1049,25 @@ function approvalCard(C, ev, ts) {
 // The command or the change itself, not the raw JSON of the call.
 function askWhat(tool, a) {
   if (a.command) return String(a.command);
-  if (a.old_string != null || a.new_string != null) return a.file_path + '\n' + String(a.old_string || '').split('\n').map(l => '- ' + l).join('\n') + '\n' + String(a.new_string || '').split('\n').map(l => '+ ' + l).join('\n');
-  if (a.file_path && a.content != null) return a.file_path + '\n' + String(a.content);
+  if (a.file_path && a.content != null) return relPath(a.file_path) + '\n' + String(a.content);
   return '';
 }
 function buildApproval(C, ev, row) {
   const a = ev.args || {};
   const body = [];
   if (ev.tool === 'ExitPlanMode' && a.plan) { const pm = h('div', { class: 'md' }); pm.append(pagedPre(String(a.plan), 'out')); body.push(h('div', { class: 'lbl' }, 'Plan'), pm); }
+  else if (a.old_string != null || a.new_string != null) body.push(h('div', { class: 'lbl' }, relPath(a.file_path)), diffEl(lineDiff(String(a.old_string || ''), String(a.new_string || ''))));
   else body.push(pagedPre(askWhat(ev.tool, a) || ev.input, 'out'));
   const card = h('div', { class: 'approve', id: 'ap-' + ev.id, role: 'alertdialog', 'aria-label': 'Permission needed' },
-    h('h4', null, 'Axon wants to use ', h('code', null, ev.tool)), h('div', { class: 'why' }, (EXPLAIN[ev.tool] || 'This tool is not covered by your current permission rules.') + (ev.reason ? ' ' + ev.reason : '')), ...body);
+    ev.tool === 'ExitPlanMode' ? h('h4', null, 'Axon\u2019s plan is ready') : h('h4', null, 'Axon wants to use ', h('code', null, ev.tool)), h('div', { class: 'why' }, (EXPLAIN[ev.tool] || 'This tool is not covered by your current permission rules.') + (ev.reason ? ' ' + ev.reason : '')), ...body);
   const decide = (choice) => answerAsk(C, card, '/api/chat/approval', { id: ev.id, choice, args_hash: ev.args_hash });
+  const covers = ev.hard || ev.tool === 'ExitPlanMode' || onPhone() ? '' : ruleCovers(ev.rule), chat = covers && ruleCovers(ev.chat_rule);
+  const about = covers && h('div', { class: 'why' }, chat === covers ? '\u201cAllow in this chat\u201d and \u201cAlways allow\u201d cover ' + covers + '.' : '\u201cAllow in this chat\u201d covers ' + chat + '. \u201cAlways allow\u201d covers ' + covers + '.');
   card.append(h('div', { class: 'acts' },
     h('button', { class: 'btn primary', onclick: () => decide('once') }, ev.tool === 'ExitPlanMode' ? 'Approve plan' : 'Allow once'),
-    ev.hard || ev.tool === 'ExitPlanMode' || onPhone() ? null : h('button', { class: 'btn', title: 'Allow this tool for the rest of this session', onclick: () => decide('always') }, 'Always this session'),
-    ev.hard || ev.tool === 'ExitPlanMode' || onPhone() ? null : h('button', { class: 'btn', title: 'Saves this allow rule in the project file .axon/settings.local.json, so matching calls run without asking: ' + narrowRule(ev.tool, a), onclick: () => decide('rule') }, 'Always allow ' + narrowRule(ev.tool, a)),
-    h('button', { class: 'btn danger', onclick: () => decide('deny') }, 'Deny')));
+    covers ? h('button', { class: 'btn', title: 'Until this chat is closed: ' + ev.chat_rule, onclick: () => decide('always') }, 'Allow in this chat') : null,
+    covers ? h('button', { class: 'btn', title: 'Saved in the project file .axon/settings.local.json: ' + ev.rule, onclick: () => decide('rule') }, 'Always allow') : null,
+    h('button', { class: 'btn danger', onclick: () => decide('deny') }, 'Deny'), about || null));
   C.dock.append(card); decorate(card);
 }
 function approvalDone(C, ev, ts) {
@@ -1071,7 +1080,7 @@ function approvalDone(C, ev, ts) {
   const st = row.axStep; if (st) { st.waiting = Math.max(0, st.waiting - 1); if (!st.waiting) { st.hp = false; st.el.classList.remove('hp'); delete st.time.dataset.paused; if (ts != null && ap.ts != null) st.time.dataset.sub = String((+st.time.dataset.sub || 0) + Math.max(0, ts - ap.ts)); } }
   permNote(row, ASK_ENDED[ev.by] || (CHOICE_NOTE[ev.choice] || 'You answered') + (String(ev.by || '').startsWith('a phone') ? ' on ' + ev.by : ''), ev.choice === 'deny');
   if (ev.choice === 'deny') { row.classList.add('denied'); setToolState(row, 'bad'); }
-  else { setToolState(row, 'run'); if (ts != null) row.querySelector('.td').dataset.t0 = ts; }
+  else { setToolState(row, 'run'); row.querySelector('.ta').textContent = RUNNING_WORD(row.axName, row.axIn); if (ts != null) row.querySelector('.td').dataset.t0 = ts; }
 }
 function elicitCard(C, ev) {
   ensureTurn(C);
@@ -1131,7 +1140,7 @@ async function tailHistory(C, adopt) {
   if (!C.sid) return;
   try {
     const p = await api('/api/session/' + encodeURIComponent(C.sid) + '?after=' + C.lastIdx + '&limit=200');
-    if (p.meta) { C.meta = p.meta; if (C.meta.title && C.tab) setTabTitle(C.tab, C.meta.title.slice(0, 26)); if (typeof wbTitleSync === 'function') wbTitleSync(); }   // the chat's name, once it has one
+    if (p.meta) { C.meta = chatMeta(p.meta); if (C.meta.title && C.tab) setTabTitle(C.tab, C.meta.title.slice(0, 26)); if (typeof wbTitleSync === 'function') wbTitleSync(); }   // the chat's name, once it has one
     if (p.entries.length) { if (adopt) { C.lastIdx = p.entries[p.entries.length - 1].i; } else { historyNodes(p.entries, C).forEach(n => C.feed.append(n)); C.lastIdx = p.entries[p.entries.length - 1].i; } }
     return p.entries.length;
   } catch (e) { return 0; }
@@ -1140,11 +1149,11 @@ async function finishTurn(C, ev, ts, how) {
   const cur = C.cur;
   if (cur) {
     liveWriteDone(cur); finishThink(C, cur, ts); flushProse(cur);
-    cur.running = false; cur.stepText = ''; cur.waitStart = 0;
+    cur.running = false; cur.stepText = ''; cur.waitStart = 0; axHandReset(cur.step);      // no step comes after the last one
     const secs = ev && ev.duration_s != null ? Math.max(0, ev.duration_s - cur.waited) : (ts != null && cur.t0 != null ? Math.max(0, ts - cur.t0 - cur.waited) : null);
     if (ev) { cur.cost = ev.cost_usd != null ? ev.cost_usd : cur.cost; cur.costKnown = ev.cost_usd != null || cur.cost > 0; }
     const word = ev ? turnWord(ev.stop_reason) : '';
-    const stopped = !!(ev && ev.stop_reason === 'interrupted');   // the user pressed Stop: not a failure, and not an error box
+    const stopped = ev ? ev.stop_reason === 'interrupted' : how !== 'error';   // the user pressed Stop: not a failure, and not an error box
     cur.endNote = ev && !['Done'].includes(word) && !ev.is_error ? word : '';
     cur.title.textContent = ev && !ev.is_error ? (secs != null ? 'Worked for ' + axDur(secs) : 'Worked') : (!stopped && (how === 'error' || (ev && ev.is_error)) ? 'Failed' : 'Stopped') + (secs != null ? ' after ' + axDur(secs) : '');
     cur.el.textContent = ''; cur.el.removeAttribute('data-t0');
@@ -1153,6 +1162,7 @@ async function finishTurn(C, ev, ts, how) {
     cur.art.querySelectorAll('.step .mk.run, .step .mk.wait, .tool .mk.run, .tool .mk.wait').forEach(m => setMk(m, 'stop'));
     cur.art.querySelectorAll('.fib i.run, .fib i.wait').forEach(i => { i.className = 'stop'; });
     cur.art.querySelectorAll('.approve').forEach(a => a.remove()); C.dock?.replaceChildren();
+    for (const c of Object.values(cur.tools)) if (c.axText == null) c.axPanes.out.replaceChildren(h('span', { class: 'muted' }, 'No result: the turn ended first.'));
     cur.art.querySelectorAll('.hp').forEach(a => a.classList.remove('hp'));
     cur.art.querySelectorAll('.pgroup .ptitle').forEach(g => { g.textContent = g.textContent.replace(/^\d+ of (\d+) calls running in parallel$/, '$1 calls').replace(/^(\d+) calls running in parallel$/, '$1 calls'); });
     cur.art.querySelectorAll('.pgroup[data-state=run]').forEach(g => { g.dataset.state = 'stop'; });
@@ -1160,8 +1170,8 @@ async function finishTurn(C, ev, ts, how) {
     try { const u = typeof axTurnUsage === 'function' ? axTurnUsage(cur) : null; if (u && !cur.art.querySelector('.tusage')) cur.art.insertBefore(u, cur.art.querySelector(':scope > .mxa')); } catch (e) { console.warn('usage', e); }
     cur.art.dataset.done = '1';
     foldSteps(cur.art);   // the reply is finished: its steps stay, and its hover actions (Copy, Regenerate, Bookmark...) may show
-    if (stopped) cur.answer.append(notice('Stopped', ''));
-    else if (ev && ev.is_error) cur.answer.append(turnError(ev.result || ev.error || 'The turn failed.'));
+    if (stopped && ev) cur.answer.append(notice('Stopped', ''));
+    else if (ev && ev.is_error) cur.answer.append(turnError(ev.result || ev.error || 'The turn failed.', C));
     if (ev && ev.verification) cur.answer.append(notice(ev.verification.text, ''));     // what checked the changes (agent/evidence.py)
   }
   C.cur = null;
@@ -1219,6 +1229,12 @@ function buildComposer(C) {
     C.shellMode = ta.value.startsWith('!'); ta.classList.toggle('shellmode', C.shellMode); status.classList.toggle('on', C.shellMode);
     status.textContent = C.shellMode ? 'Shell mode: runs the command in the project folder, then Axon sees the output.' : SEND_HINT;
   };
+  // What is typed and not sent stays with its chat: through a reload, another tab, a closed window.
+  const draftKey = () => 'axon-draft:' + (C.sid || 'new:' + ((state.ws || {}).workspace || ''));
+  let draftT = 0; const keepDraft = () => { clearTimeout(draftT); draftT = 0; if (ta.value.trim()) lsSet(draftKey(), ta.value.slice(0, 100000)); else lsDel(draftKey()); };
+  const leaving = () => { if (draftT) keepDraft(); };
+  addEventListener('pagehide', leaving); onLeave(() => { leaving(); removeEventListener('pagehide', leaving); });
+  ta.addEventListener('input', () => { clearTimeout(draftT); draftT = setTimeout(keepDraft, 400); });
   let width = 0; new ResizeObserver(() => { if (root.clientWidth !== width) { width = root.clientWidth; auto(); } }).observe(root);      // a turned phone or a side panel wraps the lines anew
   const redrawChips = () => {
     chips.replaceChildren();
@@ -1313,10 +1329,11 @@ function buildComposer(C) {
     const text = ta.value.trim(); if (!text || C.locked) return;
     if (axPromptSlash(C, ta, text)) return;                  // a bare /prompt opens the saved prompts
     C.hist.push(text); C.hist = C.hist.slice(-80); lsSet(histKey, JSON.stringify(C.hist)); C.hpos = -1;
-    if (text.startsWith('!') && text.length > 1) { ta.value = ''; auto(); closePop(); return shellFromChat(C, text.slice(1).trim()); }
+    if (text.startsWith('!') && text.length > 1) { ta.value = ''; auto(); closePop(); keepDraft(); return shellFromChat(C, text.slice(1).trim()); }
     if (!(await typedFilesAreSafe(text))) { C.hist.pop(); return; }
-    ta.value = ''; auto(); closePop(); redrawChips();
+    ta.value = ''; auto(); closePop(); redrawChips(); keepDraft();
     C.atBottom = true;                       // sending is a reason to look at the newest reply
+    C.feed.querySelectorAll('.send-err').forEach(x => x.remove());
     send.disabled = true;
     try {
       await ensureChat(C);
@@ -1328,20 +1345,21 @@ function buildComposer(C) {
         if (r.session && (!location.hash || location.hash === '#/chat' || location.hash === '#/chat/')) { history.replaceState(null, '', '#/chat/' + encodeURIComponent(r.session)); if (C.tab) C.tab.hash = '#/chat/' + encodeURIComponent(r.session); savePrefs(); }
       }
     } catch (e) {
-      ta.value = text; auto();
-      if (/another terminal|read-only/i.test(e.message)) { C.meta = Object.assign(C.meta || {}, { held_by: { pid: '?', owner: 'terminal', started: Date.now() / 1000 } }); lockNote(C); }
-      else if (e.status === 412) { checkReady(); C.feed.append(errorBox(e.message)); }
-      else if (e.status !== 401) C.feed.append(errorBox('Could not send this message: ' + e.message));
-      stick(C); toast(e.status === 412 ? 'Chat is not set up: open Providers' : e.message);
+      if (!ta.value.trim()) { ta.value = text; auto(); keepDraft(); }      // not over something typed meanwhile
+      if (e.status === 423 || /another terminal/i.test(e.message)) { C.meta = Object.assign(C.meta || {}, { held_by: { pid: '?', owner: 'terminal', started: Date.now() / 1000 } }); lockNote(C); }
+      else if (e.status === 412) { checkReady(); C.feed.append(sendError(e.message)); }
+      else if (e.status !== 401) C.feed.append(sendError('Could not send this message, it is still in the message box. ' + e.message));
+      stick(C);
     } finally { send.disabled = false; const ae = document.activeElement; if (!ae || ae === document.body || root.contains(ae)) ta.focus(); }   // not out of a card or a dialog opened meanwhile
   }
   send.addEventListener('click', () => go(true));
   queueBtn.addEventListener('click', () => go(false));
   sendNow.addEventListener('click', async () => { C.lastQueued = null; await go(false); await stopTurn(C, { keep: C.lastQueued }); });
   // While Axon works the box offers Stop; once there is text, also the three ways of sending it.
-  const sync = setInterval(() => { const busy = !!(C.st && C.st.busy), typed = !!ta.value.trim(); queueBtn.hidden = !(busy && typed); sendNow.hidden = !(busy && typed); send.hidden = busy && !typed; send.textContent = busy ? 'Add to this turn' : 'Send'; }, 150);
+  const sync = setInterval(() => { const busy = !!(C.st && C.st.busy), typed = !!ta.value.trim(); const set = (el, k, v) => { if (el[k] !== v) el[k] = v; };      // a write that changes nothing still wakes everything that watches the page
+    set(queueBtn, 'hidden', !(busy && typed)); set(sendNow, 'hidden', !(busy && typed)); set(send, 'hidden', busy && !typed); set(send, 'textContent', busy ? 'Add to this turn' : 'Send'); }, 150);
   onLeave(() => clearInterval(sync));
-  setTimeout(() => { const pre = lsGet('axon-prefill'); if (pre) { lsSet('axon-prefill', ''); ta.value = pre; auto(); } ta.focus(); }, 50);
+  setTimeout(() => { const pre = lsGet('axon-prefill'); if (pre) lsSet('axon-prefill', ''); const text = pre || lsGet(draftKey()); if (text && !ta.value) { ta.value = text; auto(); } ta.focus(); }, 50);
   C.upload = upload;
   return h('div', { class: 'composer-wrap' }, C.dock, C.queueEl, root, (typeof cfForecastLine === 'function' ? cfForecastLine(C, ta) : null));
 }

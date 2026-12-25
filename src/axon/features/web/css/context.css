@@ -70,4 +70,4 @@
 .cx-row.lnk:hover,.cx-row.lnk:focus-within{color:var(--ink)}.cx-row.lnk:hover .cl{text-decoration:underline;text-decoration-color:var(--muted);text-underline-offset:3px}
 .cx-row.lnk a.cl:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:3px}
 .cx-peek{position:relative;z-index:1;background:none;border:0;color:var(--muted);cursor:pointer;padding:0 4px;font-size:10px;margin-left:2px;border-radius:3px}.cx-peek:hover{color:var(--ink)}.cx-peek[aria-expanded=true]{transform:rotate(90deg)}
-.cx-more{display:flex;gap:12px;margin-top:8px;padding-top:7px;border-top:1px solid var(--line);font-size:12.5px}.cx-more a{color:var(--info);text-decoration:none}.cx-more a:hover{text-decoration:underline}
+.cx-more{display:flex;gap:12px;margin-top:8px;padding-top:7px;border-top:1px solid var(--line);font-size:12.5px}.cx-more a{color:var(--link);text-decoration:none}.cx-more a:hover{text-decoration:underline}

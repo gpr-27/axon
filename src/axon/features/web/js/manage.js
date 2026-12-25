@@ -191,7 +191,7 @@ async function viewSessions() {
     const search = h('input', { class: 'search', id: 'search', type: 'search', placeholder: 'Search chats  ( / )', value: SS.q, 'aria-label': 'Search chats' });
     const fullBox = h('input', { type: 'checkbox', id: 'sess-full', checked: SS.full });
     const groupBox = h('input', { type: 'checkbox', id: 'sess-group', checked: SS.group });
-    const sortSel = h('select', { 'aria-label': 'Sort by' }, [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['cost', 'Most expensive'], ['length', 'Longest'], ['name', 'Name A to Z']].map(([v, l]) => h('option', { value: v, selected: SS.sort === v }, l)));
+    const sortSel = h('select', { 'aria-label': 'Sort by' }, [['newest', 'Newest first'], ['oldest', 'Oldest first'], ...(COST_ON ? [['cost', 'Most expensive']] : []), ['length', 'Longest'], ['name', 'Name A to Z']].map(([v, l]) => h('option', { value: v, selected: SS.sort === v }, l)));
     const tagSel = h('select', { 'aria-label': 'Tag' }), modelSel = h('select', { 'aria-label': 'Model' });
     const starBtn = h('button', { class: 'btn', type: 'button', 'aria-pressed': String(SS.starred) }, 'Starred only');
     main.append(h('div', { class: 'filters' }, search, sortSel, starBtn, tagSel, modelSel));
@@ -252,12 +252,12 @@ async function viewSessions() {
         h('a', { class: 'mg-main', href: '#/chat/' + encodeURIComponent(s.id), title: 'Open this chat' },
           h('div', { class: 'ti' }, s.title, s.live ? h('span', { class: 'live' }, 'live') : null),
           h('div', { class: 'meta' }, state.sessionScope === 'all' ? s.project + ' · ' : '', s.tags.map(t => h('span', { class: 'tag' }, t)), s.snippet ? h('span', { class: 'snip' }, s.snippet) : null)),
-        h('span', { class: 'muted hide-s mg-model' }, s.model), h('span', { class: 'num hide-s' }, s.messages + ' msg'), h('span', { class: 'num' }, usd(s.cost)), h('span', { class: 'num hide-s', title: new Date(s.updated * 1000).toLocaleString() }, age(s.updated)), menu);
+        h('span', { class: 'muted hide-s mg-model' }, s.model), h('span', { class: 'num hide-s' }, s.messages + ' msg'), h('span', { class: 'num' }, COST_ON ? usd(s.cost) : ''), h('span', { class: 'num hide-s', title: new Date(s.updated * 1000).toLocaleString() }, age(s.updated)), menu);
       return row;
     }
     function draw() {
       const d = lastData;
-      sub.textContent = d ? total.toLocaleString() + (total === d.scope_total ? '' : ' of ' + d.scope_total.toLocaleString()) + (d.scope_total === 1 ? ' chat' : ' chats') + (state.sessionScope === 'all' ? ' across all projects' : ' in this project') + (d.cost ? ' · ' + usd(d.cost) : '') : '';
+      sub.textContent = d ? total.toLocaleString() + (total === d.scope_total ? '' : ' of ' + d.scope_total.toLocaleString()) + (d.scope_total === 1 ? ' chat' : ' chats') + (state.sessionScope === 'all' ? ' across all projects' : ' in this project') + (COST_ON && d.cost ? ' · ' + usd(d.cost) : '') : '';
       const note = document.getElementById('sess-note');
       const capNote = d && d.cut_off ? 'Only the newest ' + d.cut_off.limit.toLocaleString() + ' chats of ' + d.cut_off.projects.join(', ') + ' are listed here; older ones are still on disk and are not shown. ' : '';
       if (note) note.textContent = capNote + (d && d.full ? (d.full.truncated ? 'Showing the first matches inside chats; narrow the search to see the rest.' : 'Searched ' + d.full.files.toLocaleString() + ' chats in ' + (d.full.ms / 1000).toFixed(1) + 's') + (d.full.encrypted ? ' · ' + d.full.encrypted + ' encrypted chats cannot be searched' : '') : '');

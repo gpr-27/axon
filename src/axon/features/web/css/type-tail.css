@@ -10,4 +10,5 @@ body,input,select,textarea,button{font-family:var(--font-ui)}
 body{font-size:14px;line-height:1.55;font-variant-numeric:tabular-nums}
 .kv dt,.lbl,.cat,.sub,.note,.muted,.tag,.kbd{font-size:12px}
 em,i,cite,address{font-style:normal}
+.md em{font-style:italic}   /* the interface has no slanted text, but an answer's emphasis must be seen */
 .ap-lab span,.ap-ctl select,.ap-ctl input[type=text]{font-size:13px}.ap-code .cap{font-size:12px}

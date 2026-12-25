@@ -115,6 +115,20 @@ def test_rename_star_tag(c, env):
     assert post(c, "/api/manage/sessions/update", {"id": sid, "starred": "yes"})[0] == 400
 
 
+def test_archive_and_undo_keep_the_place_in_the_list(c, env):
+    sid = env.ids["refactor"]
+    f = sess_dir(env) / sid / "session.jsonl"
+    before = f.stat().st_mtime
+
+    def row():
+        return next(r for r in c.json("/api/sessions")["sessions"] if r["id"] == sid)
+    assert row()["archived"] is False
+    assert post(c, "/api/manage/sessions/update", {"id": sid, "archived": True})[0] == 200 and row()["archived"] is True
+    assert post(c, "/api/manage/sessions/update", {"id": sid, "archived": False, "title": "Kept"})[0] == 200 and row()["archived"] is False
+    assert f.stat().st_mtime == before            # tidying up is not activity: the chat does not jump to the top
+    assert post(c, "/api/manage/sessions/update", {"id": sid, "archived": "yes"})[0] == 400
+
+
 def test_update_other_project_session(c, env):
     st, r = post(c, "/api/manage/sessions/update", {"id": OTHER, "title": "Renamed elsewhere"})
     assert st == 200

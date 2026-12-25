@@ -34,6 +34,7 @@ function h(tag, props, ...kids) {
   return el;
 }
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsDel = (k) => { try { localStorage.removeItem(k); } catch (e) { /* storage may be blocked */ } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* storage may be blocked */ } };
 
 let AUTH_LOST = false;
@@ -50,7 +51,7 @@ async function api(path, body) {
   const opts = { credentials: 'same-origin' };
   if (body !== undefined) { opts.method = 'POST'; opts.headers = { 'Content-Type': 'application/json' }; opts.body = JSON.stringify(body); }
   let r;
-  try { r = await fetch(path, opts); } catch (e) { throw new ApiError(onPhone() ? 'Could not reach the computer. Check that this phone is on the same network. If Axon was closed or phone access turned off there, type /phone in Axon to turn it on.' : 'Could not reach Axon. Is it still running? Run axon open again if not.', 0); }
+  try { r = await fetch(path, opts); netState(true); } catch (e) { netState(false); throw new ApiError(onPhone() ? 'Could not reach the computer. Check that this phone is on the same network. If Axon was closed or phone access turned off there, type /phone in Axon to turn it on.' : 'Could not reach Axon. Is it still running? Run axon open again if not.', 0); }
   let data = null;
   try { data = await r.json(); } catch (e) { /* non-json */ }
   if (r.status === 401) { authLost(); throw new ApiError('Signed out', 401, data); }
@@ -69,7 +70,35 @@ function age(ts) {
   if (d < 129600) return Math.round(d / 3600) + 'h ago'; if (d < 86400 * 45) return Math.round(d / 86400) + 'd ago';
   return new Date(ts * 1000).toLocaleDateString();
 }
-function toast(msg) { const t = h('div', { class: 'toast', role: 'status' }, msg); document.body.append(t); setTimeout(() => t.remove(), 3500); }
+// One message at a time: a second one takes the place of the first, and a long one stays long enough to read.
+function toast(msg) {
+  document.querySelectorAll('.toast').forEach(t => t.remove());
+  const t = h('div', { class: 'toast', role: 'status' }, msg);
+  document.body.append(t); setTimeout(() => t.remove(), Math.max(3500, Math.min(9000, String(msg).length * 60)));
+}
+// ---------- is Axon still there? ----------
+// Every request and every live stream reports here. Two misses in a row show a bar over the page; it goes away by itself.
+const NET = { down: 0, timer: 0, bar: null };
+function netState(ok) {
+  if (ok) {
+    if (!NET.down) return;
+    clearInterval(NET.timer); const shown = NET.bar; NET.down = 0; NET.bar = null;
+    if (shown) { shown.remove(); if (window.axAnnounce) window.axAnnounce('Connected again'); }
+    if (!UI.built) return;
+    axReload(); for (const t of UI.tabs) if (t.C) refreshState(t.C, true);
+    return;
+  }
+  if (NET.down || AUTH_LOST) return;
+  NET.down = Date.now(); NET.timer = setInterval(netTry, 2500); setTimeout(netTry, 400);
+}
+async function netTry() {
+  if (!NET.down) return;
+  try { const r = await fetch('/api/info', { credentials: 'same-origin', cache: 'no-store' }); if (r.status === 401) { clearInterval(NET.timer); authLost(); } else netState(true); return; } catch (e) { /* still away */ }
+  const center = document.getElementById('center'); if (!NET.down || !center) return;
+  const long = Date.now() - NET.down > 12000, text = onPhone() ? 'The computer cannot be reached. This page connects again by itself.' : long ? 'Axon cannot be reached. If you closed it, start it again with axon open; this page then connects by itself.' : 'Axon cannot be reached. Connecting again\u2026';
+  if (!NET.bar) { NET.bar = h('div', { class: 'netbar', role: 'status' }, h('span'), h('button', { class: 'btn', type: 'button', onclick: netTry }, 'Try now')); center.before(NET.bar); }
+  if (NET.bar.firstChild.textContent !== text) NET.bar.firstChild.textContent = text;
+}
 
 // ---------- chrome ----------
 function theme() { return document.documentElement.getAttribute('data-theme'); }
@@ -209,7 +238,7 @@ async function viewExtensions() {
       agents: ['Agents', [{ label: 'Agent', key: 'name' }, { label: 'Model', key: 'model' }, { label: 'Source', cls: 't', key: 'source' }, { label: 'Description', cls: 't', key: 'description' }, { label: '', fmt: r => acts(btn('Show', '/agents show ' + q(r.name)), r.source !== 'builtin' && !/^plugin/.test(r.source) ? btn('Delete', '/agents delete ' + q(r.name), 'Delete the agent ' + r.name + '?', 'danger') : null, agentVersions(r)) }], 'No agents.', [addAgent, () => acts(btn('Check agent files', '/agents check'))]],
       commands: ['Slash commands', [{ label: 'Command', key: 'name' }, { label: 'Description', cls: 't', key: 'description' }], 'None.', []],
     };
-    const mcpState = (r) => (r.approval === 'pending' ? 'waiting for your approval' : r.status) + (r.tools != null ? ' · ' + r.tools + ' tools' : '') + (r.error ? ' · ' + r.error : '');
+    const mcpState = (r) => (r.approval === 'pending' ? 'waiting for your approval' : r.status) + (r.tools != null ? ' · ' + axPlural(r.tools, 'tool') : '') + (r.error ? ' · ' + r.error : '');
     defs.mcp.push((rows) => blocks(rows, r => r.name + '  (' + r.scope + ', ' + r.type + ')', r => mcpState(r) + '\n' + r.target, mcpRow, defs.mcp[2]));
     defs.skills.push((rows) => blocks(rows, r => '/' + r.name + '  (' + r.scope + (r.plugin ? ', from ' + r.plugin : '') + ')', r => r.description || '', r => defs.skills[1][4].fmt(r), defs.skills[2]));
     defs.plugins.push((rows) => blocks(rows, r => r.name + '  ' + (r.version || '') + '  (' + (r.enabled ? 'enabled' : 'disabled') + ', ' + r.scope + ')', r => Object.entries(r.components).map(([k, v]) => v + ' ' + k).join(', ') + (r.description ? ' · ' + r.description : ''), r => defs.plugins[1][5].fmt(r), defs.plugins[2]));

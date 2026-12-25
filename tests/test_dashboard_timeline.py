@@ -43,9 +43,9 @@ def test_durations_are_honest():
 
 
 def test_a_running_sentence_and_chips_replace_the_raw_log_line():
-    src = "\n".join(_fn(n) for n in ("axQ", "axPath", "axPlural", "axLines", "axCount", "axExit", "axTests", "axGrep", "axFirstLine", "axCardModel", "axRunning"))
+    src = "\n".join(_fn(n) for n in ("axQ", "relPath", "axPath", "axPlural", "axLines", "axCount", "axExit", "axTests", "axGrep", "axFirstLine", "axCardModel", "axRunning"))
     ax_sent = re.search(r"^const AX_SENT = \{.*?^\};\n", APP_JS, re.S | re.M).group(0)
-    out = _node(ax_sent + src + """
+    out = _node("const state = {};\n" + ax_sent + src + """
 const e = axCardModel('Edit', {file_path: 'a/b.py', old_string: 'x\\ny', new_string: 'x\\nz\\nw'}, 'Edited', false, null);
 const g = axCardModel('Grep', {pattern: 'q'}, 'a.py:1:q\\nb.py:2:q', false, null);
 const b = axCardModel('Bash', {command: 'ls'}, 'ok', false, null);

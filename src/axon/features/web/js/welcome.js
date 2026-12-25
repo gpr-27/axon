@@ -133,7 +133,7 @@ function overviewFill(body, d) {
   const link = (text, fn, title) => h('button', { class: 'linkbtn', type: 'button', title: title || '', onclick: fn }, text);
   const rows = [];
   const f = d.files; const langs = f.languages.slice(0, 4).map(l => l.name + ' ' + Math.round(l.pct) + '%').join(', ');
-  rows.push(['Files', h('div', null, link(f.count.toLocaleString() + (f.truncated ? '+' : '') + ' files', () => wbOpen('files'), 'Open the Files panel'),
+  rows.push(['Files', h('div', null, link(f.count.toLocaleString() + (f.truncated ? '+' : '') + (f.count === 1 ? ' file' : ' files'), () => wbOpen('files'), 'Open the Files panel'),
     f.languages.length ? vzSegments(f.languages.slice(0, 6).map(l => ({ name: l.name, value: l.pct, text: Math.round(l.pct) + '%' })), { label: 'Languages' }) : null)]);
   const g = d.git;
   if (!g.repo) rows.push(['Git', 'Not a git repository.']);
