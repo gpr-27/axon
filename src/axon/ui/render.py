@@ -1091,7 +1091,7 @@ def error_lines(error: str) -> list[str]:
     text = _RETRY_HINT_RE.sub("", _clean(error)).strip()
     text = re.sub(r"\s+(?=(?:Details|How to fix|Fix): )", "\n", text)
     lines = [" ".join(line.split()) for line in text.split("\n")]
-    return [line for line in lines if line and line.lower() not in ("details: error", "how to fix:")]
+    return list(dict.fromkeys(line for line in lines if line and line.lower() not in ("details: error", "how to fix:")))
 
 
 def footer_rows(stop_reason: str, elapsed: float | None, parts: list[str], *, railed: bool = True,

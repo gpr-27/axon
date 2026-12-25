@@ -346,12 +346,13 @@ def _same_project(record_project: str, here: str) -> bool:
     return _project_of(record_project) == here
 
 
-def history_entries(limit: int = HISTORY_LIMIT, cwd: str | None = None) -> tuple[list[str], dict[str, dict[int, str]]]:
+def history_entries(limit: int = HISTORY_LIMIT, cwd: str | None = None, everywhere: bool = False) -> tuple[list[str], dict[str, dict[int, str]]]:
     """One prompt history for the whole project folder, across all of its chats.
 
     Returns (prompts oldest-first, {prompt: {chip number: stored paste id}}). Records written from the project
     root or any folder below it count; records without a project count everywhere. This session's prompts come
-    last, and duplicates collapse to their most recent position. The legacy ~/.axon/history file is still read."""
+    last, and duplicates collapse to their most recent position. The legacy ~/.axon/history file is still read.
+    With *everywhere* the prompts of all projects."""
     try:
         from axon.storage import history_project
         root = history_project(Path(cwd or os.getcwd()))
@@ -364,7 +365,7 @@ def history_entries(limit: int = HISTORY_LIMIT, cwd: str | None = None) -> tuple
         for rec in _read_records(path):
             text = str(rec.get("display") or rec.get("text") or "")
             proj = rec.get("project") or rec.get("cwd")
-            if not text or (proj and not _same_project(str(proj), here)):
+            if not text or (proj and not everywhere and not _same_project(str(proj), here)):
                 continue
             entries.append(text)
             stored = rec.get("pastes")
@@ -703,8 +704,13 @@ class EditorState:
     yank_idx: int = 0
     pastes: dict[int, str] = field(default_factory=dict)
     search: str | None = None  # Ctrl+R query while searching
-    search_hit: int = -1
-    search_saved: tuple[str, int] = ("", 0)
+    effort: str = ""           # set by the effort keys: what the status line shows until the next prompt
+    search_saved: tuple[str, int, dict[int, str]] = ("", 0, {})
+    search_hits: list[str] = field(default_factory=list)       # Ctrl+R: the prompts that match, the newest first
+    search_at: int = -1                                        # which of them is in the box
+    search_everywhere: bool = False
+    _search_pool: tuple[list[str], dict[str, dict[int, str]]] = field(default_factory=lambda: ([], {}))
+    _loaded_pastes: dict[str, str | None] = field(default_factory=dict)
     vim: Any = None            # axon.ui.vim.VimState when vim mode is on
     status_rows: list[str] = field(default_factory=list)  # custom / built-in status line
     ghost: str = ""            # suggested next prompt shown dim in the empty bar (never part of the buffer)
@@ -1008,7 +1014,11 @@ class EditorState:
             from axon.storage import load_paste
         except ImportError:
             return {}
-        found = {n: load_paste(paste_id) for n, paste_id in self.history_pastes.get(entry, {}).items()}
+        ids = self.history_pastes.get(entry) or (self._search_pool[1].get(entry) if self.search is not None else None) or {}
+        for paste_id in ids.values():
+            if paste_id not in self._loaded_pastes:
+                self._loaded_pastes[paste_id] = load_paste(paste_id)
+        found = {n: self._loaded_pastes[paste_id] for n, paste_id in ids.items()}
         return {n: text for n, text in found.items() if text is not None}
 
     def _remember_chips(self, entry: str) -> None:
@@ -1024,25 +1034,45 @@ class EditorState:
 
     def search_start(self) -> None:
         self.search = ""
-        self.search_hit = -1
-        self.search_saved = (self.buf, self.pos)
+        self.search_everywhere = False
+        self.search_saved = (self.buf, self.pos, dict(self.pastes))
+        self._search_pool = (self.history, self.history_pastes)
+        self.search_hits, self.search_at = self._search_matches(), -1
 
-    def search_update(self, older: bool = False) -> None:
-        """Find the newest (or next older) history entry containing the search query."""
+    def _search_matches(self) -> list[str]:
+        """Earlier prompts with the query in them or in the text pasted into them, the newest first."""
         q = (self.search or "").lower()
-        start = (self.search_hit - 1) if (older and self.search_hit >= 0) else len(self.history) - 1
-        for i in range(start, -1, -1):
-            if q in self.history[i].lower():
-                self.search_hit = i
-                self.set_text(self.history[i])
-                return
-        if not older:
-            self.search_hit = -1
-            self.set_text(*self.search_saved)
+        history, pastes = self._search_pool
+        return [h for h in reversed(history)
+                if q in h.lower() or (h in pastes and any(q in text.lower() for text in self._recalled_pastes(h).values()))]
+
+    def search_update(self, step: int = 0) -> None:
+        """Go to the newest match of what is typed, or with *step* to the next older (1) or newer (-1) one."""
+        if step:
+            if 0 <= self.search_at + step < len(self.search_hits):
+                self.search_at += step
+        else:
+            self.search_hits = self._search_matches()
+            self.search_at = 0 if self.search_hits and self.search else -1
+        if self.search_at >= 0:
+            self.set_text(self.search_hits[self.search_at])
+            self.pastes = self._recalled_pastes(self.buf)
+        else:
+            self._search_restore()
+
+    def search_scope(self) -> None:
+        """Search the prompts of every project, or only of this one again."""
+        self.search_everywhere = not self.search_everywhere
+        self._search_pool = history_entries(everywhere=True) if self.search_everywhere else (self.history, self.history_pastes)
+        self.search_update()
+
+    def _search_restore(self) -> None:
+        self.set_text(self.search_saved[0], self.search_saved[1])
+        self.pastes = dict(self.search_saved[2])
 
     def search_end(self, accept: bool) -> None:
         if not accept:
-            self.set_text(*self.search_saved)
+            self._search_restore()
         self.search = None
         self.dismissed = True
 
@@ -1284,6 +1314,30 @@ def status_line(mode: str, chrome: PromptChrome, width: int, vim_label: str = ""
     return f"  {left}"
 
 
+def _search_rows(st: EditorState, cols: int, max_rows: int) -> list[str]:
+    """Ctrl+R: the search line, the matches with the current one marked, and the keys."""
+    from axon.ui.picker import fold_hint
+    hits, at = st.search_hits, st.search_at
+    where = "all projects" if st.search_everywhere else "this project"
+    count = f"{max(at, 0) + 1} of {len(hits)}" if hits else f"{ROSE}no match{RST}"
+    out = [f"  {GOLD}Search earlier prompts:{RST} {WHITE}{st.search}{RST}{CYAN}▏{RST}  {DARK_SLATE}{count}{DARK_SLATE} · {where}{RST}"]
+    first = max(0, min(at - max_rows // 2, len(hits) - max_rows))
+    q = (st.search or "").lower()
+    for i, hit in enumerate(hits[first:first + max_rows], first):
+        text = " ".join(hit.split())
+        if q and q not in text.lower():                   # the match is inside pasted text: show that place
+            pasted = next((t for t in st._recalled_pastes(hit).values() if q in t.lower()), "")
+            spot = max(0, pasted.lower().find(q) - 20)
+            text += f" · {' '.join(pasted[spot:spot + 80].split())}"
+        elif q and text.lower().find(q) > cols - 20:      # far into a long prompt
+            text = "…" + text[text.lower().find(q) - 20:]
+        mark, color = (f"{MINT}{BOLD}❯{RST}", BOLD + WHITE) if i == at else (" ", SLATE)
+        out.append(safe_ansi_truncate(f"  {mark} {color}{plat.truncate_ansi(text, cols - 6)}{RST}", cols - 1))
+    other = "this project only" if st.search_everywhere else "all projects"
+    return out + [f"  {DARK_SLATE}{row}{RST}" for row in
+                  fold_hint(f"↑↓ move · enter run · tab edit · ctrl+a {other} · ctrl+c cancel", cols - 4)]
+
+
 def render_popup(pop: Popup, cols: int, max_rows: int) -> list[str]:
     n = len(pop.items)
     visible = max(1, min(8, max_rows, n))
@@ -1421,13 +1475,12 @@ def build_frame(st: EditorState, chrome: PromptChrome) -> tuple[list[str], tuple
             lines.append(f"  {lead}{styled}")
     cursor = (1 + crow - first, 2 + pw + ccol)
     lines.append(f"  {rule_color}{'─' * width}{RST}")
+    chrome.effort = st.effort or chrome.effort
     lines.append(status_line(st.mode, chrome, width, st.vim.label if st.vim is not None and not chrome.hide_vim else ""))
     for row in st.status_rows:
         lines.append(safe_ansi_truncate(row, cols - 1))
     if st.search is not None:
-        found = "" if st.search_hit >= 0 or not st.search else f"  {ROSE}no match{RST}"
-        lines.append(f"  {GOLD}reverse-i-search:{RST} {WHITE}{st.search}{RST}{CYAN}▏{RST}{found}  "
-                     f"{DARK_SLATE}ctrl+r older · enter run · tab/esc edit · ctrl+c cancel{RST}")
+        lines += _search_rows(st, cols, max(1, min(6, rows_total - len(lines) - 4)))
     elif st.notice:
         lines.append(f"  {DARK_SLATE}{st.notice}{RST}")
     pop = st.popup()
@@ -1724,7 +1777,11 @@ class PromptEditor:
         st = self.st
         assert st.search is not None
         if key == "ctrl-r":
-            st.search_update(older=True)
+            st.search_update(step=1)
+        elif key in ("up", "down"):
+            st.search_update(step=1 if key == "down" else -1)
+        elif key == "ctrl-a":
+            st.search_scope()
         elif key == "backspace":
             st.search = st.search[:-1]
             st.search_update()
@@ -1909,6 +1966,12 @@ class PromptEditor:
             elif not on:
                 st.vim = None
             st.notice = f"vim mode {'on' if on else 'off'}"
+        elif action in ("app:effortUp", "app:effortDown"):
+            from axon.commands.model_cmds import step_effort
+            agent = _prompt_agent()
+            if agent is not None:
+                st.notice = step_effort(agent, 1 if action == "app:effortUp" else -1)
+                st.effort = str(agent.settings.effort)
         elif action in _ACTION_COMMANDS:
             return ("keep", _ACTION_COMMANDS[action])     # a panel: the draft and vim state come back afterwards
         elif action == "chat:externalEditor":

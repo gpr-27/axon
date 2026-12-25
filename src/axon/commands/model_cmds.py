@@ -248,6 +248,19 @@ _EFFORT_ALIASES = {
 _EFFORT_DESC = {"reflex": "fast, minimal reasoning", "balanced": "standard depth", "synapse": "deep analysis", "quantum": "maximum reasoning"}
 
 
+def step_effort(agent: Any, step: int) -> str:
+    """One effort step up or down, of those the model takes. Returns the line to show under the prompt."""
+    from axon.providers.model_caps import offered_efforts
+    offered = offered_efforts(str(agent.settings.model), tuple(_EFFORTS))
+    now = _EFFORT_ALIASES.get(str(agent.settings.effort).lower(), "quantum")
+    at = offered.index(now) if now in offered else len(offered) - 1
+    chosen = offered[max(0, min(at + step, len(offered) - 1))]
+    if chosen == now:
+        return f"effort is {now}, the {'highest' if step > 0 else 'lowest'} this model takes"
+    update_settings(agent, effort=chosen)
+    return f"effort: {chosen} · {_EFFORT_DESC[chosen]}"
+
+
 @command("effort", category=CAT, description="Reasoning effort: reflex | balanced | synapse | quantum",
          usage="/effort [reflex|balanced|synapse|quantum]   (aliases: low, medium, high, max)\n/effort auto      back to the default effort\n/effort status    show the current effort")
 def handle_effort(agent: Any, arg: str) -> CommandResult:
