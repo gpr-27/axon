@@ -122,6 +122,12 @@ def patch_paths(patch: Any, keep_prefixed: bool = False) -> list[str]:
         return []
     lines = patch.replace("\r\n", "\n").split("\n")
     out: list[str] = []
+    for line in lines:                         # the "*** Update File: x" form names files as they are
+        m = re.match(r"^\*\*\* (?:Add File:|Update File:|Delete File:|Move to:)\s*(.+)$", line)
+        p = m.group(1).split("\t")[0].strip() if m else ""
+        p = p[1:-1] if len(p) >= 2 and p[0] == p[-1] == '"' else p
+        if p and p not in out:
+            out.append(p)
     for i, line in enumerate(lines[:-1]):
         if not (line.startswith("--- ") and lines[i + 1].startswith("+++ ")):
             continue
@@ -885,6 +891,12 @@ def path_matches(pattern: str, path: str, workspace: Path | None = None, *, anch
     return any(_one_pattern_matches(p, fold(t)) for p in folded for t in (requested, resolved))
 
 
+def web_address(url: Any) -> str:
+    """The address WebFetch goes to: ``x.com/page`` and ``www.x.com`` are https addresses without their beginning."""
+    text = str(url or "").strip()
+    return "https://" + text if re.match(r"[\w-]+(\.[\w-]+)*\.[A-Za-z]{2,}\.?(:\d+)?([/?#]|$)", text) else text
+
+
 def domain_matches(rule_domain: str, host: str) -> bool:
     """``x.com`` is that host and its subdomains, ``*.x.com`` any subdomain at any depth but not x.com, ``*`` every host; any
     other ``*`` stays between two dots, so example.* never matches example.evil.com. A trailing dot is dropped."""
@@ -1031,11 +1043,7 @@ class Rule:
             return fnmatch.fnmatchcase(kind_name, pat.lower())
 
         if pat.startswith("domain:"):
-            url = str(args.get("url", "")).strip()
-            if url.startswith("www."):
-                url = "https://" + url         # WebFetch fetches "www.x.com/..." as https://www.x.com/...
-            host = urlparse(url).hostname or ""
-            return domain_matches(pat[len("domain:"):], host)
+            return domain_matches(pat[len("domain:"):], urlparse(web_address(args.get("url"))).hostname or "")
 
         if tool_name == "Git":
             sub, extra, folder = git_call(args)

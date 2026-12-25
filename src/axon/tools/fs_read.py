@@ -13,7 +13,7 @@ from typing import Any, ClassVar
 from axon import envvars
 from axon.errors import ToolError
 from axon.tools.base import (
-    Tool, ToolContext, cap_text, default_summary, display_path, human_size, int_arg, output_cap, plural, resolve_path,
+    Tool, ToolContext, cap_text, default_summary, display_path, human_size, int_arg, missing_hint, output_cap, plural, resolve_path,
 )
 from axon.tools import file_formats as ff
 from axon.tools.textio import is_binary_bytes, MAX_TEXT_BYTES
@@ -204,8 +204,7 @@ class ReadTool(Tool):
 
         p = resolve_path(ctx, raw_path, allow_git_read=True)
         if not p.exists():
-            hint = self._suggest(p, ctx)
-            raise ToolError(f"File not found: {raw_path}{hint}")
+            raise ToolError(f"File not found: {raw_path}{missing_hint(ctx, p)}")
         if p.is_dir():
             raise ToolError(f"Path is a directory, not a file: {raw_path}. Use Ls or Glob to list it.")
 
@@ -467,17 +466,3 @@ class ReadTool(Tool):
         cut = len(re.findall(r" \.\.\.\[line truncated, \d+ more chars\]$", output, re.M))
         long_lines = f" · {plural(cut, 'long line')} cut" if cut else ""
         return f"{plural(len(nums), 'line')} · {human_size(size)}{rng}{long_lines}"
-
-    @staticmethod
-    def _suggest(p: Path, ctx: ToolContext) -> str:
-        parent = p.parent
-        if not parent.is_dir():
-            return ""
-        try:
-            stem = p.stem.lower()
-            cands = [c.name for c in parent.iterdir() if c.is_file() and (c.stem.lower() == stem or stem in c.name.lower())]
-        except OSError:
-            return ""
-        if cands:
-            return f". Did you mean: {', '.join(sorted(cands)[:5])}?"
-        return ""

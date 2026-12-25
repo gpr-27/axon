@@ -4,6 +4,9 @@ WebFetch: fetch a URL and return readable markdown-ish text (HTML), pretty JSON,
 from __future__ import annotations
 
 import json
+import re
+import tempfile
+from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
@@ -14,11 +17,24 @@ from axon.tools.base import Tool, ToolContext, cap_text, default_summary, int_ar
 DEFAULT_MAX_CHARS = 25_000
 
 
+def _pdf_text(res: _http.FetchResult) -> str:
+    from axon.tools import pdfread
+    from axon.tools.fs_read import extract_pdf_text
+    if res.truncated:
+        raise ToolError(f"The PDF at {res.url} is larger than 5 MB, so it cannot be read here. Download it with Bash (curl -LO) and use Read.")
+    with tempfile.TemporaryDirectory(prefix="axon-pdf-") as d:
+        path = Path(d) / "page.pdf"
+        path.write_bytes(res.raw)
+        got = pdfread.extract_pages(path, 1, None)
+    text = got[0] if got else extract_pdf_text(res.raw)[0]
+    return text.strip() or "(The PDF has no text in it: it may be a scan. Download it with Bash (curl -LO) and use Read to see its pages.)"
+
+
 class WebFetchTool(Tool):
     name: ClassVar[str] = "WebFetch"
     description: ClassVar[str] = (
         "Fetch a URL (http/https) and return its content as readable text: HTML is converted to markdown-like text "
-        "(headings, lists, code blocks, links), JSON is pretty-printed. Use for documentation pages, API references, "
+        "(headings, lists, code blocks, links), JSON is pretty-printed, a PDF gives its text. Use for documentation pages, API references, "
         "READMEs or raw files. `prompt` states what you are looking for and is echoed with the result to focus your "
         "reading. Large pages are truncated (max_chars, default 25000); use start_char to read further. "
         "Private network addresses are refused, and servers on this computer unless the user allowed their port. "
@@ -40,12 +56,10 @@ class WebFetchTool(Tool):
     default_permission: ClassVar[str] = "ask"
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        url = str(args.get("url") or "").strip()
+        from axon.permissions.rules import web_address
+        url = web_address(args.get("url"))
         if not url:
             raise ToolError("WebFetch requires 'url'.")
-
-        if url.startswith("www."):
-            url = "https://" + url
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             raise ToolError(f"Invalid URL '{url}'. Must start with http:// or https://.")
@@ -68,8 +82,10 @@ class WebFetchTool(Tool):
                 body = json.dumps(json.loads(res.text), indent=2, ensure_ascii=False)
             except ValueError:
                 body = res.text
-        elif ctype.startswith(("text/", "application/xml", "application/javascript")) or not ctype:
-            body = res.text
+        elif "pdf" in ctype or res.raw.startswith(b"%PDF-"):
+            body = _pdf_text(res)
+        elif not ctype.startswith(("image/", "audio/", "video/", "font/")) and "\0" not in res.text and res.text.count("\ufffd") <= len(res.text) // 100:
+            body = res.text            # YAML, TOML, scripts and feeds come with all kinds of types
         else:
             return (f"[WebFetch {res.url}: HTTP {res.status}, content-type {res.content_type or 'unknown'} is binary "
                     f"and cannot be shown as text.]")
@@ -98,7 +114,6 @@ class WebFetchTool(Tool):
     def summarize(self, args: dict[str, Any], output: str, is_error: bool = False) -> str:
         if is_error:
             return default_summary(output, True)
-        import re
         m = re.search(r"^HTTP (\d+) · (.*?) · ([\d,]+) chars", output, re.M)
         if not m:
             return default_summary(output, False)

@@ -5,6 +5,7 @@ subagents, and provider schema generation (Anthropic / OpenAI function format).
 from __future__ import annotations
 
 import copy
+import json
 import math
 from fnmatch import fnmatchcase
 from typing import Any, Iterable, Iterator
@@ -267,7 +268,7 @@ _EXTRA_ARGS: dict[str, dict[str, str | None]] = {
     "MultiEdit": {"file_path": "path"},
     "LSP": {"file_path": "path"},
     "Patch": {"diff": "patch"},
-    "NotebookEdit": {"path": "notebook_path", "source": "new_source", "action": "edit_mode"},
+    "NotebookEdit": {"cell_number": "cell_index", "path": "notebook_path", "source": "new_source", "action": "edit_mode"},
     "Grep": {"case_insensitive": "-i"},
     "BashOutput": {"bash_id": "shell_id"},
     "KillShell": {"bash_id": "shell_id"},
@@ -319,6 +320,15 @@ def _coerce(value: Any, kind: str) -> Any:
     raise ValueError
 
 
+def _json_list(text: str) -> Any:
+    """The list in a JSON text, as some models send one; otherwise the text itself."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return text
+    return value if isinstance(value, list) else text
+
+
 def check_args(tool: Tool, args: dict[str, Any] | None, called: str = "") -> dict[str, Any]:
     """The arguments *tool* should run with, checked against its schema. A missing, unknown or wrongly typed
     argument raises a ToolError that names it. Unambiguous forms ("5" for an integer) are converted. An MCP
@@ -366,11 +376,14 @@ def check_args(tool: Tool, args: dict[str, Any] | None, called: str = "") -> dic
             try:
                 if kind == "string" and not isinstance(value, str) and (name, canonical) in _NO_NUMBER_TEXT:
                     raise ValueError
+                if kind == "array" and isinstance(value, str) and tool.default_permission == "allow":
+                    value = _json_list(value)      # never for a tool that asks: the person would approve what was not shown
                 value = _coerce(value, kind)
             except (ValueError, OverflowError):
                 got = {bool: "true or false", int: "a number", float: "a number", str: repr(value)[:40],
                        list: "a list", dict: "an object"}.get(type(value), type(value).__name__)
-                raise ToolError(f"{name}: argument '{key}' must be {_TYPE_WORDS.get(kind, kind)}, got {got}.") from None
+                how = " Send the JSON list itself, not a string that holds one." if kind == "array" and isinstance(value, str) else ""
+                raise ToolError(f"{name}: argument '{key}' must be {_TYPE_WORDS.get(kind, kind)}, got {got}.{how}") from None
         if value is not None:
             out[key] = value
     for key in required:

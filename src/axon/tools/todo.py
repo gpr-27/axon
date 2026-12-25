@@ -59,10 +59,13 @@ class TodoWriteTool(Tool):
         valid = {"pending", "in_progress", "completed"}
         clean = []
         for i, it in enumerate(todos, 1):
+            if isinstance(it, str):
+                it = {"content": it}
             if not isinstance(it, dict):
                 raise ToolError(f"Todo #{i} must be an object with 'content' and 'status'.")
             content = str(it.get("content") or "").strip()
-            status = str(it.get("status") or "pending").strip().lower()
+            status = str(it.get("status") or "pending").strip().lower().replace("-", "_").replace(" ", "_")
+            status = {"done": "completed", "complete": "completed", "todo": "pending", "doing": "in_progress", "active": "in_progress"}.get(status, status)
             if not content:
                 raise ToolError(f"Todo #{i} has empty 'content'.")
             if status not in valid:

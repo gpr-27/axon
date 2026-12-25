@@ -62,14 +62,13 @@ def _translate(pat: str) -> str:
         elif c == "?":
             res.append("[^/]")
         elif c == "[":
-            j = pat.find("]", i + 1)
+            first = i + 2 if pat[i + 1 : i + 2] in ("!", "^") else i + 1
+            j = pat.find("]", first + 1)      # a "]" right after the "[" is one of the characters: []] and [!]]
             if j == -1:
                 res.append(re.escape(c))
             else:
-                body = pat[i + 1 : j]
-                if body.startswith("!"):
-                    body = "^" + body[1:]
-                res.append("[" + body.replace("\\", "\\\\") + "]")
+                body = re.sub(r"([\\\[\]&~|^])", r"\\\1", pat[first:j])
+                res.append(("[^" if first == i + 2 else "[") + body + "]")
                 i = j
         else:
             res.append(re.escape(c))
@@ -82,7 +81,16 @@ def glob_to_regex(pattern: str, ignore_case: bool = False) -> re.Pattern[str]:
     pattern = pattern.replace("\\", "/") if os.sep == "\\" else pattern
     alts = [_translate(p) for p in _expand_braces(pattern)]
     flags = re.IGNORECASE if ignore_case else 0
+    try:
+        return re.compile("(?:" + "|".join(alts) + r")\Z", flags)
+    except re.error:                           # a range such as [z-a]: take the brackets as they are written
+        alts = [_translate(literal_brackets(p)) for p in _expand_braces(pattern)]
     return re.compile("(?:" + "|".join(alts) + r")\Z", flags)
+
+
+def literal_brackets(pattern: str) -> str:
+    """``app/[id]/*`` as the folder really called ``[id]`` (Next.js routes), not one letter i or d."""
+    return re.sub(r"[\[\]]", lambda m: f"[{m.group(0)}]", pattern)
 
 
 # ─── .gitignore ──────────────────────────────────────────────────────────────

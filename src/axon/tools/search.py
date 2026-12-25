@@ -9,15 +9,18 @@ import re
 import shutil
 import stat
 import subprocess
+import time
+import unicodedata
+import warnings
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, ClassVar, Iterable
 
 from axon import childenv, envvars
 from axon.errors import ToolError
-from axon.tools._files import HEAVY_DIRS, JUNK_FILES, glob_to_regex, iter_files
+from axon.tools._files import HEAVY_DIRS, JUNK_FILES, glob_to_regex, iter_files, literal_brackets
 from axon.tools.base import (
-    Tool, ToolContext, bool_arg, cap_text, default_summary, display_path, int_arg, output_cap, plural, resolve_path,
+    Tool, ToolContext, bool_arg, cap_text, default_summary, display_path, int_arg, missing_hint, output_cap, plural, resolve_path,
 )
 from axon.tools.textio import is_binary_bytes, decode_bytes
 
@@ -43,8 +46,33 @@ TYPE_EXTENSIONS: dict[str, tuple[str, ...]] = {
     "md": (".md", ".markdown"), "markdown": (".md", ".markdown"), "json": (".json",),
     "yaml": (".yaml", ".yml"), "toml": (".toml",), "html": (".html", ".htm"), "css": (".css", ".scss", ".sass", ".less"),
     "sql": (".sql",), "xml": (".xml",), "lua": (".lua",), "dart": (".dart",), "vue": (".vue",), "svelte": (".svelte",),
-    "txt": (".txt",),
+    "txt": (".txt",), "tsx": (".tsx",), "jsx": (".jsx",), "javascript": (".js", ".mjs", ".cjs", ".jsx"), "yml": (".yaml", ".yml"),
+    "golang": (".go",), "bash": (".sh", ".bash"), "shell": (".sh", ".bash", ".zsh"), "text": (".txt",), "c++": (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h"),
 }
+
+
+def _nfc(text: str) -> str:
+    """macOS may store é as e plus an accent; a pattern has it as one character."""
+    return text if text.isascii() else unicodedata.normalize("NFC", text)
+
+
+def _where(d: Path, workspace: Path) -> str:
+    shown = display_path(d, workspace)
+    return "the project folder" if shown == "." else shown
+
+
+def _split_globs(text: str) -> list[str]:
+    """``*.ts, *.tsx`` and ``*.ts *.tsx`` are two globs; a comma inside {a,b} is not a separator. A name in
+    [brackets] is also looked for as it is written."""
+    parts = [p.strip() for p in re.split(r",(?![^{]*\})", text) if p.strip()]
+    if len(parts) == 1 and len(words := text.split()) > 1 and all("*" in w for w in words):
+        parts = words
+    return parts + [literal_brackets(p) for p in parts if "[" in p]
+
+
+# POSIX classes ripgrep knows and Python's re does not.
+_POSIX_CLASSES = {"alpha": "a-zA-Z", "digit": "0-9", "alnum": "a-zA-Z0-9", "upper": "A-Z", "lower": "a-z", "space": r"\s", "word": r"\w",
+                  "xdigit": "0-9a-fA-F", "punct": r"!-/:-@\[-`{-~", "blank": r" \t"}
 
 
 def find_rg() -> str | None:
@@ -120,19 +148,22 @@ class GlobTool(Tool):
             pattern = pattern[2:]
 
         if not root.exists():
-            raise ToolError(f"Directory not found: {args.get('path') or '.'}")
+            raise ToolError(f"Directory not found: {args.get('path') or '.'}{missing_hint(ctx, root)}")
         if not root.is_dir():
             raise ToolError(f"Glob 'path' must be a directory: {args.get('path')}")
 
+        pattern = _nfc(pattern)
         regex = glob_to_regex(pattern, ignore_case=(os.name == "nt"))
+        as_written = glob_to_regex(literal_brackets(pattern), ignore_case=(os.name == "nt")) if "[" in pattern else regex
 
         wanted_heavy = {seg for seg in pattern.split("/") if seg in HEAVY_DIRS}
         no_ignore = envvars.on("AXON_GLOB_NO_IGNORE")      # opt in: also list files .gitignore hides
         matches: list[tuple[float, str]] = []
-        for rel in self._candidates(root, no_ignore, not envvars.off("AXON_GLOB_HIDDEN")):
+        for rel in self._candidates(root, no_ignore, not envvars.off("AXON_GLOB_HIDDEN"), bool(wanted_heavy)):
             if not no_ignore and any(seg in HEAVY_DIRS and seg not in wanted_heavy for seg in rel.split("/")[:-1]):
                 continue
-            if regex.match(rel):
+            name = _nfc(rel)
+            if regex.match(name) or as_written.match(name):
                 fp = root / rel
                 try:
                     mtime = fp.stat().st_mtime
@@ -141,7 +172,8 @@ class GlobTool(Tool):
                 matches.append((mtime, display_path(fp, ctx.workspace)))
 
         if not matches:
-            return f"No files matched pattern '{pattern}' in {display_path(root, ctx.workspace)}."
+            folder = f" '{pattern.rstrip('/')}' is a folder: use '{pattern.rstrip('/')}/**' for what is in it." if (root / pattern).is_dir() else ""
+            return f"No files matched pattern '{pattern}' in {_where(root, ctx.workspace)}.{folder}"
         matches.sort(key=lambda x: (-x[0], x[1]))
         paths = [m[1] for m in matches]
         # Whole paths only, up to head_limit and the output cap, so the count of what is left out is exact.
@@ -167,7 +199,7 @@ class GlobTool(Tool):
         return plural(shown + extra, "file") + (f" (showing {shown})" if extra else "")
 
     @staticmethod
-    def _candidates(root: Path, no_ignore: bool = True, hidden: bool = True) -> Iterable[str]:
+    def _candidates(root: Path, no_ignore: bool = True, hidden: bool = True, heavy: bool = False) -> Iterable[str]:
         rg = find_rg()
         if rg:
             cmd = [rg, "--files", "--no-config", "--no-require-git", "-g", "!.git", "--no-messages"]
@@ -186,7 +218,7 @@ class GlobTool(Tool):
             except (OSError, subprocess.SubprocessError):
                 pass
         out: list[str] = []
-        for fp in iter_files(root, include_hidden=hidden, respect_gitignore=not no_ignore, skip_heavy=not no_ignore):
+        for fp in iter_files(root, include_hidden=hidden, respect_gitignore=not no_ignore, skip_heavy=not (no_ignore or heavy)):
             try:
                 out.append(fp.relative_to(root).as_posix())
             except ValueError:
@@ -197,6 +229,10 @@ class GlobTool(Tool):
 
 
 # ─── Grep ────────────────────────────────────────────────────────────────────
+
+_LITERAL_NOTE = ("The pattern is not a valid regular expression ({}), so it was searched for as plain text. "
+                 "To use it as an expression, escape ( ) {{ }} [ ] with a backslash.")
+
 
 class GrepTool(Tool):
     name: ClassVar[str] = "Grep"
@@ -262,7 +298,14 @@ class GrepTool(Tool):
 
         target = resolve_path(ctx, args.get("path") or ".", allow_git_read=True)
         if not target.exists():
-            raise ToolError(f"Path not found: {args.get('path')}")
+            raise ToolError(f"Path not found: {args.get('path')}{missing_hint(ctx, target)}")
+        if "\n" in pattern or "\\n" in pattern:
+            opts["multiline"] = True        # a pattern with a line break can only match this way
+            pattern = re.sub(r"(?<!\\)((?:\\\\)*)(?:\n|\\n)(?![^\[]*\])", r"\1\\r?\\n", pattern)     # and in a CRLF file too
+        permissions = getattr(ctx.agent, "permissions", None)
+        # a file named by itself was already judged (and perhaps approved) by the permission check
+        hides = permissions.read_filter() if hasattr(permissions, "read_filter") and target.is_dir() else None
+        opts["hides"], opts["hidden"] = hides, set()
 
         entries: list[str] | None = None
         rg = find_rg()
@@ -270,9 +313,12 @@ class GrepTool(Tool):
             entries = self._rg(rg, pattern, target, ctx, mode, opts, fetch)
         if entries is None:
             entries = self._python(pattern, target, ctx, mode, opts, fetch)
+        notes = f"\n[{opts['note']}]" if opts.get("note") else ""
+        if opts["hidden"]:
+            notes += f"\n[{plural(len(opts['hidden']), 'file')} with matches left out: a permission rule covers reading {'it' if len(opts['hidden']) == 1 else 'them'}.]"
 
         if not entries:
-            return f"No matches found for pattern '{pattern}'."
+            return f"No matches found for pattern '{pattern}'.{notes}"
         if offset >= len(entries) and offset:
             return f"No entries at this offset (offset={offset}; the pattern has {len(entries)}{'+' if len(entries) >= fetch else ''} entries). Reset or widen the offset."
         page = entries[offset:offset + limit]
@@ -286,7 +332,7 @@ class GrepTool(Tool):
             nums = [ln.rsplit(":", 1)[1] for ln in entries if ":" in ln]
             total = sum(int(n) for n in nums if n.isdigit())
             body += f"\n\nTotal: {plural(total, 'match', 'matches')} across {plural(len(nums), 'file')}"
-        return cap_text(body, output_cap(ctx, 30_000), "Narrow the search or use files_with_matches")
+        return cap_text(body, output_cap(ctx, 30_000), "Narrow the search or use files_with_matches") + notes
 
     def summarize(self, args: dict[str, Any], output: str, is_error: bool = False) -> str:
         if is_error:
@@ -325,7 +371,7 @@ class GrepTool(Tool):
     # ── ripgrep backend ──
     def _rg(self, rg: str, pattern: str, target: Path, ctx: ToolContext, mode: str,
             opts: dict[str, Any], limit: int) -> list[str] | None:
-        cmd = [rg, "--no-config", "--no-require-git", "--color=never", "--hidden", "-g", "!.git", "--no-messages", "--max-columns=500",
+        cmd = [rg, "--no-config", "--no-require-git", "--crlf", "--null", "--color=never", "--hidden", "-g", "!.git", "--no-messages", "--max-columns=500",
                "--max-columns-preview"]
         if not any(part in HEAVY_DIRS for part in target.parts):
             for heavy in sorted(HEAVY_DIRS - {".git"}):
@@ -334,10 +380,12 @@ class GrepTool(Tool):
             cmd.append("-i")
         if opts["multiline"]:
             cmd += ["-U", "--multiline-dotall"]
-        if opts["glob"]:
-            cmd += ["-g", opts["glob"]]
+        for g in _split_globs(opts["glob"]):
+            cmd += ["-g", g]
         if opts["type"]:
-            cmd += ["-t", opts["type"]]
+            for ext in TYPE_EXTENSIONS.get(opts["type"], ()):      # also the names rg does not know, such as tsx
+                cmd += ["--type-add", f"{opts['type']}:*{ext}"] if opts["type"] != "c++" else []
+            cmd += ["-t", "cpp" if opts["type"] == "c++" else opts["type"]]
         if target.is_dir():
             from axon.permissions.paths import search_exclusions
             cmd += search_exclusions(target)       # after the caller's glob: the last matching glob wins
@@ -354,6 +402,7 @@ class GrepTool(Tool):
                 cmd += ["-A", str(opts["A"])]
             if opts["B"]:
                 cmd += ["-B", str(opts["B"])]
+        cmd += opts.get("engine", [])
         cmd += ["-e", pattern, "--"]
         if target.is_file():
             cwd = target.parent
@@ -379,7 +428,26 @@ class GrepTool(Tool):
                 pass
 
         out_lines: list[str] = []
+        verdicts: dict[str, bool] = {}
         budget = limit + 1
+
+        def shown(line: str) -> str | None:
+            """An output line with its path as Axon writes it; None when a rule covers reading that file."""
+            name, end, rest = line.partition("\0")
+            if not end:
+                return line                   # "--" between groups
+            path = prefix + _norm(name)
+            if opts["hides"] is not None:
+                if path not in verdicts:
+                    verdicts[path] = opts["hides"](path)
+                    if verdicts[path]:
+                        opts["hidden"].add(path)
+                if verdicts[path]:
+                    return None
+            if mode == "files_with_matches":
+                return path
+            sep = "-" if mode == "content" and re.match(r"\d+-", rest) and opts["n"] else ":"
+            return f"{path}{sep}{rest}"
         timer = threading.Timer(search_timeout(), _kill)
         timer.daemon = True
         timer.start()
@@ -387,7 +455,11 @@ class GrepTool(Tool):
         try:
             assert proc.stdout is not None
             for raw in proc.stdout:
-                out_lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+                text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                for piece in text.split("\0")[:-1] if mode == "files_with_matches" else [text]:
+                    line = shown(piece + "\0" if mode == "files_with_matches" else piece)
+                    if line is not None and not (line == "--" and out_lines[-1:] in ([], ["--"])):
+                        out_lines.append(line)
                 if len(out_lines) >= budget:
                     capped = True
                     proc.kill()  # global cap reached; stop early
@@ -413,16 +485,30 @@ class GrepTool(Tool):
                 raise ToolError(f"Grep timed out after {search_timeout()}s. Narrow 'path', 'glob' or 'type'.")
             out_lines.append(f"[search timed out after {search_timeout()}s; results are partial]")
         elif not out_lines and code == 2:
+            again = self._second_try(stderr, opts)
+            if again:
+                return self._rg(rg, pattern, target, ctx, mode, opts, limit)
             raise ToolError(f"Grep failed for pattern '{pattern}': {stderr.strip() or 'invalid regex or path'}")
-        result = []
-        for ln in out_lines:
-            if (mode == "content" and ln == "--") or ln.startswith("[search timed out"):
-                result.append(ln)
-                continue
-            result.append(prefix + _norm(ln))
+        if out_lines[-1:] == ["--"]:
+            out_lines.pop()
         if mode == "files_with_matches":
-            result = _sort_by_mtime(result, ctx.workspace)
-        return result
+            return _sort_by_mtime(out_lines, ctx.workspace)
+        return out_lines
+
+    @staticmethod
+    def _second_try(stderr: str, opts: dict[str, Any]) -> bool:
+        """A pattern ripgrep's own engine refuses: look-around goes to PCRE2, and text that is no regular expression
+        (``foo(``, ``interface X{}``) is searched for as it stands. False when nothing is left to try."""
+        tried = opts.get("engine")
+        if tried is None and ("look-around" in stderr or "backreferences" in stderr):
+            opts["engine"] = ["-P"]
+            return True
+        if tried is None and "regex parse error" in stderr:
+            why = next((ln.split(":", 1)[1].strip() for ln in stderr.splitlines() if ln.startswith("error:")), "it does not parse")
+            opts["engine"] = ["-F"]
+            opts["note"] = _LITERAL_NOTE.format(why)
+            return True
+        return False
 
     # ── pure-Python backend ──
     def _python(self, pattern: str, target: Path, ctx: ToolContext, mode: str,
@@ -430,32 +516,36 @@ class GrepTool(Tool):
         flags = re.IGNORECASE if opts["i"] else 0
         if opts["multiline"]:
             flags |= re.DOTALL | re.MULTILINE
+        pattern = re.sub(r"\[:(\w+):\]", lambda m: _POSIX_CLASSES.get(m.group(1), m.group(0)), pattern)
         try:
-            regex = re.compile(pattern, flags)
+            with warnings.catch_warnings():        # "possible nested set" would be printed over the chat
+                warnings.simplefilter("ignore")
+                regex = re.compile(pattern, flags)
         except re.error as e:
-            raise ToolError(f"Invalid regular expression '{pattern}': {e}") from e
+            regex = re.compile(re.escape(pattern), flags)
+            opts["note"] = _LITERAL_NOTE.format(e)
 
-        glob_re = None
-        if opts["glob"]:
-            g = opts["glob"]
-            neg = g.startswith("!")
-            g = g[1:] if neg else g
-            glob_re = (glob_to_regex(g), "/" in g, neg)
+        globs = [(glob_to_regex(g.removeprefix("!")), "/" in g, g.startswith("!")) for g in _split_globs(opts["glob"])]
+        deadline = time.monotonic() + search_timeout()
+        partial = f"[search timed out after {search_timeout()}s; results are partial]"
         exts = TYPE_EXTENSIONS.get(opts["type"]) if opts["type"] else None
 
         base = target if target.is_dir() else target.parent
         results: list[str] = []
         files_hit: list[str] = []
-        for fp in iter_files(target, include_hidden=True):
+        for fp in iter_files(target, include_hidden=True, skip_heavy=not any(part in HEAVY_DIRS for part in target.parts)):
+            if time.monotonic() > deadline:
+                results.append(partial)
+                files_hit.append(partial)
+                break
             if fp.is_symlink():
                 continue    # like ripgrep: a link found in a folder is not followed (it may point at ~/.ssh/id_rsa)
             if exts and fp.suffix.lower() not in exts:
                 continue
-            if glob_re and target.is_dir():
-                rx, has_slash, neg = glob_re
+            if globs and target.is_dir():
                 rel_to_base = fp.relative_to(base).as_posix()
-                hit = bool(rx.match(rel_to_base if has_slash else fp.name))
-                if hit == neg:
+                hits_ = [neg for rx, has_slash, neg in globs if rx.match(_nfc(rel_to_base if has_slash else fp.name))]
+                if any(hits_) or (not hits_ and not all(neg for _, _, neg in globs)):
                     continue
             try:
                 st = fp.stat()
@@ -469,6 +559,9 @@ class GrepTool(Tool):
                 continue
             text, _ = decode_bytes(data)
             rel = display_path(fp, ctx.workspace)
+            if opts["hides"] is not None and regex.search(text) and opts["hides"](rel):
+                opts["hidden"].add(rel)
+                continue
 
             if opts["multiline"]:
                 found = list(regex.finditer(text))
@@ -571,7 +664,7 @@ class LsTool(Tool):
         raw = args.get("path") or "."
         p = resolve_path(ctx, raw, allow_git_read=True)
         if not p.exists():
-            raise ToolError(f"Directory not found: {raw}")
+            raise ToolError(f"Directory not found: {raw}{missing_hint(ctx, p)}")
         if not p.is_dir():
             raise ToolError(f"Path is a file, not a directory: {raw}. Use Read to view it.")
         depth = int_arg(args, "depth", int_arg(args, "max_depth", 1, lo=1, hi=6), lo=1, hi=6)

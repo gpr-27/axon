@@ -18,6 +18,7 @@ from axon.errors import ToolError
 from axon.tools.base import Tool, ToolContext, capture_checkpoint, default_summary, display_path, plural, resolve_path
 from axon.tools.textio import atomic_write_text, normalize_newlines, read_text_file
 
+_SECTION_RE = re.compile(r"^\*\*\* (Add File:|Update File:|Delete File:|Move to:)\s*(.+)$")
 _HUNK_RE = re.compile(r"^@@+\s*-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s*@@+")
 
 
@@ -26,6 +27,7 @@ class Hunk:
     old_start: int | None          # 1-based; None when the header had no numbers
     old_count: int | None = None   # length of the old range from the header ("-5,0" = pure insertion after line 5)
     lines: list[tuple[str, str]] = field(default_factory=list)  # (op, text) op in " ", "-", "+"
+    anchor: str = ""               # "@@ def f():": the hunk comes after this line
     no_eol_old: bool = False
     no_eol_new: bool = False
 
@@ -43,6 +45,7 @@ class FilePatch:
     old_path: str | None
     new_path: str | None
     hunks: list[Hunk] = field(default_factory=list)
+    literal: bool = False          # paths of the "*** Update File:" form are never git's a/x and b/x
 
 
 @dataclass
@@ -107,6 +110,27 @@ def parse_patch(text: str) -> list[FilePatch]:
     i = 0
     while i < len(lines):
         line = lines[i]
+        section = _SECTION_RE.match(line)
+        if section:
+            what, name = section.group(1), _clean_path(section.group(2))
+            hunk = None
+            if what == "Move to:" and cur is not None:
+                cur.new_path = name
+            else:
+                cur = FilePatch(None if what == "Add File:" else name, None if what == "Delete File:" else name, literal=True)
+                files.append(cur)
+                if what == "Add File:":
+                    hunk = Hunk(None)
+                    cur.hunks.append(hunk)
+            i += 1
+            continue
+        if line.startswith("*** "):                # Begin Patch, End Patch, End of File
+            hunk = None if "File" not in line else hunk
+            i += 1
+            continue
+        if hunk is None and cur is not None and cur.literal and not cur.hunks and line[:1] in ("+", "-", " "):
+            hunk = Hunk(None)                      # the first "@@" may be left out
+            cur.hunks.append(hunk)
         if line.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
             cur = FilePatch(_clean_path(line[4:]), _clean_path(lines[i + 1][4:]))
             files.append(cur)
@@ -123,7 +147,8 @@ def parse_patch(text: str) -> list[FilePatch]:
                 files.append(cur)
             m = _HUNK_RE.match(line)
             hunk = Hunk(int(m.group(1)) if m else None,
-                        (int(m.group(2)) if m.group(2) is not None else 1) if m else None)
+                        (int(m.group(2)) if m.group(2) is not None else 1) if m else None,
+                        anchor="" if m else line.strip("@ \t"))
             cur.hunks.append(hunk)
             i += 1
             continue
@@ -150,7 +175,7 @@ def parse_patch(text: str) -> list[FilePatch]:
         for h in fp.hunks:
             while h.lines and h.lines[-1] == (" ", ""):
                 h.lines.pop()  # trailing blank lines produced by text splitting
-    return [f for f in files if f.hunks or (f.old_path is None) != (f.new_path is None)]
+    return [f for f in files if f.hunks or f.old_path != f.new_path]
 
 
 def _find(hay: list[str], needle: list[str], expected: int, used_until: int) -> int | None:
@@ -203,7 +228,11 @@ def apply_hunks(text: str, hunks: list[Hunk], label: str, keep_cr: bool = False)
     for idx, h in enumerate(hunks, 1):
         old, new = h.old, h.new
         if h.old_start is None:
-            expected = used_until
+            at = next((k for k in range(used_until, len(lines)) if h.anchor and lines[k].strip() == h.anchor), None)
+            if h.anchor and at is None and not old:
+                raise ToolError(f"Patch hunk #{idx} for {label} does not apply: the line '{h.anchor[:120]}' was not found.")
+            expected = at + 1 if at is not None else used_until if old else len(lines)
+            used_until = max(used_until, expected if at is not None and _find(lines, old, expected, expected) is not None else 0)
         elif h.old_count == 0 and not old:
             # "@@ -N,0 +M,k @@" inserts *after* old line N (diff -U0 style), not before it.
             expected = max(0, h.old_start + offset)
@@ -237,7 +266,7 @@ class PatchTool(Tool):
         "multiple hunks and files, new files (--- /dev/null) and deletions (+++ /dev/null). Hunks are anchored by "
         "their @@ line numbers and context lines, which must match the current file (Read it first). Use this for "
         "large multi-location changes; for small replacements Edit/MultiEdit are more reliable. `path` is only "
-        "needed when the patch has no ---/+++ headers."
+        "needed when the patch has no ---/+++ headers. The '*** Begin Patch' / '*** Update File: x' form works too."
     )
     schema: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -259,8 +288,11 @@ class PatchTool(Tool):
             raise ToolError("Patch requires a non-empty 'patch' argument.")
         files = parse_patch(str(patch_text))
         if not files:
-            raise ToolError("No hunks found in patch. Expected unified diff format with '@@ -a,b +c,d @@' headers.")
+            raise ToolError("No hunks found in patch. Expected a unified diff ('--- a/x', '+++ b/x', '@@ -a,b +c,d @@'), or the "
+                            "'*** Begin Patch' / '*** Update File: x' form.")
         for fp in files:
+            if fp.literal:
+                continue
             old, new = fp.old_path, fp.new_path
             fp.old_path, fp.new_path = _drop_git_prefix(ctx, old), _drop_git_prefix(ctx, new)
             if old and new and fp.old_path == old != fp.new_path and old[2:] == new[2:]:

@@ -42,7 +42,7 @@ from axon.storage import axon_home as _axon_home, secret_home_kind
 from axon.config import Mode, Settings
 from axon.permissions.paths import additional_dirs, critical_removal_targets, is_network_path, is_protected_path, is_within, named, outside_allowlist, protected_write, same_place
 from axon.permissions.rules import (EDIT_TOOLS, QUIET_REDIRECT, READ_TOOLS, Rule, all_subcommands, apply_carve_outs, bare_simple_command, bash_file_targets, git_call, inner_commands, input_redirect_targets, parse_rule, prefix_rule_cannot_approve, primary_param_rule, redirect_targets, split_shell_commands,
-                                    strip_allow_wrappers, strip_wrappers, tool_paths, validate_rule_spec)
+                                    strip_allow_wrappers, strip_wrappers, tool_paths, validate_rule_spec, web_address)
 
 DecisionOutcome = Literal["allow", "ask", "deny"]
 RuleKind = Literal["allow", "deny", "ask"]
@@ -767,6 +767,12 @@ class PermissionEngine:
                         return hit
         return None
 
+    def read_filter(self) -> Any:
+        """A test for "does a deny or ask rule cover reading this file?", for searches through a folder; None without such rules."""
+        if not any(e.kind != "allow" and e.rule.pattern and e.rule.tool in ("Read", "Grep") for e in self.entries + self.session_rules):
+            return None
+        return lambda path: any(self._restricting_rule(kind, name, {"path": path}) for kind in ("deny", "ask") for name in ("Read", "Grep"))
+
     def _shell_folder(self, tool: Any) -> Path:
         """Where the next Bash command starts: a ``cd`` in an earlier call stays."""
         tool = getattr(tool, "target", tool)
@@ -1102,7 +1108,7 @@ class PermissionEngine:
             return Rule("Git", f"{sub}:*") if sub else Rule("Git")
         if tool_name in ("WebFetch", "Http"):
             from urllib.parse import urlparse
-            host = urlparse(str(args.get("url", ""))).hostname
+            host = urlparse(web_address(args.get("url"))).hostname
             return Rule(tool_name, f"domain:{host}") if host else Rule(tool_name)
         paths = tool_paths(tool_name, args)
         if paths and (tool_name in EDIT_TOOLS or tool_name in READ_TOOLS):
