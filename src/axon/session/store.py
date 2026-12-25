@@ -23,6 +23,7 @@ Robustness:
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import re
@@ -37,6 +38,7 @@ from typing import Any, Iterator
 from axon.context.messages import split_notices, without_notices
 from axon import storage
 from axon.storage import axon_home as _axon_home
+from axon.errors import AxonError
 from axon.agent.state import INTERRUPTED_RESULT, Conversation, answer_open_calls
 from axon.providers.base import AssistantTurn, ToolResultBlock, Usage
 from axon.session.ledger import Ledger
@@ -107,9 +109,20 @@ def read_json_object_strict(path: str | Path) -> dict:
     return data
 
 
+class ChatNotSavedError(AxonError, OSError):
+    """A record of the chat could not be written; nothing of it is in the file."""
+
+
 def _append_line(path: Path, line: str) -> None:
     from axon.storage import append_line
-    _retry(lambda: append_line(path, line, fsync=True))
+    try:
+        _retry(lambda: append_line(path, line, fsync=True))
+    except OSError as e:
+        why, todo = {errno.ENOSPC: ("the disk is full", "Free some space"), errno.EDQUOT: ("your disk quota is used up", "Free some space"),
+                     errno.EROFS: ("the disk is read-only", "Make it writable"),
+                     errno.EACCES: (f"Axon may not write to {path}", "Correct its permissions"),
+                     }.get(e.errno or 0, (f"{e.strerror or e}", "Correct that"))
+        raise ChatNotSavedError(f"The chat could not be saved: {why}. {todo}, then send your message again.") from e
 
 
 def _encode_line(path: Path, entry: dict[str, Any]) -> str:

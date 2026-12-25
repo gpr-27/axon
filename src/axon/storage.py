@@ -467,17 +467,22 @@ def append_line(path: Path, line: str, *, fsync: bool = True) -> None:
     If the file does not end with a newline (a writer crashed mid-line), a newline is written
     first so the torn line stays isolated and this record is not glued onto it. Raises OSError."""
     data = line.rstrip("\n").encode("utf-8", errors="replace") + b"\n"
-    with open(path, "a+b", opener=private_opener) as f:
+    with open(path, "a+b", buffering=0, opener=private_opener) as f:
+        end = f.seek(0, os.SEEK_END)
+        if end > 0:
+            f.seek(end - 1)
+            if f.read(1) != b"\n":
+                data = b"\n" + data
         try:
-            end = f.seek(0, os.SEEK_END)
-            if end > 0:
-                f.seek(end - 1)
-                if f.read(1) != b"\n":
-                    data = b"\n" + data
-        except OSError:
-            pass
-        f.write(data)
-        f.flush()
+            rest = memoryview(data)
+            while rest:
+                rest = rest[f.write(rest):]
+        except OSError:                      # a full disk: take back the part that was written
+            with contextlib.suppress(OSError):
+                f.seek(end)
+                if data.startswith(f.read()):
+                    f.truncate(end)
+            raise
         if fsync:
             try:
                 os.fsync(f.fileno())

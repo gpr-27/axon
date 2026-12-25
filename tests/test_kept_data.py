@@ -79,3 +79,34 @@ def test_a_chat_with_a_damaged_line_still_goes_on(tmp_path: Path) -> None:
     messages = SessionStore(tmp_path).read_conversation(sid).messages
     assert [m["role"] for m in messages] == ["user", "assistant"]      # a result without its call made every request fail
     assert "1 damaged line in this chat" in " ".join(notices.drain())
+
+
+def test_a_full_disk_leaves_no_half_record_and_says_so(tmp_path: Path, monkeypatch) -> None:
+    import io
+
+    from axon.session.store import ChatNotSavedError
+    store = SessionStore(tmp_path)
+    sid = store.open()
+    store.append_user("before")
+    size = store.active_file.stat().st_size
+    real = io.FileIO.write
+
+    class Full(io.FileIO):
+        def write(self, data) -> int:                  # ten bytes fit, then nothing
+            if self.tell() >= size + 10:
+                raise OSError(28, "No space left on device")
+            return real(self, bytes(data[:10]))
+
+    import builtins
+    real_open = builtins.open
+    monkeypatch.setattr(builtins, "open", lambda f, mode="r", *a, **k: Full(f, "a+") if mode == "a+b" else real_open(f, mode, *a, **k))
+    try:
+        store.append_user("lost")
+    except ChatNotSavedError as e:
+        assert "the disk is full" in str(e)
+    else:
+        raise AssertionError("not reported")
+    monkeypatch.undo()
+    assert store.active_file.stat().st_size == size
+    store.append_user("after")
+    assert [m["content"] for m in store.read_conversation(sid).messages] == ["before", "after"]
