@@ -1346,7 +1346,7 @@ function buildComposer(C) {
       }
     } catch (e) {
       if (!ta.value.trim()) { ta.value = text; auto(); keepDraft(); }      // not over something typed meanwhile
-      if (/another terminal|read-only/i.test(e.message)) { C.meta = Object.assign(C.meta || {}, { held_by: { pid: '?', owner: 'terminal', started: Date.now() / 1000 } }); lockNote(C); }
+      if (e.status === 423 || /another terminal/i.test(e.message)) { C.meta = Object.assign(C.meta || {}, { held_by: { pid: '?', owner: 'terminal', started: Date.now() / 1000 } }); lockNote(C); }
       else if (e.status === 412) { checkReady(); C.feed.append(sendError(e.message)); }
       else if (e.status !== 401) C.feed.append(sendError('Could not send this message, it is still in the message box. ' + e.message));
       stick(C);

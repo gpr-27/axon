@@ -340,3 +340,16 @@ def test_a_queued_message_the_turn_never_wrote_down_waits_again(c, env, llm, ser
     assert [(i.text, i.held) for i in rt.agent.message_queue.items] == [("second", True), ("third", True)]
     assert [r["text"] for r in server.core.store.waiting_inputs(rt.session_id)] == ["second", "third"]
     assert not [r for r in llm.requests if "third" in r.last_user_text()]
+
+
+def test_a_side_question_runs_while_a_turn_does(monkeypatch):
+    from axon.features import dash_api
+    from axon.features.dash_common import DashError
+    ran = []
+    monkeypatch.setattr(dash_api, "_job_answer", lambda rt, job: {})
+    srv = SimpleNamespace(commands=SimpleNamespace(start=lambda rt, text, cards=False: ran.append(text)))
+    busy = SimpleNamespace(busy=True)
+    dash_api._command_send(srv, busy, {}, "/btw why?", None, "c")
+    with pytest.raises(DashError, match="A turn is running"):
+        dash_api._command_send(srv, busy, {}, "/clear", None, "c")
+    assert ran == ["/btw why?"]
