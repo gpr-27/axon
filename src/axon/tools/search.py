@@ -302,7 +302,7 @@ class GrepTool(Tool):
         if "\n" in pattern or "\\n" in pattern:
             opts["multiline"] = True        # a pattern with a line break can only match this way
             pattern = re.sub(r"(?<!\\)((?:\\\\)*)(?:\n|\\n)(?![^\[]*\])", r"\1\\r?\\n", pattern)     # and in a CRLF file too
-        permissions = getattr(ctx.agent, "permissions", None)
+        permissions = getattr(getattr(ctx, "agent", None), "permissions", None)
         # a file named by itself was already judged (and perhaps approved) by the permission check
         hides = permissions.read_filter() if hasattr(permissions, "read_filter") and target.is_dir() else None
         opts["hides"], opts["hidden"] = hides, set()
