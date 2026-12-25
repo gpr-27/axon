@@ -1,6 +1,7 @@
 """The ``/phone`` command: open phone access, let a phone in, and manage the paired ones from the terminal."""
 from __future__ import annotations
 
+import ipaddress
 import sys
 import time
 from datetime import datetime
@@ -8,6 +9,17 @@ from typing import Any, Callable
 
 from axon.features.dash_devices import CAPS, CODE_TTL, Device, DeviceStore, Waiting
 
+HELP = """
+If the phone does not open the page:
+  1. Network. The phone and this computer must be on the same Wi-Fi, or this computer on the phone's hotspot. Guest,
+     hotel and office Wi-Fi often keep devices apart: use the phone's hotspot there.
+  2. VPN. Pause the VPN on this computer and on the phone. On an iPhone, also turn off iCloud Private Relay for this network.
+  3. Firewall. Allow incoming connections for Axon (it runs as Python). On a Mac: System Settings > Network > Firewall > Options.
+  4. Warning. The phone does not know this computer's certificate. In Safari: Show Details, then "visit this website", then
+     Visit Website. In Chrome: Advanced, then Proceed.
+  5. The link starts with https:// and holds this computer's address. After a change of network it is a new one: type /phone.
+  6. This computer must be awake with Axon open.
+"""
 _HOW = "Phones: /phone devices lists them. Use a number from that list, a name or an id."
 
 
@@ -15,6 +27,10 @@ def run(running: Any, ensure: Callable[[], Any], arg: str) -> None:
     """*running* is this terminal's dashboard server when it is up; *ensure* starts it when it is not."""
     toks = (arg or "").split()
     word = toks[0].lower() if toks else ""
+    try:
+        ip = str(ipaddress.ip_address(word.strip("[]")))
+    except ValueError:
+        ip = None
     if word in ("stop", "off"):
         if running is not None and running.phone.stop():
             print("Phone access is off. Paired phones stay paired and can come back after the next /phone. '/phone revoke all' ends that.")
@@ -30,10 +46,12 @@ def run(running: Any, ensure: Callable[[], Any], arg: str) -> None:
         _rename(running, toks[1:])
     elif word == "can":
         _can(running, toks[1:])
-    elif word and word.count(".") != 3 and word not in ("on", "start"):
-        print(f"/phone has no '{word[:40]}'. It knows: devices, allow, deny, rename, can, revoke, stop.")
+    elif word == "help":
+        print(HELP)
+    elif word and ip is None and word not in ("on", "start"):
+        print(f"/phone has no '{word[:40]}'. It knows: devices, allow, deny, rename, can, revoke, stop, help.")
     else:
-        _pair(ensure(), word if word.count(".") == 3 else None)
+        _pair(ensure(), ip)
 
 
 def _store(running: Any) -> DeviceStore:
@@ -58,6 +76,8 @@ def _list(running: Any, store: DeviceStore) -> None:
     online = set(running.conns.phones()) if running is not None else set()
     if running is not None and running.phone.active:
         print(f"\nPhone access is on: {running.phone.url}")
+        if not running.phone.status()["here"]:
+            print("This computer is not on that network now. Phone access follows it to the next one; then type /phone for the new link.")
         print(f"Certificate fingerprint (SHA-256): {running.phone.fingerprint}")
     else:
         print("\nPhone access is off here. /phone turns it on.")
@@ -150,28 +170,39 @@ def _pair(srv: Any, ip: str | None) -> None:
     except OSError as e:
         print(f"Could not open phone access: {e}")
         return
+    _show(srv.phone)
+    from axon.commands.common import is_tty
+    if is_tty():
+        _wait(srv.phone)
+    else:
+        print("  When the phone shows six digits, let it in with /phone allow <six digits>.")
+
+
+def _show(phone: Any) -> None:
+    """Print a new code and link, and for which network they are."""
     from axon.features.dashboard import _unrecorded
-    link = srv.phone.pairing_url()
+    link = phone.pairing_url()
+    net = phone.about
     with _unrecorded(sys.stdout, "The phone pairing code was shown here (it is not kept in this log)."):
         # The notes come first: under the code they would push its top out of a small window.
         print("\n  The code works once and expires in 10 minutes; type /phone again for a new one.")
         print("  The first time, the phone warns that it does not know this certificate: this computer made it. To be sure "
               "it is the right one, open the certificate's details in that warning and compare its SHA-256 fingerprint "
               "with this one, then go on:")
-        print(f"  {srv.phone.fingerprint}")
-        print("  '/phone devices' lists paired phones. '/phone stop' turns phone access off.\n")
-        print("Scan this with your phone's camera (same Wi-Fi or hotspot as this computer):")
+        print(f"  {phone.fingerprint}")
+        print("  '/phone devices' lists paired phones. '/phone stop' turns phone access off. Does it not open? '/phone help'.")
+        for note in net["notes"]:
+            print(f"  {note}")
+        if net["others"]:
+            print("  Phone on another network of this computer? " + " or ".join(f"/phone {ip}" for ip in net["others"][:3]))
+        print(f"\n  This link is for {net['network']}. The phone has to be on it too.")
+        print("Scan this with your phone's camera, or open the link under it:")
         try:
             from axon.features.qr import qr_terminal
             print(qr_terminal(link))
         except Exception:
             pass                                     # the link below does the same
         print(f"  {link}")
-    from axon.commands.common import is_tty
-    if is_tty():
-        _wait(srv.phone)
-    else:
-        print("  When the phone shows six digits, let it in with /phone allow <six digits>.")
 
 
 def _esc_pressed(secs: float) -> bool:
@@ -191,8 +222,13 @@ def _wait(phone: Any) -> None:
     print("  Waiting for the phone. Esc goes back; then /phone allow <six digits>.")
     end = time.monotonic() + CODE_TTL + 5
     before = {d.id for d in phone.store.all()}
+    url = phone.url
     try:
         while time.monotonic() < end and phone.active:
+            if phone.url != url:
+                print("\n  This computer is on another network now, so here is a new code.")
+                _show(phone)
+                url, end = phone.url, time.monotonic() + CODE_TTL + 5
             waiting = phone.pairing.waiting()
             if not waiting:
                 if not phone.pairing.code:

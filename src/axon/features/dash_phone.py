@@ -11,19 +11,23 @@ docs/engineering/MOBILE_AND_REMOTE_ACCESS.md has the whole picture and the limit
   * what a phone may do is an allow-list, checked here on the computer (dash_phone_rules.py);
   * only private-network peers (home/office LAN, link-local, Tailscale/CGNAT) are accepted, and the ``Host`` header
     must be this machine's own address, so a web page cannot reach it by DNS rebinding;
+  * when this computer gets on another network, the listener follows it there, with a new address and a new code;
   * without a usable IPv4 address (an IPv6-only phone hotspot) it listens on one IPv6 address instead. Such an address
     can be a public one, so only peers in the same /64 (the same link) are accepted.
 """
 from __future__ import annotations
 
 import contextlib
+import errno
 import ipaddress
+import os
 import re
 import socket
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from axon.features import dash_tls
@@ -35,6 +39,8 @@ COOKIE = "__Host-axon_phone"             # the prefix makes browsers refuse it w
 COOKIE_AGE_S = 180 * 86400               # how long a phone keeps it; the computer ends it after a week without use
 HANDSHAKE_S = 5.0                        # one phone gets this long, in its own thread, to agree on encryption
 WATCH_S = 0.3
+LOOK_S = 2.0                             # how often the listener checks that its address is still this computer's
+AWAY_S = 6.0                             # an address that is gone this long (not just a Mac that woke up) means another network
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")     # Tailscale and carrier-grade NAT
 _PLACEHOLDER = ipaddress.ip_network("192.0.0.0/29")  # 464XLAT on IPv6-only networks: no other device can reach it
 NO_ADDRESS = ("this computer has no address a phone can reach on this network. Connect the computer and the phone "
@@ -44,37 +50,147 @@ _PLAIN_ANSWER = (b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset
                  + b"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + _PLAIN)
 
 
-def lan_address() -> str | None:
-    """This machine's address on the local network (the one a phone would reach), or None when there is none. IPv4 when
-    there is a usable one, else IPv6."""
-    for target in ("10.255.255.255", "192.168.255.255", "8.8.8.8"):
+@dataclass
+class Network:
+    """One network interface as the system lists it, with the addresses a phone could use, best first."""
+    name: str
+    tunnel: bool                         # a VPN: the other end is a server somewhere, not the phone next to the computer
+    text: str
+    own: list[str] = field(default_factory=list)       # every address on it
+    ips: list[str] = field(default_factory=list)       # those a phone can reach
+
+
+# Networks between this computer and its own virtual machines or containers.
+_VIRTUAL = re.compile(r"docker|br-|veth|virbr|vmnet|vboxnet|vnic|lxc|cni|podman|awdl|llw|anpi")
+
+
+def networks(listing: str) -> list[Network]:
+    """The interfaces in what ``ifconfig`` or ``ip addr`` printed that are on. Loopback and virtual ones are left out."""
+    out: list[Network] = []
+    parts = re.split(r"(?m)^(?:\d+: )?([\w.\-]+)(?:@\S+)?: (?:flags=\w*)?<([^>\n]*)>", listing)
+    for name, flags, text in zip(parts[1::3], parts[2::3], parts[3::3]):
+        on = flags.split(",")
+        if "UP" not in on or "LOOPBACK" in on or _VIRTUAL.match(name) or "status: inactive" in text:
+            continue
+        net = Network(name, "POINTOPOINT" in on, text)
+        six: list[str] = []
+        for ip in re.findall(r"\binet6? ([0-9a-fA-F:.]+)", text):
+            try:
+                addr = ipaddress.ip_address(ip)
+            except ValueError:
+                continue
+            net.own.append(str(addr))
+            if addr.version == 4 and is_private_peer(ip) and not addr.is_link_local and addr not in _PLACEHOLDER:
+                net.ips.append(str(addr))
+            elif addr.version == 6 and not (addr.is_link_local or addr.is_loopback):
+                six.append(str(addr))
+        net.ips += list(dict.fromkeys(stable_address(ip, text) for ip in six))
+        out.append(net)
+    return out
+
+
+def _outgoing(family: Any, targets: tuple[str, ...]) -> list[str]:
+    """The addresses this computer would send from. That is the VPN's while one is on."""
+    out = []
+    for target in targets:
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            with socket.socket(family, socket.SOCK_DGRAM) as s:
                 s.connect((target, 9))              # UDP connect sends nothing; it only picks the outgoing interface
-                ip = s.getsockname()[0]
-            if ip and not ip.startswith("127.") and ip != "0.0.0.0" and ipaddress.ip_address(ip) not in _PLACEHOLDER:
-                return ip
+                out.append(str(s.getsockname()[0]).split("%")[0])
         except OSError:
             continue
+    return out
+
+
+def _reachable() -> tuple[list[Network], bool]:
+    """The networks a phone could be on, the one in use first, and whether a VPN carries this computer's traffic."""
+    nets = networks(_interfaces())
+    used = [*_outgoing(socket.AF_INET, ("10.255.255.255", "192.168.255.255", "8.8.8.8")), *_outgoing(socket.AF_INET6, ("2001:4860:4860::8888",))]
+    vpn = any(n.tunnel and ip in n.own for n in nets for ip in used)
+    real = [n for n in nets if n.ips and not n.tunnel]
+    # The one in use, then Wi-Fi and cable, then the rest: bridge100 is where this Mac shares its connection, or a virtual machine.
+    real.sort(key=lambda n: (next((i for i, ip in enumerate(used) if ip in n.own), len(used)), n.name.startswith("bridge")))
+    return real, vpn
+
+
+def lan_address() -> str | None:
+    """This machine's address on the local network (the one a phone would reach), or None when there is none. IPv4 when
+    there is a usable one, else IPv6. Never a VPN's while there is a real network: a phone beside the computer is not in it."""
+    nets, _ = _reachable()
+    if nets:
+        return nets[0].ips[0]
+    for ip in _outgoing(socket.AF_INET, ("10.255.255.255", "192.168.255.255", "8.8.8.8")):         # nothing was listed
+        if ip and not ip.startswith("127.") and ip != "0.0.0.0" and ipaddress.ip_address(ip) not in _PLACEHOLDER:
+            return ip
     return ipv6_address()
 
 
 def ipv6_address() -> str | None:
-    for target in ("2001:4860:4860::8888", "fd00::1"):
+    for raw in _outgoing(socket.AF_INET6, ("2001:4860:4860::8888", "fd00::1")):
         try:
-            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
-                s.connect((target, 9))              # sends nothing, as above
-                ip = ipaddress.IPv6Address(s.getsockname()[0].split("%")[0])
-        except (OSError, ValueError):
+            ip = ipaddress.IPv6Address(raw)
+        except ValueError:
             continue
         if not (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.ipv4_mapped):     # a browser can't open link-local
             return stable_address(str(ip), _interfaces())
     return None
 
 
+def about_network(own: str) -> dict[str, Any]:
+    """What to tell the person about the network of *own*: its kind in words, the other addresses to try, and what on this
+    computer may keep a phone out."""
+    nets, vpn = _reachable()
+    net = next((n for n in nets if own in n.own), None)
+    if ":" in own:
+        kind = "a network without IPv4, as many phone hotspots are"
+    elif own.startswith("172.20.10."):
+        kind = "an iPhone hotspot"
+    elif own.startswith("192.168.43."):
+        kind = "an Android hotspot"
+    elif net is not None and net.name.startswith("bridge"):
+        kind = "the network this computer shares, or one of its virtual machines"
+    else:
+        kind = "this computer's Wi-Fi or cable network"
+    notes = []
+    if vpn:
+        notes.append("A VPN is on here. If the phone can't open the link, pause the VPN and try again.")
+    if blocked := firewall_blocks():
+        notes.append(blocked)
+    return {"network": kind, "others": [n.ips[0] for n in nets if n is not net and own not in n.own], "notes": notes}
+
+
+def firewall_blocks() -> str:
+    """Whether the Mac's own firewall keeps phones out, in words, or ""."""
+    tool = "/usr/libexec/ApplicationFirewall/socketfilterfw"
+    if sys.platform != "darwin":
+        return ""
+
+    def ask(*args: str) -> str:
+        try:
+            return subprocess.run([tool, *args], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL).stdout.lower()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return ""
+    if "enabled" not in ask("--getglobalstate"):
+        return ""
+    if "block all state set to enabled" in ask("--getblockall") or "is blocked" in ask("--getappblocked", os.path.realpath(sys.executable)):
+        return ("The Mac's firewall blocks connections to Axon. In System Settings > Network > Firewall > Options, turn off \"Block all "
+                f"incoming connections\" and set {os.path.basename(os.path.realpath(sys.executable))} to \"Allow incoming connections\".")
+    return ""
+
+
+def _is_mine(ip: str) -> bool:
+    """Whether this computer still has the address."""
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind((ip, 0))
+        return True
+    except OSError as e:
+        return e.errno != errno.EADDRNOTAVAIL
+
+
 def _interfaces() -> str:
-    """What the system lists as this computer's IPv6 addresses, or "" (then the address in use is taken as it is)."""
-    for cmd in (["/sbin/ifconfig"],) if sys.platform == "darwin" else (["/usr/sbin/ip", "-6", "addr"], ["/sbin/ip", "-6", "addr"]):
+    """What the system lists as this computer's interfaces and addresses, or "" (then the address in use is taken as it is)."""
+    for cmd in (["/sbin/ifconfig"],) if sys.platform == "darwin" else (["/usr/sbin/ip", "addr"], ["/sbin/ip", "addr"]):
         try:
             return subprocess.run(cmd, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL).stdout
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -131,12 +247,15 @@ class PhoneAccess:
         self._chosen = False                          # the address was given by hand, so a new LAN address does not replace it
         self._sock: socket.socket | None = None
         self._lock = threading.RLock()
+        self._left: set[str] = set()                  # addresses it moved away from: it goes back when one is there again
+        self.about: dict[str, Any] = {}               # about_network() for the link shown last
+        self._away = 0.0                              # since when its address is not this computer's
 
     # ── lifecycle ──
     def start(self, ip: str | None = None) -> str:
         """Open the LAN listener and return its base URL. An open one stays, unless this computer's address changed."""
         with self._lock:
-            want = ip or (self.ip if self.active and self._chosen else lan_address())
+            want = ip or (self.ip if self.active and self._chosen and _is_mine(self.ip) else lan_address())
             if not want:
                 raise OSError(NO_ADDRESS)
             try:
@@ -159,24 +278,26 @@ class PhoneAccess:
                 return self.url
             if self.active:
                 self.stop()
-            sock = socket.socket(socket.AF_INET6 if addr.version == 6 else socket.AF_INET, socket.SOCK_STREAM)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                try:
-                    sock.bind((want, int(self.server.port) + PREFERRED_PORT_OFFSET))
-                except (OSError, OverflowError):      # taken, or past the last port
-                    sock.bind((want, 0))
-                sock.listen(64)
-            except OSError:
-                sock.close()
-                raise
-            sock.settimeout(0.5)
-            self._sock, self.ip, self.port, self.cert, self._ctx = sock, want, sock.getsockname()[1], cert, ctx
-            self._chosen = ip is not None
-            self.active = True
-            threading.Thread(target=self._serve, args=(sock,), name="axon-phone", daemon=True).start()
-            threading.Thread(target=self._watch, args=(sock,), name="axon-phone-watch", daemon=True).start()
+            self._listen(want, int(self.server.port) + PREFERRED_PORT_OFFSET)
+            self.cert, self._ctx, self._chosen = cert, ctx, ip is not None
             return self.url
+
+    def _listen(self, ip: str, port: int) -> None:
+        sock = socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            try:
+                sock.bind((ip, port))
+            except (OSError, OverflowError):          # taken, or past the last port
+                sock.bind((ip, 0))
+            sock.listen(64)
+        except OSError:
+            sock.close()
+            raise
+        sock.settimeout(0.5)
+        self._sock, self.ip, self.port, self._away, self.active = sock, ip, sock.getsockname()[1], 0.0, True
+        threading.Thread(target=self._serve, args=(sock,), name="axon-phone", daemon=True).start()
+        threading.Thread(target=self._watch, args=(sock,), name="axon-phone-watch", daemon=True).start()
 
     def stop(self) -> bool:
         """Close the listener and everything open on it. Phones stay paired: they can come back when it is opened again."""
@@ -212,12 +333,50 @@ class PhoneAccess:
                     conn.close()
 
     def _watch(self, sock: socket.socket) -> None:
-        """Cut off phones that were revoked or signed out, also when another Axon or a terminal command did it."""
+        """Cut off phones that were revoked or signed out, also when another Axon or a terminal command did it, and follow
+        this computer to another network."""
+        look = time.monotonic() + LOOK_S
         while self.active and self._sock is sock:
+            if time.monotonic() >= look:
+                look = time.monotonic() + LOOK_S
+                with contextlib.suppress(OSError):           # nothing to listen on yet: the next look tries again
+                    self._follow(sock)
             for did in self.server.conns.phones():
                 if self.store.get(did) is None:
                     self.server.conns.close_phone(did)
             time.sleep(WATCH_S)
+
+    def _follow(self, sock: socket.socket) -> None:
+        """Keep the listener on an address this computer has. Wi-Fi to hotspot and back, or a Mac that woke up elsewhere."""
+        mine, now = _is_mine(self.ip), time.monotonic()
+        if mine and not self._away and not any(map(_is_mine, self._left)):
+            return
+        if not mine and not self._away:
+            self._away = now
+        want = None if self._chosen or (not mine and now - self._away < AWAY_S) else lan_address()
+        with self._lock:
+            if not self.active or self._sock is not sock:
+                return
+            if not mine:
+                if want and want != self.ip:
+                    self._left.add(self.ip)
+                    self._move(want)
+            elif want and want != self.ip and want in self._left:
+                self._move(want)                             # home again: the phones that were paired there just go on
+            elif self._away:                                 # it was gone and is back: a fresh socket, the old one may be deaf
+                sock.close()
+                self._listen(self.ip, self.port)
+
+    def _move(self, ip: str) -> None:
+        cert, old = dash_tls.ensure(ip), self._sock
+        ctx = dash_tls.server_context(cert)
+        self._listen(ip, int(self.server.port) + PREFERRED_PORT_OFFSET)      # if this fails, the next look tries again
+        self.cert, self._ctx = cert, ctx
+        self._left.discard(ip)
+        if old is not None:
+            old.close()
+        self.pairing.clear()                                 # the code on the screen belongs to the old link
+        self.server.conns.close(phones_only=True)
 
     def secure(self, sock: socket.socket, wrapped: Callable[[Any], None]) -> Any | None:
         """The encrypted side of a new connection, or None when it did not get that far. Runs in the connection's own
@@ -266,7 +425,9 @@ class PhoneAccess:
     def pairing_url(self) -> str:
         """A fresh one-time link (the QR code); older unused ones stop working. The code is behind the #, which a browser
         keeps to itself: it is in no request line, log or Referer header."""
-        return f"{self.url}/pair#{self.pairing.new_code()}"
+        self.about = about_network(self.ip)
+        with self._lock:                                     # not between a move to another network and the end of the old code
+            return f"{self.url}/pair#{self.pairing.new_code()}"
 
     @property
     def _token(self) -> str:
@@ -298,7 +459,8 @@ class PhoneAccess:
     def status(self) -> dict[str, Any]:
         return {"active": self.active, "url": self.url, "ip": self.ip, "port": self.port, "fingerprint": self.fingerprint if self.active else "",
                 "code_open": bool(self.pairing.code), "devices": [d.view() for d in self.store.all()],
+                "here": self.active and not self._away, "about": self.about,
                 "online": self.server.conns.phones(), "waiting": [w.view() for w in self.pairing.waiting()]}
 
 
-__all__ = ["PhoneAccess", "PAIR_TTL", "COOKIE", "lan_address", "is_private_peer"]
+__all__ = ["PhoneAccess", "PAIR_TTL", "COOKIE", "about_network", "lan_address", "is_private_peer"]
