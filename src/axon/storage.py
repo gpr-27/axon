@@ -1040,12 +1040,15 @@ def _clean_away(item: Path, project: Path) -> bool:
     dest = project / "trash" / f"{time.strftime('%Y%m%d-%H%M%S')}_{sid}"
     try:
         make_dirs(dest)
-        os.rename(item, dest / f"00_{item.name}")
-        with open(dest / "manifest.json", "w", encoding="utf-8", opener=private_opener) as f:
+        with open(dest / "manifest.json", "w", encoding="utf-8", opener=private_opener) as f:   # first: no chat without its way back
             json.dump({"session_id": sid, "title": "", "deleted_at": time.time(), "by": "cleanup",
                        "items": [{"from": str(item), "to": f"00_{item.name}"}]}, f, ensure_ascii=False)
+        os.rename(item, dest / f"00_{item.name}")
         return True
     except OSError:
+        with contextlib.suppress(OSError):          # the chat stays where it was
+            (dest / "manifest.json").unlink()
+            dest.rmdir()
         return False
 
 
