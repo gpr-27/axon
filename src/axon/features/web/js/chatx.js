@@ -34,6 +34,8 @@ async function cxCopy(text) {
   const ta = h('textarea', { style: 'position:fixed;opacity:0', 'aria-hidden': 'true' }); ta.value = text; document.body.append(ta); ta.select();
   try { document.execCommand('copy'); toast('Copied'); } catch (e) { toast('Could not copy'); } ta.remove();
 }
+// The Copy button on a block of code: one listener, since blocks are drawn as text and redrawn while they stream.
+document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('.cblk-c'); if (b) cxCopy(b.closest('.cblk').querySelector('code').textContent); });
 async function cxCopyMsg(C, art, isUser) {
   try {
     const map = await cxMap(C, true); const t = cxTurnFor(C, art, map);

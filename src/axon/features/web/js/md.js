@@ -1,48 +1,86 @@
 
 // ---------- live markdown ----------
 function mdEsc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+const MD_SEEN = new Map();      // a long reply is drawn again with every few words: the lines that did not change cost a lookup
 function mdInline(raw) {
-  const codes = [];
-  let s = mdEsc(raw).replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
-  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + t + '</a>');
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[\s(])\*([^*\s][^*\n]*)\*/g, '$1<em>$2</em>');
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => '<code>' + codes[+i] + '</code>');
+  let html = MD_SEEN.get(raw); if (html !== undefined) return html;
+  if (MD_SEEN.size > 8000) MD_SEEN.clear();
+  MD_SEEN.set(raw, html = mdInlineNew(raw)); return html;
+}
+function mdInlineNew(raw) {
+  const kept = [], keep = (html) => { kept.push(html); return '\u0000' + (kept.length - 1) + '\u0000'; };      // finished pieces, out of reach of the rules below
+  let s = mdEsc(raw).replace(/(`+)([^`\n]|[^`\n][^\n]*?[^`\n])\1(?!`)/g, (_, t, c) => keep('<code>' + (t.length > 1 ? c.trim() : c) + '</code>')).replace(/\\([*_~|#])/g, (_, c) => keep(c));
+  s = s.replace(/!?\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)(?:\s+&quot;[^\n]*?&quot;)?\)/g, (_, t, u) => keep('<a href="' + u + '" target="_blank" rel="noopener noreferrer">') + t + '</a>');
+  // a link to a file of the project opens it in Files; anything with another scheme stays text
+  s = s.replace(/\[([^\]\n]+)\]\((?=[^\s()]*[./])(?!#)([^\s():]+?)(?:(?:#L|:)(\d+)[^\s()]*)?\)/g, (_, t, f, line) => keep('<a class="plink" href="#/files/' + encodeURIComponent(f.replace(/&amp;/g, '&')) + (line ? '?line=' + line : '') + '">') + t + '</a>');
+  s = s.replace(/(^|[\s(]|&(?:quot|#39|lt);)(https?:\/\/[^\s<\u0000]+)/g, (_, pre, u) => {
+    let url = u;      // the punctuation after an address is not part of it
+    for (let m; (m = /(?:&(?:quot|#39|gt|lt);|[.,;:!?*_\])])$/.exec(url)) && !(m[0] === ')' && url.split('(').length >= url.split(')').length);) url = url.slice(0, m.index);
+    return pre + keep('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + url + '</a>') + u.slice(url.length);
+  });
+  s = s.replace(/\*\*\*(?=\S)([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>').replace(/\*\*(?=\S)([^\n]*?\S)\*\*(?!\*)/g, '<strong>$1</strong>').replace(/(^|[\s(>])\*([^*\s][^*\n]*)\*/g, '$1<em>$2</em>');
+  s = s.replace(/(^|[\s(>])__(?=\S)([^_\n]+)__(?=$|[\s).,;:!?<])/g, '$1<strong>$2</strong>').replace(/(^|[\s(>])_(?=\S)([^_\n]+)_(?=$|[\s).,;:!?<])/g, '$1<em>$2</em>').replace(/~~(?=\S)([^~\n]+)~~/g, '<del>$1</del>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => kept[+i]);
+}
+const MD_FENCE = /^\s*(```+|~~~+)\s*([^\s`]*)[^`]*$/;
+const MD_LI = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)(.*)$/;
+const mdIndent = (l) => /^\s*/.exec(l)[0].replace(/\t/g, '    ').length;
+function mdDedent(l, n) { l = l.replace(/^\s*/, x => x.replace(/\t/g, '    ')); return l.slice(Math.min(n, mdIndent(l))); }
+// The cells of a table row: a bar inside `code` or after a backslash is text.
+function mdCells(l) {
+  const out = ['']; let code = false; l = l.trim().replace(/^\|/, '').replace(/([^\\])\|$/, '$1');
+  for (let k = 0; k < l.length; k++) {
+    if (l[k] === '\\' && l[k + 1] === '|') { out[out.length - 1] += '|'; k++; continue; }
+    if (l[k] === '`') code = !code && l.indexOf('`', k + 1) > 0;
+    if (l[k] === '|' && !code) out.push(''); else out[out.length - 1] += l[k];
+  }
+  return out.map(c => c.trim());
+}
+// One list from line i on: what is indented under an item (text, code, deeper lists) belongs to it.
+function mdList(lines, i) {
+  const first = MD_LI.exec(lines[i]), ind = mdIndent(lines[i]), ord = /\d/.test(first[2]), n = lines.length; let html = '';
+  const next = (k) => { while (k < n && !lines[k].trim()) k++; return k; };
+  while (i < n) {
+    const m = MD_LI.exec(lines[i]); if (!m || mdIndent(lines[i]) > ind + 1 || mdIndent(lines[i]) < ind || /\d/.test(m[2]) !== ord) break;
+    const deep = ind + m[2].length + 1, body = [m[4]]; let fence = ''; i++;
+    for (; i < n; i++) {
+      const l = lines[i], f = MD_FENCE.exec(l);
+      if (fence) { body.push(mdDedent(l, deep)); if (l.trim().startsWith(fence)) fence = ''; continue; }
+      if (!l.trim()) { const k = next(i); if (k < n && mdIndent(lines[k]) > ind + 1) { body.push(''); i = k - 1; continue; } break; }
+      if (mdIndent(l) <= ind + 1) break;
+      if (f) fence = f[1];
+      body.push(mdDedent(l, deep));
+    }
+    const task = /^\[([ xX])\]\s+/.exec(body[0]); if (task) body[0] = body[0].slice(task[0].length);
+    const inner = body.length === 1 && !/^(#|>|```|~~~|\s|[-*+_\d])/.test(body[0]) ? mdInline(body[0]) : mdLite(body.join('\n')).replace(/^<p>([^]*?)<\/p>/, '$1');
+    html += task ? '<li class="task"><input type="checkbox" disabled' + (task[1] === ' ' ? '' : ' checked') + '> ' + inner + '</li>' : '<li>' + inner + '</li>';
+    const k = next(i), mm = k < n && MD_LI.exec(lines[k]);
+    if (mm && mdIndent(lines[k]) >= ind && mdIndent(lines[k]) <= ind + 1 && /\d/.test(mm[2]) === ord) i = k;      // a blank line between items does not end the list
+  }
+  const at = ord ? parseInt(first[2], 10) : 1;
+  return [(ord ? '<ol' + (at !== 1 ? ' start="' + at + '"' : '') : '<ul') + '>' + html + (ord ? '</ol>' : '</ul>'), i];
 }
 function mdLite(src, live) {
   const lines = String(src).replace(/\u0000/g, '').split('\n'); const out = []; let i = 0;
   const isTableRule = l => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l) && l.includes('-') && l.includes('|');
   if (live) mdLiveTable(lines, isTableRule);
-  const cells = l => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
   while (i < lines.length) {
     const l = lines[i]; let m;
-    if ((m = l.match(/^\s*(```+|~~~+)\s*(\S*)/))) {
-      const fence = m[1]; const code = []; i++;
-      while (i < lines.length && !lines[i].trim().startsWith(fence)) code.push(lines[i++]);
-      i++; out.push('<pre><code>' + mdEsc(code.join('\n')) + '</code></pre>'); continue;
+    if ((m = l.match(MD_FENCE))) {
+      const fence = m[1], ind = mdIndent(l); const code = []; i++;
+      while (i < lines.length && !lines[i].trim().startsWith(fence)) code.push(ind ? mdDedent(lines[i++], ind) : lines[i++]);
+      i++; out.push('<div class="cblk"><div class="cblk-h"><span>' + mdEsc(m[2]) + '</span><button type="button" class="cblk-c">Copy</button></div><pre><code>' + mdEsc(code.join('\n')) + '</code></pre></div>'); continue;
     }
     if ((m = l.match(/^(#{1,6})\s+(.*)$/))) { const n = Math.min(m[1].length + 1, 5); out.push('<h' + n + '>' + mdInline(m[2]) + '</h' + n + '>'); i++; continue; }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
     if (l.includes('|') && i + 1 < lines.length && isTableRule(lines[i + 1])) {
-      const head = cells(l); i += 2; const rows = [];
-      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cells(lines[i++]));
-      out.push('<table><thead><tr>' + head.map(c => '<th>' + mdInline(c) + '</th>').join('') + '</tr></thead><tbody>' + rows.map(r => '<tr>' + r.map(c => '<td>' + mdInline(c) + '</td>').join('') + '</tr>').join('') + '</tbody></table>'); continue;
+      const head = mdCells(l), al = mdCells(lines[i + 1]).map(c => /^:.*:$/.test(c) ? 'center' : /:$/.test(c) ? 'right' : ''); i += 2; const rows = [];
+      const cell = (t, c, k) => '<' + t + (al[k] ? ' style="text-align:' + al[k] + '"' : '') + '>' + mdInline(c) + '</' + t + '>';
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(mdCells(lines[i++]));
+      out.push('<table><thead><tr>' + head.map((c, k) => cell('th', c, k)).join('') + '</tr></thead><tbody>' + rows.map(r => '<tr>' + r.map((c, k) => cell('td', c, k)).join('') + '</tr>').join('') + '</tbody></table>'); continue;
     }
-    if (/^\s*>/.test(l)) { const q = []; while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, '')); out.push('<blockquote>' + mdInline(q.join(' ')) + '</blockquote>'); continue; }
-    if ((m = l.match(/^\s*([-*+]|\d+[.)])\s+/))) {
-      const LI = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/; const items = [];      // every list line, with its indent: deeper lines nest
-      while (i < lines.length && LI.test(lines[i])) { const x = lines[i++].match(LI); items.push({ ind: x[1].replace(/\t/g, '    ').length, ord: /\d/.test(x[2]), t: x[3] }); }
-      const stack = []; let html = '';
-      const closeTo = (ind) => { while (stack.length && stack[stack.length - 1].ind > ind) { html += '</li></' + (stack.pop().ord ? 'ol' : 'ul') + '>'; } };
-      for (const it of items) {
-        closeTo(it.ind);
-        const top = stack[stack.length - 1];
-        if (!top || top.ind < it.ind) { html += (top ? '' : '') + '<' + (it.ord ? 'ol' : 'ul') + '>'; stack.push({ ind: it.ind, ord: it.ord }); }
-        else html += '</li>';
-        html += '<li>' + mdInline(it.t);
-      }
-      closeTo(-1);
-      out.push(html); continue;
-    }
+    if (/^\s*>/.test(l)) { const q = []; while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, '')); out.push('<blockquote>' + mdLite(q.join('\n')) + '</blockquote>'); continue; }
+    if (MD_LI.test(l)) { const [html, k] = mdList(lines, i); out.push(html); i = k; continue; }
     if (!l.trim()) { i++; continue; }
     const para = [];
     while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>|[-*+]\s|\d+[.)]\s)/.test(lines[i])) para.push(lines[i++]);
@@ -75,7 +113,13 @@ function liveScan(st, text) {
     const nl = text.indexOf('\n', p); if (nl < 0) break;
     const line = text.slice(p, nl);
     if (st.fence) { if (line.trim().startsWith(st.fence)) st.fence = ''; }
-    else { const m = line.match(/^\s*(```+|~~~+)\s*(\S*)/); if (m) st.fence = m[1]; else if (!line.trim()) st.cut = nl + 1; }
+    else if (!line.trim()) { st.gap = true; if (!st.list) st.cut = nl + 1; }
+    else {
+      if (MD_LI.test(line)) st.list = true;
+      else if (st.list && !/^\s/.test(line)) { st.list = false; if (st.gap) st.cut = p; }      // a blank line inside a list does not end it
+      const m = line.match(MD_FENCE); if (m) st.fence = m[1];
+      st.gap = false;
+    }
     p = nl + 1;
   }
   st.pos = p;
@@ -137,6 +181,12 @@ function followWire(C, feed) {
   });
   feed.addEventListener('wheel', e => { if (e.deltaY < 0 && feed.scrollTop > 0) C.atBottom = false; }, { passive: true });   // at the very top nothing moves, so nothing is left behind
   feed.addEventListener('touchmove', () => { if (feed.scrollHeight - feed.scrollTop - feed.clientHeight > 24) C.atBottom = false; }, { passive: true });
+}
+// To the end, and there again while the rows that come into view take their real height.
+function followEnd(C) {
+  C.atBottom = true; let n = 4;
+  const go = () => { if (C.closed || !C.atBottom) return; followStick(C); if (--n) requestAnimationFrame(go); };
+  go();
 }
 function followStick(C) {
   const feed = C.feed; if (!feed) return;
