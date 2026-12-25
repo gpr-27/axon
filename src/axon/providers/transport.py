@@ -641,8 +641,10 @@ def classify_error(
         wait = parse_retry_after(headers, body)
         if wait is not None and wait > LONGEST_WAIT_S:
             until = time.strftime("%H:%M", time.localtime(time.time() + wait))
-            return err(f"HTTP 429 Rate limited by {label}: the limit ends in about {max(1, round(wait / 60))} minutes (at {until}).\n"
-                       f"  How to fix: /retry then, or switch models with `/model` now.{suffix}")
+            e = err(f"HTTP 429 Rate limited by {label}: the limit ends in about {max(1, round(wait / 60))} minutes (at {until}).\n"
+                    f"  How to fix: /retry then, or switch models with `/model` now.{suffix}")
+            e.reset_at = time.time() + wait + 1  # type: ignore[attr-defined]
+            return e
         return err(f"HTTP 429 Rate limited by {label} after several retries. Wait a moment and try again, or switch models with `/model`.{suffix}")
     if is_bad_image_body(body if body is not None else detail):
         e = err(f"{label} could not decode an image attached to the request (HTTP {status}). Retrying would send "

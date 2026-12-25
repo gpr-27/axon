@@ -6,6 +6,7 @@ import select
 import socket
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -254,3 +255,29 @@ def test_a_model_on_this_computer_is_not_asked_through_a_proxy(play: Any, monkey
 def test_a_dropped_request_is_sent_again_at_once(play: Any) -> None:
     result, server, retries, slept = play(drop, stream(data({"error": {"code": 502, "message": "upstream"}})))
     assert result.final_text == "All done." and slept[0] == 0.0 and len(retries) == 2
+
+
+@pytest.mark.parametrize("person,answer,asked,requests", [(True, "Wait", 1, 2), (True, "Stop here", 1, 1), (True, None, 1, 1), (False, "Wait", 0, 1)])
+def test_a_long_limit_is_waited_for_only_when_the_person_says_so(play: Any, monkeypatch: Any, person: bool, answer: str | None,
+                                                                asked: int, requests: int) -> None:
+    from axon.agent import limit_wait
+    from axon.agent.loop import Agent
+    now, seen = [time.time()], []
+    monkeypatch.setattr(limit_wait, "time", SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0], strftime=time.strftime, localtime=time.localtime))
+    monkeypatch.setattr(limit_wait.interruptible, "sleep", lambda s: now.__setitem__(0, now[0] + 1800))        # the Mac slept through it
+    monkeypatch.setattr(Agent, "person_present", person, raising=False)
+
+    def ask(q: Any, i: int, n: int) -> Any:
+        seen.append(q["question"])
+        return [answer] if answer else None
+    real = Agent.__init__
+
+    def start(self: Any, *a: Any, **k: Any) -> None:
+        real(self, *a, **k)
+        tool = self.registry.get("AskUserQuestion")
+        tool._ask, tool._interactive = ask, lambda: True
+    monkeypatch.setattr(Agent, "__init__", start)
+    result, server, _, _ = play(status(429, Retry_After="3600"))
+    assert (len(seen), len(server.bodies)) == (asked, requests)
+    assert (result.final_text == "All done.") is (requests == 2)
+    assert not seen or "ends in 60 minutes" in seen[0]

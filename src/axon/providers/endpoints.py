@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from axon.providers import net
 from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, axon_config_file, get_preset_by_id
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,39}$")
@@ -301,7 +302,7 @@ class EndpointTest:
 def http_get(url: str, headers: dict[str, str], timeout: float) -> Any:
     """Indirection so tests can replace the network call."""
     import httpx
-    return httpx.get(url, headers=headers, timeout=timeout)
+    return httpx.get(url, headers=headers, timeout=timeout, trust_env=not net.is_loopback(url))
 
 
 def models_url(base_url: str, api_format: str = "openai") -> str:
@@ -372,7 +373,7 @@ class ToolProbe:
 def http_post(url: str, headers: dict[str, str], body: dict[str, Any], timeout: float) -> Any:
     """Indirection so tests can replace the network call."""
     import httpx
-    return httpx.post(url, headers=headers, json=body, timeout=timeout)
+    return httpx.post(url, headers=headers, json=body, timeout=timeout, trust_env=not net.is_loopback(url))
 
 
 def probe_tool_support(base_url: str, key: str = "", model: str = "", timeout: float = 30.0) -> ToolProbe:

@@ -105,7 +105,8 @@ def fetch_provider_models(preset: "ProviderPreset", api_key: str, base_url: str 
             endpoint = f"{_api_root(url)}/models"
             if api_key:
                 headers["authorization"] = f"Bearer {api_key}"
-        resp = httpx.get(endpoint, headers=headers, timeout=timeout)
+        from axon.providers import net
+        resp = httpx.get(endpoint, headers=headers, timeout=timeout, trust_env=not net.is_loopback(endpoint))
         if resp.status_code != 200:
             return None, resp.status_code
         data = resp.json()

@@ -1885,6 +1885,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                         continue
 
             if outcome == "error":
+                from axon.agent import limit_wait
+                if limit_wait.offer(self, err):
+                    unanswered_retries += 1
+                    continue
                 msg = f"Provider error: {err}"
                 # Only a request re-sent after a refused (too large) one adds nothing to the history. An overflow
                 # that could not be recovered, or one that cut a reply short, is not such a retry.

@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from axon.providers import net
 from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, axon_env_file, get_preset_by_id, read_env_file
 
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -397,7 +398,7 @@ def count_models(preset: ProviderPreset | None, key: str, base_url: str | None =
             endpoint = f"{_api_root(url)}/models"
             if key and key != "local":
                 headers["authorization"] = f"Bearer {key}"
-        resp = httpx.get(endpoint, headers=headers, timeout=timeout)
+        resp = httpx.get(endpoint, headers=headers, timeout=timeout, trust_env=not net.is_loopback(endpoint))
         if resp.status_code != 200:
             return None
         data = resp.json()
