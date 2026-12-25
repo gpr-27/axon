@@ -2224,7 +2224,7 @@ class _Handler(BaseHTTPRequestHandler):
                     put_away[ref.project_key] = archived(ref.project_key)
                 rows.append({"id": ref.id, "title": redact_text(m.first_prompt)[:200], "model": m.model,
                              "messages": m.message_count, "cost": m.total_cost, "tokens": m.total_tokens,
-                             "updated": m.created_at, "tags": list(m.tags), "starred": bool(m.is_starred), "archived": ref.id in put_away[ref.project_key],
+                             "updated": m.created_at, "tags": list(m.tags), "starred": bool(m.is_starred), "archived": getattr(m, "archived", False) or ref.id in put_away[ref.project_key],
                              "project": ref.project, "live": ref.id == live, "state": states.get(ref.id, "")})
             rows.sort(key=lambda r: r["updated"], reverse=True)
             self._json(200, {"sessions": rows, "scope": scope})

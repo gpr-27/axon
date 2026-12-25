@@ -298,7 +298,8 @@ def update_session(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
     if "archived" in body:
         if not isinstance(body["archived"], bool):
             raise DashError("'archived' must be true or false")
-        _archive(ref.project_key, ref.id, body["archived"])
+        keep = getattr(store, "archive_session", None)      # the chat file's own flag, which the terminal reads too
+        keep(ref.id, body["archived"]) if keep else _archive(ref.project_key, ref.id, body["archived"])
         done["archived"] = body["archived"]
     if not done:
         raise DashError("nothing to change")
