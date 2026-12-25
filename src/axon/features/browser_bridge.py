@@ -582,7 +582,8 @@ class Bridge:
                      exact: bool = False, alive: Any = None, panels: list[str] | None = None) -> dict[str, Any] | None:
         """The next command for a panel, or None after ``wait`` seconds. ``alive`` says whether the client is still
         connected: a command is never handed to a dead connection. ``have`` lists the commands the page holds; one that
-        was handed over but never arrived is handed over again (it cannot have been started: see :meth:`progress`).
+        was handed over but never arrived, or whose card went away with a restarted worker, is handed over again (it
+        cannot have been started: see :meth:`progress`).
         ``panels``: one poll for several panels, which is how the extension's service worker asks."""
         deadline = time.monotonic() + wait
         me = object()
@@ -595,7 +596,7 @@ class Bridge:
                 self._open[name] = self._open.get(name, 0) + 1
             if exact and isinstance(have, list):
                 for s in self._slots.values():
-                    if s.owner in names and s.state == "given" and s.cmd["id"] not in have:
+                    if s.owner in names and s.state in ("given", "waiting") and s.cmd["id"] not in have:
                         s.state = "queued"
                         self._cmds.insert(0, s.cmd)
             try:

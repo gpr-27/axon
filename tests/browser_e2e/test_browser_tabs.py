@@ -266,7 +266,8 @@ def test_the_tabs_of_a_chat_survive_a_restart_of_the_worker(world):
     world.sw = world._worker()
     wait_for(lambda: world.bridge.panel_connected(p.id), 20, "the worker to poll")
     ref = next(r.split(" |")[0] for r in world.read(p).splitlines() if "| Inside |" in r)
-    assert world.call("click", {"ref": ref}, p).done().ok and world.site.count("/in-second") == 1
+    c = world.call("click", {"ref": ref}, p).done()
+    assert c.ok and world.site.count("/in-second") == 1, (c.err, c.ok)
     assert world.ext(f"panelPath({second})") == f"sidepanel.html?tab={home}&at={second}"
     world.allow("read")                                            # the page that opened it still sets the limits
     world.allow("full", "localhost")
