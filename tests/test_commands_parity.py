@@ -744,3 +744,28 @@ def test_rewind_menu_uses_ui_picker(agent: Agent, monkeypatch, capsys):
     agent.run_turn("again")
     dispatch_command("/rewind", agent)
     assert "cancelled" in capsys.readouterr().out and agent.conversation.messages
+
+
+def test_rewind_offers_the_chat_before_clear_and_takes_a_focus(workspace: Path, monkeypatch):
+    from axon.commands import session_cmds as sc
+    a = _make(workspace, ["a1", "a2", "SUMMARY", "", "b1"])
+    a.run_turn("p1")
+    a.run_turn("p2")
+    seen: list[str] = []
+    monkeypatch.setattr("axon.commands.common.one_shot", lambda ag, system, text, **k: seen.append(system) or "SUM")
+    assert sc.apply_rewind(a, 2, "summarize_from_here", focus="the login bug")["summary"] == "SUM"
+    assert "the login bug" in seen[0]
+    monkeypatch.setattr("axon.commands.common.one_shot", lambda *x, **k: "")
+    before = list(a.conversation.messages)
+    with pytest.raises(ValueError, match="Nothing was changed"):
+        sc.apply_rewind(a, 1, "summarize_from_here")
+    assert a.conversation.messages == before
+    old = a.session.active_session_id
+    assert sc.chat_before_clear(a) is None
+    sc.handle_clear(a, "")
+    point = sc.chat_before_clear(a)
+    assert point and point.resume == old and point.prompt.startswith("Chat before /clear")
+    monkeypatch.setattr(sc, "is_tty", lambda: True)
+    monkeypatch.setattr("axon.ui.picker.run_rewind_menu", lambda pts: (pts[0], "resume"))
+    sc.handle_rewind(a, "")
+    assert a.session.active_session_id == old and a.conversation.messages

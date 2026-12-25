@@ -281,6 +281,7 @@ def test_cleaning_up_by_age_uses_the_trash_and_spares_starred_chats(tmp_path: Pa
     plain, starred, new = _chat(tmp_path, "old one"), _chat(tmp_path, "keep me"), _chat(tmp_path, "today")
     store = SessionStore(tmp_path)
     store.star_session(starred)
+    store.rename_session("A title Axon wrote", plain, auto=True)
     for sid in (plain, starred):
         d = storage.session_dir(tmp_path, sid, create=False)
         for f in (*d.rglob("*"), d):
@@ -314,3 +315,13 @@ def test_a_purged_project_leaves_no_words_in_the_memory_index(tmp_path: Path) ->
     assert kept()
     assert purge("project", tmp_path, assume_yes=True)
     assert not kept()
+
+
+def test_a_list_of_all_projects_has_what_a_preview_needs_and_can_rename(tmp_path: Path) -> None:
+    _chat(tmp_path / "a", "in a")
+    _chat(tmp_path / "b", "in b")
+    here = SessionStore(tmp_path / "a")
+    other = next(m for m in here.list_recent(all_workspaces=True) if m.workspace.endswith("/b"))
+    assert other.prompts == ["in b"] and other.last_message
+    here.rename_session("Shop", path=other.path)
+    assert [m.first_prompt for m in SessionStore(tmp_path / "b").list_recent()] == ["Shop"]

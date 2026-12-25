@@ -55,6 +55,7 @@ def handle_clear(agent: Any, arg: str) -> CommandResult:
     reprint_banner(agent)
     print(f"  {MINT}⚡ New session:{RST} {BOLD}{WHITE}{new_id}{RST}")
     if had_messages:
+        agent.cleared_chat = (old_id, new_id)          # /rewind in the new chat offers the old one
         print(f"  {SLATE}{typed_only('/resume ')}{old_id} (previous session{', ' + title if title else ''}){RST}")
     print()
     return CommandResult(handled=True)
@@ -369,6 +370,7 @@ class RewindPoint:
     files_changed: int      # files edited from this prompt until the next one
     message_index: int = 0  # position of the prompt in conversation.messages
     files: list[str] = field(default_factory=list)   # the files those edits touched (paths)
+    resume: str = ""        # not a prompt: the chat that /clear left. Choosing it goes back there, no mode to ask for
 
 
 def _prompt_text(m: dict[str, Any]) -> str:
@@ -420,7 +422,17 @@ def rewind_points(agent: Any) -> list[RewindPoint]:
     return points
 
 
-def _summarize_tail(agent: Any, tail: list[dict[str, Any]]) -> str:
+def chat_before_clear(agent: Any) -> RewindPoint | None:
+    """The chat this one was cleared from, as the first entry of the rewind menu."""
+    old, new = getattr(agent, "cleared_chat", None) or ("", "")
+    if not old or new != agent.session.active_session_id or not agent.session._file(old).exists():
+        return None
+    title = next((m.first_prompt for m in agent.session.list_recent() if m.session_id == old), "")
+    return RewindPoint(index=0, prompt="Chat before /clear" + (f": {title}" if title else ""), ts=0.0, files_changed=0, resume=old)
+
+
+def _summarize_tail(agent: Any, tail: list[dict[str, Any]], focus: str = "") -> str:
+    """``focus``: what the person wants kept above all, in their words."""
     try:
         from axon.agent.context import _render_for_summary
         transcript = _render_for_summary(tail, limit_chars=60_000)
@@ -428,7 +440,8 @@ def _summarize_tail(agent: Any, tail: list[dict[str, Any]]) -> str:
         transcript = "\n".join(f"{m.get('role')}: {str(m.get('content'))[:800]}" for m in tail)
     from axon.commands.common import one_shot
     return one_shot(agent, "Summarise this part of a coding session so it can replace the original messages. "
-                           "Keep decisions, file paths, commands, results, errors and open questions. Max 300 words.",
+                           "Keep decisions, file paths, commands, results, errors and open questions. Max 300 words."
+                           + (f"\nGive the most room to this, which the user asked for: {focus.strip()[:500]}" if focus.strip() else ""),
                     transcript, max_tokens=700, source="rewind_summary")
 
 
@@ -457,9 +470,9 @@ def _code_conflicts(cp: Any, ts: float) -> list[str]:
         return []
 
 
-def apply_rewind(agent: Any, index: int, mode: str, force: bool = False) -> dict[str, Any]:
+def apply_rewind(agent: Any, index: int, mode: str, force: bool = False, focus: str = "") -> dict[str, Any]:
     """Rewind to before prompt ``index`` (1-based). Modes: code_and_conversation | conversation | code |
-    summarize_from_here | summarize_up_to_here. Returns {"reverted": [...], "removed": n, "prompt": text, "summary": str|None}."""
+    summarize_from_here | summarize_up_to_here (both take a ``focus`` text for the summary). Returns {"reverted": [...], "removed": n, "prompt": text, "summary": str|None}."""
     if mode not in {m for m, _ in REWIND_MODES}:
         raise ValueError(f"unknown rewind mode {mode!r}")
     points = rewind_points(agent)
@@ -469,7 +482,7 @@ def apply_rewind(agent: Any, index: int, mode: str, force: bool = False) -> dict
     out: dict[str, Any] = {"reverted": [], "removed": 0, "prompt": pt.prompt, "summary": None}
     msgs = list(agent.conversation.messages)
     if mode == "summarize_up_to_here":
-        return _summarize_up_to(agent, pt, out)
+        return _summarize_up_to(agent, pt, out, focus)
     cp = getattr(agent, "checkpoints", None) if mode in ("code", "code_and_conversation") else None
     restore_code = cp is not None and bool(pt.ts) and hasattr(cp, "rewind_to")
     if restore_code:
@@ -484,7 +497,9 @@ def apply_rewind(agent: Any, index: int, mode: str, force: bool = False) -> dict
     elif mode == "summarize_from_here":
         tail = msgs[pt.message_index:]
         if tail:
-            summary = _summarize_tail(agent, tail) or "(no summary)"
+            summary = _summarize_tail(agent, tail, focus)
+            if not summary.strip():
+                raise ValueError("Nothing was changed: the model did not write a summary. Try again.")
             out["summary"] = summary
             kept = msgs[:pt.message_index] + [
                 {"role": "user", "content": f"[Summary of the conversation from prompt #{index} onward]\n{summary}"},
@@ -525,13 +540,13 @@ def apply_rewind(agent: Any, index: int, mode: str, force: bool = False) -> dict
     return out
 
 
-def _summarize_up_to(agent: Any, pt: RewindPoint, out: dict[str, Any]) -> dict[str, Any]:
+def _summarize_up_to(agent: Any, pt: RewindPoint, out: dict[str, Any], focus: str = "") -> dict[str, Any]:
     """Compact exactly the messages before prompt ``pt``: the same checkpoint, record and put-back as /compact."""
     from axon.context.messages import lead
     msgs = agent.conversation.messages
     if pt.message_index <= lead(msgs):
         raise ValueError(f"there is nothing before prompt #{pt.index} to summarize")
-    if not agent.compact(trigger="manual", cut=pt.message_index):
+    if not agent.compact(trigger="manual", cut=pt.message_index, **({"instructions": focus} if focus else {})):
         raise ValueError(f"Nothing was changed: summarizing before prompt #{pt.index} would free nothing, "
                          "or a PreCompact hook blocked it.")
     out.update(removed=pt.message_index, left=len(agent.conversation.messages),
@@ -582,9 +597,12 @@ def _rewind_menu(agent: Any, points: list[RewindPoint]) -> CommandResult:
     if not picked:
         info("Rewind cancelled.")
         return CommandResult(handled=True)
-    pt, mode = picked
+    pt, mode = picked[:2]
+    if pt.resume:
+        return handle_resume_cmd(agent, pt.resume)
+    focus = str(picked[2]) if len(picked) > 2 else ""
     try:
-        res = apply_rewind(agent, pt.index, mode)
+        res = apply_rewind(agent, pt.index, mode, focus=focus)
     except RewindConflict as e:
         err(str(e))
         if not confirm("Overwrite those files anyway? A copy of what is there now is kept.", default=False):
@@ -600,7 +618,7 @@ def _rewind_menu(agent: Any, points: list[RewindPoint]) -> CommandResult:
 
 REWIND_USAGE = """/rewind                     pick a prompt, then restore code and/or conversation (menu)
 /rewind to <n> [mode] [--overwrite]   modes: code_and_conversation (default), conversation, code, summarize_from_here,
-                                      summarize_up_to_here
+                                      summarize_up_to_here (after these two: what the summary should keep above all)
 /rewind points              list prompts you can rewind to
 /rewind list                the file checkpoints: time, prompt, files, +/- lines
 /rewind show <n>            what checkpoint n changed
@@ -615,24 +633,27 @@ def handle_rewind(agent: Any, arg: str) -> CommandResult:
     cp = getattr(agent, "checkpoints", None)
     if not a:
         points = rewind_points(agent)
-        if is_tty() and points:
-            return _rewind_menu(agent, points)
+        before = chat_before_clear(agent)
+        if is_tty() and (points or before):
+            return _rewind_menu(agent, [*([before] if before else []), *points])
         _print_points(points)
+        if before:
+            print(f"    {SLATE}{before.prompt}{RST}{typed_only('  /resume ' + before.resume)}\n")
         return CommandResult(handled=True)
     if a in ("points", "prompts"):
         _print_points(rewind_points(agent))
         return CommandResult(handled=True)
     if a.startswith("to "):
         force = "--overwrite" in a.split()
-        parts = [w for w in a.split() if w != "--overwrite"]
+        parts = [w for w in arg.split() if w != "--overwrite"]
         try:
             idx = int(parts[1].lstrip("#"))
         except (IndexError, ValueError):
             usage(REWIND_USAGE)
             return CommandResult(handled=True)
-        mode = parts[2] if len(parts) > 2 else "code_and_conversation"
+        mode = parts[2].lower() if len(parts) > 2 else "code_and_conversation"
         try:
-            res = apply_rewind(agent, idx, mode, force=force)
+            res = apply_rewind(agent, idx, mode, force=force, focus=" ".join(parts[3:]))
         except RewindConflict as e:
             err(str(e) + typed_only(" Add --overwrite to replace them (a copy is kept)."))
             return CommandResult(handled=True)

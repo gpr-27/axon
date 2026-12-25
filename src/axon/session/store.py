@@ -330,6 +330,10 @@ class SessionMeta:
     is_starred: bool = False
     tags: list[str] = field(default_factory=list)
     archived: bool = False
+    workspace: str = ""               # the project folder it was started in; for a list of all projects
+    prompts: list[str] = field(default_factory=list)      # for a preview: your first messages (up to 8), whole
+    first_answer: str = ""
+    last_message: str = ""
 
 
 @dataclass
@@ -355,6 +359,7 @@ class _Summary:
     model: str = "unknown"
     count: int = 0
     custom_title: str | None = None
+    named: bool = False               # the title is yours, not one Axon wrote
     first_prompt: str = ""
     user_prompts: list[str] = field(default_factory=list)
     first_assistant: str = ""
@@ -419,7 +424,7 @@ def _scan(path: Path, default_model: str | None) -> _Summary:
         if t == "session_rename":
             title = str(data.get("title") or "").strip()
             if title:
-                s.custom_title = title
+                s.custom_title, s.named = title, not data.get("auto")
             continue
         if t == "session_tag":
             tg = str(data.get("tag", "") or "").strip().lstrip("#")
@@ -798,10 +803,15 @@ class SessionStore:
         sid = session_id or self.active_session_id
         self._write_record(self._file(sid), record_type, data)
 
-    def rename_session(self, new_title: str, session_id: str | None = None, auto: bool = False) -> str:
-        """Save the session's name. ``auto`` marks a name Axon wrote, which later turns may rewrite."""
+    def rename_session(self, new_title: str, session_id: str | None = None, auto: bool = False, path: Path | None = None) -> str:
+        """Save the session's name. ``auto`` marks a name Axon wrote, which later turns may rewrite. ``path``: the
+        transcript (:attr:`SessionMeta.path`) of a chat that may belong to another project."""
         clean_title = " ".join(new_title.split())[:64]
-        self._meta_record("session_rename", {"title": clean_title, **({"auto": True} if auto else {})}, session_id)
+        data = {"title": clean_title, **({"auto": True} if auto else {})}
+        if path is not None:
+            self._write_record(path, "session_rename", data)
+        else:
+            self._meta_record("session_rename", data, session_id)
         _journal("rename", {"title": clean_title, "session": session_id or self.active_session_id}, self)
         return clean_title
 
@@ -1141,7 +1151,8 @@ class SessionStore:
             items.append(SessionMeta(
                 session_id=session_id_of(f), created_at=st.st_mtime, model=s.model, message_count=s.count,
                 path=f, first_prompt=title, total_tokens=tokens, total_cost=round(cost, 5),
-                is_starred=s.starred, tags=list(s.tags), archived=s.archived,
+                is_starred=s.starred, tags=list(s.tags), archived=s.archived, workspace=s.workspace or "",
+                prompts=list(s.user_prompts), first_answer=s.first_assistant, last_message=s.last_msg,
             ))
         return items
 

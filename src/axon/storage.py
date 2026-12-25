@@ -1060,7 +1060,7 @@ def _keep_chat(item: Path) -> bool:
         s = _scan(file, "") if file.is_file() else None
     except Exception:
         return True
-    return s is not None and bool(s.starred or s.custom_title)
+    return s is not None and bool(s.starred or s.named)
 
 
 def prune_old(days: int = 30) -> int:
