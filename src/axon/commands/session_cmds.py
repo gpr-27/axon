@@ -344,6 +344,9 @@ def handle_bookmarks(agent: Any, arg: str) -> CommandResult:
 def handle_branch_cmd(agent: Any, arg: str) -> CommandResult:
     from axon.session.interactive import handle_branch
     handle_branch(agent, arg)
+    branch_to = getattr(getattr(agent, "checkpoints", None), "branch_to", None)
+    if callable(branch_to):
+        branch_to(agent.session.active_session_id)
     return CommandResult(handled=True)
 
 

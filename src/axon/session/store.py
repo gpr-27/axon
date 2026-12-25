@@ -542,7 +542,7 @@ class SessionStore:
         from datetime import datetime
         import uuid
         date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-        ws_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", self.workspace.name).strip("_") or "workspace"
+        ws_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", self.workspace.name).strip("_")[:60] or "workspace"
         # "_sub_" marks a subagent id (<parent>_sub_<n>) wherever ids are split, so a folder called "pub sub demo"
         # must not put it into a main session id
         return f"session_{date_str}_{ws_name}_{uuid.uuid4().hex[:6]}".replace("_sub_", "_sub-")

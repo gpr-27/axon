@@ -184,3 +184,34 @@ def test_a_wrong_setting_is_named_with_its_file_and_line(tmp_path: Path, monkeyp
     assert Settings.load(require_api_key=False).theme == "auto"        # a project's slip does not stop Axon there
     err = capsys.readouterr().err
     assert "Did you mean mode or model?" in err and "Ignoring 'theme' from project settings" in err
+
+
+def test_a_rewind_that_cannot_keep_a_copy_changes_nothing(tmp_path: Path, monkeypatch) -> None:
+    from axon.session.checkpoint import CheckpointManager
+    f = tmp_path / "a.txt"
+    f.write_text("before")
+    cp = CheckpointManager(tmp_path, "s1")
+    cp.capture_before_edit(f)
+    f.write_text("written by Axon")
+    cp.commit_turn_snapshot()
+    f.write_text("written by me")
+    with monkeypatch.context() as m:
+        m.setattr(CheckpointManager, "_write_snapshot", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        said = cp.rewind(1)
+    assert "no file was changed" in said[0] and f.read_text() == "written by me"
+    assert cp.rewind(1) == ["Restored a.txt"] and f.read_text() == "before"
+    assert [p.read_text() for p in cp._dir.glob("rewound/*-current/0.bin")][-1] == "written by me"
+
+
+def test_a_branch_keeps_the_rewind_points(tmp_path: Path) -> None:
+    from axon.session.checkpoint import CheckpointManager
+    f = tmp_path / "a.txt"
+    f.write_text("before")
+    cp = CheckpointManager(tmp_path, "s1")
+    cp.capture_before_edit(f)
+    f.write_text("after")
+    cp.commit_turn_snapshot()
+    cp.branch_to("s1_branch_x")
+    assert cp.rewind(1) == ["Restored a.txt"] and f.read_text() == "before"
+    assert not CheckpointManager(tmp_path, "s1_branch_x").list_snapshots()
+    assert len(CheckpointManager(tmp_path, "s1").list_snapshots()) == 1
