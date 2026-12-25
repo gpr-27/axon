@@ -22,7 +22,7 @@ def without_notices(text: str) -> str:
     """``text`` without Axon's own notices: what is left is what someone else wrote."""
     return _NOTICES.sub("", text).strip() if SYSTEM_NOTE in text else text
 # User-role messages Axon writes itself in the middle of a turn: they are neither a prompt nor a turn.
-_SYNTHETIC = ("[Your last reply was cut off by the output limit.", "[The context filled up during your reply,",
+_SYNTHETIC = ("[Your last reply was cut off by ", "[Your last reply used up the output limit", "[Your last reply announced a next step", "[The context filled up during your reply,",
               "[Stop hook feedback]", "[SubagentStop hook feedback]", "[Goal check")
 
 

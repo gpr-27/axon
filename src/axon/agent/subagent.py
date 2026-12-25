@@ -991,10 +991,13 @@ def _interrupt(ident: int, anyway: bool = False) -> bool | None:
     import linecache
     import sys
     frame = sys._current_frames().get(ident)
-    if frame is not None and not anyway and frame.f_code.co_filename != StopSafeLock.acquire.__code__.co_filename:
+    if frame is not None and not anyway and frame.f_code is not StopSafeLock.acquire.__code__:
+        at = frame.f_lasti
         line = linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip()
         if line.startswith("with ") or ".acquire(" in line or ".__enter__(" in line:
             return None
+        if sys._current_frames().get(ident) is not frame or frame.f_lasti != at:
+            return None                  # it went on while the line was looked up (read from the disk the first time)
     try:
         return ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(ident), ctypes.py_object(KeyboardInterrupt)) == 1
     except Exception:  # noqa: BLE001 - not CPython: the caller reports that it could not be stopped

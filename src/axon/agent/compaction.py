@@ -306,7 +306,9 @@ class BackgroundCompaction:
         th = self._thread
         if th is not None and th.is_alive():
             if conv.messages and agent.context.needs_compaction(conv, system, tools, model=agent.settings.model):
-                th.join(WAIT_FOR_SUMMARY_S)
+                until = time.monotonic() + WAIT_FOR_SUMMARY_S
+                while self._thread is th and th.is_alive() and time.monotonic() < until:      # cancel() ends the wait too
+                    th.join(0.1)            # in short waits, or Esc would do nothing until the summary is there
                 return self._swap() if self.ready else False
             return False
         if not self.enabled() or len(conv.messages) <= 4 or len(conv.messages) < self._retry_after:

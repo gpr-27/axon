@@ -179,7 +179,7 @@ def test_reasoning_fallback_does_not_bounce_between_chat_and_responses(workspace
         return ctx
 
     tool = {"type": "function", "function": {"name": "Bash", "parameters": {}}}
-    with patch("httpx.stream", side_effect=fake_stream):
+    with patch("httpx.Client.stream", side_effect=fake_stream):
         list(provider.stream(model="gpt-5", system=[], messages=[{"role": "user", "content": "hi"}], tools=[tool],
                              max_tokens=1000, effort="high"))
     assert provider.finalize().text == "ok"

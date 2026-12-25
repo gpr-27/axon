@@ -12,6 +12,7 @@ try:
 except ImportError:  # pragma: no cover
     import httpx2 as httpx  # type: ignore[no-redef]
 
+from axon.providers import net
 from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, get_preset_by_id
 from axon.providers.transport import (
     anthropic_messages_url,
@@ -89,7 +90,7 @@ def verify_api_key(
     attempts = 4 if is_agentrouter(active_url) else 2
     for attempt in range(attempts):
         try:
-            resp = httpx.post(endpoint, headers=headers, json=payload, timeout=timeout)
+            resp = httpx.post(endpoint, headers=headers, json=payload, timeout=timeout, trust_env=not net.is_loopback(endpoint))
         except httpx.TimeoutException:
             return False, f"Connection timed out ({timeout}s) connecting to {endpoint}"
         except Exception as e:

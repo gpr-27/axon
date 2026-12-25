@@ -5,7 +5,7 @@ import contextlib
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, wait
-from typing import Any
+from typing import Any, Callable
 from axon import storage, untrusted
 from axon.context import tool_output
 from axon.errors import ToolError
@@ -308,8 +308,16 @@ class ToolExecution:
             return tool_output.shorten(text, cap, where)
         return text
 
-    def _grant_session(self, tool_name: str) -> None:
-        """'Don't ask again this session': allow every call of *tool_name* until the session ends."""
+    def _grant_session(self, tool_name: str, tool_input: dict[str, Any] | None = None) -> None:
+        """'Don't ask again this session': allow calls like this one until the session ends. How wide that is, the
+        permission engine decides from the arguments; an engine without that knowledge allows every call of the tool."""
+        narrow = getattr(self.permissions, "grant_session", None)
+        if callable(narrow):
+            try:
+                narrow(tool_name, tool_input or {})
+            except Exception as e:              # never widened instead: the next call simply asks again
+                self.journal("error", {"error": f"session grant for {tool_name} failed: {type(e).__name__}: {e}"[:500]})
+            return
         try:
             add = getattr(self.permissions, "add_session_rule", None)
             if callable(add):
@@ -599,7 +607,7 @@ class ToolExecution:
             if tool.name == "ExitPlanMode":
                 pass                     # a yes is for this plan only
             elif approval == "always":
-                self._grant_session(tool.name)
+                self._grant_session(tool.name, tool_input)
             elif approval == "rule":
                 self._grant_always(tool.name, tool_input)
 
@@ -614,6 +622,7 @@ class ToolExecution:
             tool_use_id=block.id,
             approved=approved,
             cancelled=self._batch_cancel,
+            on_output=self._output_sink(block.id),
         )
         if self._batch_cancel.is_set():
             return self._error_result(block, "Not run: the user stopped the turn.")
@@ -681,6 +690,19 @@ class ToolExecution:
                                        is_error=res.is_error, changes=tuple(changes),
                                        server=self._mcp_server_of(block.name), duration_ms=duration_ms))
         return res
+
+    def _output_sink(self, call_id: str) -> Callable[[str], None] | None:
+        """Where a running tool hands over its output so far (``on_tool_output``), or None when nobody watches."""
+        show = self.on_tool_output
+        if show is None:
+            return None
+
+        def sink(text: str) -> None:
+            try:
+                show(call_id, text)
+            except Exception:           # a screen that fails must not fail the command
+                pass
+        return sink
 
     def _snapshot_files(self, tool_name: str, tool_input: dict[str, Any]) -> filechanges.Snapshot | None:
         """Before a foreground shell command: the workspace's files, so the files it changes can be shown."""

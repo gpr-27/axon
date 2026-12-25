@@ -212,7 +212,7 @@ def test_openai_compat_provider_faq_diagnostics(monkeypatch):
     def mock_stream_402(*args, **kwargs):
         raise Exception("HTTP 402: budget pool quota has been exhausted")
 
-    monkeypatch.setattr("httpx.stream", mock_stream_402)
+    monkeypatch.setattr("httpx.Client.stream", mock_stream_402)
     with pytest.raises(ProviderError) as exc:
         list(prov.stream(model="claude-opus-5", system=[], messages=[{"role": "user", "content": "hi"}], tools=[], max_tokens=100))
     assert "402 Budget Pool Quota Exhausted" in str(exc.value)
@@ -223,7 +223,7 @@ def test_openai_compat_provider_faq_diagnostics(monkeypatch):
     def mock_stream_400(*args, **kwargs):
         raise Exception("400 content blocked")
 
-    monkeypatch.setattr("httpx.stream", mock_stream_400)
+    monkeypatch.setattr("httpx.Client.stream", mock_stream_400)
     with pytest.raises(ProviderError) as exc:
         list(prov.stream(model="claude-opus-5", system=[], messages=[{"role": "user", "content": "hi"}], tools=[], max_tokens=100))
     assert "400 Content Blocked" in str(exc.value)
@@ -233,7 +233,7 @@ def test_openai_compat_provider_faq_diagnostics(monkeypatch):
     def mock_stream_sens(*args, **kwargs):
         raise Exception("sensitive_words_detected")
 
-    monkeypatch.setattr("httpx.stream", mock_stream_sens)
+    monkeypatch.setattr("httpx.Client.stream", mock_stream_sens)
     with pytest.raises(ProviderError) as exc:
         list(prov.stream(model="claude-opus-5", system=[], messages=[{"role": "user", "content": "hi"}], tools=[], max_tokens=100))
     assert "Content filter triggered (sensitive_words_detected)" in str(exc.value)

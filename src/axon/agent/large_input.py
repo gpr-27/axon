@@ -20,10 +20,6 @@ COST_NOTICE_TOKENS = 20_000          # input this large gets a cost notice even 
 CHARS_PER_TOKEN = 3.7
 EXTRA_BYTES_PER_TOKEN = 4.0          # multi-byte text takes more tokens per character
 
-_OVERFLOW_PHRASES = re.compile(
-    r"context[_ ]length|context window|prompt is too long|maximum context|too many tokens|"
-    r"reduce the length|request too large|input is too long|payload too large", re.IGNORECASE)
-
 
 def estimate_tokens(text: str) -> int:
     extra_bytes = len(text.encode("utf-8", "replace")) - len(text)
@@ -41,9 +37,8 @@ def inline_limit(window: int, setting: int = 0) -> int | None:
 
 def is_context_overflow(err: BaseException | None) -> bool:
     """True when a provider refused a request for being too large."""
-    if err is None:
-        return False
-    return getattr(err, "status", None) == 413 or bool(_OVERFLOW_PHRASES.search(str(err)))
+    from axon.providers import transport
+    return err is not None and transport.is_context_overflow(getattr(err, "status", None), str(err))
 
 
 def save_full_text(text: str) -> Path | None:

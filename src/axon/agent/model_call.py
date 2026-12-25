@@ -18,15 +18,18 @@ from axon.agent.trace import (
     RetryEvent,
 )
 from axon.providers.base import (
+    BAD_CALL,
     AssistantTurn,
     StreamEvent,
     TextBlock,
     TextDelta,
     ThinkingDelta,
     ToolBatchStart,
+    ToolUseComplete,
     ToolUseStart,
     Usage,
 )
+from axon.agent import follow_up
 from axon.agent.turn_common import INTERRUPTED_NOTE, _as_float
 
 
@@ -173,9 +176,10 @@ class ModelCalls:
             return False
 
     def _call_model(self, system_blocks: list[dict[str, Any]], tool_schemas: list[dict[str, Any]], iteration: int = 0) -> tuple[AssistantTurn | None, str, BaseException | None]:
-        """Stream one model call. Returns (turn, outcome, error) with outcome ok|interrupted|error.
+        """Stream one model call. Returns (turn, outcome, error) with outcome ok|cut|steered|interrupted|error.
 
-        Transient failures are retried (with backoff) only before any content was streamed."""
+        A failure before anything streamed was retried by the provider. A connection lost half-way is asked again here:
+        the same request while no text was shown, else ("cut") the turn goes on from the text that arrived."""
         try:
             self._emit(self._request_info(system_blocks, tool_schemas, iteration))
         except Exception:
@@ -247,12 +251,14 @@ class ModelCalls:
                           started: float, steer_on: bool, gen: int | None = None) -> tuple[AssistantTurn | None, str, BaseException | None]:
         attempt = 0
         empty = 0
-        spent = Usage()         # by empty replies asked again: they were billed too
+        spent = Usage()         # by empty and lost replies asked again: they were billed too
+        nudge = ""              # said to the model in the next request only, never saved
         healed = False
         gen = self._call_gen if gen is None else gen
         while True:
             partial_text: list[str] = []
-            emitted = False
+            open_calls: list[str] = []
+            emitted = streamed = False
             lock = _provider_lock(self.provider)
             try:
                 with lock:
@@ -265,6 +271,8 @@ class ModelCalls:
                     _sent_messages, _client_edit = _cc.view(self, system_blocks, tool_schemas)   # old results stubbed in the request copy only
                     if _client_edit is not None:
                         self._emit(_client_edit)  # one line: 'cleared 12 old tool results · saved ~38k tokens'
+                    if nudge:
+                        _sent_messages = [*_sent_messages, {"role": "user", "content": nudge}]
                     stream: Iterator[StreamEvent] = self.provider.stream(
                         model=self.settings.model,
                         system=_cb.with_note(self, system_blocks),     # client-side task budget note (no-op with a native one)
@@ -278,6 +286,10 @@ class ModelCalls:
                     for event in stream:
                         if isinstance(event, (TextDelta, ToolUseStart)):
                             emitted = True
+                        if isinstance(event, (TextDelta, ToolUseStart, ThinkingDelta)):
+                            streamed = True
+                        if isinstance(event, ToolUseStart):
+                            open_calls.append(event.id)
                         if isinstance(event, (ToolUseStart, ToolBatchStart)):
                             self._phase = "tool_call"       # past this point a typed message waits for the tool boundary
                         if isinstance(event, TextDelta):
@@ -310,15 +322,20 @@ class ModelCalls:
                     if _edit_event is not None:
                         self._emit(_edit_event)   # one line: 'cleared 12 old tool results · saved ~38k tokens'
                 # Some models (Gemini Flash Lite after a tool result) now and then answer with nothing at all: ask again.
-                if empty < 2 and turn.stop_reason == "end_turn" and not turn.tool_uses and not turn.text.strip():
+                silent = not turn.tool_uses and not turn.text.strip()
+                unread = (turn.stop_details or {}).get("reason") == BAD_CALL
+                if empty < 2 and turn.stop_reason == "end_turn" and silent:
                     empty += 1
                     spent += turn.usage
-                    self.journal("retry", {"attempt": empty, "max_attempts": 2, "error": "empty reply", "iteration": iteration})
+                    nudge = follow_up.CALL_AGAIN if unread else follow_up.SAY_SOMETHING if empty == 2 else ""
+                    self._note_retry(empty, 2, 0.0, "the model's tool call could not be read" if unread else "the model sent an empty reply",
+                                     iteration)
                     continue
-                if empty:
+                if spent != Usage():
                     turn = replace(turn, usage=spent + turn.usage)
                 self._last_call_window = (started, time.time())
-                return self._normalize_turn(turn, self._silence(iteration)), "ok", None
+                self._reply_silent = silent
+                return self._normalize_turn(turn, self._silence(iteration, turn)) if silent else turn, "ok", None
             except (_SteerAbort, KeyboardInterrupt) as stop:
                 if isinstance(stop, _SteerAbort) or (self._steer_abort and self._phase == "streaming" and self._steer_pending()):
                     self._last_call_window = (started, time.time())
@@ -358,13 +375,34 @@ class ModelCalls:
                     self._emit(ContextEditEvent(cleared_tool_uses=0, cleared_input_tokens=0, message="steering: interrupts paused for this session "
                                      "after a connection error; messages will be read at the next step"))
                     continue
+                if streamed and self.max_retries and self._stream_cuts < follow_up.MAX_STREAM_CUTS and (_is_transport_failure(e) or _is_retryable(e)):
+                    self._stream_cuts += 1
+                    try:       # what was generated until then is billed as well
+                        with lock:
+                            spent += self.provider.finalize().usage or Usage()
+                    except Exception:
+                        pass
+                    for call_id in open_calls:                    # begun, never run
+                        self._emit(ToolUseComplete(id=call_id))
+                    text = "".join(partial_text)
+                    if text.strip():
+                        self._note_retry(self._stream_cuts, follow_up.MAX_STREAM_CUTS, 0.0,
+                                         "the answer was cut off half-way; it goes on from there", iteration, e)
+                        self._last_call_window = (started, time.time())
+                        return AssistantTurn(blocks=[TextBlock(text=text)], stop_reason="end_turn", usage=spent), "cut", None
+                    delay = 0.0 if self._stream_cuts == 1 else self.retry_backoff_s * 2 ** (self._stream_cuts - 2)
+                    self._note_retry(self._stream_cuts, follow_up.MAX_STREAM_CUTS, delay, "the answer was cut off half-way; asking again",
+                                     iteration, e)
+                    try:
+                        interruptible.sleep(delay)
+                    except KeyboardInterrupt:
+                        self._last_call_window = (started, time.time())
+                        return AssistantTurn(blocks=[TextBlock(text=INTERRUPTED_NOTE)], usage=spent), "interrupted", None
+                    continue
                 if not emitted and attempt < self.max_retries and self._should_retry(e):
                     attempt += 1
                     delay = self.retry_backoff_s * (2 ** (attempt - 1))
-                    self._emit(RetryEvent(attempt=attempt, max_attempts=self.max_retries, delay_s=delay,
-                                          error=f"{type(e).__name__}: {e}", iteration=iteration))
-                    self.journal("retry", {"attempt": attempt, "max_attempts": self.max_retries, "delay_s": delay,
-                                           "error": f"{type(e).__name__}: {e}"[:1000], "iteration": iteration})
+                    self._note_retry(attempt, self.max_retries, delay, f"{type(e).__name__}: {e}", iteration)
                     try:
                         interruptible.sleep(delay)
                     except KeyboardInterrupt:
@@ -377,7 +415,13 @@ class ModelCalls:
                         self._cut_usage = self.provider.finalize().usage
                 except BaseException:
                     pass
+                self._cut_usage = spent + (self._cut_usage or Usage())
                 return None, "error", e
+
+    def _note_retry(self, attempt: int, most: int, delay: float, why: str, iteration: int, exc: BaseException | None = None) -> None:
+        self._emit(RetryEvent(attempt=attempt, max_attempts=most, delay_s=delay, error=why, iteration=iteration))
+        self.journal("retry", {"attempt": attempt, "max_attempts": most, "delay_s": delay, "iteration": iteration,
+                               "error": (f"{why} ({type(exc).__name__}: {exc})" if exc else why)[:1000]})
 
     def _should_retry(self, exc: BaseException) -> bool:
         """Retry only when the provider did not already retry internally (Axon's own providers do)."""
@@ -387,8 +431,13 @@ class ModelCalls:
             return False
         return _is_retryable(exc)
 
-    def _silence(self, iteration: int) -> str:
+    def _silence(self, iteration: int, turn: AssistantTurn) -> str:
         """What stands in for the words of a model that wrote none. It says only what is known: how the last step went."""
+        if turn.stop_reason == "refusal":
+            return "The provider's safety filter stopped this answer. Say it differently, or choose another model with /model."
+        if turn.stop_reason == "max_tokens":
+            return ("The model used its whole output limit for thinking and wrote no answer. Lower the thinking with /effort, "
+                    "or choose another model with /model.")
         if iteration < 2 or not self._last_batch:
             return "The model gave no answer. Ask again, or choose another model with /model."
         call, result = self._last_batch[-1]
@@ -403,11 +452,11 @@ class ModelCalls:
 
     @staticmethod
     def _normalize_turn(turn: AssistantTurn, words: str) -> AssistantTurn:
-        """Replace an empty assistant turn (which providers reject on replay) with a placeholder."""
-        native = turn.native
-        native_empty = native is None or native == [] or (
-            isinstance(native, dict) and not native.get("content") and not native.get("tool_calls")
-        )
-        if not turn.blocks and native_empty:
-            return AssistantTurn(blocks=[TextBlock(text=words)], stop_reason=turn.stop_reason, usage=turn.usage)
-        return turn
+        """Give a reply without words (which providers reject on replay) the *words*; its thinking stays in front of them."""
+        thinking = [b for b in turn.blocks if not isinstance(b, TextBlock)]
+        native = turn.native if thinking else None
+        if isinstance(native, dict):
+            native = {**native, "content": words}
+        elif isinstance(native, list):
+            native = [b for b in native if not (isinstance(b, dict) and b.get("type") == "text")] + [{"type": "text", "text": words}]
+        return replace(turn, blocks=[*thinking, TextBlock(text=words)], native=native)

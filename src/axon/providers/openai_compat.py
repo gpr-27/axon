@@ -20,6 +20,8 @@ except ImportError:  # pragma: no cover - anthropic>=1 ships httpx2
 
 from axon.errors import ProviderError
 from axon.providers.base import (
+    BAD_CALL,
+    plain_tool_name,
     StreamCanceller,
     refresh_http_pool,
     retry_event,
@@ -63,7 +65,7 @@ from axon.providers.transport import (
     retry_budget,
     should_retry_status,
 )
-from axon.providers import prompt_tools
+from axon.providers import net, prompt_tools
 from axon.providers import toolflow as _toolflow
 from axon.providers import transport as _transport
 
@@ -104,6 +106,30 @@ def _strip_cache_control(content: Any) -> Any:
     if isinstance(content, list):
         return [{k: v for k, v in b.items() if k != "cache_control"} if isinstance(b, dict) else b for b in content]
     return content
+
+
+_BAD_NAME_CHARS = re.compile(r"[^a-zA-Z0-9_-]")
+
+
+def _valid_call(tc: Any) -> Any:
+    """A tool call as every server takes it back: a plain name, and arguments that are a JSON object. A call that was
+    broken when a model wrote it would otherwise be refused with each later request."""
+    fn = tc.get("function") if isinstance(tc, dict) else None
+    if not isinstance(fn, dict):
+        return tc
+    name, args = str(fn.get("name") or ""), fn.get("arguments")
+    good_name = _BAD_NAME_CHARS.sub("_", name)[:64] or "unknown_tool"
+    good_args = args if _is_json_object(args) else json.dumps(parse_tool_arguments(args)[0], ensure_ascii=False)
+    if good_name == name and good_args is args:
+        return tc
+    return {**tc, "function": {**fn, "name": good_name, "arguments": good_args}}
+
+
+def _is_json_object(text: Any) -> bool:
+    try:
+        return isinstance(text, str) and isinstance(json.loads(text), dict)
+    except ValueError:
+        return False
 
 
 def sanitize_openai_messages(messages: list[dict[str, Any]], *, strict: bool = False,
@@ -196,6 +222,8 @@ def sanitize_openai_messages(messages: list[dict[str, Any]], *, strict: bool = F
                     converted.append(dict(b))
             m["content"] = converted
 
+        if role == "assistant" and m.get("tool_calls"):
+            m["tool_calls"] = [_valid_call(tc) for tc in m["tool_calls"]]
         if strict:
             for k in _NON_STANDARD_MESSAGE_KEYS:
                 m.pop(k, None)
@@ -346,6 +374,25 @@ def is_reasoning_model(model: str) -> bool:
     return m.startswith(_REASONING_PREFIXES) or "astra" in m
 
 
+def _lines(resp: Any) -> Iterator[Any]:
+    """The lines of a streamed body, split at line feeds only. httpx also splits at U+2028, U+0085 and other characters
+    a model may write inside a JSON string, which tore such an event apart and lost its text."""
+    if not isinstance(resp, httpx.Response):
+        yield from resp.iter_lines()
+        return
+    rest = b""
+    chunks = resp.iter_bytes()
+    for chunk in chunks:
+        *lines, rest = (rest + chunk).split(b"\n")
+        for line in lines:
+            line = line.rstrip(b"\r")
+            if line == b"data: [DONE]":
+                net.finish(resp, chunks)
+            yield line
+    if rest:
+        yield rest
+
+
 class _ToolAcc:
     __slots__ = ("id", "item_id", "name", "arguments", "started", "extra")
 
@@ -426,9 +473,11 @@ class OpenAICompatProvider:
         return self._canceller.cancel(thread_ident)
 
     def refresh_client(self) -> None:
-        """Evict every pooled HTTP connection of a shared client (requests without one already open a fresh one)."""
+        """Evict every pooled HTTP connection (of the client all providers share: only the ones nobody uses now)."""
         if self._client is not None:
             refresh_http_pool(self._client)
+        else:
+            net.drop_idle(net.shared_client(httpx, str(self.settings.base_url)))
 
     # ── helpers ──────────────────────────────────────────────────────────
     @property
@@ -509,9 +558,8 @@ class OpenAICompatProvider:
     def _open(self, url: str, body: dict[str, Any]) -> Any:
         timeout = request_timeout_for(self.settings)
         t = httpx.Timeout(timeout, connect=min(10.0, timeout)) if hasattr(httpx, "Timeout") else timeout
-        if self._client is not None:
-            return self._client.stream("POST", url, headers=self._headers(), json=body, timeout=t)
-        return httpx.stream("POST", url, headers=self._headers(), json=body, timeout=t)
+        client = self._client if self._client is not None else net.shared_client(httpx, url)
+        return client.stream("POST", url, headers=self._headers(), json=body, timeout=t)
 
     # ── request bodies ───────────────────────────────────────────────────
     def _clamp_tokens(self, model: str, max_tokens: int) -> int:
@@ -637,12 +685,15 @@ class OpenAICompatProvider:
                         body.pop("parallel_tool_calls", None)
 
                 acc: dict[int, _ToolAcc] = {}
+                shown = prompt_tools.Shown()
                 stop: list[StopReason] = ["end_turn"]
                 outcome = _Outcome()
                 events = self._attempt_with_retries(url, body, outcome, state, acc, stop, thinking, responses=use_responses)
                 for event in events:
                     if prompt_mode and isinstance(event, TextDelta):
-                        continue  # buffered: raw <tool_call> tags must never show
+                        event = TextDelta(text=shown.feed(event.text))     # raw <tool_call> tags must never show
+                        if not event.text:
+                            continue
                     yield event
 
                 if outcome.status is not None and 200 <= outcome.status < 300 and outcome.stream_error is None and outcome.transport_exc is None:
@@ -705,11 +756,11 @@ class OpenAICompatProvider:
                     images_stripped = True
                     chat_messages = _strip_images(chat_messages)
                     continue
-                raise classify_error(status=outcome.status, body=outcome.text, base_url=str(self.settings.base_url), model=model, url=url)
+                raise classify_error(status=outcome.status, body=outcome.text, headers=outcome.headers, base_url=str(self.settings.base_url), model=model, url=url)
 
             if prompt_mode:
                 turn = self._assemble_prompt_tools(state, stop[0])
-                yield from self._prompt_tool_events(turn)
+                yield from self._prompt_tool_events(turn, shown.text)
             else:
                 turn = self._assemble(state, acc, stop[0])
             if _usage_is_empty(turn.usage):
@@ -735,6 +786,7 @@ class OpenAICompatProvider:
         retries = max_retries_for(self.settings)
         base_url = str(self.settings.base_url)
         attempt = -1
+        self._local.used_ids = {str(tc.get("id")) for m in body.get("messages") or [] for tc in m.get("tool_calls") or []}
         while attempt < retries:
             attempt += 1
             outcome.status = None
@@ -771,12 +823,13 @@ class OpenAICompatProvider:
                             err_status = _status_of_stream_error(outcome.stream_error)
                             budget = retry_budget(retries, err_status, outcome.stream_error, base_url)
                             if err_status is not None and attempt < budget and should_retry_status(
-                                    err_status, outcome.stream_error, attempt, base_url):
+                                    err_status, outcome.stream_error, attempt, base_url) and _transport.worth_waiting(
+                                    err_status, None, outcome.stream_error):
                                 retries = budget
                                 detail = extract_error_detail(outcome.stream_error)
+                                delay = backoff_delay(min(attempt, 4), parse_retry_after(None, outcome.stream_error))
                                 outcome.stream_error = None
                                 _reset_stream(state, acc, stop)
-                                delay = backoff_delay(min(attempt, 4))
                                 reason = f"HTTP {err_status} from {self.endpoint_label()}" + (f": {detail[:160]}" if detail else "")
                     else:
                         try:
@@ -786,22 +839,22 @@ class OpenAICompatProvider:
                         txt = getattr(resp, "text", "")
                         outcome.text = txt if isinstance(txt, str) else str(txt)
                         budget = retry_budget(retries, status, outcome.text, base_url)
-                        if attempt < budget and should_retry_status(status, outcome.text, attempt, base_url):
+                        if (attempt < budget and should_retry_status(status, outcome.text, attempt, base_url)
+                                and _transport.worth_waiting(status, outcome.headers, outcome.text)):
                             retries = budget
-                            delay = backoff_delay(min(attempt, 4), parse_retry_after(outcome.headers))
+                            delay = backoff_delay(min(attempt, 4), parse_retry_after(outcome.headers, outcome.text))
                             detail = extract_error_detail(outcome.text)
                             reason = f"HTTP {status} from {self.endpoint_label()}" + (f": {detail[:160]}" if detail else "")
             except Exception as e:
                 self._canceller.check()  # an aborted read surfaces as a transport error: report Esc/Ctrl+C
+                retries, wait = _transport.retry_after_failure(e, attempt, retries)
                 if outcome.events_yielded or not is_retryable_exception(e) or attempt >= retries:
                     outcome.transport_exc = e
                     return
                 _reset_stream(state, acc, stop)   # unshown leftovers of the cut attempt (hidden thinking, a tool call with no arguments yet)
-                delay = backoff_delay(attempt)
-                reason = f"{type(e).__name__}: {e}"
+                delay = wait
+                reason = _transport.failure_reason(e, base_url)
                 self.refresh_client()   # a transport error: never retry on the (possibly dead) pooled connection
-                if attempt == 0:
-                    delay = 0.0         # the first retry of a transport error goes at once
             self._canceller.check()
             if delay is None:
                 return
@@ -814,7 +867,7 @@ class OpenAICompatProvider:
         event = ""
         seen_data = False
         stray: list[str] = []   # a gateway that ignores stream=true answers with one plain JSON body
-        for line in resp.iter_lines():
+        for line in _lines(resp):
             if isinstance(line, bytes):
                 line = line.decode("utf-8", "replace")
             if not line:
@@ -861,13 +914,26 @@ class OpenAICompatProvider:
 
     def _start_tool(self, tc: _ToolAcc) -> Iterator[StreamEvent]:
         if not tc.started and tc.name:
-            if not tc.id:
-                tc.id = f"call_{uuid.uuid4().hex[:24]}"
+            tc.name = plain_tool_name(tc.name)
+            if not tc.id or tc.id in getattr(self._local, "used_ids", ()):       # some servers number each answer's calls from 0 again
+                tc.item_id, tc.id = tc.id or tc.item_id, f"call_{uuid.uuid4().hex[:24]}"
             tc.started = True
             yield ToolUseStart(id=tc.id, name=tc.name)
 
+    @staticmethod
+    def _content_events(pieces: Iterator[tuple[str, str]], state: StreamState, thinking: bool) -> Iterator[StreamEvent]:
+        for kind, words in pieces:
+            if kind == "text":
+                state.text_parts.append(words)
+                yield TextDelta(text=words)
+                continue
+            state.thinking_parts.append(words)
+            if thinking:
+                yield ThinkingDelta(text=words)
+
     def _parse_chat(self, resp: Any, state: StreamState, acc: dict[int, _ToolAcc], stop: list[StopReason], thinking: bool, outcome: _Outcome) -> Iterator[StreamEvent]:
         refused = False   # the model's own refusal text (message.refusal) counts as a refusal like finish_reason content_filter
+        content = _Content()
         moved: dict[int, int] = {}   # wire index -> our slot, for servers that number every parallel call 0 (Gemini)
         for _event, chunk in self._sse(resp):
             if not isinstance(chunk, dict):
@@ -894,10 +960,7 @@ class OpenAICompatProvider:
                 state.thinking_parts.append(reasoning)
                 if thinking:
                     yield ThinkingDelta(text=reasoning)
-            content = delta.get("content") or ""
-            if isinstance(content, str) and content:
-                state.text_parts.append(content)
-                yield TextDelta(text=content)
+            yield from self._content_events(content.feed(delta.get("content")), state, thinking)
             said_no = delta.get("refusal")
             if isinstance(said_no, str) and said_no:
                 refused = True
@@ -912,17 +975,24 @@ class OpenAICompatProvider:
                     idx = tc.get("index")
                     tc_id = tc.get("id") or ""
                     if not isinstance(idx, int):
-                        match = next((i for i, a in acc.items() if tc_id and a.id == tc_id), None)
+                        match = next((i for i, a in acc.items() if tc_id and tc_id in (a.id, a.item_id)), None)
                         idx = match if match is not None else (len(acc) if tc_id or not acc else max(acc))
                     fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
                     wire_idx = idx
                     if not tc_id:
                         idx = moved.get(idx, idx)
                     entry = acc.get(idx)
-                    if entry is not None and tc_id and entry.id and entry.id != tc_id:
+                    if (entry is not None and not tc_id and fn.get("name") and fn.get("arguments")
+                            and _is_json_object(entry.arguments) and json.loads(entry.arguments)):
+                        # No id at all: a name and arguments after complete arguments are the next call.
+                        if fn["arguments"] in (entry.arguments, json.loads(entry.arguments)):
+                            continue                          # or the same one, sent whole once more
+                        idx = moved[wire_idx] = max(acc) + 1
+                        entry = None
+                    elif entry is not None and tc_id and entry.id and tc_id not in (entry.id, entry.item_id):
                         # A new id with a name at an index already in use is another call, not more of the first one
                         # (Gemini's OpenAI endpoint sends every parallel call with index 0).
-                        known = next((i for i, a in acc.items() if a.id == tc_id), None)
+                        known = next((i for i, a in acc.items() if tc_id in (a.id, a.item_id)), None)
                         if known is not None:
                             idx = known
                         elif isinstance(fn.get("name"), str) and fn.get("name"):
@@ -953,15 +1023,21 @@ class OpenAICompatProvider:
 
             fr = choice.get("finish_reason")
             if fr:
+                why = str(fr).lower()
+                if why == "error":           # the gateway's model failed half-way (OpenRouter): what came is not an answer
+                    outcome.stream_error = {"error": {"code": 502, "message": "the model stopped with an error"}}
+                    return
                 outcome.complete = True
-                if fr in ("tool_calls", "function_call"):
+                state.bad_call = "malformed" in why or "unexpected_tool_call" in why      # Gemini could not read its own tool call
+                if why in ("tool_calls", "function_call", "tool_use"):
                     stop[0] = "tool_use"
-                elif fr == "length":
+                elif why in ("length", "max_tokens"):
                     stop[0] = "max_tokens"
-                elif fr == "content_filter" or refused:
+                elif refused or why in _FILTER_REASONS:
                     stop[0] = "refusal"
                 else:
                     stop[0] = "end_turn"
+        yield from self._content_events(content.rest(), state, thinking)
         for entry in list(acc.values()):  # calls whose arguments never arrived (e.g. "{}" omitted)
             yield from self._start_tool(entry)
 
@@ -1072,6 +1148,7 @@ class OpenAICompatProvider:
                 continue  # unnamed call can't be executed or replayed
             if not tc.id:
                 tc.id = f"call_{uuid.uuid4().hex[:24]}"
+            tc.name = plain_tool_name(tc.name)
             parsed, perr = parse_tool_arguments(tc.arguments)
             if perr and stop_reason == "max_tokens":
                 continue  # truncated mid-arguments: drop rather than leave a dangling call
@@ -1088,11 +1165,12 @@ class OpenAICompatProvider:
             native["reasoning_content"] = state.thinking
         if kept:
             native["tool_calls"] = [
-                {"id": tc.id, "type": "function", "function": {"name": tc.name, "arguments": (tc.arguments or "{}") if blk.parse_error is None else json.dumps(blk.input)},
+                {"id": tc.id, "type": "function", "function": {"name": tc.name, "arguments": tc.arguments if _is_json_object(tc.arguments) else json.dumps(blk.input)},
                  **({"extra_content": tc.extra} if tc.extra else {})}
                 for tc, blk in kept
             ]
-        return AssistantTurn(blocks=blocks, stop_reason=stop_reason, usage=state.usage, native=native)
+        return AssistantTurn(blocks=blocks, stop_reason=stop_reason, usage=state.usage, native=native,
+                             stop_details={"reason": BAD_CALL} if state.bad_call and not kept else None)
 
     def _assemble_prompt_tools(self, state: StreamState, stop_reason: StopReason) -> AssistantTurn:
         """Turn for a prompt-tools reply: ``<tool_call>`` blocks leave the text and become tool calls."""
@@ -1109,10 +1187,11 @@ class OpenAICompatProvider:
         return turn
 
     @staticmethod
-    def _prompt_tool_events(turn: AssistantTurn) -> Iterator[StreamEvent]:
-        """The buffered reply, emitted once: its text, then the start of each call."""
-        if turn.text:
-            yield TextDelta(text=turn.text)
+    def _prompt_tool_events(turn: AssistantTurn, shown: str) -> Iterator[StreamEvent]:
+        """The rest of the reply: the text not *shown* while it came in, then the start of each call."""
+        rest = turn.text[len(shown):] if turn.text.startswith(shown) else ""
+        if rest:
+            yield TextDelta(text=rest)
         for call in turn.tool_uses:
             yield ToolUseStart(id=call.id, name=call.name)
 
@@ -1123,6 +1202,9 @@ class OpenAICompatProvider:
             return AssistantTurn(blocks=[], stop_reason="end_turn", usage=Usage())
         if state.turn is not None:
             return state.turn
+        if self._prompt_tools_mode():         # stopped half-way: a half-written <tool_call> is not part of the answer
+            text, _calls = prompt_tools.parse_reply(state.text, "stopped")
+            state.text_parts[:] = [text] if text else []
         return state.partial_turn("openai")
 
     def encode_tool_results(self, results: list[ToolResultBlock]) -> list[dict[str, Any]]:
@@ -1162,6 +1244,65 @@ class OpenAICompatProvider:
         return False
 
 
+_FILTER_REASONS = frozenset({"content_filter", "safety", "recitation", "blocklist", "prohibited_content", "spii", "refusal"})
+
+
+class _Content:
+    """The ``content`` of a stream as ("text" | "thinking", words). Local servers and gateways often leave the thinking of a
+    reasoning model in the answer, as <think>...</think> at its start; Mistral sends a list of typed parts."""
+    OPEN, CLOSE = "<think>", "</think>"
+
+    def __init__(self) -> None:
+        self.mode = "start"              # start -> thinking -> gap (blank lines after it) -> text
+        self.held = ""
+
+    def feed(self, content: Any) -> Iterator[tuple[str, str]]:
+        if isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                inner = part.get("thinking")
+                if isinstance(inner, list):
+                    inner = "".join(str(p.get("text") or "") for p in inner if isinstance(p, dict))
+                if isinstance(inner, str) and inner:
+                    yield "thinking", inner
+                elif isinstance(part.get("text"), str) and part["text"]:
+                    yield "text", part["text"]
+            return
+        if not isinstance(content, str) or not content:
+            return
+        self.held += content
+        if self.mode == "start":
+            head = self.held.lstrip()
+            if head.startswith(self.OPEN):
+                self.mode, self.held = "thinking", head[len(self.OPEN):]
+            elif self.OPEN.startswith(head):
+                return                   # may still become the tag
+            else:
+                self.mode = "text"
+        if self.mode == "thinking":
+            words, tag, after = self.held.partition(self.CLOSE)
+            if tag:
+                self.mode, self.held = "gap", after
+            else:                        # keep back what may be the start of the closing tag
+                keep = next((n for n in range(len(self.CLOSE) - 1, 0, -1) if words.endswith(self.CLOSE[:n])), 0)
+                words, self.held = words[:len(words) - keep], words[len(words) - keep:]
+            if words:
+                yield "thinking", words
+        if self.mode == "gap":
+            self.held = self.held.lstrip()
+            self.mode = "text" if self.held else "gap"
+        if self.mode == "text":
+            words, self.held = self.held, ""
+            yield "text", words
+
+    def rest(self) -> Iterator[tuple[str, str]]:
+        """What was kept back when the stream ended."""
+        if self.held:
+            yield ("thinking" if self.mode == "thinking" else "text"), self.held
+        self.held = ""
+
+
 def _status_of_stream_error(err: Any) -> int | None:
     if isinstance(err, dict):
         e = err.get("error", err)
@@ -1185,6 +1326,7 @@ def _reset_stream(state: StreamState, acc: dict[int, _ToolAcc], stop: list[StopR
     state.text_parts.clear()
     state.thinking_parts.clear()
     state.usage = Usage()
+    state.bad_call = False
     acc.clear()
     stop[0] = "end_turn"
 

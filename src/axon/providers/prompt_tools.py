@@ -21,7 +21,7 @@ import uuid
 from dataclasses import replace
 from typing import Any
 
-from axon.providers.base import ToolUseBlock, parse_tool_arguments
+from axon.providers.base import ToolUseBlock, parse_tool_arguments, plain_tool_name
 
 OPEN_TAG = "<tool_call>"
 CLOSE_TAG = "</tool_call>"
@@ -170,14 +170,14 @@ def parse_call(body: str) -> ToolUseBlock:
     """One ``<tool_call>`` body -> ToolUseBlock (``parse_error`` set when it is not usable)."""
     body = _strip_fence(body)
     try:
-        data = json.loads(body)
+        data = json.loads(body, strict=False)          # small models write real line breaks inside strings
     except ValueError as e:
         return _invalid_call(body, f"Tool call is not valid JSON ({e})")
     if not isinstance(data, dict) or not isinstance(data.get("name"), str) or not data["name"].strip():
         return _invalid_call(body, 'Tool call must be a JSON object with a "name" string and an "arguments" object')
     raw_args = data.get("arguments", data.get("input", data.get("parameters")))
     args, error = parse_tool_arguments(raw_args)
-    return ToolUseBlock(id=new_call_id(), name=data["name"].strip(), input=args, parse_error=error)
+    return ToolUseBlock(id=new_call_id(), name=plain_tool_name(data["name"].strip()), input=args, parse_error=error)
 
 
 # Claude models sometimes answer in the format they were trained on instead of <tool_call>:
@@ -228,6 +228,33 @@ def parse_reply(text: str, cut_off: str = "") -> tuple[str, list[ToolUseBlock]]:
         calls = _parse_invoke_blocks(clean, cut_off)
         clean = _BLOCK_RE.sub("", clean)
     return clean.strip(), calls
+
+
+_TAG_RE = re.compile(r"\s*<(?:tool_call|(?:\w+:)?function_calls)>")
+_MAYBE_TAG_RE = re.compile(r"\s*(?:<[\w:]{0,40})?\Z")
+
+
+class Shown:
+    """What may be shown of a reply while it comes in: its text up to the first call, never a piece of a call's tag.
+    ``text`` is what was given out so far."""
+
+    def __init__(self) -> None:
+        self.text = ""
+        self._held = ""
+        self._in_call = False
+
+    def feed(self, piece: str) -> str:
+        if self._in_call:
+            return ""
+        self._held += piece
+        tag = _TAG_RE.search(self._held) or _MAYBE_TAG_RE.search(self._held)
+        self._in_call = bool(tag) and tag.re is _TAG_RE                          # type: ignore[union-attr]
+        ready = self._held[:tag.start()]                                         # type: ignore[union-attr]
+        self._held = self._held[len(ready):]
+        if not self.text:
+            ready = ready.lstrip()                   # as parse_reply does
+        self.text += ready
+        return ready
 
 
 def native_tool_calls(calls: list[ToolUseBlock]) -> list[dict[str, Any]]:

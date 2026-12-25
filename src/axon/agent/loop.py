@@ -55,6 +55,7 @@ from axon.providers.base import (
     Provider,
     StreamEvent,
     TextBlock,
+    TextDelta,
     ToolExecutionResult,
     ToolExecutionStart,
     ToolResultBlock,
@@ -66,6 +67,7 @@ from axon.hooks.manager import user_interrupted
 from axon.session.checkpoint import CheckpointManager
 # The parts of Agent that live in their own modules. Names other modules and tests take from here are imported back.
 from axon.agent.run_state import RunState
+from axon.agent import follow_up
 from axon.agent.compacting import Compacting  # noqa: F401
 from axon.agent.model_call import (  # noqa: F401
     ModelCalls, RETRYABLE_STATUS, _PROVIDER_LOCKS, _PROVIDER_LOCKS_GUARD, _RETRYABLE_NAMES, _SteerAbort,
@@ -316,6 +318,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self.checkpoints = checkpoints or CheckpointManager(settings.workspace)
         self.on_event = on_event
         self.on_approval = on_approval
+        self._stream_cuts = 0            # lost connections this turn went on from
+        self._reply_silent = False       # the last reply had no words of its own
+        # (call id, text) of a running tool's output so far. A subagent has its own: a screen that shows it sets it there.
+        self.on_tool_output: Callable[[str, str], None] | None = None
         self.agent_name = agent_name
         self.is_subagent = agent_name != "main"
         self.extra_system = extra_system
@@ -1574,7 +1580,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             restore()
             return None, Usage()
         usage = turn.usage if turn is not None else Usage()
-        text = (turn.text or "").strip() if turn is not None and outcome == "ok" else ""
+        text = (turn.text or "").strip() if turn is not None and outcome in ("ok", "cut") else ""
         if not text:
             restore()
             return None, usage
@@ -1732,6 +1738,8 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         overflow_retries = 0
         unanswered_retries = 0        # requests sent again after a too-large error: they add nothing to the history
         output_continuations = 0
+        self._stream_cuts = 0
+        nudged = False                # the model was reminded once of a step it announced and did not take
         refusal_retried = False
         cut_text = ""                 # the part of the reply written before an output-limit cut
         guard = LoopGuard()
@@ -1877,6 +1885,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                         continue
 
             if outcome == "error":
+                from axon.agent import limit_wait
+                if limit_wait.offer(self, err):
+                    unanswered_retries += 1
+                    continue
                 msg = f"Provider error: {err}"
                 # Only a request re-sent after a refused (too large) one adds nothing to the history. An overflow
                 # that could not be recovered, or one that cut a reply short, is not such a retry.
@@ -1888,8 +1900,8 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                 else:
                     # Tool calls and results of this turn stay in the history, so the model can pick up
                     # exactly where the failed request left off.
-                    hint = (f"Progress from this turn is kept ({total_tool_calls} tool call(s) already ran); "
-                            "type 'continue' or /retry to resume.")
+                    ran = f" ({total_tool_calls} tool call(s) already ran)" if total_tool_calls else ""
+                    hint = f"Progress from this turn is kept{ran}; type 'continue' or /retry to resume."
                 self.last_failed_turn = {"prompt": raw_prompt, "resume": not untouched}
                 self.journal("error", {"error": f"{type(err).__name__}: {err}"[:2000], "iteration": iterations,
                                        "model": call_model, "tool_calls_so_far": total_tool_calls})
@@ -1918,7 +1930,11 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                                          call=self._call_meta, thinking_s=list(self._think_blocks))
             except TypeError:
                 self.session.append_turn(turn)
-            final_text = cut_text + turn.text        # a reply continued after the output limit is one answer
+            silent = outcome == "ok" and self._reply_silent
+            if silent and cut_text:
+                final_text = cut_text                    # the words said earlier are the answer, not the note about the silence
+            else:
+                final_text = cut_text + turn.text        # a reply continued after the output limit is one answer
 
             if outcome == "interrupted":
                 return self._stop_result(final_text or INTERRUPTED_NOTE, "interrupted", iterations, total_tool_calls, total_usage)
@@ -1945,14 +1961,29 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                 self.session.append_user(follow)
                 system_blocks = self.system_blocks()
                 continue
-            if not tool_uses and turn.stop_reason == "max_tokens" and output_continuations < MAX_OUTPUT_CONTINUATIONS:
+            follow = ""
+            if tool_uses:
+                pass
+            elif outcome == "cut":
+                follow, cut_text = follow_up.CONTINUE_AFTER_CUT, final_text
+            elif turn.stop_reason == "max_tokens" and output_continuations < (1 if silent else MAX_OUTPUT_CONTINUATIONS):
                 # The reply was cut by the output limit, not finished: pick up where it stopped.
                 output_continuations += 1
-                cut_text = final_text
-                follow = "[Your last reply was cut off by the output limit. Continue exactly where you stopped, without repeating or apologising.]"
+                if silent:
+                    follow = follow_up.ANSWER_NOW
+                else:
+                    follow, cut_text = follow_up.CONTINUE_AFTER_LIMIT, final_text
+            elif (turn.stop_reason == "end_turn" and not nudged and tool_schemas and self.settings.mode != "plan"
+                  and follow_up.announces_a_step(turn.text)):
+                nudged = True
+                self._note_retry(1, 1, 0.0, "the model announced a step and stopped; reminded it to take it", iterations)
+                follow, cut_text = follow_up.DO_IT_NOW, final_text + "\n\n"
+            if follow:
                 self.conversation.append_user(follow)
                 self.session.append_user(follow)
                 continue
+            if silent and not cut_text:
+                self._emit(TextDelta(text=final_text))       # Axon's own words were not streamed: show them like an answer
             if not tool_uses:
                 event = "SubagentStop" if self.is_subagent else "Stop"
                 res = self._hook(event, {"stop_hook_active": stop_hook_forced, "last_assistant_message": final_text})
