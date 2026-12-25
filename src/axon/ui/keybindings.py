@@ -83,8 +83,8 @@ ACTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     "app:clickExpand": ("Mouse: click a block above the prompt to expand it · wheel up scrolls history "
                         "(⌥/shift+drag selects text; setting mouse_click_expand)", ("click",)),
     "app:modelPicker": ("Open the model picker", ("alt-p",)),
-    "app:effortUp": ("Think harder: one effort step up", ("shift-up", "ctrl-x =")),
-    "app:effortDown": ("Think less: one effort step down", ("shift-down", "ctrl-x -")),
+    "app:effortUp": ("Think harder: one effort step up", ("ctrl-x =",)),
+    "app:effortDown": ("Think less: one effort step down", ("ctrl-x -",)),
     "app:menu": ("Walk through every command with the arrow keys", ("alt-h",)),
     "app:thinkingToggle": ("Toggle reasoning display", ("alt-t",)),
     "app:suspend": ("Suspend Axon (POSIX job control)", ("ctrl-z",)),
