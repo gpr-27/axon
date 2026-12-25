@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.35.0
+
+- Axon in Chrome: the panel is run by a background service, so a turn goes on when the panel is closed. It clicks by the words on a thing, opens hover menus, scrolls inside apps, goes to a time in a video and sees a picture of the tab with every message. It asks before buying, sending or deleting, and leaves sign-ins and CAPTCHAs to you.
+- Web page: redesigned. A chat list, view tabs, live command output, queued messages above the box, drafts per chat, archive with undo, comments on diff lines, and a light and dark theme.
+- Phone: follows the computer to another network, works on an IPv6-only hotspot, and Enter is a new line.
+- Terminal: messages typed while Axon works are queued and saved, and can be edited, reordered or sent now. A running command shows its last lines. A usage limit with a known end offers to wait and go on.
+- Dollar figures and turn totals are no longer shown after each turn. Set `usageSummary` to show them; `/cost` works as before.
+- Memory: each message gets the saved facts that fit it. A changed fact replaces the old one, forgotten facts can be erased, and passwords and keys are kept out.
+- Reliability: cut-off answers continue, tool calls from Gemini no longer fail with HTTP 400, settings mistakes are named with file and line, and a damaged chat file or a full disk no longer stops a session.
+- Safety: subagents never get more rights than their parent, text from outside is marked and sending data out afterwards asks, and saved data is readable by you only.
+- `axon projects` cleans up projects whose folder is gone, to a trash folder.
+
 - Folder trust covers everything a project's own files ask for, not only programs: allow rules, extra folders, `allowed-tools`, settings, `env` and Axon's variables in `.env` have no effect until you trust the folder; deny and ask rules always count. Some settings are never a project's to set (sandbox off, proxies, provider addresses and keys, browser extension ids). A folder you have not trusted starts in `default` mode instead of `bypass`; `trust.fullAccessInUntrustedFolders` in `~/.axon/settings.json` restores the old start. `-p`, the SDK and the dashboard treat such a folder as untrusted and say so once; `trust.requireForNonInteractive: false` lets project hooks load there as before.
 - Phone access is HTTPS only. Every phone is paired on its own: it shows six digits, the computer shows the same ones, and it works after somebody presses Allow there. Phones that were connected before have to pair again.
 - Phones can be listed, renamed, limited and removed one by one, with `/phone devices`, `/phone can`, `/phone revoke`, or in the web page under More > Open on your phone.

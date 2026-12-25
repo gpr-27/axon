@@ -120,7 +120,8 @@ Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Mo
 ```text
 /export [md|html|pdf|json|txt] [path]   default path: ~/.axon/projects/<project>/exports/<session>.<ext>
 /export [md|json|txt] clipboard   copy instead of saving
-/export html|pdf                 one file with secrets removed (pdf: open it in a browser and print)
+Keys, tokens and passwords are taken out of every format.
+/export html|pdf                 one file for reading (pdf: open it in a browser and print)
 /export <format> --no-tools      leave out tool calls and results
 /export                          on a terminal: choose clipboard or file
 ```
@@ -208,7 +209,8 @@ Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Mo
 
 ```text
 /rewind                     pick a prompt, then restore code and/or conversation (menu)
-/rewind to <n> [mode] [--overwrite]   modes: code_and_conversation (default), conversation, code, summarize_from_here
+/rewind to <n> [mode] [--overwrite]   modes: code_and_conversation (default), conversation, code, summarize_from_here,
+                                      summarize_up_to_here (after these two: what the summary should keep above all)
 /rewind points              list prompts you can rewind to
 /rewind list                the file checkpoints: time, prompt, files, +/- lines
 /rewind show <n>            what checkpoint n changed
@@ -567,6 +569,15 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 
 </details>
 
+<details><summary><code>/provider</code> usage</summary>
+
+```text
+/provider           choose a provider, its key and a model
+/provider <id>      switch to it now with its default model, e.g. /provider openai
+```
+
+</details>
+
 <details><summary><code>/thinking</code> usage</summary>
 
 ```text
@@ -607,6 +618,7 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 
 ```text
 /btw <question>
+/btw          the answers so far in this chat
 ```
 
 </details>
@@ -615,6 +627,7 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 
 ```text
 /copy            last answer
+/copy [...] file <path>   write it to a file instead
 /copy <N>        Nth-latest answer (1 = last)
 /copy code [N]   code blocks of an answer (picker when there are several)
 /copy diff       git diff
@@ -657,6 +670,10 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 /queue                show queue
 /queue <prompt>       add
 /queue drop <id>      remove
+/queue edit <id> <text>  change it
+/queue up <id> | down <id>  reorder
+/queue now <id>       stop the running turn and send it
+/queue send           send what was held after a restart
 /queue run            run the next item now
 /queue clear
 ```
@@ -1009,6 +1026,9 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 /memory add <scope> <text>    append a line (global=~/.axon/AXON.md, project=AXON.md, local=AXON.local.md, auto, repo)
 /memory edit <scope> [text]   open it in $EDITOR (or replace its text inline); local is added to .gitignore
 /memory forget <text>         delete every remembered line that contains the text (asks first)
+/memory forget <text> --purge   erase it for good, with every copy Axon keeps (asks first)
+/memory proposals             changes that wait for you   /memory accept|reject <n|all>
+/memory pin|unpin <text>      always give a fact to the model   /memory repo [on|off]   use this repository's notes
 /memory history [<scope|note>]  who wrote what and when; /memory restore <note> <v>, /memory redact <note> <v> [value]
 /dream [--apply|--undo]       consolidate notes from past sessions (dry run by default)
 /memory auto [on|off]         auto memory: Axon saves durable facts you state, per project
@@ -1153,6 +1173,15 @@ Tasks run only while Axon is open (this terminal or the app).
 
 ```text
 /help [command]
+```
+
+</details>
+
+<details><summary><code>/keybindings</code> usage</summary>
+
+```text
+/keybindings        the keys worth knowing
+/keybindings all    every key and its action name
 ```
 
 </details>
@@ -1729,9 +1758,9 @@ a proxy with HTTPS (Caddy, nginx, Tailscale Serve) is in front and that only it 
 
 <!-- BEGIN GENERATED: cli-help -->
 ```text
-usage: axon [-h] [-v] [-p] [--output-format {text,json,stream-json}] [--model MODEL]
-            [--context-limit SIZE] [--provider PROVIDER] [--base-url BASE_URL] [--mode MODE]
-            [--effort {reflex,balanced,synapse,quantum,low,medium,high,xhigh,max}]
+usage: axon [-h] [-v] [--daemon] [--no-daemon] [-p] [--output-format {text,json,stream-json}]
+            [--model MODEL] [--context-limit SIZE] [--provider PROVIDER] [--base-url BASE_URL]
+            [--mode MODE] [--effort {reflex,balanced,synapse,quantum,low,medium,high,xhigh,max}]
             [--workspace WORKSPACE] [-c] [-r [RESUME_ID]] [--fork-session] [-n SESSION_NAME]
             [--trace {compact,normal,detailed,debug}] [--max-budget-usd MAX_BUDGET_USD]
             [--settings SETTINGS_FILE] [--max-turns MAX_TURNS] [--allowedTools RULE [RULE ...]]
@@ -1752,6 +1781,8 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   -v, --version         show program's version number and exit
+  --daemon              Run the chat in the background service (it survives this terminal)
+  --no-daemon           Run the chat in this process (the default)
   -p, --print           Run one prompt non-interactively and exit
   --output-format {text,json,stream-json}
                         Print-mode output format

@@ -8,9 +8,9 @@
 See every step: every LLM call, tool, token, cache hit and cent.
 
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](https://www.python.org/)
-[![Platforms](https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-5ed2c8.svg)](docs/windows.md)
-[![Version](https://img.shields.io/badge/version-0.29.1-b4a0ff.svg)](src/axon/CHANGELOG.md)
-[![Docs](https://img.shields.io/badge/docs-reference-86de8c.svg)](docs/)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-5ed2c8.svg)](https://github.com/gpr-27/axon/blob/main/docs/windows.md)
+[![Version](https://img.shields.io/badge/version-0.35.0-b4a0ff.svg)](https://github.com/gpr-27/axon/blob/main/src/axon/CHANGELOG.md)
+[![Docs](https://img.shields.io/badge/docs-reference-86de8c.svg)](https://github.com/gpr-27/axon/blob/main/docs/)
 [![CI](https://github.com/gpr-27/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/gpr-27/axon/actions/workflows/ci.yml)
 
 <!-- BEGIN GENERATED: counts -->
@@ -25,7 +25,10 @@ Axon is an agentic coding assistant that reads, searches, edits and runs code in
 much like Claude Code. The difference is that **nothing is hidden**. Each turn is drawn as a
 numbered timeline: the model that was called and why, the tokens it consumed, how much of the prompt
 came from cache, which tools ran with which arguments, what each one fed back to the model, who
-approved it, which hooks fired, and what it all cost, to four decimal places.
+approved it and which hooks fired. `/cost` shows what it all cost, to four decimal places.
+
+Use it in the terminal, in a web page on your computer, from your phone, or in Chrome. See
+[Terminal, web, phone and Chrome](#terminal-web-phone-and-chrome).
 
 <p align="center"><img src="https://raw.githubusercontent.com/gpr-27/axon/main/docs/assets/demo.svg" alt="Axon rendering a turn as a step-by-step timeline" width="860"></p>
 
@@ -95,7 +98,7 @@ approved it, which hooks fired, and what it all cost, to four decimal places.
 
 ## Contents
 
-**Start here:** [What you need](#what-you-need) · [Install](#install) · [Set up a model](#set-up-a-model) ·
+**Start here:** [Terminal, web, phone and Chrome](#terminal-web-phone-and-chrome) · [What you need](#what-you-need) · [Install](#install) · [Set up a model](#set-up-a-model) ·
 [Your first task](#your-first-task) · [Cheat sheet](#cheat-sheet) · [Reading a turn](#reading-a-turn) ·
 [Update or uninstall](#update-or-uninstall) · [Your data](#your-data) · [FAQ](#faq) · [Troubleshooting](#troubleshooting)
 
@@ -103,6 +106,46 @@ approved it, which hooks fired, and what it all cost, to four decimal places.
 [Commands](#commands) · [Tools](#tools) · [Extending Axon](#extending-axon) · [Memory](#memory) ·
 [Settings](#settings) · [Storage](#storage-layout) · [Analytics](#analytics) · [Solver](#solver-verify-fix-plan) ·
 [SDK and HTTP API](#sdk-and-http-api) · [Testing](#testing) · [Project structure](#project-structure) · [Docs](#documentation)
+
+## Terminal, web, phone and Chrome
+
+One Axon on your computer, four ways to use it. Set up a model first ([below](#set-up-a-model)).
+
+| | Start it | What you get |
+|---|---|---|
+| **Terminal** | `axon` | The full agent: every step of every turn, slash commands, subagents, a message queue while it works. |
+| **Web page** | `axon open`, or `/open` inside a session | Chat with live steps, files, shell, sessions, usage, memory, extensions and settings. Served on `127.0.0.1` only. Still in development. |
+| **Phone** | `/phone` inside a session | The same chats on your phone: send messages, watch the steps, answer permission questions. |
+| **Chrome** | `axon browser install`, once | A side panel that works in your tabs: it reads pages, clicks, types and fills forms. |
+
+### Web page
+
+`/open` from a running session shows the same conversation in the page and in the terminal. See [docs/app.md](https://github.com/gpr-27/axon/blob/main/docs/app.md),
+including its warning about the Terminal tab.
+
+### Phone
+
+1. Connect the phone to the same Wi-Fi or hotspot as the computer.
+2. Type `/phone` in Axon and scan the QR code.
+3. The browser warns about the certificate, which your computer made itself. Continue.
+4. Check that both screens show the same six digits, then press **Allow** on the computer.
+
+The computer has to stay awake with Axon running. To use it from another network, put Tailscale on both devices and type
+`/phone <the computer's Tailscale address>`. This has not been tried on a real phone yet. Never forward the port or expose
+it with a public tunnel. [docs/phone.md](https://github.com/gpr-27/axon/blob/main/docs/phone.md) explains what protects it.
+
+### Axon in Chrome
+
+1. Run `axon browser install` once. It lets the panel start Axon by itself.
+2. Run `axon browser extension` to see where the extension's folder is.
+3. Open `chrome://extensions`, turn on **Developer mode**, press **Load unpacked** and choose that folder.
+4. Click the Axon icon and ask, for example "open the second video and go to 37:40".
+
+Axon asks before it uses a site, and before it buys, sends or deletes. It does not read or fill password and card fields,
+and sign-ins and CAPTCHAs are left to you. A small model makes more mistakes here. Built for Chrome; Edge, Brave and Arc
+have not been tested. [More](https://github.com/gpr-27/axon/blob/main/src/axon/browser_extension/README.md).
+
+After updating Axon, press reload on the extension.
 
 ## What you need
 
@@ -164,9 +207,9 @@ axon --version
 **Install a specific version:**
 
 ```bash
-uv tool install axon-terminal==0.34.0
-pipx install axon-terminal==0.34.0
-pip install axon-terminal==0.34.0
+uv tool install axon-terminal==0.35.0
+pipx install axon-terminal==0.35.0
+pip install axon-terminal==0.35.0
 ```
 
 ## Set up a model
@@ -221,7 +264,7 @@ step as it goes ([what each mark means](#reading-a-turn)). Things to know:
 
 - **Approvals.** The first time you use a folder, Axon asks whether you trust it. In a folder you trust, Axon runs in
   `bypass` mode and does not ask before running tools; anywhere else it starts in `default` mode, which asks
-  ([folder trust](docs/extending.md#folder-trust)). Press
+  ([folder trust](https://github.com/gpr-27/axon/blob/main/docs/extending.md#folder-trust)). Press
   **Shift+Tab** to switch to `default` (asks before edits and commands), `acceptEdits` (edits freely, asks
   before commands) or `plan` (read-only: it only plans). Dangerous commands such as `rm -rf /` are blocked
   in every mode.
@@ -262,6 +305,9 @@ axon -w feature-x                                    # work in a separate git wo
 ```
 
 ## Reading a turn
+
+Turn totals and dollar figures are off by default. To show them after each turn, set `"usageSummary": true` in your settings
+or `AXON_USAGE_SUMMARY=1`.
 
 Every turn is drawn as a timeline. Each kind of row has its own mark, so you can always tell what the
 model *thought*, what it *did* and what it *said*:
@@ -351,7 +397,7 @@ nothing leaves your machine.
 work; switch to a larger model (`/model`) for hard problems. `/model` lists what your provider offers.
 
 **Does it work on Windows?** Yes: PowerShell 7, Windows PowerShell 5.1, Command Prompt, Windows Terminal,
-Git Bash and WSL. See [docs/windows.md](docs/windows.md).
+Git Bash and WSL. See [docs/windows.md](https://github.com/gpr-27/axon/blob/main/docs/windows.md).
 
 **Can I use it in scripts or CI?** Yes: `axon -p "…" --output-format json` prints one answer (or
 `stream-json` for every event) and exits. There is also a Python SDK and a local HTTP API (below).
@@ -373,8 +419,8 @@ is not used; Axon's model comes from `/model`.
 | **Claude Code compatible** | Reads `CLAUDE.md`, `.claude/settings.json`, `.claude/commands`, `.claude/agents`, `.claude/skills` and `.mcp.json`, and uses the same hook protocol, so an existing setup works as-is. |
 | **Safe by construction** | Allow, ask and deny rules, plan mode, a workspace path jail, hard-blocked catastrophic commands, file checkpoints and `/rewind`. An optional OS sandbox for Bash (`/sandbox`) and folder trust for project hooks, plugins and MCP servers (`/trust`). A project file can never redirect your API key to another host. |
 | **Extensible** | MCP (stdio, HTTP, SSE), lifecycle hooks, skills, custom slash commands, subagents, plugins and output styles. |
-| **Native on Windows** | Works in PowerShell 7, Windows PowerShell 5.1 and cmd, as well as Git Bash, WSL, macOS and Linux shells. See [docs/windows.md](docs/windows.md). |
-| **Browser app (in development)** | `axon open` or `/open` serves a local web app (chat, files, shell, usage) on `127.0.0.1` only. Not finished; see [docs/app.md](docs/app.md), including a warning about its Terminal tab. |
+| **Native on Windows** | Works in PowerShell 7, Windows PowerShell 5.1 and cmd, as well as Git Bash, WSL, macOS and Linux shells. See [docs/windows.md](https://github.com/gpr-27/axon/blob/main/docs/windows.md). |
+| **Web, phone and Chrome** | A web page, phone access over HTTPS with per-device pairing, and a Chrome side panel. See [above](#terminal-web-phone-and-chrome). |
 | **Scriptable** | Print mode with `text`, `json` and `stream-json` output, a Python SDK, and `axon serve`, a local HTTP/SSE API. |
 
 ## Providers
@@ -459,7 +505,7 @@ Related commands:
 Subcommands run outside the REPL: `axon setup`, `axon doctor`, `axon mcp …`, `axon keys …`,
 `axon endpoint …`, `axon stats`, `axon report`, `axon serve`, `axon map`, `axon new`,
 `axon activity`, `axon projects`, `axon library` and `axon purge`. For every flag, see
-[docs/commands.md](docs/commands.md#command-line).
+[docs/commands.md](https://github.com/gpr-27/axon/blob/main/docs/commands.md#command-line).
 
 ## Tools
 
@@ -489,13 +535,13 @@ Subcommands run outside the REPL: `axon setup`, `axon doctor`, `axon mcp …`, `
 | `CheckpointList` | allow | List the file-edit checkpoints of this session, newest first (1 = most recent turn's edits), with the files each one changed. |
 | `CheckpointUndo` | ask | Undo your own file edits: restore the files changed in the newest `steps` checkpoints to their earlier content (files you created are deleted). |
 | `TodoWrite` | allow | Create/update the visible task list for multi-step work (3+ steps, or when the user gives several tasks). |
-| `WebFetch` | ask | Fetch a URL (http/https) and return its content as readable text: HTML is converted to markdown-like text (headings, lists, code blocks, links), JSON is pretty-printed. |
+| `WebFetch` | ask | Fetch a URL (http/https) and return its content as readable text: HTML is converted to markdown-like text (headings, lists, code blocks, links), JSON is pretty-printed, a PDF gives its text. |
 | `WebSearch` | ask | Search the web for current information: documentation, error messages, release notes, library versions. |
 | `Task` | allow | Delegate a task to a subagent with its own isolated context and returns only its final report (also known as the Agent tool). |
 | `SendMessage` | allow | Send a message to other agents in this session. |
 | `StopSubagent` | allow | Stop one running (or queued) subagent, by number, id (sub-N) or name. |
 | `EnterPlanMode` | allow | Switch to read-only 'plan' mode for a non-trivial or risky task: explore, then present the plan with ExitPlanMode. |
-| `ExitPlanMode` | ask | Show you the complete plan. Your yes ends plan mode and starts the work; a no keeps planning. |
+| `ExitPlanMode` | ask | Show the user your complete plan and ask to leave plan mode. |
 | `Skill` | allow | Load the full instructions of a skill listed under 'Available Skills' in the system prompt. |
 | `AskUserQuestion` | allow | Ask the user 1-4 multiple-choice questions in the terminal when a decision genuinely needs their input (ambiguous requirements, choosing between approaches). |
 | `UsageStats` | allow | Report Axon's recorded LLM usage: cost, tokens, prompt-cache reads/writes, hit rate and cache savings, grouped by model, source (main agent vs each subagent / auxiliary call), day, tool or session. |
@@ -506,7 +552,7 @@ MCP tools appear as `mcp__<server>__<tool>`. Use `--tools "Read,Grep"` to restri
 
 ## Extending Axon
 
-Every extension point is a plain file. The full formats are in [docs/extending.md](docs/extending.md),
+Every extension point is a plain file. The full formats are in [docs/extending.md](https://github.com/gpr-27/axon/blob/main/docs/extending.md),
 and ready-to-copy files are in [examples/](examples/README.md).
 
 | Extension | Where | Example |
@@ -517,7 +563,7 @@ and ready-to-copy files are in [examples/](examples/README.md).
 | **Custom commands** | `~/.axon/commands/*.md`, `<project>/.axon/commands/*.md` | [examples/commands/](examples/commands) |
 | **Subagents** | `~/.axon/agents/*.md`, `<project>/.axon/agents/*.md` | [examples/agents/](examples/agents) |
 | **Output styles** | `~/.axon/output-styles/*.md`, `<project>/.axon/output-styles/*.md` | [examples/output-styles/](examples/output-styles/explanatory.md) |
-| **Plugins** | `~/.axon/plugins/<name>/plugin.json` bundling all of the above | [docs/extending.md](docs/extending.md#plugins) |
+| **Plugins** | `~/.axon/plugins/<name>/plugin.json` bundling all of the above | [docs/extending.md](https://github.com/gpr-27/axon/blob/main/docs/extending.md#plugins) |
 
 The matching `.claude/` locations are read too.
 
@@ -535,14 +581,14 @@ and not the secret. Inside a session, `/mcp` manages servers, tools, resources, 
 MCP prompts become slash commands (`/server:prompt`). Remote servers support OAuth sign-in
 (`axon mcp login <name>`), `headersHelper`, WebSocket (`"type": "ws"`) and allow/deny lists; a project's
 `.mcp.json` servers wait for your approval; `axon mcp serve` exposes Axon's own tools as an MCP server.
-Details: [docs/extending.md](docs/extending.md#mcp-servers).
+Details: [docs/extending.md](https://github.com/gpr-27/axon/blob/main/docs/extending.md#mcp-servers).
 
 **Hooks** run at `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`,
 `SubagentStop`, `PreCompact`, `Notification`, `SessionEnd` and the other Claude Code events. A handler
 is a command, an HTTP endpoint, an MCP tool, or a model prompt/check; `if` narrows tool events.
 Each hook receives the event as JSON. Exit code `2` blocks the action, and JSON output can allow, ask,
 deny, rewrite tool input or output, or add context. `/hooks` browses the hooks that are loaded.
-See [docs/extending.md](docs/extending.md#hooks).
+See [docs/extending.md](https://github.com/gpr-27/axon/blob/main/docs/extending.md#hooks).
 
 **Subagents.** The model delegates work through the `Task` tool. The built-in agents are
 `general-purpose`, `explore`, `plan`, `code-reviewer`, `test-runner` and `analytics`. Use `/agents`
@@ -572,7 +618,7 @@ axon marketplace install context7
 axon marketplace create-skill
 ```
 
-Details and the verification rules for catalog entries: [docs/marketplace.md](docs/marketplace.md).
+Details and the verification rules for catalog entries: [docs/marketplace.md](https://github.com/gpr-27/axon/blob/main/docs/marketplace.md).
 
 ## Memory
 
@@ -589,7 +635,7 @@ broader one:
 `@path` imports are followed up to 4 levels deep. `/init` writes an `AXON.md` from an analysis of
 the repository. `/memory` browses saved memories by scope (global, project, repo) and has `add`, `view`,
 `edit`, `remove`, `move`, `search`, `restore`, `reindex`, `doctor`, `why` (what was loaded this session, with
-tokens), `export` and `import`; see [docs/commands.md](docs/commands.md).
+tokens), `export` and `import`; see [docs/commands.md](https://github.com/gpr-27/axon/blob/main/docs/commands.md).
 
 ## Settings
 
@@ -605,7 +651,7 @@ Settings are applied from lowest to highest priority:
 7. Command-line flags
 
 Permission rules and hooks are merged across all of these layers rather than replaced. What a project's own
-files may set depends on [folder trust](docs/extending.md#folder-trust): before you trust the folder they can only
+files may set depends on [folder trust](https://github.com/gpr-27/axon/blob/main/docs/extending.md#folder-trust): before you trust the folder they can only
 restrict, and some settings are always yours alone.
 
 | Key | Default | Purpose |
@@ -629,7 +675,7 @@ restrict, and some settings are always yours alone.
 | `notifications`, `notify_after_seconds` | `important`, `30` | Desktop notifications while you are in another app: `important` = Axon needs your approval or an answer, a turn failed, a long turn (≥ 30 s) or a background turn finished; `all` = after every turn; `off` |
 
 Every key, with its environment variable and `settings.json` spelling, is listed in
-[docs/configuration.md](docs/configuration.md).
+[docs/configuration.md](https://github.com/gpr-27/axon/blob/main/docs/configuration.md).
 
 ## Storage layout
 
@@ -739,7 +785,7 @@ JSON).
 
 The start options are a ceiling. The `options` of a request can ask for the same or less, for example a stricter
 `mode`, fewer `max_turns` or more `disallowed_tools`; anything else gets a 400. Your provider key goes only to the
-address you configured. All start options are in [the command reference](docs/commands.md#axon-serve).
+address you configured. All start options are in [the command reference](https://github.com/gpr-27/axon/blob/main/docs/commands.md#axon-serve).
 
 ## Troubleshooting
 
@@ -769,7 +815,7 @@ python -m pytest -q -m e2e tests/e2e      # end-to-end: the real CLI against a f
 
 The end-to-end suite (about 1,200 tests) starts the real `axon` process against a local fake
 OpenAI/Anthropic-compatible server and a fake MCP server, so it needs no network access and no API
-key. For details, see [docs/testing.md](docs/testing.md).
+key. For details, see [docs/testing.md](https://github.com/gpr-27/axon/blob/main/docs/testing.md).
 
 ## Project structure
 
@@ -804,15 +850,17 @@ axon/
 
 | Document | Covers |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | Module map and the data flow of a single turn |
-| [docs/configuration.md](docs/configuration.md) | Every setting, file location and precedence rule |
-| [docs/commands.md](docs/commands.md) | Every slash command and CLI flag |
-| [docs/extending.md](docs/extending.md) | Formats for hooks, skills, commands, agents, plugins, MCP and output styles |
-| [docs/app.md](docs/app.md) | The browser app: how to start it and its security model (in development) |
-| [docs/marketplace.md](docs/marketplace.md) | Browsing and installing connectors, skills and plugins; the catalog format |
-| [docs/windows.md](docs/windows.md) | PowerShell and cmd specifics, shells, troubleshooting |
-| [docs/testing.md](docs/testing.md) | Running and writing tests |
-| [CHANGELOG](src/axon/CHANGELOG.md) | Release notes (also shown by `/release-notes`) |
+| [docs/architecture.md](https://github.com/gpr-27/axon/blob/main/docs/architecture.md) | Module map and the data flow of a single turn |
+| [docs/configuration.md](https://github.com/gpr-27/axon/blob/main/docs/configuration.md) | Every setting, file location and precedence rule |
+| [docs/commands.md](https://github.com/gpr-27/axon/blob/main/docs/commands.md) | Every slash command and CLI flag |
+| [docs/extending.md](https://github.com/gpr-27/axon/blob/main/docs/extending.md) | Formats for hooks, skills, commands, agents, plugins, MCP and output styles |
+| [docs/app.md](https://github.com/gpr-27/axon/blob/main/docs/app.md) | The browser app: how to start it and its security model (in development) |
+| [docs/phone.md](https://github.com/gpr-27/axon/blob/main/docs/phone.md) | Phone access: how it works and what it does not protect against |
+| [Axon in Chrome](https://github.com/gpr-27/axon/blob/main/src/axon/browser_extension/README.md) | The side panel: setup, site permissions, safety |
+| [docs/marketplace.md](https://github.com/gpr-27/axon/blob/main/docs/marketplace.md) | Browsing and installing connectors, skills and plugins; the catalog format |
+| [docs/windows.md](https://github.com/gpr-27/axon/blob/main/docs/windows.md) | PowerShell and cmd specifics, shells, troubleshooting |
+| [docs/testing.md](https://github.com/gpr-27/axon/blob/main/docs/testing.md) | Running and writing tests |
+| [CHANGELOG](https://github.com/gpr-27/axon/blob/main/src/axon/CHANGELOG.md) | Release notes (also shown by `/release-notes`) |
 
 ## Contributing
 
