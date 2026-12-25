@@ -161,3 +161,17 @@ def test_workflows_pin_actions_to_commits():
         assert uses
         for line in uses:
             assert re.fullmatch(r"[\w.\-/]+@[0-9a-f]{40} # v\d+\.\d+\.\d+", line.strip()), f"{workflow.name}: {line}"
+
+
+def test_every_file_of_the_package_is_in_the_wheel() -> None:
+    """A new folder without a package-data glob ships a broken extension or web page."""
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    text = (root / "pyproject.toml").read_text(encoding="utf-8").split("[tool.setuptools.package-data]")[1].split("\n[")[0]
+    listed = set()
+    for package, globs in re.findall(r'^"([\w.]+)" = \[(.*)\]$', text, re.M):
+        folder = root / "src" / Path(*package.split("."))
+        listed |= {f for g in re.findall(r'"([^"]+)"', globs) for f in folder.glob(g)}
+    files = {f for f in (root / "src" / "axon").rglob("*") if f.is_file() and f.suffix not in (".py", ".pyc") and not f.name.startswith(".")}
+    assert sorted(str(f.relative_to(root)) for f in files - listed) == []

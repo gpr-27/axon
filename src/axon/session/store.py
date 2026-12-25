@@ -23,6 +23,7 @@ Robustness:
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import re
@@ -37,6 +38,7 @@ from typing import Any, Iterator
 from axon.context.messages import split_notices, without_notices
 from axon import storage
 from axon.storage import axon_home as _axon_home
+from axon.errors import AxonError
 from axon.agent.state import INTERRUPTED_RESULT, Conversation, answer_open_calls
 from axon.providers.base import AssistantTurn, ToolResultBlock, Usage
 from axon.session.ledger import Ledger
@@ -46,7 +48,7 @@ _RETRY_DELAYS = (0.02, 0.05, 0.1, 0.2, 0.4)
 _CONTENT_TYPES = ("user_message", "assistant_turn", "tool_results")
 # Notes about a session, not part of its conversation. One such line does no harm in a session another process is
 # writing, and lists let you rename, tag and star a chat that is open elsewhere.
-_LABEL_TYPES = ("session_rename", "session_tag", "session_star")
+_LABEL_TYPES = ("session_rename", "session_tag", "session_star", "session_archive")
 _LEGACY_ERROR_PREFIX = "[Provider error:"
 
 
@@ -75,6 +77,8 @@ def _retry(fn: Any) -> Any:
 def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8") -> None:
     """Write ``text`` atomically: temp file in the same dir, fsync, ``os.replace``."""
     target = Path(path)
+    if target.is_symlink() and storage._in_home(target):       # a settings file kept with your dotfiles stays a link
+        target = Path(os.path.realpath(target))
     storage.make_dirs(target.parent)
     fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
@@ -82,6 +86,9 @@ def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8") -> N
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
+        with contextlib.suppress(OSError):
+            if not storage._in_home(target):
+                os.chmod(tmp, target.stat().st_mode & 0o777)    # a file of yours stays as readable as it was
         _retry(lambda: os.replace(tmp, target))
     except BaseException:
         try:
@@ -107,9 +114,25 @@ def read_json_object_strict(path: str | Path) -> dict:
     return data
 
 
+class ChatNotSavedError(AxonError, OSError):
+    """A record of the chat could not be written; nothing of it is in the file."""
+
+
 def _append_line(path: Path, line: str) -> None:
     from axon.storage import append_line
     _retry(lambda: append_line(path, line, fsync=True))
+
+
+@contextlib.contextmanager
+def _say_why(path: Path) -> Iterator[None]:
+    try:
+        yield
+    except OSError as e:
+        why, todo = {errno.ENOSPC: ("the disk is full", "Free some space"), errno.EDQUOT: ("your disk quota is used up", "Free some space"),
+                     errno.EROFS: ("the disk is read-only", "Make it writable"),
+                     errno.EACCES: (f"Axon may not write to {path}", "Correct its permissions"),
+                     }.get(e.errno or 0, (f"{e.strerror or e}", "Correct that"))
+        raise ChatNotSavedError(f"The chat could not be saved: {why}. {todo}, then send your message again.") from e
 
 
 def _encode_line(path: Path, entry: dict[str, Any]) -> str:
@@ -172,13 +195,16 @@ def _norm_ws(p: str | Path) -> str:
     return os.path.normcase(s)
 
 
-def iter_records(path: Path, passphrase: str | None = None) -> Iterator[dict[str, Any]]:
-    """Yield decoded records from a transcript, skipping blank/corrupt/undecryptable lines."""
+def iter_records(path: Path, passphrase: str | None = None, damaged: list[str] | None = None) -> Iterator[dict[str, Any]]:
+    """Yield decoded records from a transcript, skipping blank/corrupt/undecryptable lines (``damaged`` collects those that
+    are not JSON)."""
     from axon.session.crypto import read_lines
     for line in read_lines(path, passphrase):
         try:
             entry = json.loads(line)
         except ValueError:
+            if damaged is not None:
+                damaged.append(line[:80])
             continue
         if isinstance(entry, dict):
             yield entry
@@ -208,6 +234,26 @@ def close_open_calls(transcript: Path, notes: dict[str, str]) -> bool:
                        {"tool_use_id": i, "content": notes.get(i, INTERRUPTED_RESULT), "is_error": True} for i in calls]
             _append_line(transcript, _encode_line(transcript, {"type": "tool_results", "timestamp": time.time(), "data": results}))
     return True
+
+
+def _drop_unasked_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Without tool results whose call is gone (its line was damaged): a provider refuses the whole chat for one of them."""
+    calls: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        content = m.get("content")
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        if m.get("role") == "assistant":
+            calls.update(str(b.get("id")) for b in blocks if b.get("type") == "tool_use")
+            calls.update(str(c.get("id")) for c in m.get("tool_calls") or [] if isinstance(c, dict))
+        elif m.get("role") == "tool" and str(m.get("tool_call_id")) not in calls:
+            continue
+        elif any(b.get("type") == "tool_result" and str(b.get("tool_use_id")) not in calls for b in blocks):
+            m = {**m, "content": [b for b in blocks if b.get("type") != "tool_result" or str(b.get("tool_use_id")) in calls]}
+            if not m["content"]:
+                continue
+        out.append(m)
+    return out
 
 
 def is_user_prompt(m: dict[str, Any]) -> bool:
@@ -283,6 +329,11 @@ class SessionMeta:
     total_cost: float = 0.0
     is_starred: bool = False
     tags: list[str] = field(default_factory=list)
+    archived: bool = False
+    workspace: str = ""               # the project folder it was started in; for a list of all projects
+    prompts: list[str] = field(default_factory=list)      # for a preview: your first messages (up to 8), whole
+    first_answer: str = ""
+    last_message: str = ""
 
 
 @dataclass
@@ -299,6 +350,7 @@ class DashboardSession:
     tags: list[str] = field(default_factory=list)
     is_starred: bool = False
     total_cost: float = 0.0
+    archived: bool = False
 
 
 @dataclass
@@ -307,6 +359,7 @@ class _Summary:
     model: str = "unknown"
     count: int = 0
     custom_title: str | None = None
+    named: bool = False               # the title is yours, not one Axon wrote
     first_prompt: str = ""
     user_prompts: list[str] = field(default_factory=list)
     first_assistant: str = ""
@@ -315,6 +368,7 @@ class _Summary:
     last_stop: str = ""
     tags: list[str] = field(default_factory=list)
     starred: bool = False
+    archived: bool = False
     tokens: int = 0
     cost: float = 0.0
 
@@ -347,8 +401,19 @@ def _scan(path: Path, default_model: str | None) -> _Summary:
     if hit and (hit[0], hit[1]) == key:
         return hit[2]
 
+    from axon.session.crypto import read_lines
     s = _Summary()
-    for entry in iter_records(path):
+    for line in read_lines(path):
+        if line.startswith('{"type": "tool_results"') and line.endswith("}"):     # most of the bytes, and only counted here
+            s.count += 1
+            s.last_type = "tool_results"
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
         t = entry.get("type")
         data = entry.get("data", {})
         if not isinstance(data, dict):
@@ -359,7 +424,7 @@ def _scan(path: Path, default_model: str | None) -> _Summary:
         if t == "session_rename":
             title = str(data.get("title") or "").strip()
             if title:
-                s.custom_title = title
+                s.custom_title, s.named = title, not data.get("auto")
             continue
         if t == "session_tag":
             tg = str(data.get("tag", "") or "").strip().lstrip("#")
@@ -367,6 +432,9 @@ def _scan(path: Path, default_model: str | None) -> _Summary:
             continue
         if t == "session_star":
             s.starred = bool(data.get("starred", False))
+            continue
+        if t == "session_archive":
+            s.archived = bool(data.get("archived", False))
             continue
         if t == "compaction" and isinstance(data.get("usage"), dict):  # /compact summary call
             usage = _usage_from(data["usage"])
@@ -479,7 +547,7 @@ class SessionStore:
         from datetime import datetime
         import uuid
         date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-        ws_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", self.workspace.name).strip("_") or "workspace"
+        ws_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", self.workspace.name).strip("_")[:60] or "workspace"
         # "_sub_" marks a subagent id (<parent>_sub_<n>) wherever ids are split, so a folder called "pub sub demo"
         # must not put it into a main session id
         return f"session_{date_str}_{ws_name}_{uuid.uuid4().hex[:6]}".replace("_sub_", "_sub-")
@@ -605,11 +673,19 @@ class SessionStore:
 
     # ── writing ──
     def _write_record(self, target: Path, record_type: str, data: Any) -> None:
+        with _say_why(target):
+            self._save(target, record_type, data)
+
+    def _save(self, target: Path, record_type: str, data: Any) -> None:
         storage.make_dirs(target.parent)
         if record_type in _LABEL_TYPES:
             if target == self.active_file:
                 self._ensure_lease()
+            before = target.stat() if target.exists() else None
             self._put(target, record_type, data)
+            if before is not None:           # a star or a new name does not make an old chat the latest one (--continue, lists)
+                with contextlib.suppress(OSError):
+                    os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
             return
         with self._writing(target):
             self._put(target, record_type, data)
@@ -727,10 +803,15 @@ class SessionStore:
         sid = session_id or self.active_session_id
         self._write_record(self._file(sid), record_type, data)
 
-    def rename_session(self, new_title: str, session_id: str | None = None, auto: bool = False) -> str:
-        """Save the session's name. ``auto`` marks a name Axon wrote, which later turns may rewrite."""
+    def rename_session(self, new_title: str, session_id: str | None = None, auto: bool = False, path: Path | None = None) -> str:
+        """Save the session's name. ``auto`` marks a name Axon wrote, which later turns may rewrite. ``path``: the
+        transcript (:attr:`SessionMeta.path`) of a chat that may belong to another project."""
         clean_title = " ".join(new_title.split())[:64]
-        self._meta_record("session_rename", {"title": clean_title, **({"auto": True} if auto else {})}, session_id)
+        data = {"title": clean_title, **({"auto": True} if auto else {})}
+        if path is not None:
+            self._write_record(path, "session_rename", data)
+        else:
+            self._meta_record("session_rename", data, session_id)
         _journal("rename", {"title": clean_title, "session": session_id or self.active_session_id}, self)
         return clean_title
 
@@ -753,6 +834,19 @@ class SessionStore:
         self._meta_record("session_star", {"starred": new_status}, session_id)
         return new_status
 
+    def is_archived(self, session_id: str | None = None) -> bool:
+        target = self._file(session_id or self.active_session_id)
+        return _scan(target, self.model).archived if target.exists() else False
+
+    def archive_session(self, session_id: str | None = None, archived: bool = True) -> bool:
+        """Put a chat away, or take it back out (``archived=False``). It stays where it is and can be resumed; only lists
+        asked to ``hide_archived`` leave it out. False when there is no such chat."""
+        if not self._file(session_id or self.active_session_id).exists():
+            return False
+        if self.is_archived(session_id) != archived:
+            self._meta_record("session_archive", {"archived": archived}, session_id)
+        return True
+
     def star_all_sessions(self, starred: bool | None = None) -> bool:
         """Toggle or set star status across all listed sessions."""
         recent = self.list_recent()
@@ -765,8 +859,9 @@ class SessionStore:
         return target_status
 
     # ── reading ──
-    def read_conversation(self, session_id: str) -> Conversation:
-        """Reconstruct a Conversation without changing the active session."""
+    def read_conversation(self, session_id: str, whole: bool = False) -> Conversation:
+        """Reconstruct a Conversation without changing the active session. ``whole``: with the messages that a compaction
+        replaced by its summary, for reading and exporting; the model must get the short form."""
         target = self._file(session_id)
         if not target.exists():
             raise FileNotFoundError(f"Session transcript not found: {target}")
@@ -777,7 +872,9 @@ class SessionStore:
         prev_type = ""
         checkpoint: Any = None    # what the last compaction kept besides its messages (absent in older sessions)
         early: dict[str, dict[str, Any]] = {}     # results saved before their batch ended; needed only when it never did
-        for entry in iter_records(target):
+        damaged: list[str] = []
+        summarized: list[dict[str, Any]] = []     # what compactions took out, oldest first
+        for entry in iter_records(target, damaged=damaged):
             t = entry.get("type")
             data = entry.get("data", {})
             try:
@@ -824,9 +921,19 @@ class SessionStore:
                             blocks.append({"type": "text", "text": native})
                         messages.append({"role": "assistant", "content": blocks or data.get("text", "")})
                 elif t in ("compaction", "rewind") and isinstance(data, dict) and isinstance(data.get("messages"), list):
-                    messages = [dict(m) for m in data["messages"] if isinstance(m, dict)]
+                    before, messages = messages, [dict(m) for m in data["messages"] if isinstance(m, dict)]
                     if t == "compaction":
+                        if whole:
+                            kept = 0
+                            while kept < min(len(before), len(messages)) and before[-1 - kept].get("content") == messages[-1 - kept].get("content"):
+                                kept += 1
+                            summarized += before[:len(before) - kept]
                         checkpoint = data.get("checkpoint")
+                    else:      # a rewind to before a compaction brings those messages back: not twice
+                        first = messages[0].get("content") if messages else None
+                        cut = next((i for i, m in enumerate(summarized) if m.get("content") == first), None) if messages else 0
+                        if cut is not None:
+                            del summarized[cut:]
                     # A compaction at a turn's first model call keeps that turn's prompt as the last message: a
                     # rolled-back failure that follows must cut there, not at the length before the compaction.
                     prompt_start = next((i for i in range(len(messages) - 1, -1, -1) if is_user_prompt(messages[i])),
@@ -851,7 +958,12 @@ class SessionStore:
                 continue
         if early:
             answer_open_calls(messages, early)
-        conv = Conversation(messages)
+        if damaged:
+            from axon import notices
+            messages = _drop_unasked_results(messages)
+            notices.post(f"{len(damaged)} damaged line{'s' if len(damaged) != 1 else ''} in this chat could not be read (Axon or the "
+                         "computer stopped while saving). The rest of the chat is here.")
+        conv = Conversation([*summarized, *messages] if summarized else messages)
         conv.checkpoint = checkpoint if isinstance(checkpoint, dict) else None  # type: ignore[attr-defined]
         return conv
 
@@ -1028,33 +1140,52 @@ class SessionStore:
             pass
         return idx
 
-    def list_recent(self, limit: int | None = None, all_workspaces: bool = False) -> list[SessionMeta]:
+    def list_recent(self, limit: int | None = None, all_workspaces: bool = False, hide_archived: bool = False) -> list[SessionMeta]:
         """Sessions of this workspace (legacy unscoped transcripts included), newest first."""
         files = self._main_files(all_workspaces)
+        if hide_archived:
+            files = [f for f in files if not _scan(f[0], self.model).archived]
         if limit is not None:
             files = files[:limit]
         subs = self._sub_index()
-        items: list[SessionMeta] = []
-        for f, st in files:
-            s = _scan(f, self.model)
-            tokens, cost = s.tokens, s.cost
-            for sub in subs.get(session_id_of(f), []):
-                ss = _scan(sub, self.model)
-                tokens += ss.tokens
-                cost += ss.cost
-            title = s.custom_title or s.first_prompt
-            if not title:
-                from datetime import datetime
-                title = f"New Session ({datetime.fromtimestamp(st.st_mtime).strftime('%I:%M %p')})"
-            items.append(SessionMeta(
-                session_id=session_id_of(f), created_at=st.st_mtime, model=s.model, message_count=s.count,
-                path=f, first_prompt=title, total_tokens=tokens, total_cost=round(cost, 5),
-                is_starred=s.starred, tags=list(s.tags),
-            ))
-        return items
+        return [self._listed(f, st, subs.get(session_id_of(f), [])) for f, st in files]
 
-    def dashboard_sessions(self, active_id: str, limit: int | None = None) -> list[DashboardSession]:
+    def _listed(self, f: Path, st: os.stat_result, subs: list[Path]) -> SessionMeta:
+        s = _scan(f, self.model)
+        tokens, cost = s.tokens, s.cost
+        for sub in subs:
+            ss = _scan(sub, self.model)
+            tokens += ss.tokens
+            cost += ss.cost
+        title = s.custom_title or s.first_prompt
+        if not title:
+            from datetime import datetime
+            title = f"New Session ({datetime.fromtimestamp(st.st_mtime).strftime('%I:%M %p')})"
+        return SessionMeta(
+            session_id=session_id_of(f), created_at=st.st_mtime, model=s.model, message_count=s.count,
+            path=f, first_prompt=title, total_tokens=tokens, total_cost=round(cost, 5),
+            is_starred=s.starred, tags=list(s.tags), archived=s.archived, workspace=s.workspace or "",
+            prompts=list(s.user_prompts), first_answer=s.first_assistant, last_message=s.last_msg)
+
+    def list_everywhere(self, limit: int = 100, hide_archived: bool = False) -> list[SessionMeta]:
+        """The newest chats of all projects. Each says its ``workspace``: resuming one means starting Axon in that folder."""
+        found: list[tuple[Path, os.stat_result]] = []
+        for f in (storage.axon_home() / "projects").glob(f"*/sessions/[!_.]*/{storage.SESSION_FILE}"):
+            with contextlib.suppress(OSError):
+                found.append((f, f.stat()))
+        found.sort(key=lambda x: x[1].st_mtime, reverse=True)
+        out: list[SessionMeta] = []
+        for f, st in found:
+            if len(out) >= limit:
+                break
+            if not (hide_archived and _scan(f, self.model).archived):
+                out.append(self._listed(f, st, [p for p in (f.parent / "subagents").glob("*.jsonl") if p.stem.isdigit()]))
+        return out
+
+    def dashboard_sessions(self, active_id: str, limit: int | None = None, hide_archived: bool = False) -> list[DashboardSession]:
         files = self._main_files()
+        if hide_archived:
+            files = [f for f in files if not _scan(f[0], self.model).archived]
         if limit is not None:
             files = files[:limit]
         subs = self._sub_index()
@@ -1093,7 +1224,7 @@ class SessionStore:
             out.append(DashboardSession(
                 id=session_id_of(f), title=title, last_message=last_msg or "Ready for prompt", status=status,
                 updated_at=st.st_mtime, is_current=is_curr, path=f, total_tokens=tokens,
-                message_count=s.count, tags=list(s.tags), is_starred=s.starred, total_cost=round(cost, 5),
+                message_count=s.count, tags=list(s.tags), is_starred=s.starred, total_cost=round(cost, 5), archived=s.archived,
             ))
         return out
 
@@ -1201,6 +1332,15 @@ class SessionStore:
         out.sort(key=lambda m: m["deleted_at"], reverse=True)
         return out
 
+    def _its_place(self, recorded: str) -> Path:
+        """Where a trashed file goes back to: below this project's data folder, also when that was moved since."""
+        path = Path(recorded)
+        parts, project = path.parts, self.trash_root().parent
+        for i in range(len(parts) - 2, 0, -1):
+            if parts[i - 1] == "projects" and re.search(r"-[0-9a-f]{10}$", parts[i]):
+                return project.joinpath(*parts[i + 1:])
+        return path
+
     def restore_session(self, query: str) -> str | None:
         """Move a trashed session back (id, unique prefix or trash folder name). Returns its id.
         Files whose original location is occupied are left in the trash folder."""
@@ -1227,7 +1367,7 @@ class SessionStore:
             return None
         left = []
         for it in meta.get("items") or []:
-            src, dst = d / str(it.get("to")), Path(str(it.get("from")))
+            src, dst = d / str(it.get("to")), self._its_place(str(it.get("from")))
             if not src.exists():
                 continue
             try:
@@ -1244,6 +1384,9 @@ class SessionStore:
                     _retry(lambda s=src, t=dst: shutil.move(str(s), str(t)))
             except OSError:
                 left.append(it)
+        if meta.get("by") == "cleanup":             # put away for its age: as old as before, it would go again tomorrow
+            with contextlib.suppress(OSError):
+                os.utime(self._file(str(entry["id"])))
         if not left:
             shutil.rmtree(d, ignore_errors=True)
         else:

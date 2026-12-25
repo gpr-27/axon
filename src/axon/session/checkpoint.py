@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from axon.errors import ToolError
+
 MAX_SNAPSHOT_BYTES = 20 * 1024 * 1024    # do not hold files bigger than this in memory: they are copied on disk
 MAX_STORED_BYTES = 512 * 1024 * 1024     # do not copy files bigger than this at all
 INTERRUPTED_LABEL = "(interrupted turn)"
@@ -126,6 +128,23 @@ def _write_blob(target: Path, value: bytes | Path) -> None:
         os.fsync(out.fileno())
 
 
+def _put_back(path: Path, original: bytes | Stored) -> None:
+    """In one step: a crash or a full disk in the middle leaves the file as it was."""
+    from axon.tools.textio import atomic_write_bytes
+    if not isinstance(original, Stored):
+        atomic_write_bytes(path, original)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.axon-tmp")
+    try:
+        shutil.copyfile(original.path, tmp)
+        if path.exists():
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _unused(path: Path) -> Path:
     n, out = 2, path
     while out.exists():
@@ -179,6 +198,26 @@ class CheckpointManager:
                         self.history.append(snap)
             if self._open_seq is None and (self._pending_files or self._pending_skipped):
                 self._save_open()                 # captured before the session was known
+
+    def branch_to(self, session_id: str) -> None:
+        """Go on in a branch of this chat with the same rewind points; the original keeps its own."""
+        with self._lock:
+            self.commit_turn_snapshot()
+            source, self.session_id = self._dir, None
+            self.set_session(session_id)
+            if source is None or self._dir is None or source == self._dir or not source.is_dir():
+                return
+
+            def link(src: str, dst: str) -> None:
+                try:
+                    os.link(src, dst)                # saved originals are never written again
+                except OSError:
+                    shutil.copy2(src, dst)
+            try:
+                shutil.copytree(source, self._dir, dirs_exist_ok=True, copy_function=link)
+            except (OSError, shutil.Error):
+                pass                                 # what was copied can be restored
+            self.set_session(session_id)
 
     def _load_snapshot(self, d: Path) -> Snapshot | None:
         try:
@@ -291,28 +330,26 @@ class CheckpointManager:
             pass    # it stays where it is and is offered again after a resume; the files are already restored
 
     def _archive_current(self, snaps: list[Snapshot], stamp: str) -> Path | None:
-        """Save the current bytes of every file a rewind is about to overwrite or delete."""
+        """Save the current bytes of every file a rewind is about to overwrite or delete. Raises OSError when it cannot."""
         if self._dir is None or not snaps:
             return None
         current, modes = FileMap(), {}
         for pth in dict.fromkeys(p for sn in snaps for p in sn.files):
-            try:
-                if pth.is_file():
-                    info = pth.stat()
-                    current[pth] = Stored(pth) if info.st_size > MAX_SNAPSHOT_BYTES else pth.read_bytes()
-                    modes[pth] = info.st_mode & 0o7777
-                else:
-                    current[pth] = None
-            except OSError:
+            if pth.is_file():
+                info = pth.stat()
+                current[pth] = Stored(pth) if info.st_size > MAX_SNAPSHOT_BYTES else pth.read_bytes()
+                modes[pth] = info.st_mode & 0o7777
+            else:
                 current[pth] = None
         snap = Snapshot(turn_id=-2, timestamp=time.time(), files=current, label="state before /rewind", modes=modes)
+        d = _unused(self._dir / "rewound" / f"{stamp}-current")
+        d.mkdir(parents=True)
         try:
-            d = _unused(self._dir / "rewound" / f"{stamp}-current")
-            d.mkdir(parents=True)
             self._write_snapshot(d, snap, {})
-            return d
         except OSError:
-            return None
+            shutil.rmtree(d, ignore_errors=True)
+            raise
+        return d
 
     def load_archived(self) -> list[tuple[str, Snapshot]]:
         """Archived snapshots under ``rewound/`` (name, snapshot), oldest first."""
@@ -334,7 +371,12 @@ class CheckpointManager:
         if not snaps:
             return []
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        archive = self._archive_current(snaps, stamp)
+        try:
+            archive = self._archive_current(snaps, stamp)
+        except OSError as e:
+            self.history.extend(reversed(snaps))
+            return [f"Failed: a copy of what is there now could not be kept ({e.strerror or e}: {e.filename or self._dir}), "
+                    "so no file was changed."]
         reverted: list[str] = []
         for snap in snaps:
             reverted.extend(self._restore(snap))
@@ -468,16 +510,12 @@ class CheckpointManager:
                         path.unlink()
                         reverted.append(f"Deleted newly created {name}")
                 else:
-                    path.parent.mkdir(parents=True, exist_ok=True)
                     gone = not path.exists()
-                    if isinstance(original, Stored):
-                        shutil.copyfile(original.path, path)
-                    else:
-                        path.write_bytes(original)
+                    _put_back(path, original)
                     if gone and path in snap.modes:
                         path.chmod(snap.modes[path])
                     reverted.append(f"Restored {name}")
-            except OSError as e:
+            except (OSError, ToolError) as e:
                 reverted.append(f"Failed restoring {name}: {e}")
         for path in snap.skipped:
             reverted.append(f"Skipped {self._rel(path)} (too large or unreadable to snapshot)")

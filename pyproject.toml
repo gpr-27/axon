@@ -66,7 +66,7 @@ include = ["axon*"]
 # scripts/check_release.py holds the matching allow-list; add a new kind of file to both.
 [tool.setuptools.package-data]
 "axon" = ["CHANGELOG.md", "py.typed"]
-"axon.browser_extension" = ["*.js", "*.css", "*.html", "*.json", "*.md", "icons/*.png", "icons/*.svg"]
+"axon.browser_extension" = ["*.js", "*.css", "*.html", "*.json", "*.md", "sw/*.js", "icons/*.png", "icons/*.svg"]
 "axon.evals" = ["*.jsonl"]
 "axon.features" = ["templates/*/template.json", "templates/**/*.tmpl", "agents/*.md", "i18n/*.json", "icons/icon-*.png", "web/js/*.js", "web/css/*.css"]
 "axon.marketplace" = ["data/*.json"]

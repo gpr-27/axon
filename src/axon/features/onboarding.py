@@ -29,7 +29,6 @@ import getpass
 import os
 import socket
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -181,36 +180,16 @@ def write_user_config(updates: dict[str, Any], path: Path | None = None) -> Path
         import tomllib  # type: ignore[import-not-found]
     except ModuleNotFoundError:  # Python 3.10
         import tomli as tomllib  # type: ignore[no-redef]
-    import tomli_w
 
+    from axon.config import decode_config_bytes, write_config
+    from axon.storage import one_writer
     cfg = Path(path) if path is not None else user_config_path()
-    data: dict[str, Any] = {}
-    if cfg.is_file():
-        raw = cfg.read_bytes()
+    with one_writer():
         try:
-            try:
-                from axon.config import decode_config_bytes
-                text = decode_config_bytes(raw)
-            except (ImportError, AttributeError):
-                text = raw.decode("utf-8-sig", errors="replace")
-            data = tomllib.loads(text)
-        except Exception as e:
+            data = tomllib.loads(decode_config_bytes(cfg.read_bytes())) if cfg.is_file() else {}
+        except ValueError as e:
             raise ValueError(f"{cfg} is not valid TOML ({e}); fix or remove it, then run `axon setup` again") from e
-    for k, v in updates.items():
-        if v is not None:
-            data[k] = v
-    cfg.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".config.", suffix=".toml", dir=str(cfg.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(tomli_w.dumps(data))
-        os.replace(tmp, cfg)
-    except Exception:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+        write_config(cfg, {**data, **{k: v for k, v in updates.items() if v is not None}})
     return cfg
 
 

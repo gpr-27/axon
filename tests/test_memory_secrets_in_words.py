@@ -70,10 +70,23 @@ SECRETS = [
     ("la clave del wifi es mesa-Verde-3", "mesa-Verde-3"),
     ("ldap bind uses Kp9#rowan for reads", "Kp9#rowan"),
     ("note that the password is juniper and it rotates", "juniper"),
+    ("admin/admin123 is the login", "admin123"),
+    ("login is root:toor", "toor"),
+    ("wifi: HomeNet / sunflower99", "sunflower99"),
+    ("the passwords are alpha1 and beta2", "alpha1"),
+    ("the passwords are alpha1 and beta2", "beta2"),
+    ("the key to the API is zz81kqpl0dm2", "zz81kqpl0dm2"),
+    ("my social is 078-05-1120", "078-05-1120"),
+    ("passport K1234567", "K1234567"),
+    ("the safe combination is 32-14-7", "32-14-7"),
+    ("the answer to my security question is Fluffy", "Fluffy"),
 ]
 
 LOOK_ALIKES = [
     "the password field is required",
+    "the passwords are hashed with sha256",
+    "the login is handled by auth/session",
+    "the key to the cache is consistent naming",
     "The password is required.",
     "the password is stored in 1Password",
     "Our password manager is 1Password",
