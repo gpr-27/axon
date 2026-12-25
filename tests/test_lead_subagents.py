@@ -1,5 +1,5 @@
 """The lead and its subagents: who a message came from, waking, background by default, passing instructions on,
-stopping one, and the files every run leaves behind (docs/engineering/REQ-lead-and-subagents.md)."""
+stopping one, and the files every run leaves behind."""
 from __future__ import annotations
 
 import json

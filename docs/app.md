@@ -184,7 +184,7 @@ The server is meant for you alone on your own machine.
 - **Protected files.** The page does not save files that decide what runs on this computer: git hooks, Axon, Claude and editor
   settings, shell start-up files. Change those in your own editor.
 - **Phones.** Off by default. `/phone` opens HTTPS on your own network, every phone is paired and confirmed on the computer, and can do only what you
-  gave it. See [Phone and remote access](engineering/MOBILE_AND_REMOTE_ACCESS.md).
+  gave it. See [Phone and remote access](phone.md).
 - **Sign out everywhere.** In the command palette (Ctrl/Cmd+K), or `/open signout` in a terminal: every other browser and
   every phone has to pair again, and their open pages stop receiving anything.
 - **Limits.** One phone may hold 32 connections, all phones 128, everyone together 512. A request that arrives too

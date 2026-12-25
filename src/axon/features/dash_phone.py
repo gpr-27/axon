@@ -2,7 +2,7 @@
 
 The dashboard itself stays on loopback. ``/phone`` adds one more listening socket, bound to this machine's LAN
 address only, that serves the *same* server (one session, shown live in the terminal, the browser and the phone).
-docs/engineering/MOBILE_AND_REMOTE_ACCESS.md has the whole picture and the limits. In short:
+docs/phone.md has the whole picture and the limits. In short:
 
   * off until asked for in each run, and closed again by ``/phone stop``; paired phones stay paired;
   * HTTPS only, with a certificate made on this computer (dash_tls.py). A plain HTTP request gets one line of text;

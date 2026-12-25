@@ -1,4 +1,4 @@
-"""The safety rules of Axon in Chrome, checked in a real browser (docs/engineering/audit/browser.md, BR-1 to BR-18)."""
+"""The safety rules of Axon in Chrome, checked in a real browser."""
 from __future__ import annotations
 
 import json

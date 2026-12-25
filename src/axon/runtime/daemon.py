@@ -4,7 +4,7 @@ It is the dashboard server (:class:`~axon.features.dashboard.DashServer`) in a p
 sessions, event numbers, approvals and crash recovery. It listens on 127.0.0.1 only (phone access is the page's own,
 paired, listener). ``run/daemon.lock`` is held for its whole life: the lock, not a pid, proves it is alive.
 ``run/daemon.json`` says where it listens; a client believes it only after the server proves that it knows the sign-in
-key of this ``AXON_HOME``. Nothing is ever signalled by pid. See docs/engineering/ARCHITECTURE.md."""
+key of this ``AXON_HOME``. Nothing is ever signalled by pid."""
 from __future__ import annotations
 
 import argparse

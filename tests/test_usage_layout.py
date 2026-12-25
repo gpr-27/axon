@@ -13,10 +13,10 @@ CJK = "/Users/me/プロジェクト/日本語のとても長いディレクト�
 
 
 def test_shorten_path_uses_tilde_and_a_middle_ellipsis() -> None:
-    p = shorten_path("/Users/gpr/Documents/gpr/Important projects /axon/src/axon/ui", 30, home="/Users/gpr")
+    p = shorten_path("/Users/me/Documents/work/My projects /axon/src/axon/ui", 30, home="/Users/me")
     assert p.startswith("~/") and "…" in p and p.endswith("ui") and display_width(p) <= 30
-    assert shorten_path("/Users/gpr/x", 30, home="/Users/gpr") == "~/x"
-    assert shorten_path("/Users/gprX/x", 40, home="/Users/gpr") == "/Users/gprX/x"       # not a home prefix
+    assert shorten_path("/Users/me/x", 30, home="/Users/me") == "~/x"
+    assert shorten_path("/Users/meX/x", 40, home="/Users/me") == "/Users/meX/x"       # not a home prefix
 
 
 @pytest.mark.parametrize("width", [8, 12, 20, 33])

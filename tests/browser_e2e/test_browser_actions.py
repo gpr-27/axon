@@ -1,5 +1,5 @@
 """What Axon in Chrome does to a page, checked in a real browser: references, targets, risk, receipts, tabs, dialogs,
-downloads and sign-in steps (docs/engineering/research/browser.md, sections 2.3 to 2.9)."""
+downloads and sign-in steps."""
 from __future__ import annotations
 
 import re
