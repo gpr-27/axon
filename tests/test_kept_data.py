@@ -5,7 +5,7 @@ import os
 import time
 from pathlib import Path
 
-from axon.providers.base import AssistantTurn, TextBlock
+from axon.providers.base import AssistantTurn, TextBlock, ToolResultBlock, ToolUseBlock
 from axon.session.store import SessionStore
 
 
@@ -62,3 +62,20 @@ def test_an_archived_chat_is_hidden_only_when_asked(tmp_path: Path) -> None:
     assert len(store.load(away).messages) == 2         # an archived chat still opens
     assert store.archive_session(away, archived=False) and not store.is_archived(away)
     assert not store.archive_session("no_such_chat")
+
+
+def test_a_chat_with_a_damaged_line_still_goes_on(tmp_path: Path) -> None:
+    from axon import notices
+    store = SessionStore(tmp_path)
+    sid = store.open()
+    store.append_user("read it")
+    store.append_turn(AssistantTurn(blocks=[ToolUseBlock("t1", "Read", {})], stop_reason="tool_use"))
+    store.append_results([ToolResultBlock("t1", "content")])
+    store.append_turn(AssistantTurn(blocks=[TextBlock("done")]))
+    lines = store.active_file.read_text().splitlines()
+    lines[2] = lines[2][:60]                           # the turn with the tool call is cut
+    store.active_file.write_text("\n".join(lines) + "\n")
+    notices.drain()
+    messages = SessionStore(tmp_path).read_conversation(sid).messages
+    assert [m["role"] for m in messages] == ["user", "assistant"]      # a result without its call made every request fail
+    assert "1 damaged line in this chat" in " ".join(notices.drain())

@@ -172,13 +172,16 @@ def _norm_ws(p: str | Path) -> str:
     return os.path.normcase(s)
 
 
-def iter_records(path: Path, passphrase: str | None = None) -> Iterator[dict[str, Any]]:
-    """Yield decoded records from a transcript, skipping blank/corrupt/undecryptable lines."""
+def iter_records(path: Path, passphrase: str | None = None, damaged: list[str] | None = None) -> Iterator[dict[str, Any]]:
+    """Yield decoded records from a transcript, skipping blank/corrupt/undecryptable lines (``damaged`` collects those that
+    are not JSON)."""
     from axon.session.crypto import read_lines
     for line in read_lines(path, passphrase):
         try:
             entry = json.loads(line)
         except ValueError:
+            if damaged is not None:
+                damaged.append(line[:80])
             continue
         if isinstance(entry, dict):
             yield entry
@@ -208,6 +211,26 @@ def close_open_calls(transcript: Path, notes: dict[str, str]) -> bool:
                        {"tool_use_id": i, "content": notes.get(i, INTERRUPTED_RESULT), "is_error": True} for i in calls]
             _append_line(transcript, _encode_line(transcript, {"type": "tool_results", "timestamp": time.time(), "data": results}))
     return True
+
+
+def _drop_unasked_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Without tool results whose call is gone (its line was damaged): a provider refuses the whole chat for one of them."""
+    calls: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        content = m.get("content")
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        if m.get("role") == "assistant":
+            calls.update(str(b.get("id")) for b in blocks if b.get("type") == "tool_use")
+            calls.update(str(c.get("id")) for c in m.get("tool_calls") or [] if isinstance(c, dict))
+        elif m.get("role") == "tool" and str(m.get("tool_call_id")) not in calls:
+            continue
+        elif any(b.get("type") == "tool_result" and str(b.get("tool_use_id")) not in calls for b in blocks):
+            m = {**m, "content": [b for b in blocks if b.get("type") != "tool_result" or str(b.get("tool_use_id")) in calls]}
+            if not m["content"]:
+                continue
+        out.append(m)
+    return out
 
 
 def is_user_prompt(m: dict[str, Any]) -> bool:
@@ -811,7 +834,8 @@ class SessionStore:
         prev_type = ""
         checkpoint: Any = None    # what the last compaction kept besides its messages (absent in older sessions)
         early: dict[str, dict[str, Any]] = {}     # results saved before their batch ended; needed only when it never did
-        for entry in iter_records(target):
+        damaged: list[str] = []
+        for entry in iter_records(target, damaged=damaged):
             t = entry.get("type")
             data = entry.get("data", {})
             try:
@@ -885,6 +909,11 @@ class SessionStore:
                 continue
         if early:
             answer_open_calls(messages, early)
+        if damaged:
+            from axon import notices
+            messages = _drop_unasked_results(messages)
+            notices.post(f"{len(damaged)} damaged line{'s' if len(damaged) != 1 else ''} in this chat could not be read (Axon or the "
+                         "computer stopped while saving). The rest of the chat is here.")
         conv = Conversation(messages)
         conv.checkpoint = checkpoint if isinstance(checkpoint, dict) else None  # type: ignore[attr-defined]
         return conv
