@@ -115,8 +115,13 @@ class ChatNotSavedError(AxonError, OSError):
 
 def _append_line(path: Path, line: str) -> None:
     from axon.storage import append_line
+    _retry(lambda: append_line(path, line, fsync=True))
+
+
+@contextlib.contextmanager
+def _say_why(path: Path) -> Iterator[None]:
     try:
-        _retry(lambda: append_line(path, line, fsync=True))
+        yield
     except OSError as e:
         why, todo = {errno.ENOSPC: ("the disk is full", "Free some space"), errno.EDQUOT: ("your disk quota is used up", "Free some space"),
                      errno.EROFS: ("the disk is read-only", "Make it writable"),
@@ -658,6 +663,10 @@ class SessionStore:
 
     # ── writing ──
     def _write_record(self, target: Path, record_type: str, data: Any) -> None:
+        with _say_why(target):
+            self._save(target, record_type, data)
+
+    def _save(self, target: Path, record_type: str, data: Any) -> None:
         storage.make_dirs(target.parent)
         if record_type in _LABEL_TYPES:
             if target == self.active_file:
