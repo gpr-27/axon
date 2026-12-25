@@ -3,6 +3,7 @@ two never draw over each other, and chats and folders changed on either side sho
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import threading
@@ -209,7 +210,8 @@ def test_a_terminal_cd_reaches_the_page(rig, tmp_path):
     s, web, _, _ = rig
     other = tmp_path / "elsewhere"
     other.mkdir()
-    s.command(f"/cd {other}", "Memory, permissions")
+    here = Path(web.req("GET", "/api/ws")[1]["workspace"])
+    s.command(f"/cd {os.path.relpath(other.resolve(), here)}", "Memory, permissions")     # short: a long path wraps in the box
     assert Path(web.req("GET", "/api/ws")[1]["workspace"]) == other.resolve()
 
 

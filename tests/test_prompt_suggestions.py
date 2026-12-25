@@ -373,8 +373,7 @@ def test_any_dismissing_key_removes_the_suggestion(editor, key: str, expected: s
 
 def test_ctrl_c_dismisses_the_suggestion_and_leaves_the_prompt(editor) -> None:
     box = box_with("run the tests")
-    with pytest.raises(KeyboardInterrupt):
-        editor(["ctrl-c"], box)
+    assert editor(["ctrl-c", "enter"], box)[0] == ""      # it stays in the prompt and says how to leave
     assert box.text == ""
 
 

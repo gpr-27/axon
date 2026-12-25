@@ -90,7 +90,7 @@ def test_multi_step_grep_read_edit_bash_fixes_bug(axon_env: AxonEnv) -> None:
 @posix_only
 def test_permission_flow_once_deny_always(axon_env: AxonEnv) -> None:
     """--mode default in one REPL: 'allow once' runs the command but asks again next time; 'deny'
-    blocks it and tells the model; 'always' (don't ask again) stops the prompts for that tool."""
+    blocks it and tells the model; 'always' (don't ask again) stops the prompts for that command."""
     with open_repl(axon_env, ("--mode", "default")) as s:
         # allow once
         axon_env.llm.enqueue([_bash("echo one >> log.txt")], [{"text": "RUN-1"}])
@@ -113,7 +113,7 @@ def test_permission_flow_once_deny_always(axon_env: AxonEnv) -> None:
         s.ready(since=m)
         assert (axon_env.workspace / "log.txt").read_text() == "one\n"
 
-        # always: asked once more, then never again for Bash in this session
+        # always: asked once more, then never again for this command in this session
         axon_env.llm.enqueue([_bash("echo two >> log.txt")], [{"text": "RUN-3"}])
         m = s.submit("third")
         s.expect(r"⚠ Allow Bash\?", timeout=15, since=m)
@@ -124,12 +124,12 @@ def test_permission_flow_once_deny_always(axon_env: AxonEnv) -> None:
         assert denied and "declined" in denied[-1].lower(), denied
         s.expect("RUN-3", timeout=15, since=m)
         s.ready(since=m)
-        axon_env.llm.enqueue([_bash("echo three >> log.txt")], [{"text": "RUN-4"}])
+        axon_env.llm.enqueue([_bash("echo two >> log.txt")], [{"text": "RUN-4"}])
         m = s.submit("fourth")
         s.expect(r"RUN-4|Allow Bash\?", timeout=15, since=m)
         assert "Allow Bash?" not in s.screen[m:]
         s.ready(since=m)
-    assert (axon_env.workspace / "log.txt").read_text() == "one\ntwo\nthree\n"
+    assert (axon_env.workspace / "log.txt").read_text() == "one\ntwo\ntwo\n"
 
 
 # ─── 3. plan mode ──────────────────────────────────────────────────────────
@@ -259,7 +259,7 @@ def test_provider_500_mid_turn_then_retry_resumes_with_tool_results(axon_env: Ax
                          *[[{"error": 500, "retry_after": 0}]] * 4, [{"text": "RETRY-FINISHED"}])
     with open_repl(axon_env) as s:
         m = s.submit("two step job")
-        s.expect(r"/retry", timeout=40, since=m)
+        s.expect("type continue to resume", timeout=40, since=m)
         s.ready(since=m, timeout=20)
         assert (axon_env.workspace / "half.txt").read_text() == "HALF\n"
         out = _retry_from_menu(s, "RETRY-FINISHED")
@@ -284,7 +284,7 @@ def test_provider_500_mid_turn_then_continue_word(axon_env: AxonEnv) -> None:
                          *[[{"error": 500, "retry_after": 0}]] * 4, [{"text": "CONTINUED-FINISHED"}])
     with open_repl(axon_env) as s:
         m = s.submit("long job")
-        s.expect(r"type 'continue' or /retry", timeout=40, since=m)
+        s.expect("type continue to resume", timeout=40, since=m)
         s.ready(since=m, timeout=20)
         assert "CONTINUED-FINISHED" in s.turn("continue")
     last = axon_env.llm.completion_requests()[-1]
