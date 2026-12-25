@@ -1817,13 +1817,13 @@ class PromptEditor:
                     _last_empty_ctrl_c = 0.0
                     return ("raise", EOFError)
                 _last_empty_ctrl_c = now
-                return ("raise", KeyboardInterrupt)
+                st.notice = "press ctrl+c again to exit"
         elif action == "chat:exit":
             if st.buf:
                 st.delete()
             else:
                 now = time.monotonic()
-                if now - st.last_ctrl_d < 0.8:
+                if now - st.last_ctrl_d < 1.5:
                     return ("raise", EOFError)
                 st.last_ctrl_d = now
                 st.notice = "press ctrl+d again to exit"
@@ -2039,8 +2039,8 @@ def read_input(
 
     Special results: "__SWITCH_SESSION__" (← on empty prompt), "__REWIND__" (Esc Esc on empty
     prompt), "__TRACE_CYCLE__" (Alt+L), "/todos" (Ctrl+T), "/transcript" (Ctrl+O or Ctrl+F), "/model" (Alt+P), "/thinking"
-    (Alt+T), "/kb" ("?" on empty prompt). Raises KeyboardInterrupt on Ctrl+C with an empty line
-    and EOFError on a second Ctrl+C, or Ctrl+D pressed twice, on an empty line.
+    (Alt+T), "/kb" ("?" on empty prompt). Raises EOFError on Ctrl+C or Ctrl+D pressed
+    twice on an empty line.
     """
     global _ACTIVE_EDITOR
     session_id = str(kwargs.get("session_id") or "")

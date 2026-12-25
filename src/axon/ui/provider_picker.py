@@ -18,7 +18,7 @@ from pydantic import SecretStr
 from axon import platform as plat
 from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, is_provider_linked
 from axon.ui.picker import SelectItem, Selector, pick
-from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE
+from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE, shorten_path
 
 if TYPE_CHECKING:
     from axon.agent.loop import Agent
@@ -179,7 +179,7 @@ def apply_provider(agent: Agent, preset: ProviderPreset, model: str, api_key: st
     print(f"\n  {MINT}{BOLD}✓ Configured active provider: {preset.name}!{RST}")
     print(f"  {SLATE}Active Model: {BOLD}{WHITE}{model}{RST} · {SLATE}Endpoint: {preset.base_url}{RST}")
     if cfg:
-        print(f"  {DARK_SLATE}Saved as default in {cfg}{RST}")
+        print(f"  {DARK_SLATE}Saved as default in {shorten_path(str(cfg), 200)}{RST}")
     print_endpoint_notice(preset)
     if preset.id == "ollama":
         try:

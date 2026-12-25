@@ -1079,6 +1079,21 @@ def compact_footer_parts(tool_count: int, spent: Any) -> list[str]:
     return parts
 
 
+ONE_SHOT = False           # `axon -p`: there is no prompt to type /retry or "continue" at
+
+# What agent/loop.py adds to a provider error. The footer's last row says the same thing.
+_RETRY_HINT_RE = re.compile(r"\s*(?:Your message was not answered and is not in the history; /retry sends it again\.|"
+                            r"Progress from this turn is kept \([^)\n]*(?:\(s\))?[^)\n]*\); type 'continue' or /retry to resume\.)")
+
+
+def error_lines(error: str) -> list[str]:
+    """A provider error, one statement per line: what happened, what to do, the server's own words."""
+    text = _RETRY_HINT_RE.sub("", _clean(error)).strip()
+    text = re.sub(r"\s+(?=(?:Details|How to fix|Fix): )", "\n", text)
+    lines = [" ".join(line.split()) for line in text.split("\n")]
+    return [line for line in lines if line and line.lower() not in ("details: error", "how to fix:")]
+
+
 def footer_rows(stop_reason: str, elapsed: float | None, parts: list[str], *, railed: bool = True,
                 denied: bool = False, error: str = "", kept: bool = False) -> list[str]:
     """The rows that close a turn, the same for the live view and every redraw: how it ended, then why and what to
@@ -1093,12 +1108,12 @@ def footer_rows(stop_reason: str, elapsed: float | None, parts: list[str], *, ra
         lead += f"{mark} Done{RST}" + (f" {MUTED}in {took}{RST}" if took else "") + sep
     dot = f" {SUBTLE}{glyph('dot')}{RST} "
     rows = _join_wrapped(lead, parts, dot, max(20, layout_width(5))) if parts else [lead]
-    detail = _clean(error).strip() if stop_reason in STOP_LABELS else ""   # provider bodies, model text: no raw escapes
-    if detail:
-        err_rows = wrap_ansi(" ".join(detail.split()), max(20, term_width() - 6))
-        if len(err_rows) > 6:
-            err_rows = err_rows[:6] + ["…"]
-        rows += [f"{ERROR}{r}{RST}" for r in err_rows]
+    if stop_reason in STOP_LABELS:
+        err_rows = [f"{MUTED if i else ERROR}{row}{RST}" for i, line in enumerate(error_lines(error))
+                    for row in wrap_ansi(line, max(20, term_width() - 6))]
+        rows += err_rows[:9] + (["…"] if len(err_rows) > 9 else [])
+    if ONE_SHOT:
+        return rows
     if stop_reason in ("error", "exception", "interrupted"):
         note = (f"{MUTED}Work done so far is kept {glyph('dot')} type {BOLD}continue{RST}{MUTED} to resume{RST}" if kept else
                 f"{MUTED}Nothing was done yet {glyph('dot')} {BOLD}/retry{RST}{MUTED} sends your message again{RST}")
@@ -4194,6 +4209,25 @@ class Renderer:
             self._turn_open = False
             self._out(text + "\n")
             _tag_rows(None)
+
+    def detach_turn(self) -> None:
+        """The turn goes on in the background and its events stop coming here: close it without a word on its calls,
+        which are not stopped."""
+        with self._lock:
+            self._finish_stream()
+            if self._railed:
+                self._out(("" if self._tail.endswith("\n") else "\n") + f"{BORDER}{glyph('sq_bl')}{RST} {MUTED}goes on in the background{RST}\n")
+            self.spinner.stop()
+            self.spinner.started_at = 0.0
+            self.live.end_turn()
+            for calls in (self._calls, self._ready_cards, self._active_tools, self._t_tools, self._pending_exact):
+                calls.clear()
+            self._batch_order, self._batch_next, self._turn_steps = [], 0, []
+            self._step_line_open = self._turn_open = self._turn_denied = False
+            self._answer_step = (0, "")
+            if self._t_turn is not None:
+                self._t_turn.status, self._t_turn.summary = "ok", "Went on in the background"
+                self._t_turn = None
 
     def _note_unfinished_step(self) -> None:
         """A step that never reported its usage (interrupted or failed mid-call) still gets a table row."""

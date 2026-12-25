@@ -380,8 +380,7 @@ class InFlightInputListener:
         background = getattr(self.agent, "background_current_turn", None)
         if callable(background):
             try:
-                background()
-                _say(f"\n  {CYAN}⇢ Moved the running task to the background.{RST}\n")
+                background()                # the main loop says it: "Turn moved to the background"
             except Exception as e:
                 _say(f"\n  {ROSE}Could not background the task: {e}{RST}\n")
         else:

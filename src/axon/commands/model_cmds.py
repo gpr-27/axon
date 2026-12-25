@@ -216,11 +216,26 @@ def handle_model(agent: Any, arg: str) -> CommandResult:
     return CommandResult(handled=True)
 
 
-@command("provider", category=CAT, description="Connect or switch provider (API key + endpoint)", aliases=("providers",))
+@command("provider", category=CAT, description="Connect or switch provider (API key + endpoint)", aliases=("providers",),
+         usage="/provider           choose a provider, its key and a model\n/provider <id>      switch to it now with its default model, e.g. /provider openai")
 def handle_provider(agent: Any, arg: str = "") -> CommandResult:
-    from axon.ui.provider_picker import run_provider_picker
-    run_provider_picker(agent)
-    return CommandResult(handled=True)
+    from axon.ui import provider_picker as pp
+    name = arg.strip().lower()
+    if not name:
+        pp.run_provider_picker(agent)
+        return CommandResult(handled=True)
+    from axon.providers.catalog import PROVIDER_PRESETS
+    preset = next((p for p in PROVIDER_PRESETS if name in (p.id, p.name.lower())), None)
+    if preset is None:
+        import difflib
+        ids = [p.id for p in PROVIDER_PRESETS]
+        near = difflib.get_close_matches(name, ids, n=1)
+        err(f"No provider '{name}'." + (f" Did you mean /provider {near[0]}?" if near else f" Choose from: {', '.join(ids)}."))
+        return CommandResult(handled=True, success=False)
+    key = pp.find_key(preset)
+    if key or not preset.requires_key:
+        return CommandResult(handled=True, success=pp.apply_provider(agent, preset, preset.default_model, key))
+    return CommandResult(handled=True, success=pp._configure_and_apply_preset(agent, preset))
 
 
 _EFFORTS = ["reflex", "balanced", "synapse", "quantum"]

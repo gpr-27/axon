@@ -118,7 +118,7 @@ def handle_status(agent: Any, arg: str) -> CommandResult:
     if q is not None and len(q):
         extras.append(f"{len(q)} queued")
     if subs is not None and hasattr(subs, "all_tasks") and subs.all_tasks():
-        extras.append(f"{len(subs.all_tasks())} subagent task(s)")
+        extras.append(plural(len(subs.all_tasks()), 'subagent task'))
     if todos is not None and hasattr(todos, "progress"):
         try:
             done, total, _ = todos.progress()

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from axon.session.store import SessionStore
 from axon.tools.base import plural
 from axon.ui.picker import pick
-from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, display_width, term_width, truncate
+from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, display_width, strip_ansi, term_width, truncate
 
 if TYPE_CHECKING:
     from axon.agent.loop import Agent
@@ -144,7 +144,7 @@ def handle_session_delete(store: SessionStore, session_id: str = "") -> None:
         print(f"\n  {ROSE}✗ Failed to delete session {chosen_id}{RST}\n")
 
 
-def render_restored_conversation(conversation: Any, session_id: str, ledger: Any = None, path: Any = None) -> None:
+def render_restored_conversation(conversation: Any, session_id: str, ledger: Any = None, path: Any = None, title: str = "") -> None:
     """Render a restored session like the live timeline, from its transcript file when available
     (every turn complete: thinking, tool calls and outputs, timings, cost), else from the messages."""
 
@@ -161,8 +161,9 @@ def render_restored_conversation(conversation: Any, session_id: str, ledger: Any
     from axon.ui import render
     hdr_metrics = f" · {tot_tok:,} tokens" if tot_tok > 0 else ""
 
-    head = truncate(f"{TEAL}Restored Chat Session:{RST} {BOLD}{WHITE}{session_id}{RST} "
-                    f"{SLATE}({plural(len(msgs), 'message')}{hdr_metrics}){RST}", width - 7)
+    size = f"{SLATE}· {plural(len(msgs), 'message')}{hdr_metrics}{RST}"
+    name = truncate(f"{BOLD}{WHITE}{' '.join(title.split()) or session_id}{RST}", max(12, width - 23 - display_width(size)))
+    head = truncate(f"{TEAL}Restored chat:{RST} {name} {size}", width - 7)
     print(f"\n  {DARK_SLATE}╭──{RST} {head} {DARK_SLATE}{'─' * (width - 6 - display_width(head))}╮{RST}\n")
 
     rows: list[str] = []
@@ -178,8 +179,11 @@ def render_restored_conversation(conversation: Any, session_id: str, ledger: Any
             rows = format_conversation_replay(msgs, width=width - 2)
         except Exception:
             rows = [f"  {SLATE}(could not draw the restored conversation){RST}"]
-    sys.stdout.write("\n".join(rows) + "\n")
-    print(f"  {SLATE}{_typed_only('/transcript opens it with every tool output expandable')}{RST}\n")
+    while rows and not strip_ansi(rows[-1]).strip():
+        rows.pop()
+    sys.stdout.write("\n".join(rows) + "\n\n")
+    if hint := _typed_only("/transcript opens it with every tool output expandable"):
+        print(f"  {SLATE}{hint}{RST}\n")
 
     if ledger is not None and render.USAGE_SUMMARY:
         reason_tok = int(getattr(ledger, "total_reasoning_tokens", 0) or 0)
@@ -272,7 +276,8 @@ def handle_resume(agent: Agent, session_id: str = "") -> None:
     except Exception:
         pass
     from axon.ui.history_view import session_file
-    render_restored_conversation(agent.conversation, chosen, ledger=agent.ledger, path=session_file(agent, chosen))
+    render_restored_conversation(agent.conversation, chosen, ledger=agent.ledger, path=session_file(agent, chosen),
+                                 title=next((m.first_prompt for m in recent if m.session_id == chosen), ""))
 
 
 def _assistant_text_and_tools(content: Any, tool_calls: Any = None) -> tuple[str, list[dict[str, Any]]]:

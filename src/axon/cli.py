@@ -95,9 +95,56 @@ def _split_tool_list(values: list[str] | None) -> list[str]:
 
 # ─── parser ────────────────────────────────────────────────────────────────
 
+def _plural(n: int, word: str) -> str:
+    from axon.tools.base import plural        # axon.tools is slow to import: `axon --help` must not wait for it
+    return plural(n, word)
+
+
+class _Parser(argparse.ArgumentParser):
+    """A wrong option says what is wrong in two lines, not after thirty lines of usage."""
+
+    def error(self, message: str) -> Any:
+        found = re.match(r"unrecognized arguments: (-[\w-]+)", message)
+        known = [o for a in self._actions for o in a.option_strings if o.startswith("--")]
+        near = _nearest(found.group(1), known, 2) if found else ""
+        message = message.replace("unrecognized arguments:", "there is no option")
+        self.exit(2, f"axon: error: {message}\n{f'Did you mean {near}? ' if near else ''}`axon --help` lists every option.\n")
+
+
+def _nearest(word: str, known: Any, n: int = 1) -> str:
+    import difflib
+    return " or ".join(difflib.get_close_matches(word.lower(), sorted(known), n=n, cutoff=0.75))
+
+
+# What people type for things that are an option, or have another name.
+_OTHER_NAMES = {
+    "sessions": "axon -r", "session": "axon -r", "resume": "axon -r", "continue": "axon -c", "history": "axon activity",
+    "help": "axon --help", "version": "axon --version", "login": "axon setup", "init": 'axon "/init"', "web": "axon dash",
+    "dashboard": "axon dash", "provider": "axon setup", "config": "axon setup",
+}
+
+
+def _not_a_prompt(argv: list[str], subcommands: Any) -> str:
+    """Why these arguments are a mistyped or unknown subcommand rather than words for the model, "" when they are a
+    prompt. Only one bare word typed at a terminal, or a near miss of a subcommand with one more word, is held back."""
+    words = [a for a in argv if not a.startswith("-")]
+    word = argv[0].lower() if argv else ""
+    if not re.fullmatch(r"[a-z][a-z-]+", word) or len(words) > 2 or not (sys.stdin and sys.stdin.isatty()):
+        return ""
+    near = _nearest(word, subcommands)
+    use = f"axon {near}" if near else ""
+    if len(argv) == 1:
+        from axon.commands.registry import resolve_builtin
+        command = resolve_builtin(word)
+        use = _OTHER_NAMES.get(word) or use or (f'axon "/{command.name.lstrip("/")}"' if command else "")
+    if not use:
+        return ""
+    return f"axon: there is no `axon {word}`. Did you mean `{use}`?\nTo send it to the model as a prompt: axon -p {' '.join(argv)!r}\n"
+
+
 def build_parser() -> argparse.ArgumentParser:
     import axon
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="axon",
         description="A terminal-native agentic coding assistant.",
         epilog="Subcommands: `axon mcp <list|add|remove|...>` MCP servers, `axon doctor` checks your setup, "
@@ -515,7 +562,7 @@ def build_agent(
             pass
         search = None if no_search else defer_mcp_tools(tools, window)
         if search is not None and announce and search.deferred:
-            announce(f"MCP: {len(search.deferred)} tool schema(s) deferred behind ToolSearch "
+            announce(f"MCP: {_plural(len(search.deferred), 'tool schema')} deferred behind ToolSearch "
                      "(the model loads one when it needs it)")
     except Exception:
         pass
@@ -710,7 +757,9 @@ def _session_in_use(agent: Any, say: Callable[[str], None]) -> bool | None:
 
 
 def _resume(agent: Any, session_id: str, say: Callable[[str], None], restore_mode: bool = True,
-            replay: bool = True) -> bool:
+            replay: bool = False) -> bool:
+    """Open a saved session. *replay*: the prompt that follows draws its conversation (under the banner), so only a
+    problem is said here."""
     try:
         agent.session.open(session_id)
         agent.conversation = agent.session.load(session_id)
@@ -745,22 +794,17 @@ def _resume(agent: Any, session_id: str, say: Callable[[str], None], restore_mod
         restored_mode = mode
     if hasattr(agent, "reload_title"):
         agent.reload_title()
-    tot_tok = agent.ledger.total_input_tokens + agent.ledger.total_output_tokens
     _journal("resume", {"session": session_id, "title": state.get("title") or "",
                         "messages": len(agent.conversation.messages)}, agent=agent)
     name = f" \"{state['title']}\"" if state.get("title") else ""
+    if replay:
+        agent._resumed_note = f"Permission mode restored: {restored_mode}" if restored_mode else ""
+        return True
     from axon.ui.render import cost_note
+    tot_tok = agent.ledger.total_input_tokens + agent.ledger.total_output_tokens
     say(f"Resumed session {session_id}{name} ({len(agent.conversation.messages)} msgs · {tot_tok:,} tokens{cost_note(agent.ledger.total(), 5)})")
-    replayed = False
-    if replay and state.get("turns") and sys.stdout.isatty() and agent.conversation.messages:
-        try:   # interactive: redraw the conversation like it looked live (prompts, tools, results, answers)
-            from axon.session.interactive import render_restored_conversation
-            render_restored_conversation(agent.conversation, session_id, ledger=agent.ledger, path=_session_file(agent, session_id))
-            replayed = True
-        except Exception:
-            replayed = False
-    if state.get("turns") and not replayed:
-        say(f"  Recap: {state['turns']} prompt(s). Last: \"{_one_line(state['last_prompt'], 90)}\"")
+    if state.get("turns"):
+        say(f"  Recap: {_plural(state['turns'], 'prompt')}. Last: \"{_one_line(state['last_prompt'], 90)}\"")
         if state.get("last_answer"):
             say(f"  Last answer: {_one_line(state['last_answer'], 110)}")
     if restored_mode:
@@ -1193,7 +1237,7 @@ def _answer_subagents(agent: Any, result: Any) -> Any:
             return result                    # no step left to read a notice with: the answer stands
         if left < 1:
             return TurnResult(result.final_text, "max_iterations", result.iterations, result.tool_calls_count, result.usage,
-                              error=f"the step limit ({limit}) was reached before {len(items)} subagent report(s) could be read")
+                              error=f"the step limit ({limit}) was reached before {_plural(len(items), 'subagent report')} could be read")
         if notices:                          # -p shows nothing else between the turns
             from axon.agent.state import agents_heard
             sys.stderr.write(agents_heard(notices) + "\n")
@@ -1253,19 +1297,20 @@ def _print_turn(agent: Any, prompt: str, fmt: str, renderer: Any = None, plain: 
         if result.stop_reason in _FAILED_STOPS and result.final_text and not (shown and sys.stderr.isatty()):
             sys.stderr.write(f"\n{result.final_text}\n")
     else:
-        return _write_result(result)
+        return _write_result(agent, result)
     if fmt not in ("json", "stream-json") and renderer is None:
         _print_verification(result, sys.stderr)        # stderr: piped output stays the answer alone
     return 1 if result.stop_reason in _FAILED_STOPS else 0
 
 
-def _write_result(result: Any) -> int:
+def _write_result(agent: Any, result: Any) -> int:
     """An answer-only turn: the answer on stdout, a failure and the verification on stderr."""
     if result.stop_reason in _FAILED_STOPS:       # stdout holds answers only: the error is said once, on stderr
         if result.stop_reason == "declined":
             why = "stopped: an action was declined"
         else:
-            why = str(result.error or result.final_text or f"stopped: {result.stop_reason}")
+            from axon.ui.render import error_lines
+            why = "\n  ".join(error_lines(_with_way_out(agent, result, str(result.error or result.final_text or "")))) or f"stopped: {result.stop_reason}"
         sys.stderr.write(f"axon: {why}\n")
     elif result.final_text:
         _write_answer(result.final_text)
@@ -1286,7 +1331,7 @@ def _write_command_turns(agent: Any) -> list[int]:
                 result = _answer_subagents(agent, run(*a, **k))
         finally:
             agent.run_turn = run_turn
-        codes.append(_write_result(result))
+        codes.append(_write_result(agent, result))
         return result
 
     agent.run_turn = run_turn
@@ -1312,6 +1357,11 @@ def _print_banner(agent: Any, renderer: Any, clear: bool = False) -> None:
     )
 
 
+def _title(agent: Any) -> str:
+    title = getattr(agent, "session_title", None)
+    return str((title() if callable(title) else title) or "")
+
+
 def _open_session_switcher(agent: Any, renderer: Any) -> str | None:
     """Run the session dashboard. Returns a prompt to run in a new session, if any."""
     from axon.ui.switcher import run_session_dashboard
@@ -1321,7 +1371,7 @@ def _open_session_switcher(agent: Any, renderer: Any) -> str | None:
     if not selected:
         if agent.conversation.messages:
             from axon.session.interactive import render_restored_conversation
-            render_restored_conversation(agent.conversation, agent.session.active_session_id, ledger=agent.ledger, path=_session_file(agent, agent.session.active_session_id))
+            render_restored_conversation(agent.conversation, agent.session.active_session_id, ledger=agent.ledger, path=_session_file(agent, agent.session.active_session_id), title=_title(agent))
         return None
     if selected.startswith("__NEW_SESSION__:"):
         prompt_buf = selected.split(":", 1)[1].strip()
@@ -1350,7 +1400,7 @@ def _open_session_switcher(agent: Any, renderer: Any) -> str | None:
         sync_subagents_for_session(agent)
         _journal("resume", {"session": selected, "via": "switcher", "messages": len(agent.conversation.messages)}, agent=agent)
         from axon.session.interactive import render_restored_conversation
-        render_restored_conversation(agent.conversation, selected, ledger=agent.ledger, path=_session_file(agent, selected))
+        render_restored_conversation(agent.conversation, selected, ledger=agent.ledger, path=_session_file(agent, selected), title=_title(agent))
     except Exception as e:
         print(f"\n  {ROSE}Failed to switch session: {e}{RST}\n")
     return None
@@ -1391,6 +1441,25 @@ def _quick_memory(agent: Any, line: str) -> None:
     getattr(agent, "reload_memory", lambda: None)()     # the next turn's system prompt carries it
 
 
+def _with_way_out(agent: Any, res: Any, error: str) -> str:
+    """*error*; when the local model server is not running and another provider has a key, with the exact line that
+    switches to that one."""
+    from axon.providers.transport import is_local_url
+    if res.stop_reason != "error" or not error.startswith("Cannot connect to") \
+            or not is_local_url(str(agent.settings.base_url or "")):
+        return error
+    from axon.features.onboarding import detect_env_keys
+    from axon.providers.catalog import get_preset_by_id
+    preset = next((p for pid in detect_env_keys() if pid != agent.settings.provider and (p := get_preset_by_id(pid))), None)
+    if preset is None:
+        return error
+    how = (f"`axon --provider {preset.id} --model {preset.default_model} ...`" if getattr(agent, "_print_format", "")
+           else f"`/provider {preset.id}`, then /retry")
+    error = re.sub(r", or run `/provider` to switch to cloud|\n[^\n]*Or switch back to cloud AI[^\n]*", "", error)
+    number = "2. " if "1. " in error else ""
+    return f"{error}\n     {number}Or use {preset.name}, which has a key here: {how}"
+
+
 def render_turn_footer(renderer: Any, agent: Any, res: Any, elapsed: float) -> bool:
     """Turn footer that never claims success for a failed turn. The renderer shows the ✗ line and
     the error (stop_reason/error keywords); a duck-typed renderer without them gets a ✗ line here.
@@ -1405,7 +1474,7 @@ def render_turn_footer(renderer: Any, agent: Any, res: Any, elapsed: float) -> b
         _print_verification(res)
         return False
     from axon.ui.render import footer_error
-    error = footer_error(res.stop_reason, res.error, res.final_text)
+    error = _with_way_out(agent, res, footer_error(res.stop_reason, res.error, res.final_text))
     if getattr(agent, "budget_pause", None) is not None:
         error = ""            # the paused-budget line was already shown once (BudgetEvent); not again under the footer
     try:
@@ -1422,11 +1491,10 @@ def render_turn_footer(renderer: Any, agent: Any, res: Any, elapsed: float) -> b
             spinner.stop()
     except Exception:
         pass
-    from axon.tools.base import plural
     from axon.ui.theme import ROSE, RST, SLATE
     detail = " ".join(error.split())[:160]
-    print(f"  {ROSE}✗ Failed{RST} {SLATE}· {elapsed:.1f}s · {plural(res.iterations, 'LLM call')} · "
-          f"{plural(res.tool_calls_count, 'tool call')}{(' · ' + detail) if detail else ''}{RST}\n")
+    print(f"  {ROSE}✗ Failed{RST} {SLATE}· {elapsed:.1f}s · {_plural(res.iterations, 'LLM call')} · "
+          f"{_plural(res.tool_calls_count, 'tool call')}{(' · ' + detail) if detail else ''}{RST}\n")
     _print_verification(res)
     return True
 
@@ -1524,7 +1592,8 @@ class PromptGate:
         except KeyboardInterrupt:
             self.open = False
             raise
-        self.agent._held_events = []
+        # A turn in the background prints nothing itself (its events go to its log), so there is nothing to hold.
+        self.agent._held_events = None if getattr(self.agent, "_active_bg", None) is not None else []
         return self
 
     def __exit__(self, *_exc: Any) -> None:
@@ -1565,12 +1634,22 @@ class PromptGate:
     def answered(self) -> None:
         self._asking = False
 
-    def wake(self) -> None:
+    def wait_for_turn(self, turn: Any) -> None:
+        """Until the background turn *turn* is over; then its answer is shown without waiting for a key."""
+        turn.thread.join()
+        if self.open and self.agent._held_events is None:
+            self.agent._held_events = []        # events reach the screen again: the prompt owns it
+        while not turn.reported:
+            self.wake(lambda: not turn.reported)
+            time.sleep(0.2)
+
+    def wake(self, waiting: Callable[[], bool] | None = None) -> None:
         """A report waits. Bring the prompt back to the main loop, which gives it to the lead."""
         from axon.ui import input as prompt
         from axon.ui.repl_inbox import INBOX
+        waiting = waiting or self.agent.message_queue.has_agent_items
         last, since = None, time.monotonic()
-        while self.open and self.agent.message_queue.has_agent_items():
+        while self.open and waiting():
             draft = getattr(prompt._ACTIVE_EDITOR, "buf", "")
             if draft != last:
                 last, since = draft, time.monotonic()
@@ -1625,14 +1704,21 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
         agent.message_queue.turn_due = False
         bg = getattr(agent, "_active_bg", None)
         tag = getattr(bg, "id", "background")
-        print(f"\n  {CYAN}⇢ Turn moved to the background ({tag}).{RST} {SLATE}Prompts you send now are queued until it "
-              f"finishes; /tasks shows progress.{RST}\n")
+        from axon.ui.theme import layout_width, wrap_ansi
+        if callable(getattr(renderer, "detach_turn", None)):
+            renderer.detach_turn()
+        text = (f"{CYAN}⇢ Turn moved to the background ({tag}).{RST} {SLATE}Messages you send now wait until it finishes; "
+                f"its answer appears here. /tasks shows progress.{RST}")
+        print("\n" + "\n".join(f"  {row}" for row in wrap_ansi(text, max(20, layout_width(4)))) + "\n")
+        gate = getattr(agent, "prompt_gate", None)
+        if gate is not None and bg is not None:
+            threading.Thread(target=gate.wait_for_turn, args=(bg,), name="axon-bg-wake", daemon=True).start()
         return
     elapsed = _turn_seconds(agent, time.time() - t0)
     tot_cost = float(agent.get_combined_cost())
     try:   # one tip row after the turn: the most useful next step if there is one, else a usage tip
         from axon.features.suggest import next_step_tip
-        renderer.pending_tip = "" if res.stop_reason == "declined" else next_step_tip(agent, res)   # your No is no failure to fix
+        renderer.pending_tip = "" if res.stop_reason in ("declined", "error") else next_step_tip(agent, res)   # the footer already says /retry
     except Exception:
         pass
     if not render_turn_footer(renderer, agent, res, elapsed) and res.stop_reason == "error" and res.final_text:
@@ -1680,7 +1766,7 @@ _MODE_SAYS = {
 def _first_run_mode_notice(agent: Any) -> None:
     """Once, the first time the terminal opens: which permission mode it starts in and how to change it."""
     from axon import storage
-    from axon.ui.theme import RST, SLATE, WHITE, term_width
+    from axon.ui.theme import RST, SLATE, WHITE, shorten_path, term_width
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return
     marker = storage.axon_home() / "mode-notice-shown"
@@ -1690,7 +1776,7 @@ def _first_run_mode_notice(agent: Any) -> None:
     import textwrap
     other = "bypass" if mode == "default" else "default"
     text = (f"Permission mode: {mode}. {_MODE_SAYS.get(mode, '')}. Shift+Tab changes it for now; `axon --mode {other}` "
-            f"starts in another mode, and `mode = \"{other}\"` in {storage.axon_home() / 'config.toml'} keeps it.")
+            f"starts in another mode, and `mode = \"{other}\"` in {shorten_path(str(storage.axon_home() / 'config.toml'), 200)} keeps it.")
     for i, row in enumerate(textwrap.wrap(text, max(30, term_width() - 4), break_on_hyphens=False)):
         print(f"  {WHITE if i == 0 else SLATE}{row}{RST}")
     print()
@@ -1703,6 +1789,7 @@ def _first_run_mode_notice(agent: Any) -> None:
 
 def report_background(agent: Any, renderer: Any) -> int:
     """Print the outcome of background turns that finished since the last prompt."""
+    from axon.ui.render import STOP_LABELS, error_lines
     from axon.ui.theme import CYAN, ROSE, RST, SLATE
     shown = 0
     for rec in list(getattr(agent, "background_tasks", {}).values()):
@@ -1711,22 +1798,28 @@ def report_background(agent: Any, renderer: Any) -> int:
         rec.reported = True
         shown += 1
         res = rec.result
-        color = CYAN if rec.status == "completed" else ROSE
-        print(f"\n  {color}⇠ Background turn {rec.id} {rec.status}{RST} {SLATE}({rec.elapsed_s:.1f}s) · "
+        reason = str(getattr(res, "stop_reason", "") or "")
+        failed = rec.status != "completed" or reason in _FAILED_STOPS
+        status = STOP_LABELS.get(reason or rec.status, "failed").lower() if failed else "completed"
+        color = ROSE if failed else CYAN
+        print(f"\n  {color}⇠ Background turn {rec.id} {status}{RST} {SLATE}({rec.elapsed_s:.1f}s) · "
               f"{_one_line(rec.prompt, 70)}{RST}")
-        if res is not None and getattr(res, "final_text", ""):
+        if res is not None and reason == "error":
+            why = _with_way_out(agent, res, str(res.error or res.final_text or ""))
+            print("\n".join(f"  {ROSE}{line}{RST}" for line in error_lines(why)) + f"\n  {SLATE}/retry sends it again{RST}\n")
+        elif res is not None and getattr(res, "final_text", ""):
             try:
                 from axon.ui.markdown import format_markdown  # type: ignore[attr-defined]
                 print(format_markdown(res.final_text))
             except Exception:
                 print(res.final_text)
-            render_turn_footer(renderer, agent, res, rec.elapsed_s)
+            print()
         elif rec.error:
             print(f"  {ROSE}{rec.error}{RST}\n")
     return shown
 
 
-_BUSY_BLOCKED = ("/clear", "/new", "/reset", "/compact", "/resume", "/rewind", "/branch", "/fork", "/model", "/exit", "/quit")
+_BUSY_BLOCKED = ("/clear", "/new", "/reset", "/compact", "/resume", "/rewind", "/branch", "/fork", "/model", "/provider", "/exit", "/quit")
 
 
 def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False, plain: bool = False,
@@ -2037,6 +2130,12 @@ def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
     from axon.ui import fullscreen
     if (screen := fullscreen.active()) is not None:      # --resume: the conversation belongs in the window's timeline
         screen.show_history(agent.conversation, path=_session_file(agent, agent.session.active_session_id))
+    elif (note := agent.__dict__.pop("_resumed_note", None)) is not None and agent.conversation.messages:
+        from axon.session.interactive import render_restored_conversation
+        render_restored_conversation(agent.conversation, agent.session.active_session_id, ledger=agent.ledger,
+                                     path=_session_file(agent, agent.session.active_session_id), title=_title(agent))
+        if note:
+            print(f"  {SLATE}{note}{RST}\n")
     try:
         from axon.agent.subagent import sync_subagents_for_session
         sync_subagents_for_session(agent)
@@ -2315,6 +2414,17 @@ def _on_stderr(ask: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
+def _first_setup(args: argparse.Namespace) -> int:
+    """No usable key for the configured provider: the guided setup, not a bare question for the key of a server the
+    person never chose. Returns the exit code when it was cancelled or failed, 0 to go on."""
+    from axon.features.onboarding import needs_setup, run_setup
+    if not needs_setup(Settings.load(_overrides_from_args(args), require_api_key=False)):
+        return 0
+    chosen = [part for flag, value in (("--provider", args.provider), ("--model", args.model), ("--base-url", args.base_url))
+              if value for part in (flag, value)]
+    return run_setup(chosen)[0]
+
+
 def main(argv: list[str] | None = None) -> int:
     _setup_console()
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -2339,6 +2449,10 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as e:
                 sys.stderr.write(f"axon {argv[0]}: {type(e).__name__}: {e}\n")
                 return 1
+        why = _not_a_prompt(argv, (*SUBCOMMANDS, *feature_subs))
+        if why:
+            sys.stderr.write(why)
+            return 2
 
     if argv and argv[0] in SUBCOMMANDS:
         try:
@@ -2415,6 +2529,8 @@ def main(argv: list[str] | None = None) -> int:
     _trust.configure(at_prompt, ask=at_prompt)
 
     try:
+        if at_prompt and (code := _first_setup(args)):
+            return code
         settings = Settings.load(_overrides_from_args(args))
         settings = _apply_prompt_flags(settings, args)
         agent_def = None
@@ -2459,6 +2575,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         from axon.ui import render as _render_mod
         from axon.ui.render import Renderer
+        _render_mod.ONE_SHOT = headless
         _render_mod.USAGE_SUMMARY = bool(getattr(settings, "usage_summary", False))
         renderer = Renderer(show_thinking=settings.thinking)
         on_event = renderer.on_event
@@ -2467,7 +2584,7 @@ def main(argv: list[str] | None = None) -> int:
 
     interactive = sys.stdin.isatty() if sys.stdin else False
     from axon.ui.fullscreen import wanted as _fullscreen_wanted
-    replay = not headless and not _fullscreen_wanted(settings)     # full screen draws a resumed conversation itself
+    replay = not headless and sys.stdout.isatty() and not _fullscreen_wanted(settings)     # full screen draws a resumed conversation itself
     try:  # approval prompts and elicitation dialogs only in the REPL; -p and SDK runs never block on one
         from axon.mcp import state as _mcp_state
         _mcp_state.set_interactive(bool(interactive and not headless))
