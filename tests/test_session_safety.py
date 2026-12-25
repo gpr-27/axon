@@ -460,7 +460,7 @@ def test_close_after_an_abandoned_query_does_not_fail(workspace: Path) -> None:
 def test_a_worker_killed_by_a_late_cancel_still_ends_the_query(workspace: Path) -> None:
     """A cancel that lands after the turn's own handlers ends the thread without a result; the reader must not hang."""
     s = AxonSession(_opts(workspace, *scripted("x")))
-    s._work = lambda prompt, q: None                    # type: ignore[method-assign]
+    s._work = lambda *a: None                            # type: ignore[method-assign]
     box: dict[str, Any] = {}
     t = threading.Thread(target=lambda: box.update(ev=list(s.query("go"))), daemon=True)
     t.start()
