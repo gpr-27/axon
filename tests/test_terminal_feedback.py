@@ -97,3 +97,22 @@ def test_copy_writes_a_file_and_bare_btw_shows_the_last_answer(tmp_path, monkeyp
     code_cmds.handle_btw(agent, "")
     out = strip_ansi(capsys.readouterr().out)
     assert "there already" in out and "because" in out
+
+
+def test_resume_previews_with_space_and_renames(monkeypatch):
+    from axon.session import interactive
+    from axon.ui import picker
+    meta = SimpleNamespace(session_id="s1", created_at=0.0, message_count=2, first_prompt="old name", model="m", tags=[],
+                           prompts=["fix the parser"], last_message="done", path=None)
+    renamed = []
+    store = SimpleNamespace(rename_session=lambda t, sid: renamed.append((t, sid)))
+
+    def run(sel):
+        assert sel.on_key(sel, " ")
+        assert any("fix the parser" in strip_ansi(x) for x in sel.extra_lines(sel))
+        sel.prompt_line = lambda *a, **k: "new name"
+        sel.on_key(sel, "ctrl-r")
+        return sel.items[0]
+    monkeypatch.setattr(picker.plat, "is_interactive", lambda: True)
+    monkeypatch.setattr(picker.Selector, "run", run)
+    assert interactive.pick_session([meta], store=store) == "s1" and renamed == [("new name", "s1")]
