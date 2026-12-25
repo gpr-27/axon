@@ -1058,7 +1058,8 @@
       selectAllIn(el);
       let ok = false;
       try { ok = el.ownerDocument.execCommand('insertText', false, value); } catch (e) { ok = false; }
-      if (!ok || (value && !clean(el.textContent).includes(clean(value).slice(0, 20)))) {
+      const solid = (s) => clean(s).replace(/\s+/g, '');      // an editor puts lines into blocks: textContent has no breaks
+      if (!ok || (value && !solid(el.textContent).includes(solid(value).slice(0, 20)))) {
         el.textContent = value;
         el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: value, inputType: 'insertText' }));
       }
@@ -1369,7 +1370,7 @@
     for (const l of now.text) { const n = count.get(l) || 0; if (n) count.set(l, n - 1); else fresh.push(l); }
     for (const l of fresh) if (!names.has(one(l, 80))) lines.push([1, null, '+ "' + l + '"']);
     for (const [l, n] of count) if (n > 0 && !names.has(one(l, 80))) lines.push([4, null, '- "' + l + '"']);
-    if (now.focus && now.focus !== was.focus && !mine.has(now.focus)) lines.push([2, null, 'the cursor is in ' + refFor(now.focus) + ' "' + one(label(now.focus), 40) + '"']);
+    if (now.focus && now.focus !== was.focus && now.focus.tagName !== 'IFRAME' && !mine.has(now.focus)) lines.push([2, null, 'the cursor is in ' + refFor(now.focus) + ' "' + one(label(now.focus), 40) + '"']);
     const all = first.concat(lines.sort((a, b) => a[0] - b[0]));
     // The browser itself holds back a form with missing answers and says so only in a bubble that no page text shows.
     for (const el of mine.keys()) {
@@ -1743,8 +1744,14 @@
       S.undo.push([{ el, restore: () => { if (isTextControl(el)) { setNative(el, prev); inputEv(el, null, 'historyUndo'); } else el.innerHTML = prev; } }]);
       if (S.undo.length > 20) S.undo.shift();
     }
+    const had = deepActive() === el;
     el.focus();
     if (p.clear) selectAllIn(el);
+    else if (!had && isEditable(el)) {      // focus() alone puts the caret of an editor at its start
+      const sel = el.ownerDocument.getSelection();
+      sel.selectAllChildren(el);
+      sel.collapseToEnd();
+    }
     acted(el);
     await typeInto(el, text, 6, !!p.approved, p);
     acted(el, true);

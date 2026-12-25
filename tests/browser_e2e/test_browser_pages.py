@@ -155,3 +155,15 @@ def test_an_answer_that_is_cut_off_says_so(world, monkeypatch):
     p.send("find the cheapest one")
     wait_for(lambda: "The connection to Axon was lost" in p.steps() and "Try again" in p.steps(), 20, "word of it")
     assert not p.eval("!!chatAbort")
+
+
+def test_an_editor_keeps_its_lines_and_typing_adds_at_the_end(world):
+    world.site.pages["/editor"] = "<title>Editor</title><div contenteditable aria-label=Message></div>"
+    world.allow("full")
+    tab = world.tab("/editor")
+    p = world.panel(tab)
+    ref = world.refs(p)("Message")
+    assert world.call("fill", {"fields": [{"ref": ref, "value": "one\ntwo"}]}, p).done().ok
+    assert world.call("type", {"ref": ref, "text": " three"}, p).done().ok
+    got = world.chrome.eval(world.page(tab), "document.querySelector('div').innerText")
+    assert [x for x in got.split("\n") if x] == ["one", "two three"], got
