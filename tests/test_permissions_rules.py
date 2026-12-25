@@ -95,13 +95,14 @@ def test_grant_for_is_narrow_and_persisted(workspace: Path):
     e = eng(workspace)
     bash = REG.get("Bash")
     rule = e.grant_for(bash, {"command": "npm run build --prod"}, workspace)
-    assert str(rule) == "Bash(npm run:*)"
-    assert e.check(bash, {"command": "npm run test"}).outcome == "allow"
+    assert str(rule) == "Bash(npm run build:*)"
+    assert e.check(bash, {"command": "npm run build --dev"}).outcome == "allow"
+    assert e.check(bash, {"command": "npm run deploy"}).outcome == "ask"
     assert e.check(bash, {"command": "npm install evil"}).outcome == "ask"
     r2 = e.grant_for(REG.get("Edit"), {"path": "src/app.py"}, workspace)
     assert str(r2) == "Edit(src/app.py)"
     saved = json.loads((workspace / ".axon" / "settings.local.json").read_text(encoding="utf-8"))
-    assert saved["permissions"]["allow"] == ["Bash(npm run:*)", "Edit(src/app.py)"]
+    assert saved["permissions"]["allow"] == ["Bash(npm run build:*)", "Edit(src/app.py)"]
     assert str(PermissionEngine.narrow_rule_for("Bash", {"command": "ls -la"}, workspace)) == "Bash(ls:*)"
     assert str(PermissionEngine.narrow_rule_for("Bash", {"command": "a && b"}, workspace)) == "Bash(a && b)"
 

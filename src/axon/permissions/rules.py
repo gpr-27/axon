@@ -510,6 +510,9 @@ def is_unparseable_compound(cmd: str) -> bool:
     return bool(re.search(r"(&&|\|\|)\s*$", cmd.strip()))
 
 
+QUIET_REDIRECT = re.compile(r"(?<!\S)(?:(?:[12]?>>?|&>)\s*/dev/null|2>&1|1>&2|>&2)(?=\s|$)")     # writes no file
+
+
 def prefix_rule_cannot_approve(sub: str) -> bool:
     """Exec wrappers and find with an action run or destroy things a wildcard rule never named."""
     words = sub.split()
@@ -814,6 +817,7 @@ class Rule:
     pattern: str | None = None
     # Where a /path pattern anchors. None: the workspace (project and local files, flags, session rules).
     anchor: Path | None = field(default=None, compare=False)
+    exact: bool = False       # a Bash allow rule for this one command text, where a * is only a *
 
     def __str__(self) -> str:
         return f"{self.tool}({self.pattern})" if self.pattern else self.tool
@@ -836,6 +840,8 @@ class Rule:
         restrict = kind != "allow"
         if not _tool_selector_matches(self.tool, tool_name, kind, server):
             return False
+        if self.exact:
+            return tool_name == "Bash" and str(args.get("command", "")).strip() == self.pattern
         if not self.pattern or self.pattern.strip() == "*":
             return True
         pat = self.pattern.strip()

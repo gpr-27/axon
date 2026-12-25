@@ -41,7 +41,7 @@ from axon import untrusted
 from axon.storage import axon_home as _axon_home, secret_home_kind
 from axon.config import Mode, Settings
 from axon.permissions.paths import additional_dirs, critical_removal_targets, is_network_path, is_protected_path, is_within, named, outside_allowlist, protected_write, same_place
-from axon.permissions.rules import (EDIT_TOOLS, READ_TOOLS, Rule, all_subcommands, apply_carve_outs, bare_simple_command, bash_file_targets, git_call, input_redirect_targets, parse_rule, prefix_rule_cannot_approve, primary_param_rule, redirect_targets, split_shell_commands,
+from axon.permissions.rules import (EDIT_TOOLS, QUIET_REDIRECT, READ_TOOLS, Rule, all_subcommands, apply_carve_outs, bare_simple_command, bash_file_targets, git_call, input_redirect_targets, parse_rule, prefix_rule_cannot_approve, primary_param_rule, redirect_targets, split_shell_commands,
                                     strip_allow_wrappers, strip_wrappers, tool_paths, validate_rule_spec)
 
 DecisionOutcome = Literal["allow", "ask", "deny"]
@@ -480,6 +480,51 @@ def broad_allow_rule(rule: Rule) -> bool:
     # Flags (-c, -m, -e) leave the code or module still to be chosen: only a fixed script or module narrows it.
     fixed = [w for w in rest if not w.startswith("-")]
     return not fixed or "*" in fixed[0]
+
+
+_SCRIPT_RUNNERS = frozenset({"python", "py", "node", "nodejs", "ruby", "perl", "php", "sh", "bash", "zsh"})
+# What comes after these decides what happens, so a prefix without it says too little.
+_NEEDS_SUBCOMMAND = frozenset({"git", "docker", "podman", "kubectl", "gh", "npm", "pnpm", "yarn", "bun", "cargo", "go", "pip", "pip3", "uv",
+                               "poetry", "brew", "aws", "gcloud", "az", "terraform", "helm", "systemctl", "launchctl", "gem", "apt", "apt-get"})
+# Which files or hosts these touch is the whole question: only the very same command is approved again.
+_EXACT_ONLY = frozenset({"rm", "rmdir", "unlink", "shred", "dd", "chmod", "chown", "chgrp", "kill", "pkill", "killall", "mv", "cp", "ln", "tee",
+                         "install", "curl", "wget", "nc", "ncat", "scp", "sftp", "rsync", "crontab"})
+
+
+def _command_prefix(cmd: str) -> str | None:
+    """The part of a command that says what it does (``npm run build``, ``git status``, ``python -m pytest``), for a rule
+    that covers it with other arguments. None when only the exact command can be named safely."""
+    if len(split_shell_commands(cmd)) != 1:
+        return None
+    cmd = strip_allow_wrappers(QUIET_REDIRECT.sub(" ", cmd))
+    if any(c in cmd for c in "`$<>\n(){}") or prefix_rule_cannot_approve(cmd):
+        return None
+    try:
+        argv = shlex.split(cmd)
+    except ValueError:
+        return None
+    if not argv or not re.fullmatch(r"[\w./+-]+", argv[0]):         # also an assignment in front: FOO=1 npm test
+        return None
+    prog = os.path.basename(argv[0]).lower()
+    base = re.sub(r"(?<=[a-z])[0-9.]+$", "", prog)
+    plain = [bool(re.fullmatch(r"[\w:@+-]+", w)) and not w.startswith("-") for w in argv]
+    words = argv[:1]
+    if prog in _EXACT_ONLY or (base in _INTERPRETERS and base not in _SCRIPT_RUNNERS and prog not in ("make", "npx", "bunx", "uvx", "bun", "deno")):
+        return None                       # sudo, ssh, xargs ...: what they run is not named by a prefix
+    if base in _SCRIPT_RUNNERS:
+        if len(argv) > 2 and argv[1] == "-m" and re.fullmatch(r"[\w.]+", argv[2]):
+            words = argv[:3]
+        elif len(argv) > 1 and re.fullmatch(r"[\w./+-]+", argv[1]) and not argv[1].startswith("-"):
+            words = argv[:2]
+    elif len(argv) > 1 and plain[1]:
+        words = argv[:2]
+        if argv[1] in _RUNNERS.get(prog, ()) and len(argv) > 2 and prog not in ("docker", "podman", "kubectl") \
+                and re.fullmatch(r"[\w:@./+-]+", argv[2]) and not argv[2].startswith("-") and argv[2] not in _INTERPRETERS:
+            words = argv[:3]
+    elif prog in _NEEDS_SUBCOMMAND:
+        return None
+    text = " ".join(words)
+    return None if broad_allow_rule(Rule("Bash", text + ":*")) else text
 
 
 class PermissionEngine:
@@ -1017,21 +1062,8 @@ class PermissionEngine:
     def narrow_rule_for(tool_name: str, args: dict[str, Any], workspace: Path) -> Rule:
         """The narrowest useful rule that would allow this exact kind of call again."""
         if tool_name == "Bash":
-            cmd = " ".join(str(args.get("command", "")).split())
-            subs = split_shell_commands(cmd)
-            if len(subs) == 1 and cmd and not any(c in cmd for c in "`$<>"):
-                try:
-                    argv = shlex.split(cmd)
-                except ValueError:
-                    argv = cmd.split()
-                if argv:
-                    words = [argv[0]]
-                    if len(argv) > 1 and not argv[1].startswith("-") and "/" not in argv[1] and "\\" not in argv[1] and "." not in argv[1]:
-                        words.append(argv[1])
-                    if prefix_rule_cannot_approve(strip_allow_wrappers(cmd)):
-                        return Rule("Bash", cmd)  # a prefix rule can't approve an exec wrapper or a find action
-                    return Rule("Bash", " ".join(words) + ":*")
-            return Rule("Bash", cmd)  # exact full command
+            prefix = _command_prefix(str(args.get("command", "")).strip())
+            return Rule("Bash", f"{prefix}:*" if prefix else " ".join(str(args.get("command", "")).split()))
         if tool_name == "Git":
             sub = str(args.get("subcommand", "")).strip()
             return Rule("Git", f"{sub}:*") if sub else Rule("Git")
@@ -1054,6 +1086,28 @@ class PermissionEngine:
                 pass
             return Rule(sel, _absolute_rule_pattern(str(p)))  # //abs: / alone anchors at the settings file
         return Rule(tool_name)
+
+    @staticmethod
+    def session_rule_for(tool_name: str, args: dict[str, Any], workspace: Path) -> Rule | None:
+        """What "don't ask again this session" covers for this call, for the prompt to show: the same command prefix, or,
+        with ``exact`` set, this one command only (also for a compound command). Without a pattern it is every call of the
+        tool, as for file edits. None when nothing sensible can be remembered."""
+        args = args if isinstance(args, dict) else {}
+        if tool_name == "Bash":
+            cmd = str(args.get("command", "")).strip()
+            prefix = _command_prefix(cmd)
+            return Rule("Bash", f"{prefix}:*") if prefix else Rule("Bash", cmd, exact=True) if cmd else None
+        rule = PermissionEngine.narrow_rule_for(tool_name, args, workspace) if tool_name in ("Git", "WebFetch", "Http") else Rule(tool_name)
+        if tool_name in ("Git", "WebFetch", "Http") and (not rule.pattern or rule.pattern.startswith("-")):
+            return None
+        return rule
+
+    def grant_session(self, tool_name: str, args: dict[str, Any]) -> Rule | None:
+        """"Don't ask again this session": allow what :meth:`session_rule_for` names until Axon exits. Nothing is saved."""
+        rule = self.session_rule_for(tool_name, args, self.workspace)
+        if rule is not None and not any(e.kind == "allow" and e.rule == rule for e in self.session_rules):
+            self.session_rules.append(RuleEntry("allow", rule, "session"))
+        return rule
 
     def grant_for(self, tool: Any, args: dict[str, Any], workspace: Path | None = None) -> Rule:
         """Persist and activate a narrow allow rule for an 'always allow' approval."""
