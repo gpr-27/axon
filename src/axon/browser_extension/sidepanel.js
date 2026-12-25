@@ -50,7 +50,9 @@ function setApproval(mode, persist) {
   if (persist) store.set({ approvalMode }).catch(() => {});
 }
 async function loadCfg() {
-  const v = await store.get(['serverUrl', 'token', 'approvalMode', 'chatModel', 'chatEffort', 'chatProvider', 'chatModels', 'showShots', 'observeMode', 'newSites']);
+  const v = await store.get(['serverUrl', 'token', 'approvalMode', 'chatModel', 'chatEffort', 'chatProvider', 'chatModels', 'showShots', 'observeMode', 'newSites', 'foldSteps', 'notifyDone']);
+  foldSteps = v.foldSteps === true;
+  $('notifyDone').checked = v.notifyDone !== false;
   $('newSites').value = v.newSites === 'full' ? 'full' : 'ask';
   showShots = v.showShots !== false;
   observeMode = ['off', 'light', 'full'].includes(v.observeMode) ? v.observeMode : 'light';
@@ -104,7 +106,6 @@ $('save').addEventListener('click', async () => {
 });
 $('reconnect').addEventListener('click', () => { askedReconnect = true; stopped = false; hinted = false; startPolling(); });
 $('settingsClose').addEventListener('click', () => toggleSettings(false));
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('settings').hidden) toggleSettings(false); });
 $('approval').addEventListener('change', () => setApproval($('approval').value, true));
 $('approvalBtn').addEventListener('click', () => setApproval(approvalMode === 'auto' ? 'manual' : 'auto', true));
 $('test').addEventListener('click', async () => {
@@ -130,8 +131,35 @@ $('mActivity').addEventListener('click', () => { closePops(); $('activity').open
 $('mExport').addEventListener('click', () => { closePops(); exportLog().catch(() => {}); });
 
 // ---------- rendering ----------
+// What a provider says when it fails, in words that tell what to do. The original stays below it.
+const ERRORS = [
+  [/\b401\b|invalid.{0,12}(api.?)?key|incorrect api key|unauthori[sz]ed|authentication/i, 'The provider did not accept the API key. Check it with /keys in Axon, or choose another model below.'],
+  [/\b402\b|insufficient.{0,20}(credit|balance|quota|funds)|out of credit|billing/i, 'The account of this provider has no credit left. Add some, or choose another model below.'],
+  [/\b429\b|rate.?limit|too many requests|quota/i, 'The provider gets too many requests right now. Wait a moment, then try again, or choose another model below.'],
+  [/context.{0,20}(length|window)|too long|too many tokens/i, 'This chat has become too long for the model. Start a new chat.'],
+  [/\b(500|502|503|504|529)\b|overloaded|unavailable|internal server error/i, 'The provider has a problem right now. Try again in a moment, or choose another model below.'],
+  [/connection|connect|network|timed? ?out|resolve|getaddrinfo|unreachable|offline/i, 'Axon could not reach the provider. Check your internet connection, then try again.'],
+];
+function plainError(raw) {
+  const said = str(raw).replace(/\s*Your message was not answered[\s\S]*$/, '').trim();
+  const known = ERRORS.find(([re]) => re.test(said));
+  return known ? { text: known[1], said } : { text: said || 'Axon could not finish this.', said: '' };
+}
 const msgs = $('messages');
-function scrollDown() { msgs.scrollTop = msgs.scrollHeight; }
+// Follows what is new, unless the person has scrolled up to read. `always`: their own message, or a question for them.
+let follows = true, atTop = 0;
+function scrollDown(always) {
+  if (always) follows = true;
+  if (follows) { msgs.scrollTo({ top: msgs.scrollHeight, behavior: 'instant' }); atTop = msgs.scrollTop; }
+  $('toEnd').hidden = follows;
+}
+msgs.addEventListener('scroll', () => {
+  const end = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
+  if (end) follows = true; else if (msgs.scrollTop < atTop - 4) follows = false;
+  atTop = msgs.scrollTop;
+  $('toEnd').hidden = follows || end;
+}, { passive: true });
+$('toEnd').addEventListener('click', () => scrollDown(true));
 function updateEmpty() { $('empty').hidden = msgs.childElementCount > 0 || !$('historyView').hidden; }
 new MutationObserver(updateEmpty).observe(msgs, { childList: true });
 function el(tag, cls, text) {
@@ -289,9 +317,13 @@ async function showHistory() {
     const open = () => openChat(c.id);
     t.addEventListener('click', open);
     t.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
-    const when = el('span', 'muted small', new Date(c.ts).toLocaleDateString());
-    const del = el('button', 'ghost', 'Delete');
+    if (curChat && curChat.id === c.id) row.setAttribute('aria-current', 'true');
+    const day = new Date(c.ts), today = day.toDateString() === new Date().toDateString();
+    const when = el('span', 'muted small when', today ? day.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : day.toLocaleDateString([], { day: 'numeric', month: 'short', ...(day.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) }));
+    const del = el('button', 'ghost sm', 'Delete');
+    del.addEventListener('blur', () => { del.textContent = 'Delete'; });
     del.addEventListener('click', async () => {
+      if (del.textContent === 'Delete') { del.textContent = 'Really delete?'; return; }        // it is gone from the disk too
       chats = chats.filter((x) => x.id !== c.id);
       if (curChat && curChat.id === c.id) curChat = null;
       await store.set({ chats });
@@ -303,8 +335,17 @@ async function showHistory() {
     list.appendChild(row);
   }
   $('historyView').hidden = false;
+  findChats();
   updateEmpty();
 }
+function findChats() {
+  const want = $('histFind').value.trim().toLowerCase(), rows = [...$('histList').querySelectorAll('.histitem')];
+  for (const r of rows) r.hidden = !!want && !r.querySelector('.t').textContent.toLowerCase().includes(want);
+  $('histFind').hidden = rows.length < 6 && !want;
+  $('histNone').hidden = !rows.length || rows.some((r) => !r.hidden);
+  $('histNone').textContent = 'No chat has these words in its name.';
+}
+$('histFind').addEventListener('input', findChats);
 // Replays a chat saved by the bridge exactly as it ran: the same step trace, tool cards, screenshots and the
 // answer, with each finished turn folded under its "Worked for ..." row.
 async function fetchServerChat(id) {
@@ -380,7 +421,7 @@ async function openChat(id) {
     newNext = true;
   }
   updateEmpty();
-  scrollDown();
+  scrollDown(true);
   if (ok && live) resumeTurn(id, drawn, server).catch(() => {});
   else toPeers(chatState());
 }
@@ -415,7 +456,7 @@ async function checkVersions() {
       addStep('Axon (the terminal side) is running older code than this panel. Restart it: run `axon browser stop`, then `/browser` again, so chats and screenshots are saved.');
     } else if (h.panel_version !== mine) {
       versionWarned = true;
-      addStep('This panel is version ' + mine + ' but Axon ships ' + h.panel_version + '. Open chrome://extensions and press Reload on "Axon in Chrome", then reopen this panel.');
+      addStep('This panel is version ' + mine + ' but Axon ships ' + h.panel_version + '. Open ' + browserPage('extensions') + ' and press Reload on "Axon in Chrome", then reopen this panel.');
     }
   } catch (e) { /* ignore */ }
 }
@@ -641,8 +682,9 @@ $('addShot').addEventListener('click', async () => {
 })();
 
 // ---------- chat ----------
-// When a turn ends, only the answer stays in view. Every step, tool card, screenshot and note of that turn moves
-// into a closed "Worked for ..." dropdown above it (open it to see each step, like the dashboard does).
+// When a turn ends, its steps, tool cards, screenshots and notes stand under one "Worked for ..." row and the answer
+// comes last. They stay in view; a click on the row folds them, and Axon remembers that.
+let foldSteps = false;
 let lastFold = null;
 let replaying = false;
 function foldTurn(userEl, data) {
@@ -658,13 +700,15 @@ function foldTurn(userEl, data) {
   }
   const answer = answers[answers.length - 1];
   if (!answer || (data && data.is_error)) return;
-  if (!nodes.some((n) => n.nodeType === 1 && (n.matches('.ax-shot, .step, .confirm') || n.querySelector('.ax-tool, .ax-shot, .step, .ax-think')))) return;   // a plain answer: nothing to fold          // nothing to put first: leave the steps open
+  if (!nodes.some((n) => n.nodeType === 1 && (n.matches('.ax-shot, .step, .confirm') || n.querySelector('.ax-tool, .ax-shot, .step, .ax-think')))) { answerTools(answer.parentNode, answer); return; }   // a plain answer: nothing to fold
   const fold = document.createElement('details');
   fold.className = 'ax-steps-fold';
   const secs = data && data.duration_s != null ? Number(data.duration_s) : null;
   const calls = data && data.tool_calls != null ? Number(data.tool_calls) : null;
   const sum = el('summary', null, 'Worked' + (secs != null ? ' for ' + (secs < 60 ? secs.toFixed(1) + 's' : Math.floor(secs / 60) + 'm ' + Math.round(secs % 60) + 's') : '') +
-    (calls ? ' · ' + calls + (calls === 1 ? ' tool call' : ' tool calls') : '') + ' · show steps');
+    (calls ? ' · ' + calls + (calls === 1 ? ' tool call' : ' tool calls') : ''));
+  fold.open = !foldSteps;
+  sum.addEventListener('click', () => { foldSteps = fold.open; store.set({ foldSteps }).catch(() => {}); });
   const body = el('div', 'ax-steps-body');
   fold.append(sum, body);
   userEl.after(fold);
@@ -674,7 +718,20 @@ function foldTurn(userEl, data) {
   final.appendChild(answer);
   fold.after(final);
   lastFold = { body, final };
+  answerTools(final, answer);
   scrollDown();
+}
+// Under an answer: take it along as it was written (Markdown).
+function answerTools(box, answer) {
+  if (!box || box.querySelector('.ans-tools')) return;
+  const row = el('div', 'ans-tools'), copy = el('button', 'ghost sm', 'Copy');
+  copy.type = 'button'; copy.setAttribute('aria-label', 'Copy the answer');
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(answer.axText || answer.innerText); copy.textContent = 'Copied'; } catch (e) { copy.textContent = 'Could not copy'; }
+    setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+  });
+  row.appendChild(copy);
+  answer.after(row);
 }
 function setBusy(b) {
   const sb = $('send');
@@ -713,13 +770,12 @@ const approvals = new Map();          // approval id -> what is asked, for a pag
 function approvalCard(d, chatId) {
   if (approvalCards.has(d.id)) return;
   approvals.set(d.id, d);
-  if (lead && document.hidden) toWorker({ type: 'waiting' });
   askCard({
     label: 'Axon asks for approval', cancelValue: null, timeoutMs: 24 * 3600e3,
     build: (card, finish) => {
       approvalCards.set(d.id, finish);
       card.appendChild(el('div', null, 'Axon wants to use ' + d.tool + '.'));
-      card.appendChild(el('div', 'muted small', String(d.input || '').slice(0, 600)));
+      card.appendChild(el('div', 'muted small ask-input', String(d.input || '').slice(0, 600)));
       if (d.reason) card.appendChild(el('div', 'muted small', String(d.reason).slice(0, 300)));
       const row = el('div', 'row');
       for (const [choice, text] of [['once', 'Allow'], ['always', 'Allow for this chat'], ['deny', 'Deny']].filter(([c]) => !(d.hard && c === 'always'))) {
@@ -739,7 +795,8 @@ function approvalCard(d, chatId) {
     } catch (e) { addStep('Axon did not get your answer.'); }
   });
 }
-const newTrace = () => (window.AxonTrace ? window.AxonTrace.create(msgs, { renderMarkdown: renderMd }) : null);
+let turnTrace = null;             // of the turn that was drawn last
+const newTrace = () => (turnTrace = window.AxonTrace ? window.AxonTrace.create(msgs, { renderMarkdown: renderMd }) : null);
 function turnView(chatId, trace) {
   if (trace) trace.scrollHint = scrollDown;
   let bubble = null, buf = '', gotText = false, rec = null, lastResult = null, live = null, gap = false;
@@ -779,7 +836,7 @@ function turnView(chatId, trace) {
     } else if (type === 'result') {
       lastResult = data;
       if (data && data.is_error) {
-        const t = 'error: ' + str(data.error || data.result || data.text || data.stop_reason);
+        const t = 'error: ' + plainError(data.error || data.result || data.text || data.stop_reason).text;
         if (!trace) msgs.appendChild(el('div', 'step err', t));
         recMsg('err', t);
       } else if (!gotText && data && (data.result || data.text)) {
@@ -846,7 +903,9 @@ function endOfTurn(userEl, view, abort, note) {
   if (lead) { toWorker({ type: 'turn', on: false }); toPeers({ op: 'end', note }); }
   toWorker({ type: 'release' });
   if (chatAbort === abort) chatAbort = null;
+  acting = false;
   setBusy(false);
+  if (lead && lastSent && ((note && note.err) || (view.result && view.result.is_error && view.result.stop_reason !== 'interrupted'))) msgs.appendChild(againRow());
   try { foldTurn(userEl, view.result); } catch (e) { /* ignore */ }
   scrollDown();
   if (lead) saveChats().catch(() => {});
@@ -858,7 +917,7 @@ function drawUser(id, title, shown, images) {
   recEvent({ type: 'user', text: shown, images });
   msgs.appendChild(userEl);
   recMsg('user', shown);
-  scrollDown();
+  scrollDown(true);
   return userEl;
 }
 
@@ -932,7 +991,7 @@ async function takeState(s) {
     for (const ask of s.asks) approvalCard(ask, s.id);
   }
   updateEmpty();
-  scrollDown();
+  scrollDown(true);
   if (gotState) { gotState(); gotState = null; }
 }
 // The page that ran the turn is gone. With the daemon the turn goes on, and one of the others follows it now.
@@ -946,28 +1005,66 @@ async function takeOver() {
 }
 
 let sending = false;
-async function sendPrompt() {
+// The last message, for Try again, for the arrow key and for Edit.
+let lastSent = null;
+function putBack(sent) {
   const ta = $('prompt');
-  if ((!ta.value.trim() && !attachments.length) || chatAbort || sending) return;
+  ta.value = sent.text; attachments = sent.attached.slice(); renderAttach();
+  ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function againRow() {
+  const row = el('div', 'row again'), b = el('button', 'ghost', 'Try again');
+  b.type = 'button';
+  b.addEventListener('click', () => { sendPrompt(lastSent).catch(() => {}); });
+  row.appendChild(b);
+  return row;
+}
+// Only the last message can be taken back into the box.
+function editable(userEl) {
+  for (const b of msgs.querySelectorAll('.msg-edit')) b.remove();
+  const b = el('button', 'msg-edit', 'Edit');
+  b.type = 'button'; b.title = 'Put this message back in the box, to change it and send it again';
+  b.addEventListener('click', () => { if (lastSent) putBack(lastSent); });
+  userEl.appendChild(b);
+}
+// May a message go out now? Takes the chat for this page, and connects first when Axon was started or came back meanwhile.
+async function readyToSend() {
+  const mine = await claim(((await frontTab()) || {}).id || 0);
+  if (!mine || chatAbort) { if (!chatAbort) addStep('Axon is still busy with this chat in another tab. Send it again in a moment.'); return false; }
+  if (connected && trusted) return true;
+  setWorking('Connecting to Axon');
+  askedReconnect = true;
+  const ok = await ensureConnected().catch(() => false);
+  setWorking(null);
+  if (!ok) { toWorker({ type: 'release' }); addStep('Axon is not connected, so your message was not sent.'); return false; }
+  setConn(true); toWorker({ type: 'connect' });
+  return true;
+}
+// `again`: a message that was sent before (Try again); what stands in the box stays there.
+async function sendPrompt(again) {
+  const ta = $('prompt');
+  if ((!again && !ta.value.trim() && !attachments.length) || chatAbort || sending) return;
   sending = true;
-  let mine = false;
-  try { mine = await claim(((await frontTab()) || {}).id || 0); } finally { sending = false; }
-  if (!mine || chatAbort) { if (!chatAbort) addStep('Axon is still busy with this chat in another tab. Send it again in a moment.'); return; }
-  const typed = ta.value.trim();
+  try { if (!(await readyToSend())) return; } finally { sending = false; }
+  if (paused) resume();                      // a new message is a new order
+  const { text: typed, attached } = again || { text: ta.value.trim(), attached: attachments };
   restored = true;
-  const sentImages = attachments.filter((a) => a.image).map((a) => a.image);
-  const sentDocs = attachments.filter((a) => a.doc).map((a) => a.doc);
-  const prompt = (typed + (attachments.some((a) => a.note) ? '\n\n' + attachments.filter((a) => a.note).map((a) => a.note).join('\n\n') : '')).trim() || (sentImages.length ? 'Look at the attached image.' : (sentDocs.length ? 'Read the attached file.' : ''));
-  const shown = typed + (attachments.length ? '\n[' + attachments.map((a) => a.name).join(', ') + ']' : '');
-  ta.value = '';
-  const attNames = attachments.map((a) => a.name);
-  attachments = []; renderAttach();
+  const sentImages = attached.filter((a) => a.image).map((a) => a.image);
+  const sentDocs = attached.filter((a) => a.doc).map((a) => a.doc);
+  const prompt = (typed + (attached.some((a) => a.note) ? '\n\n' + attached.filter((a) => a.note).map((a) => a.note).join('\n\n') : '')).trim() || (sentImages.length ? 'Look at the attached image.' : (sentDocs.length ? 'Read the attached file.' : ''));
+  const attNames = attached.map((a) => a.name);
+  const shown = typed + (attNames.length ? '\n[' + attNames.join(', ') + ']' : '');
+  if (!again) { ta.value = ''; attachments = []; renderAttach(); }
   $('historyView').hidden = true;
   const isNew = newNext;
   newNext = false;
   if (!curChat) curChat = { id: 'c' + Date.now() + Math.random().toString(36).slice(2, 6), title: (typed || attNames[0] || 'Chat').slice(0, 60), ts: Date.now(), msgs: [] };
   rememberTabChat(curChat.id);
+  lastSent = { text: typed, attached };
+  for (const r of msgs.querySelectorAll('.again')) r.remove();
   const userEl = drawUser(curChat.id, curChat.title, shown, sentImages);
+  editable(userEl);
   toPeers({ op: 'start', id: curChat.id, title: curChat.title, shown, images: sentImages });
   chatAbort = new AbortController();
   const myAbort = chatAbort;
@@ -985,7 +1082,7 @@ async function sendPrompt() {
   setWorking('Starting');
   try { window.AxonPanel.clearFrames(); } catch (e) { /* ignore */ }
   const view = turnView(curChat.id, newTrace());
-  let note = null;
+  let note = null, reached = false;
   try {
     const body = { prompt, new: isNew, observe: observeMode, chat_id: curChat.id, panel: panelId };
     if (boundTabId) body.tab_id = working;
@@ -998,14 +1095,20 @@ async function sendPrompt() {
       headers: { Accept: 'text/event-stream' },
       signal: myAbort.signal,
     });
-    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    if (!r.ok || !r.body) throw new Error(String(((await r.json().catch(() => null)) || {}).error || 'Axon answered with an error (' + r.status + ').'));
+    reached = true;
     setConn(true);
     try { await readEvents(r, view); }
     catch (e) { if (!view.live || myAbort.signal.aborted) throw e; }      // a daemon turn can be followed again
     await followLive(curChat.id, view, myAbort.signal);
+    if (!view.result && !view.live && !view.gap) throw new TypeError('cut');      // Axon ended: its stream just closes
   } catch (e) {
     if (e && e.name === 'AbortError') note = { text: 'stopped' };
-    else { note = { text: 'chat failed: ' + (e && e.message ? e.message : e), err: true }; setConn(false); }
+    else if (e instanceof TypeError) {         // fetch: nobody there, or the line was cut
+      note = { text: reached ? 'The connection to Axon was lost, so this answer stops here.' : 'Axon did not answer, so your message was not sent.', err: true };
+      setConn(false);
+      startPolling();
+    } else note = { text: String((e && e.message) || e), err: true };
   } finally {
     endOfTurn(userEl, view, myAbort, note);
   }
@@ -1025,6 +1128,7 @@ $('newChat').addEventListener('click', async () => {
 });
 $('prompt').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendPrompt().catch(() => {}); }
+  if (e.key === 'ArrowUp' && !$('prompt').value && !attachments.length && lastSent) { e.preventDefault(); putBack(lastSent); }
 });
 
 // ---------- voice input ----------
@@ -1075,7 +1179,7 @@ $('prompt').addEventListener('keydown', (e) => {
             micAsked = true;
             addStep('Voice input needs microphone access. A tab opened to grant it: click "Allow microphone" there, then press the mic here again.');
             try { chrome.tabs.create({ url: chrome.runtime.getURL('mic.html') }); } catch (e) { /* ignore */ }
-          } else addStep('Microphone is still blocked. Enable it for this extension in chrome://settings/content/microphone.');
+          } else addStep('Microphone is still blocked. Enable it for this extension in ' + browserPage('settings/content/microphone') + '.');
           return;
         }
         addStep('voice input: ' + code);
@@ -1167,6 +1271,7 @@ $('level').addEventListener('change', async () => {
   if (!shownOrigin) return;               // the site that stands beside it, whatever tab is in front by now
   try { await saveLevel(shownOrigin, $('level').value); } catch (e) { addStep('The permission could not be saved: ' + (e && e.message ? e.message : e)); }
 });
+$('notifyDone').addEventListener('change', () => { store.set({ notifyDone: $('notifyDone').checked }).catch(() => {}); });
 $('newSites').addEventListener('change', () => { store.set({ newSites: $('newSites').value }).then(refreshSite).catch(() => {}); });
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area !== 'local') return;
@@ -1247,7 +1352,7 @@ function askCard({ label, cls, cancelValue = null, timeoutMs = 300000, build, ct
     openCards.add(handle);
     try { build(card, finish); } catch (e) { finish(cancelValue); return; }
     msgs.appendChild(card);
-    scrollDown();
+    scrollDown(true);
     requestAnimationFrame(() => { try { card.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ } });   // the whole card, not just its top
     timer = setTimeout(() => finish(cancelValue), timeoutMs);
   });
@@ -1267,6 +1372,7 @@ function allowDenyRow(card, finish, note) {
 // The service worker runs what Axon does on the page (sw/executor.js). This panel draws its steps and questions and
 // sends the answers back. Without a panel the worker goes on, and its questions wait here for the next one.
 let port = null;
+let acting = false;               // a command runs in the page now
 const rpcs = new Map();           // request id -> {resolve, reject}
 let rpcSeq = 0;
 const stepEls = new Map();        // command id -> its line in the chat
@@ -1317,8 +1423,11 @@ function onWorker(m) {
   else if (m.type === 'moved') location.replace(m.path);
   else if (m.type === 'card_close') { const close = workerCards.get(m.id); if (close) close(false); }
   else if (m.type === 'step') {
-    let line = stepEls.get(m.key);
-    if (!line || !line.isConnected) { line = addStep(m.text, m.title); stepEls.set(m.key, line); } else { line.textContent = m.text; line.title = m.title; }
+    const line = stepEls.get(m.key), trace = chatAbort && turnTrace;
+    if (line && line.isConnected && line.classList.contains('step')) { line.textContent = m.text; line.title = m.title; }
+    else if (trace) stepEls.set(m.key, trace.step(m.key, m.text, m.title));      // in the card of its tool call
+    else stepEls.set(m.key, addStep(m.text, m.title));
+    acting = !/^[✓✗]/.test(m.text);
   } else if (m.type === 'shot') { if (showShots || !m.annotated) addShotCard({ ...m, after: stepEls.get(m.after) }); }
   else if (m.type === 'warn') addWarnChip(m.snippets);
   else if (m.type === 'working') setWorking(m.label);
@@ -1414,12 +1523,15 @@ function stopEverywhere() {
   toWorker({ type: 'stop_all' });
 }
 $('stopAll').addEventListener('click', stopAll);
-$('resume').addEventListener('click', () => { setPaused(false); toWorker({ type: 'resume' }); addStep('resumed'); });
+function resume() { setPaused(false); toWorker({ type: 'resume' }); }
+$('resume').addEventListener('click', () => { resume(); addStep('resumed'); });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.isComposing) return;
+  if (!$('settings').hidden) { toggleSettings(false); return; }
   if (POPS.some((id) => !$(id).hidden)) { closePops(); return; }
   if (!$('historyView').hidden) { $('historyView').hidden = true; updateEmpty(); return; }
-  if (!paused) stopAll();
+  if (chatAbort) stopAll(false);                  // like the Stop button of the message box: the next message goes on
+  else if (acting && !paused) stopAll();          // commands from a terminal: only a pause holds back the next one
 });
 // ---------- screenshot cards and annotated action shots (UI only, never sent to the server) ----------
 function hostOf(u) { const x = parseUrl(u); return x ? x.host : ''; }
@@ -1610,18 +1722,18 @@ function ensureConnected() {
     stopped = !p.up && !!n.stopped;
     if (stopped) {
       setConn(false, 'stopped');
-      hint('Axon in Chrome was stopped. Press Reconnect to start it again, or run `axon browser` in a terminal.');
+      hint('Axon was stopped. Press Reconnect to start it again, or run `axon browser` in a terminal.');
       return false;
     }
     if (!p.up) {
       setConn(false, 'Axon not running');
-      hint('Axon is not running and could not be started from Chrome (' + (n.error || 'unknown') + '). ' +
-        'Run `axon browser install` once in a terminal (or start `axon browser`), then reopen this panel.');
+      hint(n.missing ? 'Axon is not running, and ' + BROWSER + ' cannot start it yet. Run `axon browser install` once in a terminal, or start `axon browser`. This panel then connects by itself.'
+        : 'Axon is not running and could not be started (' + (n.error || 'no reason given') + '). Start `axon browser` in a terminal; this panel then connects by itself.');
       return false;
     }
     if (p.old) {
       setConn(false, 'older Axon running');
-      hint('An older Axon is still running. Run `axon browser stop` in a terminal, then reopen this panel.');
+      hint('An older Axon is still running. Run `axon browser stop` in a terminal; this panel then connects by itself.');
       return false;
     }
     return askCode();
@@ -1680,7 +1792,7 @@ function startPolling() {
     const ok = await ensureConnected();
     if (run !== connectRun) return;
     if (ok) {
-      try { if ((await api('/browser/health')).ok) { setConn(true); toWorker({ type: 'connect' }); return; } } catch (e) { /* try again */ }
+      try { if ((await api('/browser/health')).ok) { setConn(true); hinted = false; toWorker({ type: 'connect' }); return; } } catch (e) { /* try again */ }
       setConn(false);
     }
     await sleep(3000);

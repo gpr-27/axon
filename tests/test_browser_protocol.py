@@ -146,6 +146,15 @@ def test_a_command_that_never_arrived_is_handed_over_again(bridge):
     assert c.end().out == "x"
 
 
+def test_a_command_whose_card_a_restarted_worker_lost_is_asked_again(bridge):
+    seen(bridge, "tab1")
+    threading.Thread(target=lambda: bridge.call("click", {"ref": "e1"}, owner="tab1", timeout=5), daemon=True).start()
+    first = take(bridge)
+    assert bridge.progress(first["id"], "waiting")                       # a card is open; then the worker is gone
+    assert take(bridge, have=[])["id"] == first["id"]
+    bridge.deliver(first["id"], True, "clicked", "")
+
+
 def test_closing_the_tab_fails_its_commands_at_once_and_only_its_own(server, bridge):
     seen(bridge, "tab1", "tab2")
     a, b = Call(bridge, "read", owner="tab1", timeout=30), Call(bridge, "read", owner="tab2", timeout=30)

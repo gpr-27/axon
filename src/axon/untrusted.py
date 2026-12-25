@@ -25,7 +25,7 @@ WEB_TOOLS = frozenset({"WebFetch", "WebSearch"})
 FILE_TOOLS = frozenset({"Read", "Grep", "Glob", "Ls", "LSP", "Lsp", "CodeSearch", "SemanticSearch", "semantic_search"})
 COMMAND_TOOLS = frozenset({"Bash", "BashOutput"})
 # Browser tools that put something of the person's into a page.
-BROWSER_SENDS = frozenset({"BrowserUpload", "BrowserFill", "BrowserAct", "BrowserDebug"})
+BROWSER_SENDS = frozenset({"BrowserUpload", "BrowserFill", "BrowserAct"})
 MEMORY_NAMES = frozenset({"axon.md", "claude.md", "agents.md", "memory.md"})
 
 _FETCHES = re.compile(r"(?:^|[;&|`(\n]|\$\()\s*(?:curl|wget|http|https|xh|gh)\b")
@@ -346,6 +346,8 @@ def guard(seen: Seen, tool: Any, args: dict[str, Any], workspace: Path) -> tuple
         return (f"this {why}", True) if why else None
     if name in BROWSER_SENDS and seen.external:
         return "this puts data into a web page", True
+    if name == "BrowserDebug" and seen.external:          # it only reads, but errors and request addresses can hold private data
+        return "this reads the page's errors and failed requests", True
     if (server or name.startswith("mcp__")) and not getattr(tool, "readonly", False):
         return "this sends data to an MCP server and may change things there", True
     return None

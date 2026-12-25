@@ -2,6 +2,9 @@
 // Any program on this computer could answer there, so the token is sent only after the other side has proved that it
 // knows the token already: it answers a random number with a code that can only be made with the token.
 'use strict';
+// The browser this runs in, for words that name it and for its own pages.
+const BROWSER = /\bEdg\//.test(navigator.userAgent) ? 'Edge' : navigator.brave ? 'Brave' : 'Chrome';
+const browserPage = (path) => (BROWSER === 'Edge' ? 'edge' : BROWSER === 'Brave' ? 'brave' : 'chrome') + '://' + path;
 async function axonPing(base, token) {
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   let j;

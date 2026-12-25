@@ -37,7 +37,7 @@
 .ax-empty{font-size:12px;color:var(--ink2,#A8A8A8);padding:8px 2px}
 .ax-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .ax-sheet button.ax-primary,.ax-run button.ax-primary{background:var(--primary,#4FE3C4);color:var(--on-primary,#04221B);border-color:transparent;font-weight:600}
-.ax-sheet button.ax-primary:hover,.ax-run button.ax-primary:hover{background:#6df0d3}
+.ax-sheet button.ax-primary:hover,.ax-run button.ax-primary:hover{background:var(--primary2)}
 button.sm{padding:2px 10px;font-size:11.5px;height:24px}
 button.icon.sm{width:22px;height:22px;padding:0}
 button.danger-soft:hover{color:var(--bad,#FF8498);border-color:rgba(255,132,152,.45);background:rgba(255,132,152,.08)}
@@ -61,8 +61,8 @@ button.danger-soft:hover{color:var(--bad,#FF8498);border-color:rgba(255,132,152,
 .ax-day.on{background:var(--raised2,#2C2C2C);color:var(--ink,#EDEDED);border-color:var(--pl2,rgba(255,255,255,.18))}
 .ax-check{display:flex;flex-direction:row;align-items:center;gap:8px;font-size:12.5px;color:var(--ink,#EDEDED)}
 .ax-switch{width:34px;height:20px;padding:0;border-radius:999px;background:var(--raised2,#2C2C2C);border:1px solid var(--pl2,rgba(255,255,255,.18));position:relative;flex:none}
-.ax-knob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#8a8a8a;transition:transform .15s,background .15s}
-.ax-switch[aria-checked=true]{background:#3a3a3a}
+.ax-knob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--ink2);transition:transform .15s,background .15s}
+.ax-switch[aria-checked=true]{background:var(--raised2)}
 .ax-switch[aria-checked=true] .ax-knob{transform:translateX(14px);background:var(--ink,#EDEDED)}
 .ax-steps{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px;counter-reset:s}
 .ax-stp{counter-increment:s;display:flex;align-items:center;gap:8px;background:var(--raised,#212121);border:1px solid var(--pl,rgba(255,255,255,.09));border-radius:10px;padding:5px 8px;font-size:12px}
@@ -71,7 +71,7 @@ button.danger-soft:hover{color:var(--bad,#FF8498);border-color:rgba(255,132,152,
 li.ax-empty{counter-increment:none}
 
 /* countdown card */
-.ax-run{margin:8px 12px 0;padding:12px 14px;background:var(--float,#242424);border:1px solid var(--pl2,rgba(255,255,255,.18));border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+.ax-run:not(.ax-tool){margin:8px 12px 0;padding:12px 14px;background:var(--float,#242424);border:1px solid var(--pl2,rgba(255,255,255,.18));border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
 .ax-run-title{font-size:13px;font-weight:600}
 .ax-run-sub{font-size:12px;color:var(--ink2,#A8A8A8);margin:2px 0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
@@ -80,18 +80,18 @@ li.ax-empty{counter-increment:none}
 @media (prefers-reduced-motion:reduce){.ax-recdot{animation:none!important}}
 
 /* composer Stop (the Send button while a turn runs) */
-#send.is-stop{background:#262626 !important;color:#f0f0f0 !important;border:1px solid #4a4a4a !important;box-shadow:none !important}
-#send.is-stop::before{content:"";display:inline-block;width:9px;height:9px;margin-right:7px;border-radius:2px;background:#f0f0f0;vertical-align:-1px}
-#send.is-stop:hover{background:#303030 !important}
+#send.is-stop{background:var(--raised) !important;color:var(--ink) !important;border:1px solid var(--pl2) !important;box-shadow:none !important}
+#send.is-stop::before{content:"";display:inline-block;width:9px;height:9px;margin-right:7px;border-radius:2px;background:var(--ink2);vertical-align:-1px}
+#send.is-stop:hover{background:var(--raised2) !important}
 
 /* finished turn: steps fold into a closed dropdown above the answer */
-.ax-steps-fold{margin:6px 0 4px;border:1px solid #2c2c2c;border-radius:10px;background:#171717}
-.ax-steps-fold>summary{cursor:pointer;list-style:none;padding:7px 12px;font-size:12px;color:#9a9a9a;display:flex;align-items:center;gap:8px;user-select:none}
+.ax-steps-fold{margin:6px 0 4px;border:1px solid var(--pl2);border-radius:10px;background:var(--sunk)}
+.ax-steps-fold>summary{cursor:pointer;list-style:none;padding:7px 12px;font-size:12px;color:var(--ink2);display:flex;align-items:center;gap:8px;user-select:none}
 .ax-steps-fold>summary::-webkit-details-marker{display:none}
 .ax-steps-fold>summary::before{content:"\203A";display:inline-block;font-size:15px;line-height:1;transition:transform .15s}
 .ax-steps-fold[open]>summary::before{transform:rotate(90deg)}
-.ax-steps-fold>summary:hover{color:#d0d0d0}
-.ax-steps-body{padding:4px 10px 10px;border-top:1px solid #262626;max-height:60vh;overflow:auto}
+.ax-steps-fold>summary:hover{color:var(--ink)}
+.ax-steps-body{padding:4px 10px 10px;border-top:1px solid var(--pl2)}
 .ax-final{margin:6px 0 10px}
 @media (prefers-reduced-motion:reduce){.ax-steps-fold>summary::before{transition:none}}
 
@@ -103,14 +103,14 @@ li.ax-empty{counter-increment:none}
 /* attachments: thumbnails and the drop target */
 .attachrow{display:flex;flex-wrap:wrap;gap:6px;padding:6px 10px 0}
 .chip.chip-img{display:inline-flex;align-items:center;gap:6px;padding:3px 6px 3px 3px}
-.chip-thumb{width:34px;height:34px;object-fit:cover;border-radius:6px;border:1px solid #333}
+.chip-thumb{width:34px;height:34px;object-fit:cover;border-radius:6px;border:1px solid var(--pl2)}
 .chip-name{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
 body.dropping::after{content:"Drop to attach";position:fixed;inset:8px;display:flex;align-items:center;justify-content:center;
   border:2px dashed #4FE3C4;border-radius:14px;background:rgba(15,15,15,.82);color:#e8e8e8;font-size:15px;z-index:2147483000;pointer-events:none}
 
 /* user message with attached pictures */
 .msg.user .user-imgs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
-.msg.user .user-img{max-width:140px;max-height:110px;border-radius:8px;border:1px solid #3a3a3a;object-fit:cover}
+.msg.user .user-img{max-width:140px;max-height:110px;border-radius:8px;border:1px solid var(--pl2);object-fit:cover}
 
 /* the model button never wraps: provider · model, cut with an ellipsis (full text in the tooltip) */
 #modelBtn{max-width:100%;flex:0 1 140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block}
@@ -122,10 +122,10 @@ body.dropping::after{content:"Drop to attach";position:fixed;inset:8px;display:f
 #provNote{padding:4px 2px 6px;line-height:1.4}
 
 /* the model's question card */
-.confirm.question .q-head{font-size:11.5px;color:#9a9a9a;margin-bottom:4px}
+.confirm.question .q-head{font-size:11.5px;color:var(--ink2);margin-bottom:4px}
 .confirm.question .q-text{font-size:14px;line-height:1.45;margin-bottom:8px}
 .confirm.question .q-opts{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
 .confirm.question .q-opt{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;padding:8px 10px}
-.confirm.question .q-opt.on{border-color:#4FE3C4;background:#1d2a27}
-.confirm.question .q-own{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid #3a3a3a;background:#161616;color:inherit;margin-bottom:8px}
-.confirm.question .q-own:focus{outline:none;border-color:#4FE3C4}
+.confirm.question .q-opt.on{border-color:var(--primary);background:var(--raised)}
+.confirm.question .q-own{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid var(--pl2);background:var(--sunk);color:inherit;margin-bottom:8px}
+.confirm.question .q-own:focus{outline:none;border-color:var(--primary)}

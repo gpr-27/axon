@@ -63,7 +63,7 @@ function parseUrl(url) { try { return new URL(url); } catch (e) { return null; }
 function actable(url) {
   const u = parseUrl(url);
   if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) return false;
-  if (u.hostname === 'chromewebstore.google.com') return false;
+  if (u.hostname === 'chromewebstore.google.com' || (u.hostname === 'microsoftedge.microsoft.com' && u.pathname.startsWith('/addons'))) return false;
   if (u.hostname === 'chrome.google.com' && u.pathname.startsWith('/webstore')) return false;
   return true;
 }

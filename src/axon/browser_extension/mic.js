@@ -25,7 +25,7 @@
       msg.textContent = '';
       msg.appendChild(document.createTextNode('Microphone access was blocked. Enable it for Axon at '));
       var c = document.createElement('code');
-      c.textContent = 'chrome://settings/content/microphone';
+      c.textContent = browserPage('settings/content/microphone');
       msg.appendChild(c);
       msg.appendChild(document.createTextNode(' (remove Axon from the blocked list), or click the site-settings icon in the address bar, then try again.'));
       notify('axon-mic-denied');

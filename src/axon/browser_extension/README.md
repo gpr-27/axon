@@ -1,6 +1,6 @@
 # Axon in Chrome
 
-A Manifest V3 side panel that chats with your local Axon agent. The agent can list tabs, read pages (all frames, open shadow roots), fill forms, click, type, scroll, take screenshots and extract tables, through commands the extension's service worker executes in your tabs. Works in Chromium-based browsers (Chrome, Edge, Brave, Arc).
+A Manifest V3 side panel that chats with your local Axon agent. The agent can list tabs, read pages (all frames, open shadow roots), fill forms, click, hover, type, scroll, take screenshots and extract tables, through commands the extension's service worker executes in your tabs. It opens menus that need the pointer (hover), double-clicks and right-clicks, and scrolls inside apps. Works in Chromium-based browsers (Chrome, Edge, Brave, Arc).
 
 ## Install
 
@@ -17,7 +17,11 @@ Without step 3, start `axon browser` yourself. The panel then asks for a code: r
 
 - Header: history (past chats, stored locally), new chat, and a `...` menu (Settings, Site permissions, Activity log, Export log).
 - Composer: `+` (attach a file or a screenshot note), the fast-forward button (auto-approve vs manual approve), a model and effort picker (shown only if the server offers `/browser/models`), and voice input (shown only if the browser supports speech recognition; the side panel may not be granted microphone access).
-- Reopening a chat from history shows the old messages, but the next message starts a fresh server session without that earlier context.
+- History: search, open a chat to read it or to go on where it ended, delete (asked once more).
+- An answer has **Copy**. The last message has **Edit**, which puts it back in the box (arrow up in an empty box does the same). After an error, **Try again** sends it once more. Scroll up to read while Axon works; **Latest** goes back to the end.
+- The steps of a turn stay in view. A click on "Worked for ..." folds them, also for later turns.
+- **Notifications** (no sound): when Axon waits for your answer, and when a task of 30 seconds or more has ended, while its panel or its window is not in front. A click opens that tab and its chat. The second kind can be switched off in Settings.
+- Light or dark follows the setting of the computer.
 
 ## Permission levels (per site)
 
@@ -56,7 +60,7 @@ only you change the level, in the selector. **This time** allows that one action
 - **Answers**: after an action the model gets the few lines that changed on the page, not a new copy. Page text stands between marks with a random word per answer. Passwords, keys and card numbers are masked.
 - **Uploads** always show a card with the full path of each file and the site (max 10MB). Only you can add files to the list Axon may upload (`axon browser profile --set file:resume=/path/cv.pdf`).
 - **Time limits**: the time in which Axon waits for your answer does not count. A card closes when its command has ended, and an answer that comes too late does nothing. When an action was started and no answer came back, the model is told that the result is unknown and to check the page.
-- **Stop** (or Esc) ends this tab's Axon: its turn, its open cards and the action that is running in the page, before its next step. The model is told what had been done. Further commands are refused until you press Resume. The Stop button in the page's banner does the same for that tab. **Stop Axon in all tabs** is in the `...` menu.
+- **Stop** ends this tab's Axon: its turn, its open cards and the action that is running in the page, before its next step. The model is told what had been done. Further commands are refused until you press Resume or send a message. Esc, and Stop in the message box, end the running turn without that pause; with nothing running, Esc only closes what is open. The Stop button in the page's banner does the same for that tab. **Stop Axon in all tabs** is in the `...` menu.
 - **Pictures** are taken only of the tab in front. When Axon's tab is not in front, it asks before it shows it, and puts your tab back.
 - **Tab list**: the model sees title and address only of tabs on sites it may read.
 - **Activity log**: every command (time, action, summary, site, result, duration) is kept (last 200) and can be exported as JSON. Fills have an Undo button. Fill values are not written to the log.
@@ -112,7 +116,7 @@ stored conversation and is pruned the same way.
 - With the daemon (`axon daemon start`), a panel chat is a daemon session: closing or reopening the panel does not stop
   its turn, the reopened panel follows it from where it was, and the page or a phone can answer its approvals.
 - Page actions run in the extension's service worker, so they work with the panel closed. A question about one (a
-  delete, an upload, a new site) waits until you open the panel of that tab; Chrome shows a notification. Unanswered,
+  delete, an upload, a new site) waits until you open the panel of that tab; the browser shows a notification. Unanswered,
   it counts as No. Screenshot cards are only kept while the panel is open.
 - **A chat owns the tab it was started in and every tab it opened** (`BrowserNavigate new_tab`, or a tab its click opened).
   They share one conversation: opening Axon in any of them shows the same chat, live, and the header lists them. Chrome

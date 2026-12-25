@@ -25,7 +25,8 @@
       var c = Array.isArray(f) ? f.length : f && typeof f === "object" ? Object.keys(f).length : (input.ref ? 1 : 0);
       return plural(c, "field");
     }
-    if (n === "BrowserClick") return trim(input.ref != null ? input.ref : input.selector || "", 80);
+    if (n === "BrowserClick") return trim((input.right ? "right-click " : input.double ? "double-click " : "") + (input.text ? "“" + input.text + "”" : input.ref || ""), 80);
+    if (n === "BrowserAct") return trim([input.action === "click_at" ? "click at " + input.x + ", " + input.y : String(input.action || "").replace("_", " "), input.direction || input.key || input.text || input.ref || ""].join(" "), 80);
     if (n === "BrowserNavigate") return trim(input.url || "", 80);
     if (n === "BrowserRead") return trim(input.mode || "", 80);
     var keys = Object.keys(input);
@@ -83,7 +84,7 @@
       var t = str(d.text); if (!t) return;
       closeThink();
       if (!S.bubble) { S.bubble = add(el("div", "ax-answer")); S.bubbleText = ""; }
-      S.bubbleText += t; S.dirty = true;
+      S.bubbleText += t; S.dirty = true; S.bubble.axText = S.bubbleText;
       if (!raf) raf = requestAnimationFrame(paintBubble);
     }
     function onThink(d, kind) {
@@ -172,12 +173,11 @@
             if (d.model) note("session · " + d.model); break;
           case "llm_call_start":
             closeBubble(); closeThink(); S.steps++;
-            var h = "Step " + (d.iteration != null ? d.iteration : S.steps) + (d.model ? " · " + d.model : "") +
-              (d.tokens_in ? " · ~" + fmtTok(d.tokens_in) + " tokens" : "");
-            S.step = add(el("div", "ax-step", h));
+            S.step = add(el("div", "ax-step", "Step " + (d.iteration != null ? d.iteration : S.steps) + (d.model ? " · " + d.model : "")));
+            if (d.tokens_in) S.step.title = "about " + fmtTok(d.tokens_in) + " tokens sent";
             if (d.fed_back && (Array.isArray(d.fed_back) ? d.fed_back.length : true)) {
               var fb = Array.isArray(d.fed_back) ? d.fed_back.map(function (x) { return typeof x === "string" ? x : (x && x.name) || ""; }).filter(Boolean).join(", ") : str(d.fed_back);
-              if (fb) S.step.appendChild(el("span", "ax-step-sub", " · fed back: " + trim(fb, 60)));
+              if (fb) S.step.title += (S.step.title ? "\n" : "") + "it saw the result of " + trim(fb, 60);
             }
             hint(); break;
           case "text_delta": onText(d); break;
@@ -198,9 +198,10 @@
             } break;
           case "permission":
             var o = d.outcome || "";
+            if (o === "allow") break;            // nothing was asked: the step itself is enough
             var how = d.rule ? "rule " + d.rule : d.source ? d.source : "";
             if (d.approval && d.approval !== "deny" && o === "ask") o = "allowed by you";
-            note((o === "allow" ? "allowed" : o === "deny" ? "denied" : o) + (d.tool ? " " + d.tool : "") + (how ? ": " + trim(how, 60) : "") +
+            note((o === "deny" ? "denied" : o) + (d.tool ? " " + d.tool : "") + (how ? ": " + trim(how, 60) : "") +
               (o === "deny" && d.reason ? " — " + trim(d.reason, 80) : ""), o === "deny" ? "ax-note-bad" : ""); break;
           case "hook":
             note("hook " + (d.event || "") + (d.tool_name ? " " + d.tool_name : "") + (d.blocked ? " blocked" : " ran " + num(d.ran)) +
@@ -209,13 +210,11 @@
             closeBubble();
             if (S.step) {
               var bits = [];
-              if (d.usage) bits.push(usageLine(d.usage));
+              if (d.usage) S.step.title += (S.step.title ? "\n" : "") + usageLine(d.usage) + " tokens";
               if (num(d.duration_s)) bits.push(fmtDur(d.duration_s));
-              if (d.outcome && d.outcome !== "ok") bits.push(d.outcome + (d.error ? ": " + trim(d.error, 60) : ""));
+              if (d.outcome && d.outcome !== "ok") { bits.push(d.outcome); if (d.error) S.step.title += "\n" + trim(d.error, 200); }
               if (bits.length) S.step.appendChild(el("span", "ax-step-sub", " · " + bits.join(" · ")));
             } break;
-          case "cache_status":
-            if (d.miss && d.cause) note("cache miss: " + trim(d.cause, 80)); break;
           case "retry":
             note("retry " + (d.attempt != null ? d.attempt + (d.max_attempts ? "/" + d.max_attempts : "") + " " : "") + "in " +
               (num(d.delay_s) % 1 ? num(d.delay_s).toFixed(1) : num(d.delay_s)) + "s" + (d.error ? " — " + trim(d.error, 80) : ""), "ax-note-warn"); break;
@@ -246,15 +245,40 @@
       var parts = ["Done in " + fmtDur(d.duration_s)];
       if (d.iterations != null) parts.push(plural(num(d.iterations), "step"));
       if (d.tool_calls != null) parts.push(plural(num(d.tool_calls), "tool call"));
-      if (d.usage) parts.push(fmtTok(u.input_tokens) + "/" + fmtTok(u.output_tokens) + " tokens" + (num(u.cache_read_tokens) ? " (" + fmtTok(u.cache_read_tokens) + " cached)" : ""));
-      if (d.is_error) parts[0] = "Stopped after " + fmtDur(d.duration_s) + (d.stop_reason ? " (" + d.stop_reason + ")" : "");
-      add(el("div", "ax-foot", parts.join(" · ")));
-      if (d.is_error) add(el("div", "ax-error", str(d.error) || d.stop_reason || "error"));
+      if (d.is_error) parts[0] = "Stopped after " + fmtDur(d.duration_s) + (d.stop_reason === "interrupted" ? " by you" : "");
+      var foot = add(el("div", "ax-foot", parts.join(" · ")));
+      if (d.usage) foot.title = usageLine(u) + " tokens";
+      if (d.is_error && d.stop_reason !== "interrupted") {
+        var why = plainError(str(d.error) || str(d.result) || d.stop_reason), box = add(el("div", "ax-error", why.text));
+        box.setAttribute("role", "alert");
+        if (why.said) { var more = box.appendChild(el("details", "ax-said")); more.appendChild(el("summary", null, "What it said")); more.appendChild(el("div", null, why.said)); }
+      }
       S.done = true; hint();
+    }
+
+    // One line of the service worker: what a command does in the page. It belongs to the tool call that runs, and says it
+    // better than the name of the tool. Returns the element that a picture of it comes after.
+    var lines = {};
+    function step(key, text, title) {
+      var bad = /^✗/.test(text), words = text.replace(/^[✓✗] /, "");
+      var at = lines[key];
+      if (!at) {
+        var card = null;
+        for (var i = S.order.length - 1; i >= 0 && !card; i--) if (!S.order[i].done && /^Browser/.test(S.order[i].name)) card = S.order[i];
+        if (!card) at = { el: note(words), root: null };
+        else if (!card.told) { card.told = true; at = { el: card.root.querySelector(".ax-tool-sum"), root: card.root }; }
+        else at = { el: card.root.appendChild(el("div", "ax-note")), root: card.root };
+        lines[key] = at;
+      }
+      if (!bad || !at.root) at.el.textContent = words;         // an error stands in the result of the card already
+      at.el.title = title || "";
+      hint();
+      return at.root || at.el;
     }
 
     var api = {
       onEvent: onEvent,
+      step: step,
       finish: function () {
         try {
           closeBubble();

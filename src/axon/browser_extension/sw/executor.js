@@ -34,18 +34,23 @@ class StopError extends ActionError { constructor(done) { super('stopped by user
 // Axon's script goes only into the frames given here: those of sites it may work on. Each one is addressed by its
 // document id, so nothing ever lands in a page that took the place of the one that was checked.
 async function inject(tabId, frames) {
-  const put = (more) => async (f) => {
-    try { await patient(f, chrome.scripting.executeScript({ target: target(tabId, f), injectImmediately: true, ...more })); } catch (e) { /* the frame is gone */ }
+  // debug-hook.js: console/network capture for BrowserDebug, only in the same frames. It buffers short, masked summaries
+  // in memory; no bodies, headers or cookies.
+  const put = async (f) => {
+    const run = (more) => chrome.scripting.executeScript({ target: target(tabId, f), injectImmediately: true, ...more });
+    try { await patient(f, Promise.all([run({ files: ['content.js'] }), run({ world: 'MAIN', files: ['debug-hook.js'] }).catch(() => {})])); mute.delete(f.documentId); return true; }
+    catch (e) { return e !== MUTE; /* else the frame is gone */ }
   };
-  await answered(Promise.all(frames.map(put({ files: ['content.js'] }))), 'Nothing was done: ' + SILENT);
-  // Console/network capture for BrowserDebug: only in the same frames. It buffers short, masked summaries in memory;
-  // no bodies, headers or cookies.
-  await Promise.all(frames.map(put({ world: 'MAIN', files: ['debug-hook.js'] })));
+  const said = await answered(Promise.all(frames.map(put)), 'Nothing was done: ' + SILENT);
+  return frames.filter((f, i) => said[i]);
 }
-// A frame inside the page that does not answer (an advertisement that never loads) must not hold up the page itself.
-function patient(f, work) {
+// A frame inside the page that does not answer (an advertisement that never loads) must not hold up the page itself: it
+// is waited for once, and then left out until it answers.
+const MUTE = new Error('the frame does not answer');
+const mute = new Set();            // the documents of such frames
+function patient(f, work, ms) {
   if (!f.frameId || f.wanted) return work;
-  return Promise.race([work, sleep(2000).then(() => { throw new Error('the frame does not answer'); })]);
+  return Promise.race([work, sleep(mute.has(f.documentId) ? 100 : ms || 1500).then(() => { mute.add(f.documentId); throw MUTE; })]);
 }
 function target(tabId, f) { return f.documentId ? { tabId, documentIds: [f.documentId] } : { tabId, frameIds: [f.frameId] }; }
 // The frames of a tab, each with the site it belongs to (an empty or srcdoc frame belongs to the page around it).
@@ -193,7 +198,8 @@ function askCard({ ctx, kind, data, cancelValue = null, timeoutMs = 300000, onOp
     handle.answer = finish;
     handle.finish = () => finish(cancelValue);
     openCards.add(handle);
-    if (!ui.send(handle.message)) ui.waiting();
+    ui.send(handle.message);
+    ui.waiting();                                    // says so when the panel is not in view
     if (onOpen) onOpen(finish);
   });
 }
@@ -269,9 +275,10 @@ async function act(ctx, tabId, frameId, action, params) {
   if (RECEIPT.has(action) && !ctx.before) {
     ctx.before = await chrome.tabs.get(tabId);
     await startWatch(ctx);
-    await Promise.all(ctx.open.map((x) => runIn(tabId, x, 'before', {}, ctx.job)));
+    await Promise.all(ctx.open.map((x) => patient(x, runIn(tabId, x, 'before', {}, ctx.job)).catch(() => {})));
   }
   if (f && ctx.watch) ctx.watch.origins.add(f.origin);
+  ctx.acted = frameId;
   await begin(ctx);
   const run = call(ctx, tabId, frameId, action, params);
   return PRESSES.has(action) ? answered(run, 'Unknown result: \'' + action + '\' was started and may have happened, but ' + SILENT) : run;
@@ -290,13 +297,13 @@ function unlessLeft(tabId, f, run) {
   })();
   return Promise.race([run, left]).finally(() => { over = true; });
 }
-const RECEIPT = new Set(['click', 'click_at', 'type', 'key', 'fill', 'drag', 'upload']);
+const RECEIPT = new Set(['hover', 'click', 'click_at', 'type', 'key', 'fill', 'drag', 'upload']);
 // What the action did, as far as it can be seen: the page it led to, or the few lines that are different now.
 async function receipt(ctx) {
   const id = ctx.tabId, was = ctx.before, out = [];
   if (!was) return '';
   ctx.before = null;
-  const rs = await answered(Promise.all(ctx.open.map((f) => unlessLeft(id, f, runIn(id, f, 'changes', {}, ctx.job)))), 'The action was done, but ' + SILENT);
+  const rs = await answered(Promise.all(ctx.open.map((f) => ((run) => (f.frameId === ctx.acted ? run : patient(f, run, 3500).catch(() => ({ ok: false }))))(unlessLeft(id, f, runIn(id, f, 'changes', {}, ctx.job))))), 'The action was done, but ' + SILENT);
   stopCheck(ctx);
   const before = ctx.open.find((f) => f.frameId === 0);
   const now = await arrived(id, before && before.documentId, 8000, () => stopCheck(ctx));
@@ -321,7 +328,7 @@ const WATCH_ON = 3000;             // so long after the answer, a tab or a file 
 const late = [];                   // what came then: told with the next answer
 const openers = ui.openers;        // tab that an action opened -> the sites it came from: [{origin, sensitive}]
 async function inPage(ctx, func, args) {
-  const rs = await Promise.all((ctx.open || []).map((f) => chrome.scripting.executeScript({ target: target(ctx.tabId, f), world: 'MAIN', func, args: args || [] }).catch(() => null)));
+  const rs = await Promise.all((ctx.open || []).map((f) => patient(f, chrome.scripting.executeScript({ target: target(ctx.tabId, f), world: 'MAIN', func, args: args || [] })).catch(() => null)));
   return rs.map((r) => r && r[0] && r[0].result);
 }
 async function startWatch(ctx) {
@@ -343,7 +350,7 @@ async function endWatch(ctx) {
   const w = ctx.watch, out = [];
   if (!w) return out;
   for (const b of (await endBoxes(ctx)).flat().filter(Boolean).slice(0, 5)) {
-    if (b.name === 'open') { out.push('The page wanted to open a new window, and Chrome blocked it: ' + pageText(String(b.words).slice(0, 300)) + '\nIf it is needed, open that address with BrowserNavigate.'); continue; }
+    if (b.name === 'open') { out.push('The page wanted to open a new window, and the browser blocked it: ' + pageText(String(b.words).slice(0, 300)) + '\nIf it is needed, open that address with BrowserNavigate.'); continue; }
     out.push('The page opened a message box (' + String(b.name) + '), and Axon closed it without agreeing: ' + pageText(String(b.words).slice(0, 300)) + (b.name === 'confirm' || b.name === 'prompt' ? '\nIf this step needs a Yes or a text there, ask the user to do it in the page.' : ''));
   }
   for (const id of w.tabs) out.push(await newTabLine(id, w.tabId));
@@ -394,7 +401,7 @@ async function askFile(item, suggest, w) {
   const what = pageText(name + ' from ' + from);
   const lines = ['File: ' + name, 'From: ' + from];
   if (item.totalBytes > 0) lines.push('Size: ' + Math.max(1, Math.round(item.totalBytes / 1024)) + ' KB');
-  if (item.danger && item.danger !== 'safe' && item.danger !== 'accepted') lines.push('Chrome warns about this kind of file.');
+  if (item.danger && item.danger !== 'safe' && item.danger !== 'accepted') lines.push('The browser warns about this kind of file.');
   let ok = false;
   try { ok = await confirmCard('The page wants to save a file on your computer.', lines, false, w.over ? null : w.ctx); } catch (e) { /* the command has ended: nobody can agree any more */ }
   if (!ok) await chrome.downloads.cancel(item.id).catch(() => {});
@@ -428,7 +435,9 @@ async function openFrames(ctx, tab, action, want) {
     const level = f.origin === ctx.origin ? needed : await levelHere(f.origin);
     (RANK[level] >= RANK[needed] ? ctx.open : ctx.closed).push({ ...f, level });
   }
-  await inject(tab.id, ctx.open);
+  const there = await inject(tab.id, ctx.open);
+  ctx.mute = ctx.open.filter((f) => !there.includes(f));
+  ctx.open = there;
 }
 async function call(ctx, tabId, frameId, action, params) {
   const f = (ctx.open || []).find((x) => x.frameId === frameId);
@@ -619,16 +628,16 @@ async function unsavedIn(tabId) {
 
 // ---------- actions ----------
 // The one thing on the page that these words name. Never a guess: with several, or none, the model gets the candidates.
-async function refByWords(ctx, tab, text, field, again) {
+async function refByWords(ctx, tab, text, field, again, action) {
   text = String(text == null ? '' : text).trim();
   if (!text) throw new ActionError('say what to click: text="the words on it", or a ref from BrowserRead');
-  await openFrames(ctx, tab, field ? 'fill' : 'click', 0);
+  await openFrames(ctx, tab, action || (field ? 'fill' : 'click'), 0);
   const found = (await Promise.all(ctx.open.map(async (f) => {
     try { return (await patient(f, call(ctx, tab.id, f.frameId, 'find', { text, field: !!field }))).meta.found; } catch (e) { if (!f.frameId || e instanceof StopError) throw e; return []; }
   }))).flat().sort((a, b) => b.s - a.s);
   const best = found.filter((f) => f.s === found[0].s);
   // An app that has just changed its view may still be drawing it: look once more before saying that it is not there.
-  if (!again && !(best.length && best[0].s >= 2)) { await sleep(800); stopCheck(ctx); return refByWords(ctx, tab, text, field, true); }
+  if (!again && !(best.length && best[0].s >= 2)) { await sleep(800); stopCheck(ctx); return refByWords(ctx, tab, text, field, true, action); }
   if (best.length === 1 && best[0].s >= 2) {
     const twin = found.find((f) => f !== best[0] && best[0].s - f.s < 0.2);
     if (twin) ctx.twin = '\nAnother link has the same name: ' + pageText(twin.line);
@@ -737,7 +746,7 @@ const actions = {
       await chrome.tabs.remove(id).catch(() => {});
       for (const end = Date.now() + 3000; ui.owns(id) && Date.now() < end;) await sleep(50);
     } finally { ui.closing(null); }
-    if (ui.owns(id)) throw new ActionError('Chrome did not close the tab. The page may ask a question of its own: ask the user to look at it.');
+    if (ui.owns(id)) throw new ActionError('The browser did not close the tab. The page may ask a question of its own: ask the user to look at it.');
     const now = await activeTabOf(ui.working());
     return 'Closed tab_id ' + id + ': ' + about + (now ? '\nYou work in tab_id ' + now.id + ' now: ' + (await aboutTab(now)) : '');
   },
@@ -798,6 +807,7 @@ const actions = {
       }
     }));
     if (ctx.closed.length) parts.push('\n' + ctx.closed.map(closedNote).join('\n'));
+    if (ctx.mute.length) parts.push('\n--- ' + ctx.mute.length + ' iframe(s) do not answer (often advertisements): not read ---');
     return parts.filter(Boolean).join('\n');
   },
   async debug(p, ctx) {
@@ -892,8 +902,9 @@ const actions = {
     const fr = refFrame(ref);
     const meta = await inspect(ctx, tab.id, fr, { ref });
     if (meta === null) throw new ActionError(ref + ' could not be inspected; read the page again');
-    const approved = await confirmEffect(ctx, 'click', { ref }, meta, 'click');
-    const r = await act(ctx, tab.id, fr, 'click', { ref, approved });
+    const button = p.button === 'right' ? 'right' : '', double = !button && !!p.double;
+    const approved = await confirmEffect(ctx, 'click', { ref }, meta, button ? 'right-click' : double ? 'double-click' : 'click');
+    const r = await act(ctx, tab.id, fr, 'click', { ref, approved, button, double });
     return answer(ctx, (r.result || 'Clicked ' + ref + '.') + (ctx.twin || ''));
   },
   async click_at(p, ctx) {
@@ -937,8 +948,9 @@ const actions = {
   },
   async hover(p, ctx) {
     const tab = await resolveTab(p, 'hover', ctx);
-    await openFrames(ctx, tab, 'hover', refFrame(p.ref));
-    return (await call(ctx, tab.id, refFrame(p.ref), 'hover', { ref: p.ref })).result || 'hovered';
+    const ref = String(p.ref || '') || await refByWords(ctx, tab, p.text, false, false, 'hover');
+    await openFrames(ctx, tab, 'hover', refFrame(ref));
+    return answer(ctx, (await act(ctx, tab.id, refFrame(ref), 'hover', { ref })).result || 'hovered');
   },
   async active_tab() {
     const t = (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
@@ -1057,8 +1069,12 @@ const NO_OVERLAY = new Set(['tabs', 'close', 'history', 'screenshot', 'undo', 'h
 // ---------- command execution ----------
 const holding = new Set();     // commands this page has received and not answered yet; Axon sends a lost one again
 
-function postResult(body) {
-  return ui.api('/browser/result', { method: 'POST', body: JSON.stringify(body) }).catch(() => {}).finally(() => holding.delete(body.id));
+// The answer must arrive: without it Axon waits until the time is up. Axon keeps only the first one.
+async function postResult(body) {
+  for (let n = 0; n < 6; n++) {
+    try { await ui.api('/browser/result', { method: 'POST', body: JSON.stringify(body) }); break; } catch (e) { await sleep(500 * (n + 1)); }
+  }
+  holding.delete(body.id);
 }
 async function runItem(item) {
   const cmd = item.cmd;
@@ -1324,9 +1340,9 @@ function narrate(a, p, ctx, done) {
   const L = ctx.label ? ' ' + qlabel(ctx.label) : '';
   const D = (run, past) => (done ? past : run);
   switch (a) {
-    case 'click': return D('Clicking', 'Clicked') + (L || ' ' + (p.text && !p.ref ? qlabel(p.text) : p.ref ? String(p.ref) : 'the element'));
+    case 'click': return (p.button === 'right' ? D('Right-clicking', 'Right-clicked') : p.double ? D('Double-clicking', 'Double-clicked') : D('Clicking', 'Clicked')) + (L || ' ' + (p.text && !p.ref ? qlabel(p.text) : p.ref ? String(p.ref) : 'the element'));
     case 'click_at': return D('Clicking', 'Clicked') + (L || ' at (' + p.x + ', ' + p.y + ')');
-    case 'hover': return D('Hovering over', 'Hovered over') + (L || ' ' + (p.ref ? String(p.ref) : 'the element'));
+    case 'hover': return D('Hovering over', 'Hovered over') + (L || ' ' + (p.text && !p.ref ? qlabel(p.text) : p.ref ? String(p.ref) : 'the element'));
     case 'fill': { const n = Array.isArray(p.fields) ? p.fields.length : 0; return D('Filling ', 'Filled ') + n + (n === 1 ? ' field' : ' fields'); }
     case 'type': return D('Typing', 'Typed') + (p.text ? ' ' + String(p.text).length + ' characters' : '');
     case 'key': return D('Pressing ', 'Pressed ') + (p.key || 'a key');

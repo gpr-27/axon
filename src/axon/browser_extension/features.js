@@ -247,7 +247,7 @@
       return { name: s ? s.name : '', prompt: s ? s.prompt : '', kind: 'daily', at: d.getTime(), time: '09:00', days: [1, 2, 3, 4, 5], every: 60 };
     }
     function renderSchedule() {
-      body.appendChild(h('p', 'ax-note', 'Tasks only run while Chrome is open. When one is due, Axon shows a notification; open the panel and it starts after a 3 second countdown you can cancel.'));
+      body.appendChild(h('p', 'ax-note', 'Tasks only run while ' + BROWSER + ' is open. When one is due, Axon shows a notification; open the panel and it starts after a 3 second countdown you can cancel.'));
       if (schedDraft) return renderSchedForm();
       const bar = h('div', 'ax-row');
       bar.appendChild(h('button', 'ax-primary', 'New task', { type: 'button', on: { click: () => { schedDraft = newDraft(); render(); } } }));
