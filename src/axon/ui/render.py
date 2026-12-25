@@ -90,6 +90,7 @@ from axon.ui.theme import (
     STRIKE,
     SUBTLE,
     SUCCESS,
+    SYNAPSE,
     TEXT,
     UNDER,
     WARNING,
@@ -3258,8 +3259,8 @@ class Renderer:
 
     @staticmethod
     def _railed_row(row: str) -> str:
-        # rail + an accent bar: what the model *says* is easy to tell apart from trace rows
-        return f"{BORDER}{glyph('v')}{RST} {ACCENT}{glyph('quote')}{RST} {row[2:] if row.startswith('  ') else row}"
+        # rail + a pink bar: what the model *says* is easy to tell apart from trace rows
+        return f"{BORDER}{glyph('v')}{RST} {SYNAPSE}{glyph('quote')}{RST} {row[2:] if row.startswith('  ') else row}"
 
     def _stream_preview(self) -> str:
         """The response's unfinished line, styled like the rows it will become."""

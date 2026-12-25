@@ -262,9 +262,9 @@ def base_from_agent(agent: Any) -> dict[str, Any]:
 
 
 def handle_eval(agent: Any, arg: str) -> bool:
-    import shlex
+    from axon import platform
     try:
-        argv = shlex.split(arg or "")
+        argv = platform.split_words(arg or "")          # keeps the backslashes of a Windows path
     except ValueError as e:
         print(f"/eval: {e}")
         return True

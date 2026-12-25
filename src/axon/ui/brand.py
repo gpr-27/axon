@@ -35,10 +35,10 @@ LOGO_SVG = (
     '<path d="M6 24H16M9 9L18 19M18 5V17M29 9L22 19M9 39L18 29M18 43V31M29 39L22 29"/>'
     '<path d="M32 24H40M45 24H55M60 24H70M75 24H81" stroke-width="5"/>'
     '</g>'
-    '<g fill="none" stroke="var(--axon-accent, #FF6FB5)" stroke-width="3" stroke-linecap="round">'
+    '<g fill="none" stroke="var(--axon-synapse, #FF6FB5)" stroke-width="3" stroke-linecap="round">'
     '<path d="M81 24L91 13M81 24L92 24M81 24L91 35"/>'
     '</g>'
-    '<circle cx="19" cy="24" r="7" fill="var(--axon-accent, #FF6FB5)"/>'
+    '<circle cx="19" cy="24" r="7" fill="var(--axon-synapse, #FF6FB5)"/>'
     '</svg>'
 )
 
@@ -51,9 +51,9 @@ def logo_rows() -> list[str]:
         plain = left + soma + axon + synapse
         out.append(
             f"{theme.PRIMARY}{left}{theme.RST}"
-            f"{theme.ACCENT}{theme.BOLD}{soma}{theme.RST}"
+            f"{theme.SYNAPSE}{theme.BOLD}{soma}{theme.RST}"
             f"{theme.PRIMARY}{axon}{theme.RST}"
-            f"{theme.ACCENT}{synapse}{theme.RST}"
+            f"{theme.SYNAPSE}{synapse}{theme.RST}"
             + " " * (LOGO_WIDTH - len(plain))
         )
     return out

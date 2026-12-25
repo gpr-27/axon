@@ -230,7 +230,24 @@ def current_models(srv: "DashServer", rt: Any = None) -> dict[str, Any]:
         models = sorted(set(known_models()))
     if cur and cur not in models:
         models.insert(0, cur)
-    return {"models": models[:400], "current": cur, "live": live}
+    return {"models": models[:400], "current": cur, "live": live, "groups": _model_groups(rt, preset, models[:400])}
+
+
+def _model_groups(rt: Any, active: Any, active_models: list[str]) -> list[dict[str, Any]]:
+    """One group per connected provider, the one in use first: the tabs of the terminal's picker."""
+    from axon.providers.catalog import get_linked_providers, get_models_for_provider, is_chat_model_id, prefetch_models
+    agent = rt.agent if rt is not None else None
+    groups = [{"id": active.id, "name": active.name, "active": True, "models": active_models}] if active is not None else []
+    try:
+        others = [p for p in get_linked_providers(agent) if active is None or p.id != active.id]
+        prefetch_models(others, agent)
+        for p in others:
+            names = [m for m in get_models_for_provider(p, agent) if is_chat_model_id(m)]
+            if names:
+                groups.append({"id": p.id, "name": p.name, "active": False, "models": names[:400]})
+    except Exception:
+        pass      # the provider in use is still listed
+    return groups
 
 
 def apply_choice(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:

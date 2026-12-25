@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.35.1
+
+- Terminal: the bar beside an answer is pink, fourth-level headings are white instead of gray, and `\le`, `\ge`, `\ne` in math show as ≤, ≥, ≠.
+- Web: the model menu has one tab per connected provider, like the terminal, and Gemini's models lose their `models/` prefix. The row under the message box stays on one line.
+- Phone: the message box takes about half the height it did, and the Files tab is hidden on a phone that may not open files.
+- The logo has its pink cell body and tips again, in the terminal and the web page.
+- Windows: `/batch` and `/eval` keep the backslashes of a file path, agent version history no longer depends on line endings, and the check that keeps subagents out of your checkout reads backslash paths.
+
 ## 0.35.0
 
 - Axon in Chrome: the panel is run by a background service, so a turn goes on when the panel is closed. It clicks by the words on a thing, opens hover menus, scrolls inside apps, goes to a time in a video and sees a picture of the tab with every message. It asks before buying, sending or deleting, and leaves sign-ins and CAPTCHAs to you.

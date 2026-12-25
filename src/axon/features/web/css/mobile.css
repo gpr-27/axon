@@ -142,3 +142,26 @@ html.ax-lost .ide>.top{padding-top:0}
  html .composer-wrap:has(.ax-dock .approve) .composer textarea{min-height:44px;height:44px}
  html .composer-wrap:has(.ax-dock .approve) .composer :is(.cfoot,#cstatus,.cplus,.cmic,.steps-all){display:none}
 }
+
+/* a phone's box: one row to write in (text, mic, Send), one thin row for +, model, effort and mode. No estimate, no second toolbar. */
+@media (max-width:600px){
+ .composer-wrap .composer{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:end;column-gap:4px;padding:6px 8px 4px}
+ .composer-wrap .composer>*{grid-column:1/-1;min-width:0}
+ .composer-wrap .composer .cbar{display:contents}
+ .composer .cbar .sp,.composer .cbar .steps-all{display:none}      /* each answer's own chevron folds its steps */
+ .composer-wrap .composer>:has(>textarea){grid-area:4/1/5/3;align-self:center;padding-left:6px}
+ .composer .cbar .cplus-wrap{grid-area:6/1}
+ .composer .cbar .cplus{height:36px}
+ .composer .cbar .cmic{grid-area:4/3}
+ .composer .cbar .csend{grid-area:4/4;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px}
+ .composer .cbar .csend:has(>button:not(#send-btn):not([hidden])){grid-area:5/1/6/-1}      /* "after this turn" and "stop and send" need a row */
+ .composer .cbar .cfoot{grid-area:6/2/7/3;order:0;align-self:center;height:36px}
+ .composer .cbar .cfoot .fw{min-height:36px}
+ .composer .cbar:not(:has(.stop-btn:not([hidden]))) .cfoot{grid-column:2/-1}      /* no Stop button: the whole row */
+ .composer .cbar .chat-head{grid-area:6/3/7/-1;justify-self:end;margin:0}
+ .composer .cbar .chat-head:has(.pill){grid-area:7/1/8/-1;justify-self:stretch}
+ .composer:has(textarea:not(:placeholder-shown)) .cbar .cmic{display:none}      /* typing: the words get the width */
+ .composer-wrap .cf-fc{display:none}
+}
+/* a paired phone without the files right: the tab would open nothing */
+html.no-files .ax-tabs a[data-view="files"]{display:none}

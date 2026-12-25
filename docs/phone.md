@@ -28,7 +28,7 @@ Some hotspots carry IPv6 only. The computer then has no IPv4 address a phone can
 placeholder), so the socket opens on the interface's IPv6 address, the stable one rather than a temporary one where the system
 says which is which, and the link is `https://[<address>]:<port>/pair#<code>`. Such an address may be a public one, so only
 callers in the same /64 (and this computer) are accepted; others are closed before TLS. With no usable address of either
-kind, `/phone` says so and shows no code. Tried on one computer only, not with a real phone on a hotspot.
+kind, `/phone` says so and shows no code. Tried with one iPhone on a hotspot.
 
 ### Which address, and what happens when it changes
 

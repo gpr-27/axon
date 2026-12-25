@@ -57,7 +57,7 @@ from axon.agent import decision as _decision
 import os
 
 from axon.ui.theme import (
-    ACCENT, BOLD, DIM, ERROR, INFO, ITALIC, MUTED, PRIMARY, RST, SUBTLE, SUCCESS, TEXT,
+    BOLD, DIM, ERROR, INFO, ITALIC, MUTED, PRIMARY, RST, SUBTLE, SUCCESS, SYNAPSE, TEXT,
     display_width, glyph, sanitize, shorten_path, strip_ansi, truncate, wrap_ansi,
 )
 
@@ -880,7 +880,7 @@ def tools_label(count: int, mode: str = "", allowed: str = "", width: int = 0) -
 
 
 def answer_label() -> str:
-    return f"{ACCENT}{BOLD}{_mark('▍', '|')} ANSWER{RST}"
+    return f"{SYNAPSE}{BOLD}{_mark('▍', '|')}{RST} {TEXT}{BOLD}ANSWER{RST}"
 
 
 def batch_mode(names: list[str], registry: Any = None) -> str:

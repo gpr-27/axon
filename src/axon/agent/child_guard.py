@@ -106,7 +106,10 @@ class ChildPermissions:
             return None
         main = self._main
         if isinstance(args.get("command"), str):          # Bash, PowerShell, Monitor
-            hit = self._shell_names(str(args.get("command", "")), main)
+            command = str(args.get("command", ""))
+            hit = self._shell_names(command, main)
+            if not hit and os.name == "nt":      # PowerShell and cmd paths use backslashes, which POSIX splitting eats
+                hit = self._shell_names(command.replace("\\", "/"), main)
             if not hit:
                 return None
             why = (f"This agent works in its own copy of the project, and the command names the main checkout ({hit}). "
@@ -141,7 +144,7 @@ class ChildPermissions:
             words = list(lex)
         except ValueError:                       # unbalanced quotes
             return command[:200]
-        spellings = [_fold(s) for s in {str(main), str(self._engine.settings.workspace)}]
+        spellings = [_fold(s) for p in (main, Path(self._engine.settings.workspace)) for s in {str(p), p.as_posix()}]
         starts, wrapped, program_name = True, False, ""
         git_args: list[str] = []
         for word in [*words, "\n"]:
@@ -179,7 +182,7 @@ class ChildPermissions:
                     found += glob.glob(os.path.expanduser(text), root_dir=self._cwd) if sys.version_info >= (3, 10) else []
                 for path in found:
                     real = self._resolve(path)
-                    path_like = path.startswith(("/", "~")) or ".." in path or (self._cwd / path).exists()
+                    path_like = path.startswith(("/", "~")) or os.path.isabs(path) or ".." in path or (self._cwd / path).exists()
                     if path_like and _inside(main, real) and not _inside(self._copy, real):
                         return text[:200]
             except (OSError, ValueError):          # a word too long to be a file name

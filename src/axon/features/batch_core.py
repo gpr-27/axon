@@ -119,7 +119,7 @@ def load_items(inputs: list[str], template: str, *, base: Path | None = None, ma
             except UnicodeDecodeError:
                 continue                     # binary file picked up by a broad glob
             try:
-                rel = str(f.resolve().relative_to(base.resolve()))
+                rel = f.resolve().relative_to(base.resolve()).as_posix()
             except ValueError:
                 rel = str(f)
             values = {"path": rel, "file": rel, "name": f.name, "content": content, "ext": f.suffix.lstrip(".")}

@@ -382,7 +382,7 @@ function drawHeadStatus(C) {
     }
     if (!C.stallTimer) C.stallTimer = setInterval(() => { if (C.closed || !(C.st && C.st.busy)) { clearInterval(C.stallTimer); C.stallTimer = 0; drawHeadStatus(C); return; } drawHeadStatus(C); }, 3000);
   }
-  if (st.external) el.append(h('span', { class: 'term-note', title: 'Events from the terminal session this page is attached to' }, 'Terminal session'));
+  if (st.external) el.append(h('span', { class: 'term-note', title: 'Events from the terminal session this page is attached to' }, 'Terminal'));
   const stop = C.head.querySelector('.stop-btn'); if (stop) stop.hidden = !st.busy;
   C.head.classList.add('slim'); C.head.classList.toggle('idle', !st.busy && !st.external);
   if (UI.chat === C) setStatus(st);
@@ -1201,7 +1201,7 @@ function drawRail(C) {
 
 // ----- composer -----
 function buildComposer(C) {
-  const ta = h('textarea', { id: 'msg', rows: 1, placeholder: matchMedia('(max-width:600px)').matches ? 'Message Axon   (/ commands, @ files)' : 'Message Axon   (/ commands, @ files, ! shell, drop files here)', 'aria-label': 'Message' });
+  const ta = h('textarea', { id: 'msg', rows: 1, placeholder: matchMedia('(max-width:600px)').matches ? 'Message Axon' : 'Message Axon   (/ commands, @ files, ! shell, drop files here)', 'aria-label': 'Message' });
   const chips = h('div', { class: 'chips' });
   const pop = h('div', { class: 'pop', hidden: true });
   const send = h('button', { class: 'btn primary', id: 'send-btn', type: 'button' }, 'Send');
@@ -1225,7 +1225,9 @@ function buildComposer(C) {
   try { C.hist = JSON.parse(lsGet(histKey) || '[]'); } catch (e) { C.hist = []; }
   // After every change of the text, typed or set by a script: the height follows it (the style sheet holds the maximum), and so does shell mode.
   const auto = () => {
+    const top = C.feed && C.feed.scrollTop;      // measuring shrinks the box for a moment, which would pull the chat up for good
     ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px';
+    if (C.feed) C.feed.scrollTop = top;
     C.shellMode = ta.value.startsWith('!'); ta.classList.toggle('shellmode', C.shellMode); status.classList.toggle('on', C.shellMode);
     status.textContent = C.shellMode ? 'Shell mode: runs the command in the project folder, then Axon sees the output.' : SEND_HINT;
   };

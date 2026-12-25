@@ -2,6 +2,7 @@
 than its parent, and budgets count running children."""
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 import time
@@ -405,7 +406,7 @@ def test_a_rollback_restores_file_permissions(tmp_path: Path, monkeypatch: pytes
     (repo / "a").chmod(0o600)
     info = new_tree(repo)
     (info.worktree_path / "a").unlink()
-    (info.worktree_path / "z").write_text("2\n")
+    (info.worktree_path / "z").write_bytes(b"2\n")          # the same bytes on Windows, so the failure below happens there too
     real = wt._put
 
     def put(path: Path, state: Any) -> None:
@@ -415,7 +416,9 @@ def test_a_rollback_restores_file_permissions(tmp_path: Path, monkeypatch: pytes
 
     monkeypatch.setattr(wt, "_put", put)
     assert not WorktreeManager.merge_back(info)[0]
-    assert (repo / "a").stat().st_mode & 0o777 == 0o600
+    assert (repo / "a").read_text() == "1\n"
+    if os.name != "nt":                                      # Windows has no owner-only mode bits
+        assert (repo / "a").stat().st_mode & 0o777 == 0o600
 
 
 def test_a_second_apply_keeps_the_originals_of_an_interrupted_one(repo: Path) -> None:
@@ -440,11 +443,14 @@ def test_axon_never_moves_a_branch_the_subagent_switched_to(repo: Path) -> None:
     assert git(repo, "show", f"{info.branch_name}:new.txt") == "x"
 
 
-def _guard(tmp_path: Path) -> tuple[Any, str, Path]:
+PROJ = "My Proj " if os.name != "nt" else "My Proj"       # Windows folder names cannot end in a space
+
+
+def _guard(tmp_path: Path, folder: str = PROJ) -> tuple[Any, str, str]:
     from types import SimpleNamespace as NS
 
     from axon.agent.child_guard import ChildPermissions
-    main = (tmp_path / "My Proj " / "axon").resolve()
+    main = (tmp_path / folder / "axon").resolve()
     make_repo(main, {"src/a.py": ""})
     git(main, "branch", "-M", "main")
     copy = tmp_path.resolve() / "wt"
@@ -460,14 +466,14 @@ def _guard(tmp_path: Path) -> tuple[Any, str, Path]:
             return [main]
 
     guard = ChildPermissions(NS(permissions=Engine(), settings=NS(mode="bypass")), copy=copy, cwd=copy)
-    return lambda name, **a: guard.check(NS(name=name, readonly=False), a).outcome, str(main), tmp_path.resolve()
+    return lambda name, **a: guard.check(NS(name=name, readonly=False), a).outcome, main.as_posix(), tmp_path.resolve().as_posix()
 
 
 def test_the_shell_check_follows_quoting_globs_and_variables(tmp_path: Path) -> None:
     check, m, t = _guard(tmp_path)
     esc = m.replace(" ", "\\ ")
-    for cmd in [f"echo x > {esc}/src/a.py", f"rm {esc}/src/a.py", f'echo x > "{t}/My Proj "/axon/src/a.py',
-                f"echo x > '{t}'/My*/axon/src/a.py", f"D='{t}/My Proj '; rm $D/axon/src/a.py", f"echo x >\n rm '{m}/src/a.py'",
+    for cmd in [f"echo x > {esc}/src/a.py", f"rm {esc}/src/a.py", f'echo x > "{t}/{PROJ}"/axon/src/a.py',
+                f"echo x > '{t}'/My*/axon/src/a.py", f"D='{t}/{PROJ}'; rm $D/axon/src/a.py", f"echo x >\n rm '{m}/src/a.py'",
                 "git update-ref refs/heads/main HEAD", "git checkout main", "git -C . branch -f main HEAD", "echo 'unclosed"]:
         assert check("Bash", command=cmd) == "deny", cmd
     for name in ("PowerShell", "Monitor"):
@@ -475,6 +481,13 @@ def test_the_shell_check_follows_quoting_globs_and_variables(tmp_path: Path) -> 
     assert check("Git", subcommand="update-ref", args=["refs/heads/main", "HEAD"]) == "deny"
     assert check("Write", file_path=m.replace("axon", "AXON") + "/src/a.py") == "deny"
     assert check("Patch", patch=f"--- a/x\n+++ {m}/src/a.py\n@@ -1 +1 @@\n-a\n+b\n") == "deny"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="backslash paths")
+def test_an_unquoted_windows_path_into_the_checkout_is_seen(tmp_path: Path) -> None:
+    check, m, _ = _guard(tmp_path, "proj")
+    native = m.replace("/", "\\")
+    assert check("PowerShell", command=f"Set-Content {native}\\src\\a.py x") == "deny"
 
 
 def test_the_projects_own_program_may_follow_a_wrapper(tmp_path: Path) -> None:

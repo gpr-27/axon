@@ -738,3 +738,18 @@ details.ov>*:not(summary){margin:0}
 @media (max-width:480px){.xrow .tn{flex-basis:56px;width:56px}.xrow .td{min-width:0}.thead .tmeta .mi:nth-child(n+3){display:none}.top .brand>span:first-child{display:inline-flex}.top .brand>span:last-child{display:none}.top .brand{margin-right:0}.side-nav a .lbl{display:none}.side-nav a{min-height:44px;padding:12px 0}.tbi{width:30px;height:30px}.vz-plot{margin-left:38px}.vz-x{margin-left:38px}}
 @media (forced-colors:active){.vz-stack i,.vz-seg i,.vz-rb i,.vz-track i,.vz-meter i{background:Highlight!important}.fib i{background:CanvasText}}
 @media print{.fib{display:none}}
+
+/* the row under the box stays one row: the model's name gives way, Send does not drop */
+.cbar{flex-wrap:nowrap}
+.cbar:has(.pill),.cbar:has(.csend>button:not(#send-btn):not([hidden])){flex-wrap:wrap}
+.cbar .cfoot{flex:0 1 auto}
+.cfoot .fw{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cfoot :is(.fw-effort,.fw-mode,.ring){flex:none}
+.cbar .csend{flex:none}
+/* the model menu: one tab per provider, a steady height while switching */
+.wbmenu.models{height:min(420px,70vh);overflow-y:auto;min-width:min(320px,92vw)}
+.wbmenu.models button[hidden]{display:none}
+.wbmenu.models>button.mm{flex:none}
+.mtabs{position:sticky;top:-5px;z-index:1;display:flex;flex-wrap:wrap;gap:2px;background:inherit;border-bottom:1px solid var(--line);margin-bottom:4px;flex:none}
+.wbmenu .mtabs button{width:auto;flex:none;padding:6px 10px;border-radius:8px 8px 0 0;color:var(--ink2);white-space:nowrap}
+.wbmenu .mtabs button[aria-selected="true"]{color:var(--ink);border-bottom:2px solid var(--primary)}

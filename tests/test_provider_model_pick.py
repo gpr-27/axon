@@ -104,3 +104,18 @@ def test_env_file_ignores_bom_and_inline_comments(tmp_path: Any) -> None:
     f = tmp_path / ".env"
     f.write_bytes("﻿GROQ_API_KEY=gsk_abc  # work account\nOTHER=\"x\" # note\n".encode("utf-8"))
     assert catalog.read_env_file(f) == {"GROQ_API_KEY": "gsk_abc", "OTHER": "x"}
+
+
+def test_the_web_model_menu_has_one_group_per_connected_provider(monkeypatch: Any) -> None:
+    from axon.features import dash_providers
+    ar = catalog.get_preset_by_id("agentrouter")
+    monkeypatch.setattr(catalog, "get_linked_providers", lambda agent=None: [ar, GROQ])
+    monkeypatch.setattr(catalog, "prefetch_models", lambda *a, **k: None)
+    got = dash_providers._model_groups(None, GROQ, ["openai/gpt-oss-120b"])
+    assert [(g["id"], g["active"]) for g in got] == [("groq", True), ("agentrouter", False)]     # the one in use first
+    assert got[0]["models"] == ["openai/gpt-oss-120b"] and got[1]["models"]
+
+
+def test_geminis_models_prefix_is_not_part_of_the_name(monkeypatch: Any) -> None:
+    monkeypatch.setattr(httpx, "get", lambda url, **k: httpx.Response(200, json={"data": [{"id": "models/gemini-9-flash"}]}))
+    assert catalog.fetch_provider_models(catalog.get_preset_by_id("gemini"), "k")[0] == ["gemini-9-flash"]

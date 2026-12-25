@@ -95,6 +95,7 @@ _GREEK = {
 _SYMBOLS = {
     "times": "×", "cdot": "·", "div": "÷", "pm": "±", "mp": "∓",
     "leq": "≤", "geq": "≥", "neq": "≠", "approx": "≈", "equiv": "≡",
+    "le": "≤", "ge": "≥", "ne": "≠",
     "propto": "∝", "sim": "∼", "ll": "≪", "gg": "≫",
     "to": "→", "rightarrow": "→", "Rightarrow": "⇒", "leftarrow": "←",
     "Leftarrow": "⇐", "leftrightarrow": "↔", "Leftrightarrow": "⇔",
@@ -1323,7 +1324,7 @@ class MarkdownStream:
             elif level == 3:
                 rows += [base + r for r in wrap_ansi(f"{BOLD}{TEXT}{title}{RST}", self.width - self.indent)]
             elif level == 4:
-                rows += [base + r for r in wrap_ansi(f"{BOLD}{MUTED}{title}{RST}", self.width - self.indent)]
+                rows += [base + r for r in wrap_ansi(f"{BOLD}{TEXT}{title}{RST}", self.width - self.indent)]
             else:
                 rows += [base + r for r in wrap_ansi(f"{MUTED}{ITALIC}{title}{RST}", self.width - self.indent)]
             self._last_blank = False

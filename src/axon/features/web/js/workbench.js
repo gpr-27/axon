@@ -54,6 +54,7 @@ function wbClose(id) {
   const at = location.hash.startsWith('#/chat/') && new RegExp('/' + id + '(/\\d+)?$').exec(location.hash);
   if (at) history.replaceState(null, '', location.hash.slice(0, at.index));   // the address names what is on screen
   WB.narrow = WB.narrow.filter(x => x !== id); WB.wide = WB.wide.filter(x => x !== id); if (WB.max === id) WB.max = null;
+  if (typeof AX === 'object' && AX.panel === id) { AX.panel = ''; axSideMark(); }      // the tabs go back to Chat
   const n = WB.nodes[id]; if (n && n.P && n.P.onClose) { try { n.P.onClose(); } catch (e) { /* gone */ } }
   wbRender(); wbSave(); if (!wbOpenIds().length) document.body.classList.remove('drawer-wb');
 }
@@ -129,7 +130,7 @@ function wbSync() {
 function wbMenu(anchor, items, opts) {
   document.querySelectorAll('.wbmenu').forEach(m => m.remove());
   const o = opts || {};
-  const menu = h('div', { class: 'wbmenu', role: 'menu' });
+  const menu = h('div', { class: 'wbmenu' + (o.cls ? ' ' + o.cls : ''), role: 'menu' });
   const close = () => { menu.remove(); document.removeEventListener('mousedown', away, true); document.removeEventListener('keydown', key, true); };
   const away = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) close(); };
   const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); anchor.focus && anchor.focus(); } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const bs = [...menu.querySelectorAll('button:not([disabled])')]; const i = bs.indexOf(document.activeElement); if (bs.length) bs[(i + (e.key === 'ArrowDown' ? 1 : -1) + bs.length) % bs.length].focus(); } };

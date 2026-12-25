@@ -11,11 +11,11 @@ Example: /batch "Review {path} for bugs and unclear names." --input "src/**/*.py
 """
 from __future__ import annotations
 
-import shlex
 import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from axon import platform
 from axon.features import batch_core as bc
 from axon.features.batch_core import BatchError
 from axon.features.batch_run import Runner, poll_in_background
@@ -71,7 +71,7 @@ def run_command(settings: Any, arg: str, *, runner: Runner | None = None, confir
                 emit: Callable[[str], None] = _out, foreground: bool = False, cwd: Path | None = None) -> int:
     """The whole `/batch` grammar. Returns a process exit code."""
     try:
-        tokens = shlex.split(arg) if isinstance(arg, str) else list(arg)
+        tokens = platform.split_words(arg) if isinstance(arg, str) else list(arg)
     except ValueError as e:
         emit(f"batch: {e}")
         return 2

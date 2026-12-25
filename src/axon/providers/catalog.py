@@ -119,6 +119,7 @@ def fetch_provider_models(preset: "ProviderPreset", api_key: str, base_url: str 
         except Exception:
             pass
         ids = [str(it.get("id") or it.get("name") or "") if isinstance(it, dict) else str(it) for it in items]
+        ids = [i.removeprefix("models/") for i in ids]      # Gemini's list spells every id "models/…"
         ids = sorted({i for i in ids if i and is_chat_model_id(i)})
         # Keep the preset's own order (curated, best first) for the models still offered, then the rest.
         ordered = [m for m in preset.models if m in ids] + [m for m in ids if m not in preset.models]

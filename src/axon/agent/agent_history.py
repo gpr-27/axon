@@ -90,6 +90,7 @@ def sha_of(text: str) -> str:
 
 def record(scope: str, name: str, text: str, path: Path | str | None, who: str) -> int:
     """Store *text* as a new version unless it equals the latest one. Returns the version number of the text (0 on failure)."""
+    text = text.replace("\r\n", "\n")          # a Windows file: the same version, and writing it back must not double the CR
     if len(text.encode("utf-8")) > MAX_TEXT:
         return 0
     sha = sha_of(text)

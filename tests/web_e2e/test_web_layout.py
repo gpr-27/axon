@@ -50,6 +50,7 @@ def test_the_box_grows_without_covering_the_chat(app, browser, long_chat, size):
     p.wait(f"{FEED}.innerText.includes('The very last line.')")
     p.pause(0.5)
     one = fits(p)
+    assert not phone or one[3] - one[1] < 110, one                            # a phone keeps its room for the chat
     assert one[2] - rect(p, ".pane.on #send-btn")[2] < 20                    # Send is at the right edge
     put(p, "One line")
     assert abs(fits(p)[1] - one[1]) < 1                                      # the first letter does not move the box
@@ -176,6 +177,10 @@ def test_phone_tabs_are_easy_to_hit_and_say_where_you_are(app, browser):
     sid, p = new_chat(app, browser, width=390, height=844, phone=True)
     assert p.js("[...document.querySelectorAll('.ax-tabs a')].every(a => a.getBoundingClientRect().height >= 44)")
     assert p.js("document.querySelector('.ax-tabs a[aria-current=page]').innerText") == "Chat"
+    p.js(f"location.hash = '#/chat/{sid}/files'")
+    p.wait("document.querySelector('.ax-tabs a[aria-current=page]')?.innerText === 'Files'")
+    p.click('.wpb[aria-label="Close Files"]')                               # closing the panel gives the highlight back
+    p.wait("document.querySelector('.ax-tabs a[aria-current=page]').innerText === 'Chat'")
     p.js("location.hash = '#/sessions'")
     p.wait("document.querySelector('.pane.on h1')?.innerText.includes('Sessions')")
     assert p.count(".ax-tabs a[aria-current=page]") == 0
@@ -204,4 +209,20 @@ def test_enter_is_a_new_line_on_a_phone_and_sends_on_a_computer(app, browser, ph
     kept = p.js(f"(() => {{ const e = new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true, cancelable: true }}); {BOX}.dispatchEvent(e); return !e.defaultPrevented; }})()")
     assert kept is phone                                              # not prevented: the browser puts the new line in
     assert ("Enter sends" in p.js("document.querySelector('.pane.on #cstatus').textContent")) is not phone
+    p.close()
+
+
+def test_send_stays_on_the_row_and_the_model_menu_names_its_provider(app, browser, long_chat):
+    p = app.page(browser, f"/#/chat/{long_chat}", width=1440, height=900)
+    p.wait("document.querySelector('.pane.on .composer .chat-head .steps-all')")
+    p.pause(1)
+    # the widest the row gets: a long model, the longest mode, and a page attached to a terminal session
+    p.js("(() => { const q = s => document.querySelector('.pane.on .composer ' + s); q('.fw-model').textContent = 'deepseek-v4.1-flash-preview-thinking';"
+         " q('.fw-mode').textContent = 'Runs without asking'; q('.fw-effort').textContent = 'Highest';"
+         " q('.chat-status').replaceChildren(Object.assign(document.createElement('span'), {className: 'term-note', textContent: 'Terminal'})); q('.chat-head').classList.remove('idle'); })()")
+    send_box, plus = rect(p, ".pane.on #send-btn"), rect(p, ".pane.on .cplus")
+    assert abs((send_box[1] + send_box[3]) - (plus[1] + plus[3])) < 8, (send_box, plus)
+    p.click(".pane.on .fw-model")
+    p.wait("document.querySelector('.wbmenu.models .mm')")
+    assert p.js("!!document.querySelector('.wbmenu.models .mh, .wbmenu.models [role=tab]')")
     p.close()

@@ -187,9 +187,26 @@ function wbFooter(C) {
   const root = h('div', { class: 'cfoot' }, model, effort, mode, typeof helpTip === 'function' ? helpTip('mode') : null, h('span', { style: 'flex:1' }), ring);
   C.foot = { root, model, effort, mode, ring };
   model.addEventListener('click', async () => {
-    let list = []; try { list = (await api('/api/models?session=' + encodeURIComponent(C.sid))).models; } catch (e) { toast(e.message); return; }
-    const cur = (C.st && C.st.model) || '';
-    wbMenu(model, [{ head: 'Model' }, ...list.slice(0, 40).map(m => ({ label: m, on: m === cur, run: async () => { try { await runCmd(C, '/model ' + m); toast('Model: ' + m); } catch (e) { toast(e.message); } } })), '-', { label: 'Set up another provider…', run: () => { location.hash = '#/settings/providers'; } }], { up: true });
+    let d; try { d = await api('/api/models?session=' + encodeURIComponent(C.sid)); } catch (e) { toast(e.message); return; }
+    const cur = (C.st && C.st.model) || d.current || '';
+    const groups = d.groups && d.groups.length ? d.groups : [{ id: 'all', name: 'Model', active: true, models: d.models }];
+    // Another provider's model needs its provider switched too; the provider in use only needs /model.
+    const pick = (g, m) => async () => {
+      try {
+        if (g.active) await runCmd(C, '/model ' + m);
+        else { const r = await api('/api/provider/apply', { preset: g.id, model: m }); if (!r.ready) toast(r.message); }
+        toast('Model: ' + m + (g.active ? '' : ' (' + g.name + ')'));
+      } catch (e) { toast(e.message); }
+    };
+    const tabs = h('div', { class: 'mtabs', role: 'tablist' });
+    const menu = wbMenu(model, [{ node: groups.length > 1 ? tabs : h('div', { class: 'mh' }, groups[0].name) },
+      ...groups.flatMap((g, i) => g.models.map(m => ({ label: m, on: g.active && m === cur, cls: 'mm mm' + i, run: pick(g, m) })))], { cls: 'models' });
+    const show = (i) => {
+      menu.el.querySelectorAll('.mm').forEach(b => { b.hidden = !b.classList.contains('mm' + i); });
+      [...tabs.children].forEach((t, j) => t.setAttribute('aria-selected', String(i === j)));
+    };
+    tabs.append(...groups.map((g, i) => h('button', { type: 'button', role: 'tab', onclick: () => show(i) }, g.name)));
+    show(0);
   });
   effort.addEventListener('click', () => { const cur = (C.st && C.st.effort) || ''; wbMenu(effort, [{ head: 'Effort' }, ...[['reflex', 'Low'], ['balanced', 'Medium'], ['synapse', 'High'], ['quantum', 'Highest']].map(([v, l]) => ({ label: l, on: effortWord(cur).startsWith(l), run: async () => { try { await runCmd(C, '/effort ' + v); toast('Effort: ' + l); } catch (e) { toast(e.message); } } }))], { up: true }); });
   mode.addEventListener('click', () => { const cur = (C.st && C.st.mode) || 'default';
