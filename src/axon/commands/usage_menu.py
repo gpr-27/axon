@@ -149,7 +149,7 @@ OVERRIDES: dict[str, list[Choice]] = {
     "autofix": [ch("Run it", hint="uses the checks it detects"), ch("Run one command…", ask="Command to run and fix"),
                 ch("Limit the rounds…", "--max", "Maximum rounds")],
     "branch": [ch("Run it", hint="picks a name"), ch("Name the branch…", ask="Branch name")],
-    "btw": [ch("Ask a side question…", ask="Question")],
+    "btw": [ch("Ask a side question…", ask="Question"), ch("Earlier answers", hint="of this chat")],
     "bug": [ch("Describe what went wrong…", ask="What went wrong?")],
     "cd": [ch("Choose a directory…", ask="Directory")],
     "clear": [ch("Run it"), ch("Name the session being left…", ask="Name for the session being left")],

@@ -82,3 +82,18 @@ def test_the_rewind_menu_goes_back_to_the_chat_before_clear(monkeypatch):
     monkeypatch.setattr(picker.Selector, "run", lambda self: self.items[0])
     assert picker.run_rewind_menu([old]) == (old, "")
     assert picker.rewind_point_items([old])[0].badge == ""
+
+
+def test_copy_writes_a_file_and_bare_btw_shows_the_last_answer(tmp_path, monkeypatch, capsys):
+    from axon.commands import code_cmds
+    from axon.session.store import SessionStore  # noqa: F401
+    (tmp_path / "chat.jsonl").write_text('{"type": "side_question", "data": {"question": "why?", "answer": "because"}}\n')
+    agent = SimpleNamespace(settings=SimpleNamespace(workspace=tmp_path),
+                            session=SimpleNamespace(active_session_id="x", _file=lambda i: tmp_path / "chat.jsonl"))
+    monkeypatch.setattr(code_cmds, "answers", lambda a: ["the answer"])
+    code_cmds.handle_copy(agent, "file My Notes.md")
+    assert (tmp_path / "My Notes.md").read_text() == "the answer\n"
+    code_cmds.handle_copy(agent, "file My Notes.md")
+    code_cmds.handle_btw(agent, "")
+    out = strip_ansi(capsys.readouterr().out)
+    assert "there already" in out and "because" in out

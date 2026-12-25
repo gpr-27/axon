@@ -4,6 +4,7 @@ Windows (clip.exe / PowerShell).
 """
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import subprocess
@@ -67,6 +68,17 @@ def copy_to_clipboard(text: str) -> bool:
             if res is not None and res.returncode == 0:
                 return True
     return False
+
+
+def copy_via_terminal(text: str) -> bool:
+    """Ask the terminal to set the clipboard (OSC 52), which also works over ssh. True when it was sent:
+    a terminal that does not support it says nothing."""
+    out = sys.__stdout__
+    if out is None or not out.isatty() or len(text) > 74_000:     # longer sequences are dropped by common terminals
+        return False
+    out.write(f"\x1b]52;c;{base64.b64encode(text.encode('utf-8')).decode('ascii')}\x07")
+    out.flush()
+    return True
 
 
 def paste_from_clipboard() -> str:
