@@ -1101,6 +1101,7 @@ async function sendPrompt(again) {
     try { await readEvents(r, view); }
     catch (e) { if (!view.live || myAbort.signal.aborted) throw e; }      // a daemon turn can be followed again
     await followLive(curChat.id, view, myAbort.signal);
+    if (!view.result && !view.live && !view.gap) throw new TypeError('cut');      // Axon ended: its stream just closes
   } catch (e) {
     if (e && e.name === 'AbortError') note = { text: 'stopped' };
     else if (e instanceof TypeError) {         // fetch: nobody there, or the line was cut
@@ -1726,13 +1727,13 @@ function ensureConnected() {
     }
     if (!p.up) {
       setConn(false, 'Axon not running');
-      hint('Axon is not running and could not be started from ' + BROWSER + ' (' + (n.error || 'unknown') + '). ' +
-        'Run `axon browser install` once in a terminal (or start `axon browser`), then reopen this panel.');
+      hint(n.missing ? 'Axon is not running, and ' + BROWSER + ' cannot start it yet. Run `axon browser install` once in a terminal, or start `axon browser`. This panel then connects by itself.'
+        : 'Axon is not running and could not be started (' + (n.error || 'no reason given') + '). Start `axon browser` in a terminal; this panel then connects by itself.');
       return false;
     }
     if (p.old) {
       setConn(false, 'older Axon running');
-      hint('An older Axon is still running. Run `axon browser stop` in a terminal, then reopen this panel.');
+      hint('An older Axon is still running. Run `axon browser stop` in a terminal; this panel then connects by itself.');
       return false;
     }
     return askCode();
@@ -1791,7 +1792,7 @@ function startPolling() {
     const ok = await ensureConnected();
     if (run !== connectRun) return;
     if (ok) {
-      try { if ((await api('/browser/health')).ok) { setConn(true); toWorker({ type: 'connect' }); return; } } catch (e) { /* try again */ }
+      try { if ((await api('/browser/health')).ok) { setConn(true); hinted = false; toWorker({ type: 'connect' }); return; } } catch (e) { /* try again */ }
       setConn(false);
     }
     await sleep(3000);

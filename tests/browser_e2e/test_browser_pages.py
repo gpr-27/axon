@@ -146,3 +146,12 @@ def test_escape_closes_or_stops_but_never_blocks_the_next_message(world):
     p.send("go on")
     wait_for(lambda: "here again" in p.steps(), 20, "the answer")
     assert not p.eval("paused")
+
+
+def test_an_answer_that_is_cut_off_says_so(world, monkeypatch):
+    """Axon was closed in the middle of a turn: its stream ends without a result and without an error."""
+    p = world.panel(world.tab("/"))
+    monkeypatch.setattr(world.bb, "_stream_turn", lambda gen, emit, deeds, turn=None: emit({"type": "text_delta", "text": "Let me"}) or True)
+    p.send("find the cheapest one")
+    wait_for(lambda: "The connection to Axon was lost" in p.steps() and "Try again" in p.steps(), 20, "word of it")
+    assert not p.eval("!!chatAbort")
