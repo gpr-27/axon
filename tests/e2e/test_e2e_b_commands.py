@@ -635,7 +635,7 @@ def test_rewind_list_shows_checkpoint(axon_env: AxonEnv) -> None:
 def test_repl_question_mark_shows_help(axon_env: AxonEnv) -> None:
     """`?` in the REPL prints the keyboard shortcut reference."""
     with start_repl(axon_env) as s:
-        out = repl_cmd(s, "?", r"chat:submit")
-        assert "ctrl-r" in out
+        out = repl_cmd(s, "?", r"(?i)ctrl.r")
+        assert "Ctrl+R" in out or "ctrl-r" in out
         s.sendline("/exit")
         s.wait(10)

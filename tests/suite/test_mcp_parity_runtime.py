@@ -264,9 +264,9 @@ def test_root_level_combinators_are_flattened():
 
 
 def test_invalid_tools_are_left_out_and_reported(server_script: Path, workspace: Path):
-    assert tool_problem({"inputSchema": {"properties": {"bad name!": {}}}})
-    assert tool_problem({"inputSchema": {"properties": {"x" * 65: {}}}})
-    assert tool_problem({"inputSchema": {"type": "object", "properties": {"ok.name-1_": {}}}}) is None
+    assert tool_problem({"name": "t", "inputSchema": {"properties": {"bad name!": {}}}})
+    assert tool_problem({"name": "t", "inputSchema": {"properties": {"x" * 65: {}}}})
+    assert tool_problem({"name": "t", "inputSchema": {"type": "object", "properties": {"ok.name-1_": {}}}}) is None
     conn = _conn(server_script, workspace)
     bridge = MCPToolBridge(workspace)
     try:

@@ -87,11 +87,11 @@ def test_grep_type_filter_and_context(tree: AxonEnv) -> None:
     assert "x.js" in c and "m.py" not in c and "gamma" in c
 
 
-def test_grep_invalid_regex_is_error_result(tree: AxonEnv) -> None:
-    """An invalid regular expression yields an error tool result instead of crashing the agent."""
+def test_grep_invalid_regex_is_searched_as_plain_text(tree: AxonEnv) -> None:
+    """Text that is no regular expression is searched for as it stands, not refused and not a crash."""
     r, ev = run_tools(tree, [("Grep", {"pattern": "(unclosed"})])
     _ok(r)
-    assert results(ev, "Grep")[0]["is_error"]
+    assert not results(ev, "Grep")[0]["is_error"]
 
 
 def test_ls_depth_controls_recursion(tree: AxonEnv) -> None:

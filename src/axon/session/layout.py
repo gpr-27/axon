@@ -303,10 +303,16 @@ here (or under `AXON_HOME`). Nothing is deleted automatically.
 | `logs/` | `axon.log`, `mcp-<server>.log` |
 | `cache/` | regenerable scratch data (reports, key checks); safe to delete |
 | `state/<name>.json` | small remembered choices |
+| `encryption.salt` | salt for encrypting chat text, made only when `AXON_SESSION_PASSPHRASE` is set; keep it with your backups |
 | `phone-devices.json`, `phone-devices.json.lock`, `phone-tls.pem` | phone access: paired phones and the server's key and certificate (owner-only); the empty lock file lets one Axon at a time change the list |
 | `memory.db`, `memory.db-shm`, `memory.db-wal`, `memory.lock` | index of what Axon remembers; the empty lock file lets one Axon at a time change it |
 | `files/` | list of files uploaded to a provider |
 | `bug-reports/` | saved bug reports |
+| `memory-history` | every change to the global memory |
+| `vault.json` | saved keys (owner-only) |
+| `vault.enc` | saved keys, encrypted (owner-only) |
+| `vault-backup` | earlier copies of the saved keys (owner-only) |
+| `memory-backup/<timestamp>/` | memory notes as they were before a change in how they are stored (never deleted) |
 | `backup/<timestamp>/` | originals kept by migrations (never deleted); `migrations/` holds the done-markers |
 | `projects/index.json` | all projects: name, path, last opened, sessions, size (`axon projects`) |
 

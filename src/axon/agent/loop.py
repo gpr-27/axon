@@ -1974,6 +1974,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                 else:
                     follow, cut_text = follow_up.CONTINUE_AFTER_LIMIT, final_text
             elif (turn.stop_reason == "end_turn" and not nudged and tool_schemas and self.settings.mode != "plan"
+                  and getattr(self, "_axon_panel", None) is None     # Axon in Chrome has its own, better reminder
                   and follow_up.announces_a_step(turn.text)):
                 nudged = True
                 self._note_retry(1, 1, 0.0, "the model announced a step and stopped; reminded it to take it", iterations)

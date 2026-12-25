@@ -237,7 +237,7 @@ def test_approval_menu_and_typing_during_a_turn(axon_env: AxonEnv) -> None:
     try:
         s.ask("go")
         s.until("Allow Bash")
-        s.until("Yes, don't ask again")
+        s.until("don't ask again")
         s.wheel(up=True, times=3)
         s.until(r"rows? below")
         time.sleep(0.6)                                       # keys right after the question are dropped on purpose
@@ -382,7 +382,7 @@ def test_a_background_agents_question_is_asked_over_the_idle_prompt(axon_env: Ax
         s.until("main idle now", timeout=20)
         s.until("Allow Write", timeout=20)
         s.until("subagent #1")
-        s.until("Yes, don't ask again")
+        s.until("don't ask again")
         assert "Ask anything" not in s.text()                 # the menu is there instead of the prompt
         time.sleep(0.6)
         s.send("y")

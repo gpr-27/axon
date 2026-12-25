@@ -72,7 +72,7 @@ def test_write_new_file_creates_parents(tool_ctx: ToolContext):
 def test_edit_nonexistent_file(tool_ctx: ToolContext):
     registry = create_default_registry()
     tool = registry.get("Edit")
-    with pytest.raises(ToolError, match="Cannot edit non-existent file"):
+    with pytest.raises(ToolError, match="there is no such file"):
         tool.run({"path": "edit_missing.txt", "old_string": "Hello", "new_string": "Hi"}, tool_ctx)
 
 def test_edit_successful_replacement(tool_ctx: ToolContext):

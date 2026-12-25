@@ -409,6 +409,7 @@ def test_the_phone_code_is_the_last_thing_shown_and_esc_leaves(monkeypatch, caps
     monkeypatch.setattr("axon.commands.common.is_tty", lambda: True)
     monkeypatch.setattr(dash_phone_cmd, "_esc_pressed", lambda _secs: True)
     phone = N(start=lambda ip: None, pairing_url=lambda: "https://phone.example/x", fingerprint="AA:BB", active=True,
+              url="https://phone.example", about={"network": "this Wi-Fi", "notes": [], "others": []}, server=N(conns=N(phones=lambda: [])),
               store=N(all=lambda: []), pairing=N(waiting=lambda: [], code="1"))
     dash_phone_cmd._pair(N(phone=phone), None)
     out = capsys.readouterr().out

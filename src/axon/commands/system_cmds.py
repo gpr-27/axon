@@ -586,7 +586,6 @@ def _main_keys(bindings: dict[str, list[str]]) -> None:
         for keys, text in group:
             print(f"    {WHITE}{keys:<{room}}{RST}  {SLATE}{text}{RST}")
         print()
-    hint("  /keybindings all lists every key, with the names to change them in ~/.axon/keybindings.json")
 
 
 @command("keybindings", category=CAT, description="Keyboard shortcuts in effect (remap in ~/.axon/keybindings.json)",
