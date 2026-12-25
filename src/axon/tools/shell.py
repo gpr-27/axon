@@ -458,6 +458,68 @@ class _DropCwdLine:
         self.out(held)
 
 
+_CUT_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\x07\x1b]*\x1b?|[ -/]*)?\Z")
+
+
+class _Live:
+    """Hands a running command's output to ``ToolContext.on_output``: in order, joined to at most one call per
+    ``EVERY_S``, without colour codes (a code cut in half waits for its rest) and never after :meth:`close`. A carriage
+    return is kept, so a progress line can be redrawn. A flood shows only its latest ``MAX_CHARS`` per call."""
+    EVERY_S = 0.1
+    MAX_CHARS = 32_000
+
+    def __init__(self, callback: Callable[[str], None], sentinel: str) -> None:
+        from axon.agent.state import StopSafeLock
+        self.callback: Callable[[str], None] | None = callback
+        self.lock = StopSafeLock()
+        self.buf = ""
+        self.last = 0.0
+        self.timer: threading.Timer | None = None
+        self.input = _DropCwdLine(sentinel, self._keep)
+
+    def _keep(self, text: str) -> None:
+        self.buf = (self.buf + text)[-self.MAX_CHARS:]
+
+    def add(self, text: str) -> None:
+        with self.lock:
+            if self.callback is None:
+                return
+            self.input.add(text)
+            wait = self.last + self.EVERY_S - time.monotonic()
+            if wait <= 0:
+                self._send()
+            elif self.timer is None:
+                self.timer = threading.Timer(wait, self._on_timer)
+                self.timer.daemon = True
+                self.timer.start()
+
+    def _on_timer(self) -> None:
+        with self.lock:
+            self.timer = None
+            self._send()
+
+    def _send(self) -> None:
+        cut = _CUT_ESCAPE.search(self.buf[-4096:])
+        end = len(self.buf) - len(cut.group(0)) if cut else len(self.buf)
+        text, self.buf = plat.strip_ansi(self.buf[:end]), self.buf[end:]
+        if not text or self.callback is None:
+            return
+        self.last = time.monotonic()
+        try:
+            self.callback(text)
+        except Exception:  # noqa: BLE001 - a screen that cannot show it must not disturb the command
+            self.callback = None
+
+    def close(self) -> None:
+        with self.lock:
+            if self.timer is not None:
+                self.timer.cancel()
+                self.timer = None
+            self.input.close()
+            self._send()
+            self.callback = None
+
+
 def promise(ctx: Any) -> str:
     """What the caller is told about hearing of a command's end, true for this run."""
     agent = getattr(ctx, "agent", None)
@@ -682,6 +744,14 @@ class BashTool(Tool):
 
     # ── execution ─────────────────────────────────────────────────────────
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        live = _Live(ctx.on_output, self._sentinel) if callable(getattr(ctx, "on_output", None)) else None
+        try:
+            return self._run(args, ctx, live)
+        finally:
+            if live is not None:
+                live.close()
+
+    def _run(self, args: dict[str, Any], ctx: ToolContext, live: _Live | None) -> str:
         cmd = str(args.get("command", "")).strip()
         if not cmd:
             raise ToolError("Bash requires a non-empty 'command'.")
@@ -696,9 +766,8 @@ class BashTool(Tool):
             if background_disabled():
                 raise ToolError("Background commands are disabled (AXON_DISABLE_BACKGROUND_TASKS). Run it in the foreground.")
             return self._start_background(cmd, cwd, env, info, ctx)
-        stream_cb = getattr(ctx, "on_output", None)
         proc_box: list[subprocess.Popen[bytes]] = []
-        capture = _Capture(window, stream_cb if callable(stream_cb) else None, spill_after=inline,
+        capture = _Capture(window, live.add if live is not None else None, spill_after=inline,
                            on_overflow=lambda: proc_box and plat.kill_process_tree(proc_box[0]))
         argv = _apply_shell_prefix(sandbox.wrap_argv(self._wrap(cmd, info), ctx.settings))
         not_started: list[Exception] = []
