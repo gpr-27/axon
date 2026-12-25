@@ -24,7 +24,7 @@ from axon import interruptible
 from axon.mcp.transports import SessionExpired, Transport, TransportError, log_path_for
 
 LATEST_PROTOCOL_VERSION = "2025-06-18"
-SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_PAGES = 100
 DISCOVERY_RETRY_DELAYS = (0.25, 0.5, 1.0)   # up to three retries after a transient network/server error
 
@@ -352,8 +352,11 @@ class MCPClient:
 
     def _on_message(self, msg: dict[str, Any]) -> None:
         if "method" not in msg and "id" in msg and ("result" in msg or "error" in msg):
+            answered = msg["id"]
+            if isinstance(answered, str) and answered.isdigit():
+                answered = int(answered)        # some servers send the number back as text
             with self._lock:
-                fut = self._pending.pop(msg["id"], None)
+                fut = self._pending.pop(answered, None) if isinstance(answered, (int, str)) else None
             if fut is None or fut.done():
                 return  # late reply to a cancelled/timed-out request
             if "error" in msg and msg["error"] is not None:
@@ -362,7 +365,7 @@ class MCPClient:
                     code = int(err.get("code", INTERNAL_ERROR) or INTERNAL_ERROR)
                 except (TypeError, ValueError):
                     code = INTERNAL_ERROR
-                fut.set_exception(MCPError(str(err.get("message", "unknown error")), code, err.get("data")))
+                fut.set_exception(MCPError(str(err.get("message") or "the server gave no reason"), code, err.get("data")))
             else:
                 fut.set_result(msg.get("result"))
             return

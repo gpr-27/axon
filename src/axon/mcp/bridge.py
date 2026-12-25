@@ -162,7 +162,7 @@ def _redact(message: str, spec: ServerSpec, resolved: ServerSpec | None = None) 
         shown = f"{origin.scheme}://{origin.netloc}" if origin.scheme else "server"
         message = message.replace(url, shown)
     message = re.sub(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}", r"\1 [REDACTED]", message)
-    message = re.sub(r"(?i)((?:api[_-]?key|token|secret|password|authorization)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]{4,}",
+    message = re.sub(r"(?i)((?:api[_-]?key|token|secret|password|authorization)[\"']?\s*[:=]\s*[\"']?)(?!\$\{)[^\s\"',}]{4,}",
                      r"\1[REDACTED]", message)
     for v in list(spec.headers.values()) + list((resolved.headers if resolved else {}).values()):
         if len(v) >= 8:
@@ -809,6 +809,8 @@ def _meta_schema_problem(schema: dict[str, Any]) -> str | None:
 
 def tool_problem(spec: dict[str, Any]) -> str | None:
     """Why a server tool must be left out (the API would reject its whole request), else None."""
+    if not str(spec.get("name") or "").strip():
+        return "it has no name"
     schema = spec.get("inputSchema")
     if schema is None:
         return None

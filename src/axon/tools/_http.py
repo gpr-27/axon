@@ -7,6 +7,7 @@ import ipaddress
 import os
 import re
 import socket
+import time
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
@@ -24,6 +25,7 @@ USER_AGENT = (
 _PLAIN_HEADERS = ("User-Agent", "Accept", "Accept-Language")
 DEFAULT_TIMEOUT_S = 20.0
 DEFAULT_MAX_BYTES = 5 * 1024 * 1024
+MAX_DOWNLOAD_S = 90.0        # the whole body: a server that sends one byte now and then never meets the per-read timeout
 
 # Test hook: an httpx transport (e.g. httpx.MockTransport) used instead of the network.
 _TRANSPORT: httpx.BaseTransport | None = None
@@ -82,7 +84,8 @@ def _blocked_address(ip: str) -> bool:
     a = _address(ip)
     if a is None:
         return True
-    if isinstance(a, ipaddress.IPv6Address) and (a.sixtofour is not None or a.teredo is not None):
+    if isinstance(a, ipaddress.IPv6Address) and (a.sixtofour is not None or a.teredo is not None
+                                                 or a in ipaddress.ip_network("64:ff9b:1::/48")):      # NAT64 for local use
         return True
     return (a.is_loopback or a.is_private or a.is_link_local or a.is_reserved or a.is_multicast or a.is_unspecified
             or (isinstance(a, ipaddress.IPv4Address) and a in ipaddress.ip_network("100.64.0.0/10")))
@@ -216,6 +219,7 @@ class FetchResult:
     content_type: str
     text: str
     truncated: bool
+    raw: bytes = b""
 
 
 def fetch(
@@ -273,7 +277,11 @@ def _fetch_now(url: str, method: str, data: dict[str, Any] | None, params: dict[
 def _read_response(resp: httpx.Response, max_bytes: int) -> FetchResult:
     buf = bytearray()
     truncated = False
+    deadline = time.monotonic() + MAX_DOWNLOAD_S
     for chunk in resp.iter_bytes():
+        if time.monotonic() > deadline:
+            raise ToolError(f"{resp.url} was still sending after {MAX_DOWNLOAD_S:.0f}s, so the download was stopped "
+                            "(a very slow server, or a live stream).")
         buf.extend(chunk)
         if len(buf) > max_bytes:
             truncated = True
@@ -281,17 +289,23 @@ def _read_response(resp: httpx.Response, max_bytes: int) -> FetchResult:
             break
     ctype = resp.headers.get("content-type", "")
     encoding = resp.encoding or "utf-8"
-    m = re.search(r"charset=([\w\-]+)", ctype, re.I)
+    m = re.search(r"charset=[\"']?([\w\-]+)", ctype, re.I)
     if m:
         encoding = m.group(1)
+    elif buf[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        encoding = "utf-16"
+    elif not buf.startswith(b"\xef\xbb\xbf"):
+        named = re.search(rb"<meta[^>]+charset=[\"']?([\w\-]+)", bytes(buf[:4096]), re.I)     # the page names its own
+        if named and not named.group(1).lower().startswith(b"utf-16"):
+            encoding = named.group(1).decode("ascii")
     try:
         text = bytes(buf).decode(encoding, errors="replace")
     except LookupError:
         text = bytes(buf).decode("utf-8", errors="replace")
-    return FetchResult(str(resp.url), resp.status_code, ctype, text, truncated)
+    return FetchResult(str(resp.url), resp.status_code, ctype, text.removeprefix("\ufeff"), truncated, bytes(buf))
 
 
-_DROP_TAGS = ("script", "style", "noscript", "svg", "iframe", "template", "form", "button", "nav", "footer", "aside")
+_DROP_TAGS = ("script", "style", "noscript", "svg", "iframe", "template", "button", "select", "nav", "footer", "aside")
 
 
 def html_to_text(html: str, base_url: str = "") -> tuple[str, str]:
@@ -302,7 +316,10 @@ def html_to_text(html: str, base_url: str = "") -> tuple[str, str]:
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     for tag in soup(_DROP_TAGS):
         tag.decompose()
-    root = soup.find("main") or soup.find("article") or soup.body or soup
+    articles = soup.find_all("article")
+    root = soup.find("main") or (articles[0] if len(articles) == 1 else None) or soup.body or soup     # several: a list page
+    if len(root.get_text(strip=True)) < 200:
+        root = soup.body or soup
 
     out: list[str] = []
 
@@ -356,34 +373,61 @@ def html_to_text(html: str, base_url: str = "") -> tuple[str, str]:
             out.append("\n```\n" + code.strip("\n") + "\n```\n")
         elif name in ("ul", "ol"):
             for i, li in enumerate(node.find_all("li", recursive=False), 1):
-                bullet = f"{i}." if name == "ol" else "-"
-                t = " ".join(inline(li).split())
-                if t:
-                    out.append("  " * depth + f"{bullet} {t}")
-            out.append("")
+                bullet = "  " * depth + (f"{i}. " if name == "ol" else "- ")
+                if li.find(("pre", "ul", "ol", "table")) is None:
+                    t = " ".join(inline(li).split())
+                    if t:
+                        out.append(bullet + t)
+                    continue
+                at = len(out)                  # a step with a code block or a list in it keeps their lines
+                parts(li, depth + 1)
+                if len(out) > at:
+                    out[at] = bullet + out[at].lstrip()
+            if not depth:
+                out.append("")
         elif name == "table":
             for tr in node.find_all("tr"):
                 cells = [" ".join(inline(td).split()) for td in tr.find_all(["td", "th"])]
                 if any(cells):
                     out.append("| " + " | ".join(cells) + " |")
             out.append("")
-        elif name in ("p", "blockquote", "dd", "dt", "figcaption", "summary"):
+        elif name in ("p", "blockquote", "dd", "dt", "figcaption", "summary") and node.find(("pre", "ul", "ol", "table", "p")) is None:
             t = " ".join(inline(node).split())
             if t:
                 out.append(("> " if name == "blockquote" else "") + t + "\n")
-        elif any(isinstance(c, Tag) and c.name in _BLOCKS for c in node.children):
-            for c in node.children:
-                block(c, depth)
+        elif node.find(_BLOCKS) is not None:
+            parts(node, depth)
         else:
             t = " ".join(inline(node).split())
             if t:
                 out.append(t)
 
-    block(root)
+    def parts(node: Any, depth: int) -> None:
+        """The children of a container: text and links between two blocks stay one line."""
+        line: list[str] = []
+
+        def flush() -> None:
+            t = " ".join("".join(line).split())
+            line.clear()
+            if t:
+                out.append(t)
+
+        for c in node.children:
+            if isinstance(c, Tag) and (c.name in _BLOCKS or c.find(_BLOCKS) is not None):
+                flush()
+                block(c, depth)
+            elif isinstance(c, Tag) or type(c) is NavigableString:      # not a comment
+                line.append(inline(c))
+        flush()
+
+    try:
+        block(root)
+    except RecursionError:        # thousands of nested tags
+        out = [root.get_text("\n", strip=True)]
     text = "\n".join(out)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return title, text
 
 
-_BLOCKS = {"div", "section", "article", "main", "header", "p", "ul", "ol", "table", "pre", "blockquote",
-           "h1", "h2", "h3", "h4", "h5", "h6", "dl", "figure", "details", "body", "li", "nav"}
+_BLOCKS = ["div", "section", "article", "main", "header", "p", "ul", "ol", "table", "pre", "blockquote",
+           "h1", "h2", "h3", "h4", "h5", "h6", "dl", "dt", "dd", "figure", "details", "body", "li", "nav"]

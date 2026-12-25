@@ -210,7 +210,7 @@ def test_edit_errors_are_helpful(reg, ctx, workspace):
     reg.get("Read").run({"path": "h.py"}, ctx)
     with pytest.raises(ToolError, match=r"appears 2 times .*lines 2, 3"):
         reg.get("Edit").run({"path": "h.py", "old_string": "x = 1", "new_string": "x = 2"}, ctx)
-    with pytest.raises(ToolError, match="ignoring whitespace exists at line 2"):
+    with pytest.raises(ToolError, match="differs only in spaces or tabs: line 2"):
         reg.get("Edit").run({"path": "h.py", "old_string": "\tx = 1", "new_string": "y"}, ctx)
     with pytest.raises(ToolError, match="line-number prefix"):
         reg.get("Edit").run({"path": "h.py", "old_string": "     1→def a():", "new_string": "z"}, ctx)
@@ -326,9 +326,9 @@ def test_grep_modes_and_filters(reg, ctx, workspace, backend):
 
 
 def test_grep_invalid_regex(reg, ctx, workspace, backend):
-    (workspace / "a.txt").write_text("x\n", encoding="utf-8")
-    with pytest.raises(ToolError):
-        reg.get("Grep").run({"pattern": "foo(bar"}, ctx)
+    (workspace / "a.txt").write_text("foo(bar\n", encoding="utf-8")
+    out = reg.get("Grep").run({"pattern": "foo(bar"}, ctx)          # no regular expression: searched as plain text
+    assert "a.txt:1:foo(bar" in out and "as plain text" in out
 
 
 def test_ls_listing_and_tree(reg, ctx, workspace):
@@ -504,7 +504,7 @@ def test_doctor_reports_without_leaking_keys(reg, ctx, monkeypatch):
 def test_todowrite_validation(reg, ctx):
     tool = reg.get("TodoWrite")
     with pytest.raises(ToolError, match="invalid status"):
-        tool.run({"todos": [{"content": "a", "status": "done"}]}, ctx)
+        tool.run({"todos": [{"content": "a", "status": "maybe"}]}, ctx)
     with pytest.raises(ToolError, match="empty 'content'"):
         tool.run({"todos": [{"content": " ", "status": "pending"}]}, ctx)
     out = tool.run({"todos": [{"content": "a", "status": "in_progress"}]}, ctx)

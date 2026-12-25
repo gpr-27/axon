@@ -15,7 +15,7 @@ from axon.agent.filechanges import diff_counts
 from axon.agent.state import path_lock
 from axon.errors import StaleFileError, ToolError
 from axon.tools.base import (
-    Tool, ToolContext, bool_arg, capture_checkpoint, default_summary, display_path, human_size, plural, resolve_path,
+    Tool, ToolContext, bool_arg, capture_checkpoint, default_summary, display_path, human_size, missing_hint, plural, resolve_path,
 )
 from axon.tools.textio import (
     TextFile,
@@ -39,6 +39,14 @@ def _atomic_write(target: Path, content: str) -> None:
     atomic_write_text(target, content, encoding="utf-8", newline="")
 
 
+def _save(p: Path, text: str, encoding: str, newline: str) -> None:
+    try:
+        atomic_write_text(p, text, encoding=encoding, newline=newline)
+    except OSError as e:        # read-only folder, full disk, a file where a folder should be, a name that is too long
+        why = "part of the path is a file, not a folder" if isinstance(e, (FileExistsError, NotADirectoryError)) else e.strerror or e
+        raise ToolError(f"Could not write {p}: {why}. Nothing was changed.") from e
+
+
 def check_perforce(p: Path, raw_path: Any) -> None:
     """AXON_PERFORCE_MODE: Perforce clears the owner-write bit on synced files until ``p4 edit`` opens them."""
     if envvars.on("AXON_PERFORCE_MODE") and p.exists() and not (p.stat().st_mode & stat.S_IWUSR):
@@ -47,7 +55,7 @@ def check_perforce(p: Path, raw_path: Any) -> None:
 
 def _load_for_edit(p: Path, raw_path: str, ctx: ToolContext, allow_changed: bool = False) -> TextFile:
     if not p.exists():
-        raise ToolError(f"Cannot edit non-existent file {raw_path}. Use Write to create new files.")
+        raise ToolError(f"Cannot edit {raw_path}: there is no such file{missing_hint(ctx, p)} Use Write to create a new file.")
     if p.is_dir():
         raise ToolError(f"{raw_path} is a directory, not a file.")
     check_perforce(p, raw_path)
@@ -67,7 +75,7 @@ def _write_back(p: Path, text: str, tf: TextFile, ctx: ToolContext) -> str:
     """Save an edited file. Returns a note for the model when a memory file's text was changed on the way."""
     text, note = _guard_memory(p, text, ctx)
     try:
-        atomic_write_text(p, text, encoding=tf.encoding, newline=tf.newline)
+        _save(p, text, tf.encoding, tf.newline)
     except UnicodeEncodeError:
         raise ToolError("The new text contains lone surrogate characters that cannot be encoded; remove them.") from None
     return note
@@ -78,6 +86,23 @@ def _prepare(tf: TextFile, s: str) -> str:
     return normalize_newlines(s) if tf.newline in ("\n", "\r\n") else s
 
 
+def _unescaped(s: str) -> str:
+    return s.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"').replace("\\'", "'")
+
+
+def _whitespace_difference(lines: list[str], wanted: list[str]) -> str:
+    """Names the first line that differs when *wanted* is in the file except for spaces and tabs."""
+    want = [w.strip() for w in wanted]
+    have = [ln.strip() for ln in lines]
+    for i in range(len(lines) - len(wanted) + 1):
+        if have[i] == want[0] and have[i:i + len(want)] == want:
+            k = next((k for k, w in enumerate(wanted) if lines[i + k].rstrip("\r") != w), None)
+            if k is not None:
+                return (f" It differs only in spaces or tabs: line {i + k + 1} of the file is {lines[i + k][:120]!r}, "
+                        f"old_string has {wanted[k][:120]!r}.")
+    return ""
+
+
 def _not_found_hint(text: str, old: str) -> str:
     """Explain why an exact match failed: whitespace/indent differences or line-number prefixes."""
     first = next((ln for ln in old.split("\n") if ln.strip()), "").strip()
@@ -86,12 +111,18 @@ def _not_found_hint(text: str, old: str) -> str:
     if not first:
         return ""
     lines = text.split("\n")
+    differs = _whitespace_difference(lines, old.split("\n"))
+    if differs:
+        return differs
     for idx, ln in enumerate(lines, 1):
         if ln.strip() == first:
             return (
                 f" A line matching the first line of old_string ignoring whitespace exists at line {idx}: "
                 f"{ln.strip()[:80]!r}. Check indentation/tabs and trailing spaces."
             )
+    if "\\" in old and _unescaped(old) in text:
+        return (" old_string is escaped once too often: it holds \\n or \\\" as two characters where the file has a real line "
+                "break or quote. Send the plain text.")
     collapsed_old = " ".join(old.split())
     if collapsed_old and collapsed_old in " ".join(text.split()):
         return " The text exists with different whitespace/line breaks. Copy it exactly from a fresh Read."
@@ -113,7 +144,7 @@ def _match_lines(text: str, needle: str) -> list[int]:
 
 # Typographic quotes as their ASCII forms. One character for one, so positions do not move.
 _QUOTES = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f", "''''\"\"\"\"")
-_TRAILING_WS = re.compile(r"[ \t]+(?=\r?\n)")
+_TRAILING_WS = re.compile(r"[ \t]+(?=\r?\n)|\r(?=\n)")      # also the CR of a CRLF line in a file that mixes line endings
 
 
 def _plain(s: str, at_end: bool) -> tuple[str, list[int]]:
@@ -168,6 +199,11 @@ def _loose_replacement(found: str, old: str, new: str, label: str) -> str:
     while tail < min(len(o), len(n)) - head and o[-1 - tail] == n[-1 - tail]:
         tail += 1
     written = n[head:len(n) - tail]
+    if "\r\n" in found:                       # a file that mixes line endings: these lines end as the replaced ones did
+        ends = [True] * len(written)
+        if written and not tail:
+            ends[-1] = f[-1].endswith("\r")
+        written = [w + "\r" if cr and not w.endswith("\r") else w for w, cr in zip(written, ends)]
     if other_quotes and any(c in _QUOTE_CHARS for line in written for c in line):
         raise ToolError(f"{label}: the file has curly quotes where 'old_string' does not, so the quotes to write are unclear. "
                         f"Nothing was changed; copy the exact text from a fresh Read.")
@@ -257,7 +293,7 @@ def _loose_note(lines: list[int]) -> str:
     if not lines:
         return ""
     return (f" Note: old_string did not match exactly; matched at line {', '.join(map(str, lines))} ignoring quote style "
-            f"and trailing whitespace.")
+            f"and whitespace at line ends.")
 
 
 def _summarize_change(before: str, after: str) -> str:
@@ -330,7 +366,7 @@ class WriteTool(Tool):
         # Content keeps the model's newlines unless the file was uniformly CRLF.
         text = normalize_newlines(content) if newline == "\r\n" else content
         text, memory_note = _guard_memory(p, text, ctx)
-        atomic_write_text(p, text, encoding=encoding, newline=newline if newline == "\r\n" else "")
+        _save(p, text, encoding, newline if newline == "\r\n" else "")
         ctx.file_state.record_read(p)
         n_lines = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
         if not existed:
@@ -389,8 +425,10 @@ class EditTool(Tool):
         raw_path = args.get("path") or args.get("file_path") or ""
         old_str = args.get("old_string")
         new_str = args.get("new_string")
-        if not str(raw_path).strip() or not old_str:
-            raise ToolError("Edit requires 'path' and a non-empty 'old_string'.")
+        if not str(raw_path).strip():
+            raise ToolError("Edit requires 'path'.")
+        if not old_str:
+            raise ToolError("Edit needs the text to replace in 'old_string'. To create a file, or fill an empty one, use Write.")
         if new_str is None:
             raise ToolError("Edit requires 'new_string' (use an empty string to delete text).")
         replace_all = bool_arg(args, "replace_all", False)

@@ -107,8 +107,9 @@ def test_cmd_wrapper_uses_delayed_expansion_unless_bang() -> None:
 def test_extract_cwd(tmp_path: Path) -> None:
     tool = BashTool()
     text = f"output\n{tool._sentinel}{tmp_path}\n"
-    assert tool._extract_cwd(text) == "output"
-    assert tool._cwd == str(tmp_path)
+    seen: list[str] = []
+    assert tool._extract_cwd(text, seen) == "output"
+    assert seen == [str(tmp_path)]
 
 
 def test_process_tool_windows_tasklist_parsing(monkeypatch, tmp_path: Path) -> None:

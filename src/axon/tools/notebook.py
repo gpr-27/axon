@@ -6,6 +6,7 @@ render_notebook below).
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from pathlib import Path
 from typing import Any, ClassVar
@@ -172,12 +173,17 @@ class NotebookEditTool(Tool):
         if args.get("cell_id"):
             cid = str(args["cell_id"])
             idx = next((i for i, c in enumerate(cells) if str(c.get("id")) == cid), None)
+            number = re.fullmatch(r"(?:cell-)?(\d+)", cid)
+            if idx is None and number and int(number.group(1)) < len(cells):     # the number Read shows for the cell
+                idx = int(number.group(1))
             if idx is None:
-                raise ToolError(f"No cell with id '{cid}' in {rel}.")
+                ids = ", ".join(str(c["id"]) for c in cells[:20] if c.get("id"))
+                raise ToolError(f"No cell with id '{cid}' in {rel}. It has {len(cells)} cells"
+                                + (f" with the ids {ids}." if ids else " without ids: use cell_index, counted from 0."))
             if mode == "insert":
                 idx += 1      # insert goes after the target cell
-        elif args.get("cell_index") is not None:
-            idx = _index(args["cell_index"], len(cells), allow_end=(mode == "insert"))
+        elif (number := args.get("cell_index", args.get("cell_number"))) is not None:
+            idx = _index(number, len(cells), allow_end=(mode == "insert"))
 
         if mode == "replace":
             if idx is None:

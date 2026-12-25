@@ -122,6 +122,12 @@ def patch_paths(patch: Any, keep_prefixed: bool = False) -> list[str]:
         return []
     lines = patch.replace("\r\n", "\n").split("\n")
     out: list[str] = []
+    for line in lines:                         # the "*** Update File: x" form names files as they are
+        m = re.match(r"^\*\*\* (?:Add File:|Update File:|Delete File:|Move to:)\s*(.+)$", line)
+        p = m.group(1).split("\t")[0].strip() if m else ""
+        p = p[1:-1] if len(p) >= 2 and p[0] == p[-1] == '"' else p
+        if p and p not in out:
+            out.append(p)
     for i, line in enumerate(lines[:-1]):
         if not (line.startswith("--- ") and lines[i + 1].startswith("+++ ")):
             continue
@@ -167,12 +173,83 @@ def _opens_ansi_c(cmd: str, quote_at: int) -> bool:
     return slashes % 2 == 0
 
 
+_HEREDOC = re.compile(r"""<<(-?)[ \t]*(['"]?)\\?([A-Za-z_]\w*)\2""")
+
+
+def _ends_inside_a_quote(text: str) -> bool:
+    quote, i = None, 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            quote = None if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        i += 1
+    return quote is not None
+
+
+def _as_the_shell_reads(cmd: str) -> str:
+    """``cmd`` for the scanners below: a quote in a comment or a here-document opens nothing (``# don't`` must not
+    hide the next line), and a backslash at the end of a line joins it to the next one."""
+    if "#" not in cmd and "<<" not in cmd and "\\\n" not in cmd:
+        return cmd
+    out, quote, pending = list(cmd), None, []
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\" and quote != "'":
+            if cmd[i + 1:i + 2] == "\n":
+                out[i] = out[i + 1] = ""
+            i += 2
+            continue
+        if quote:
+            if ch == quote or (quote == "$'" and ch == "'"):
+                quote = None
+        elif ch in "'\"":
+            quote = "$'" if ch == "'" and _opens_ansi_c(cmd, i) else ch
+        elif ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+            while i < n and cmd[i] != "\n":
+                if cmd[i] in "'\"\\":
+                    out[i] = " "
+                i += 1
+            continue
+        elif cmd.startswith("<<<", i):
+            i += 3
+            continue
+        elif ch == "<" and (m := _HEREDOC.match(cmd, i)):
+            pending.append((m.group(3), bool(m.group(1))))
+            i = m.end()
+            continue
+        elif ch == "\n" and pending:
+            for word, tabs in pending:
+                start = end = i + 1
+                while end < n:
+                    stop = cmd.find("\n", end)
+                    stop = n if stop < 0 else stop
+                    if (cmd[end:stop].lstrip("\t") if tabs else cmd[end:stop]) == word:
+                        break
+                    end = stop + 1
+                if _ends_inside_a_quote(cmd[start:end]):
+                    for j in range(start, min(end, n)):
+                        if cmd[j] in "'\"":
+                            out[j] = " "
+                stop = cmd.find("\n", end)
+                i = n if stop < 0 else stop
+            pending = []
+            continue
+        i += 1
+    return "".join(out)
+
+
 def split_shell_commands(cmd: str) -> list[str]:
     """Split a shell line into sub-commands on ; && || | & and newlines, honouring quotes."""
     parts: list[str] = []
     buf: list[str] = []
     quote: str | None = None
     i = 0
+    cmd = _as_the_shell_reads(cmd)
     n = len(cmd)
     while i < n:
         ch = cmd[i]
@@ -258,6 +335,7 @@ def redirect_targets(cmd: str) -> list[str]:
 def has_substitution(cmd: str) -> bool:
     """True if the command contains command/process substitution outside single quotes."""
     quote: str | None = None
+    cmd = _as_the_shell_reads(cmd)
     i, n = 0, len(cmd)
     while i < n:
         ch = cmd[i]
@@ -285,7 +363,7 @@ def has_substitution(cmd: str) -> bool:
             return True
         if ch == "$" and i < n and cmd[i] == "(":
             return True
-        if ch in "<>" and i < n and cmd[i] == "(" and quote is None:
+        if (ch in "<>" or (ch == "=" and (i == 1 or cmd[i - 2] in " \t"))) and i < n and cmd[i] == "(" and quote is None:
             return True
     return False
 
@@ -294,6 +372,7 @@ def substitution_bodies(cmd: str) -> list[str]:
     """Inner commands of $( ), backticks, <( ) and >( ) outside single quotes (nesting-aware)."""
     out: list[str] = []
     quote: str | None = None
+    cmd = _as_the_shell_reads(cmd)
     i, n = 0, len(cmd)
     while i < n:
         ch = cmd[i]
@@ -322,7 +401,7 @@ def substitution_bodies(cmd: str) -> list[str]:
             out.append(cmd[i + 1:end])
             i = end + 1
             continue
-        elif ch in "$<>" and i + 1 < n and cmd[i + 1] == "(" and (ch == "$" or quote is None):
+        elif (ch in "$<>" or (ch == "=" and (i == 0 or cmd[i - 1] in " \t"))) and i + 1 < n and cmd[i + 1] == "(" and (ch == "$" or quote is None):
             if ch == "$" and i + 2 < n and cmd[i + 2] == "(":  # $(( arithmetic )) is not a command
                 i += 3
                 continue
@@ -356,40 +435,121 @@ def all_subcommands(cmd: str, _depth: int = 0) -> list[str]:
 _NESTED_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 
 
+_ANSI_C = re.compile(r"(?<!\\)\$'((?:\\.|[^'\\])*)'", re.S)
+
+
+def _plain_quotes(text: str) -> str:
+    """``$'r\\x6d'`` written with ordinary quotes, as shlex reads them."""
+    def plain(m: re.Match[str]) -> str:
+        try:
+            return shlex.quote(m.group(1).encode("latin-1", "backslashreplace").decode("unicode_escape"))
+        except UnicodeDecodeError:
+            return m.group(0)
+    return _ANSI_C.sub(plain, text) if "$'" in text else text
+
+
 def plain_words(sub: str) -> list[str]:
     """The words of one sub-command as the shell reads them: quotes and backslashes removed, and a program
     given by path (``/bin/rm``) named by its last part. Empty when the text cannot be split."""
+    return _named_words(strip_wrappers(bare_simple_command(sub)))
+
+
+def _named_words(text: str) -> list[str]:
     try:
-        words = shlex.split(strip_wrappers(bare_simple_command(sub)), posix=True)
+        words = shlex.split(_plain_quotes(re.sub(r"\$\{IFS\}|\$IFS\b", " ", text)), posix=True)
     except ValueError:
         return []
     if words:
-        words[0] = words[0].rsplit("/", 1)[-1]
+        words[0] = words[0].rsplit("/", 1)[-1].lstrip("=")       # zsh: =rm is rm
     return words
+
+
+# Programs that run the command named in their arguments. Only deny, ask and safety checks look through all of them.
+_RUN_THEIR_ARGUMENTS = frozenset({
+    "timeout", "gtimeout", "time", "nice", "nohup", "stdbuf", "command", "builtin", "noglob", "sudo", "exec", "env", "doas", "setsid",
+    "ionice", "watch", "busybox", "toybox", "coproc", "unbuffer", "caffeinate", "arch", "xcrun", "xargs", "parallel", "strace",
+    "flock", "chroot", "runuser", "chronic", "cgexec", "systemd-run", "nocorrect", "repeat", "-"})
+_GIT_OPTIONS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"})
+_OPTION_OR_NUMBER = re.compile(r"-|[\d.]+[smhd]?$|[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _starts(words: list[str], after_option: bool = False) -> list[int]:
+    """Where the first plain word after ``words[0]`` may be. The word after an option may be the option's value or
+    that first word, so both places count."""
+    found = []
+    for i, w in enumerate(words[1:16], start=1):
+        if _OPTION_OR_NUMBER.match(w):
+            after_option = bool(re.fullmatch(r"-[A-Za-z]|--[\w-]+", w))      # "-n1" and "--n=1" hold their value
+            continue
+        found.append(i)
+        if not after_option:
+            break
+        after_option = False
+    return found
+
+
+def inner_commands(words: list[str], _depth: int = 0) -> list[list[str]]:
+    """What a simple command runs, by other names: the command inside ``setsid``, ``xargs -n1``, ``find -exec`` and the
+    like, and ``git push`` for ``git -C x push``. For deny and ask rules and safety checks, where one reading too
+    many only makes Axon stricter."""
+    if not words or _depth > 4:
+        return []
+    prog = words[0].rsplit("/", 1)[-1]
+    out: list[list[str]] = []
+    if prog in _RUN_THEIR_ARGUMENTS:
+        out = [words[i:] for i in _starts(words, after_option=prog in ("flock", "chroot"))]
+    elif prog == "find":
+        for i, w in enumerate(words):
+            if w in ("-exec", "-execdir", "-ok", "-okdir") and i + 1 < len(words):
+                out.append(words[i + 1:])
+    elif prog == "git" and len(words) > 1 and words[1].startswith("-"):
+        i = 1
+        while i < len(words) and words[i].startswith("-"):
+            i += 2 if words[i] in _GIT_OPTIONS_WITH_VALUE else 1
+        return [["git", *words[i:]]] if i < len(words) else []
+    elif len(words) > 2 and words[1].startswith("-") and prog not in _NESTED_SHELLS:
+        return [[prog, *words[i:]] for i in _starts(words)]
+    for inner in list(out):
+        inner[0] = inner[0].rsplit("/", 1)[-1]
+        out += inner_commands(inner, _depth + 1)
+    return out
 
 
 def nested_shell_payload(sub: str) -> str | None:
     """The text ``bash -c '...'``, ``sh -c ...`` or ``eval ...`` will run, else None. Deny and ask rules read it,
     so ``bash -c 'rm x'`` is as visible as ``rm x``."""
-    words = plain_words(sub)
-    if not words:
-        return None
-    if words[0] == "eval":
-        return " ".join(words[1:]) or None
-    if words[0] not in _NESTED_SHELLS:
-        return None
-    for i, arg in enumerate(words[1:], start=1):
-        if not arg.startswith("-"):
-            return None                        # a script file: its contents are not visible here
-        if not arg.startswith("--") and "c" in arg:
-            return words[i + 1] if i + 1 < len(words) else None
-    return None
+    words, whole = plain_words(sub), _named_words(bare_simple_command(sub))
+    return next((text for w in [words, *inner_commands(whole)] if w and (text := _payload(w))), None)
 
 
-_ENV_ASSIGN = re.compile(r"""^[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\S)*\s+""")
+def _payload(words: list[str]) -> str | None:
+    prog, rest = words[0], words[1:]
+    if prog == "eval":
+        return " ".join(rest) or None
+    if prog == "trap" and len(rest) > 1 and not rest[0].startswith("-"):
+        return rest[0]
+    if prog == "su" and "-c" in rest[:-1]:
+        return rest[rest.index("-c") + 1]
+    if prog not in _NESTED_SHELLS:
+        return None
+    if "<<<" in rest[:-1]:
+        return rest[rest.index("<<<") + 1]
+    i = 0
+    while i < len(rest) and rest[i][:1] in "-+":
+        arg = rest[i]
+        if arg.startswith("-") and not arg.startswith("--") and "c" in arg:
+            i += 1
+            while i < len(rest) and rest[i].startswith("-"):      # bash -c -e 'text'
+                i += 1
+            return rest[i] if i < len(rest) else None
+        i += 2 if arg[1:] in ("o", "O", "-rcfile", "-init-file") else 1
+    return None                                # a script file: its contents are not visible here
+
+
+_ENV_ASSIGN = re.compile(r"""^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s]*\])?\+?=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\S)*\s+""")
 _SAFE_ENV = frozenset({"NODE_ENV", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "NO_COLOR", "FORCE_COLOR", "TERM",
                        "TZ", "CI", "DEBUG", "RUST_BACKTRACE", "RUST_LOG", "PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE",
-                       "GOOS", "GOARCH", "CGO_ENABLED", "PAGER", "GIT_PAGER"})
+                       "GOOS", "GOARCH", "CGO_ENABLED", "PAGER", "GIT_PAGER", "PYTHONUTF8", "COLUMNS"})
 # Wrappers that run their argument as the actual command. xargs counts only with no flags at all.
 _BASH_WRAPPERS = ("timeout", "time", "nice", "nohup", "stdbuf", "command", "builtin", "noglob")
 # Also looked through for deny and ask rules: they run their argument too, and a deny rule should see it.
@@ -449,6 +609,12 @@ def strip_wrappers(cmd: str) -> str:
     return c
 
 
+def _harmless_assignment(text: str) -> bool:
+    name, _, value = text.strip().partition("=")
+    # a pager is a program: only the one that just prints is known to be safe
+    return name in _SAFE_ENV and (not name.endswith("PAGER") or value.strip("'\"") in ("", "cat"))
+
+
 def strip_allow_wrappers(cmd: str) -> str:
     """For allow rules: only the fixed wrapper list, known-safe assignments and flagless xargs."""
     c = cmd.strip()
@@ -456,7 +622,7 @@ def strip_allow_wrappers(cmd: str) -> str:
     while changed:
         changed = False
         m = _ENV_ASSIGN.match(c)
-        if m and c.split("=", 1)[0] in _SAFE_ENV:
+        if m and _harmless_assignment(m.group(0)):
             c, changed = c[m.end():].lstrip(), True
             continue
         inner = _strip_one_wrapper(c, _BASH_WRAPPERS)
@@ -483,9 +649,59 @@ def bare_simple_command(sub: str) -> str:
         c = c[:-2].rstrip()
     if c in _SHELL_ENDERS:
         return ""
-    if re.match(r"^(for|case|select)\b", c):
+    if re.match(r"^(for|select)\b", c):
         return ""                              # the loop header runs nothing itself; its body is the next sub-command
+    if re.match(r"^case\b", c):                # "case x in a) rm y": the first branch is on the header's line
+        head = re.search(r"\sin\b", c)
+        _, branch, body = (c[head.end():].strip().lstrip("(") if head else "").partition(")")
+        return bare_simple_command(body) if branch else ""
     return c
+
+
+_FUNCTION_HEAD = re.compile(r"^(?:function\s+[^\s(){}]+\s*(?:\(\s*\))?|[^\s(){}'\"=$]+\s*\(\s*\))\s*[{(]?\s*")
+_CASE_BRANCH = re.compile(r"""^(?:[^\s()'"\\]|'[^']*'|"[^"]*")+\)\s*(?=\S)""")
+_LEADING_REDIRECT = re.compile(r"""^(?:\d*(?:>>?|<>?|>\|)&?|&>>?)\s*(?:[^\s'"<>]|'[^']*'|"[^"]*")+\s+""")
+_BRACE_WORD = re.compile(r"^\{([^{}]*,[^{}]*)\}$")
+
+
+def restricted_forms(sub: str) -> list[str]:
+    """Every way one sub-command can be read, for deny and ask rules: without the syntax around it (a function head, a
+    ``case`` branch, a redirection in front), without wrappers and quotes, and the command it runs for itself."""
+    c = bare_simple_command(sub)
+    for head in (_FUNCTION_HEAD, _CASE_BRANCH, _LEADING_REDIRECT):
+        rest = head.sub("", c, count=1)
+        if rest != c:
+            c = bare_simple_command(rest)
+    if not c:
+        return []
+    forms = [c, strip_wrappers(c)]
+    for words in (_named_words(c), plain_words(c)):
+        if not words:
+            continue
+        braces = _BRACE_WORD.match(words[0])
+        if braces:                             # {rm,x} is rm x
+            words = braces.group(1).split(",") + words[1:]
+        if re.search(r"[<>]", words[0]):       # rm<x
+            words = [re.split(r"\d*[<>]", words[0])[0], *words[1:]]
+        forms += [strip_wrappers(" ".join(words)), *(" ".join(w) for w in inner_commands(words))]
+    return list(dict.fromkeys(f for f in forms if f))
+
+
+_PLAIN_ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(\S*)$")
+
+
+def _with_variables(subs: list[str]) -> list[str]:
+    """Sub-commands with the variables that the same line sets filled in: ``X=rm; $X y``."""
+    known: dict[str, str] = {}
+    out = []
+    for s in subs:
+        if known and "$" in s:
+            s = re.sub(r"\$\{(\w+)\}|\$(\w+)", lambda m: known.get(m.group(1) or m.group(2), m.group(0)), s)
+        m = _PLAIN_ASSIGNMENT.match(s.strip())
+        if m:
+            known[m.group(1)] = m.group(2).strip("'\"")
+        out.append(s)
+    return out
 
 
 def _command_regex(pat: str) -> re.Pattern[str]:
@@ -510,16 +726,22 @@ def is_unparseable_compound(cmd: str) -> bool:
     return bool(re.search(r"(&&|\|\|)\s*$", cmd.strip()))
 
 
+QUIET_REDIRECT = re.compile(r"(?<!\S)(?:(?:[12]?>>?|&>)\s*/dev/null|2>&1|1>&2|>&2)(?=\s|$)")     # writes no file
+
+
 def prefix_rule_cannot_approve(sub: str) -> bool:
     """Exec wrappers and find with an action run or destroy things a wildcard rule never named."""
     words = sub.split()
     if not words:
         return False
+    if _FUNCTION_HEAD.match(sub):
+        return True                            # "echo () (rm x)" redefines the command the rule names
     prog = words[0].rsplit("/", 1)[-1]
     return prog in EXEC_WRAPPERS or (prog == "find" and any(w in FIND_ACTIONS for w in words[1:]))
 
 
-_READ_COMMANDS = frozenset({"cat", "head", "tail", "less", "more", "wc", "grep", "egrep", "fgrep", "rg", "diff", "stat", "file", "nl", "sort", "uniq", "cut", "od", "xxd", "strings", "md5sum", "sha1sum", "sha256sum", "sha512sum", "base64"})
+_READ_COMMANDS = frozenset({"cat", "head", "tail", "less", "more", "wc", "grep", "egrep", "fgrep", "rg", "diff", "stat", "file", "nl", "sort", "uniq", "cut", "od", "xxd", "strings", "md5sum", "sha1sum", "sha256sum", "sha512sum", "base64",
+                            "tac", "source", ".", "rev", "hexdump", "hd", "cmp", "comm", "paste", "join", "column", "fold", "fmt", "bat", "zcat", "awk", "gawk", "jq", "yq"})
 _WRITE_COMMANDS = frozenset({"tee", "touch", "rm", "rmdir", "mkdir", "truncate", "shred"})
 
 
@@ -533,8 +755,9 @@ def _words(sub: str) -> list[str]:
 def bash_file_targets(cmd: str) -> tuple[list[str], list[str]]:
     """(files read, files written) that a shell line names through commands Axon recognises and redirections."""
     reads, writes = [], list(redirect_targets(cmd))
-    reads += input_redirect_targets(cmd)
-    for sub in all_subcommands(cmd):
+    for text in [cmd, *substitution_bodies(cmd)]:
+        reads += input_redirect_targets(text)
+    for sub in _with_variables(all_subcommands(cmd)):
         c = strip_wrappers(bare_simple_command(sub))
         words = [w for w in _words(re.sub(r"\d*(?:>>?|>\||&>>?|<)\s*\S+", " ", c)) if w]
         if not words:
@@ -542,8 +765,13 @@ def bash_file_targets(cmd: str) -> tuple[list[str], list[str]]:
         prog = words[0].rsplit("/", 1)[-1]
         args = words[1:]
         plain = [a for a in args if not a.startswith("-")]
-        if prog in ("grep", "egrep", "fgrep", "rg") and plain:
-            plain = plain[1:]                  # the pattern
+        if prog in ("grep", "egrep", "fgrep", "rg", "awk", "gawk", "jq", "yq") and plain:
+            plain = plain[1:]                  # the pattern or program
+        if prog == "dd":
+            reads += [a[3:] for a in args if a.startswith("if=")]
+            writes += [a[3:] for a in args if a.startswith("of=")]
+        if prog == "git" and "--no-index" in args:
+            reads += plain[1:]
         if prog in _READ_COMMANDS:
             reads += plain
         elif prog in _WRITE_COMMANDS:
@@ -720,7 +948,8 @@ def path_matches(pattern: str, path: str, workspace: Path | None = None, *, anch
     file it resolves to to match; a deny or ask rule needs either."""
     if pattern.strip() in ("*", "**"):
         return True
-    raw = Path(path.strip()).expanduser()
+    from axon.permissions.paths import _expand
+    raw = _expand(path)          # "~+/x" or "~nobody/x" must not raise
     if not raw.is_absolute():
         raw = (Path(workspace) if workspace is not None else Path.cwd()) / raw
     requested, resolved = _requested_posix(raw), _abs_posix(raw)
@@ -736,6 +965,12 @@ def path_matches(pattern: str, path: str, workspace: Path | None = None, *, anch
         return False
     folded = [fold(p) for p in patterns]
     return any(_one_pattern_matches(p, fold(t)) for p in folded for t in (requested, resolved))
+
+
+def web_address(url: Any) -> str:
+    """The address WebFetch goes to: ``x.com/page`` and ``www.x.com`` are https addresses without their beginning."""
+    text = str(url or "").strip()
+    return "https://" + text if re.match(r"[\w-]+(\.[\w-]+)*\.[A-Za-z]{2,}\.?(:\d+)?([/?#]|$)", text) else text
 
 
 def domain_matches(rule_domain: str, host: str) -> bool:
@@ -814,6 +1049,7 @@ class Rule:
     pattern: str | None = None
     # Where a /path pattern anchors. None: the workspace (project and local files, flags, session rules).
     anchor: Path | None = field(default=None, compare=False)
+    exact: bool = False       # a Bash allow rule for this one command text, where a * is only a *
 
     def __str__(self) -> str:
         return f"{self.tool}({self.pattern})" if self.pattern else self.tool
@@ -836,6 +1072,8 @@ class Rule:
         restrict = kind != "allow"
         if not _tool_selector_matches(self.tool, tool_name, kind, server):
             return False
+        if self.exact:
+            return tool_name == "Bash" and str(args.get("command", "")).strip() == self.pattern
         if not self.pattern or self.pattern.strip() == "*":
             return True
         pat = self.pattern.strip()
@@ -862,16 +1100,8 @@ class Rule:
             if restrict:
                 if whole:
                     return True
-                for s in all_subcommands(cmd):
-                    s = bare_simple_command(s)
-                    if not s:
-                        continue
-                    if _command_matches(pat, s) or _command_matches(pat, strip_wrappers(s)):
-                        return True
-                    words = plain_words(s)     # '/bin/rm x', '\rm x' and 'r"m" x' are all rm
-                    if words and _command_matches(pat, strip_wrappers(" ".join(words))):
-                        return True
-                return False
+                return any(_command_matches(pat, form) for s in _with_variables(all_subcommands(cmd))
+                           for form in restricted_forms(s))      # '/bin/rm x', '\rm x' and 'r"m" x' are all rm
             if is_unparseable_compound(cmd):
                 return False
             # A rule that is literally the whole line approves it. With a * in it the rule reads as a pattern,
@@ -882,6 +1112,8 @@ class Rule:
                 return False
             subs = [bare_simple_command(s) for s in split_shell_commands(cmd)]
             subs = [s for s in subs if s]
+            # "| tail -20" only trims what the allowed command printed, so it needs no rule of its own.
+            subs = [s for s in subs if not output_filter(s)] or subs
             return bool(subs) and all(sub_allowed_by(pat, s) for s in subs)
 
         if tool_name == "Task":      # Agent(Explore): match the subagent type
@@ -889,11 +1121,15 @@ class Rule:
             return fnmatch.fnmatchcase(kind_name, pat.lower())
 
         if pat.startswith("domain:"):
-            url = str(args.get("url", "")).strip()
-            if url.startswith("www."):
-                url = "https://" + url         # WebFetch fetches "www.x.com/..." as https://www.x.com/...
-            host = urlparse(url).hostname or ""
-            return domain_matches(pat[len("domain:"):], host)
+            return domain_matches(pat[len("domain:"):], urlparse(web_address(args.get("url"))).hostname or "")
+
+        if tool_name == "Git":
+            sub, extra, folder = git_call(args)
+            if kind == "allow" and folder:
+                return False                   # another repository than the one the rule was made for
+            sent = [str(x) for x in [args.get("subcommand", ""), *(args.get("args") or [])] if x]
+            if any(_command_matches(pat, " ".join(line)) for line in ([sub, *extra], sent)):
+                return True
 
         paths = tool_paths(tool_name, args, keep_prefixed=restrict)
         if paths:
@@ -904,15 +1140,19 @@ class Rule:
             hits = [path_matches(pat, p, workspace, anchor=self.anchor, kind=kind) for p in paths]
             return any(hits) if restrict else all(hits)
 
-        if tool_name == "Git":
-            line = " ".join(str(x) for x in [args.get("subcommand", "")] + list(args.get("args", []) or []) if x)
-            return _command_matches(pat, line)
-
         # Generic: match any string argument
         for v in args.values():
             if isinstance(v, str) and fnmatch.fnmatchcase(v, pat):
                 return True
         return False
+
+
+# head, tail, wc and grep with options and a pattern but no file: they can only read what is piped to them.
+_OUTPUT_FILTER = re.compile(r"""^(?:(?:head|tail)(?:\s+-n)?(?:\s+[-+]?\d+)?|wc(?:\s+-[lwc]+)?|grep(?:\s+-[ivEcnwo]+)*\s+(?:'[^']*'|"[^"$`]*"|\w[\w.:/-]*))$""")
+
+
+def output_filter(sub: str) -> bool:
+    return bool(_OUTPUT_FILTER.match(QUIET_REDIRECT.sub("", sub).strip()))
 
 
 def sub_allowed_by(pattern: str, sub: str) -> bool:

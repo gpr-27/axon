@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import copy
 import inspect
+import os
 import re
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar, Literal, TYPE_CHECKING
+from typing import Any, Callable, ClassVar, Literal, TYPE_CHECKING
 
 from axon.config import Settings
 from axon.agent.state import FileState, TodoState
@@ -35,6 +36,8 @@ class ToolContext:
     images: list[Any] = field(default_factory=list)  # ImageRef(s) a tool wants carried with its result
     approved: bool = False  # a person answered yes to this very call
     cancelled: threading.Event | None = None  # set when the user stopped the turn: a tool that waits or loops ends early
+    # Called with a running command's output as it arrives (see shell._Live), from another thread, until the tool returns.
+    on_output: Callable[[str], None] | None = None
 
 
 class Tool(ABC):
@@ -166,6 +169,30 @@ def resolve_path(ctx: ToolContext, raw: str | Path, *, allow_git_read: bool = Fa
     # Models sometimes send quoted paths or file:// URIs; the permission engine reads them the same way.
     raw_s = _paths.clean_path_arg(raw_s)
     return _call_resolver(_paths.resolve_in_workspace, ctx.workspace, raw_s, allow_git_read)
+
+
+def missing_hint(ctx: ToolContext, p: Path) -> str:
+    """What to try when *p* does not exist: a name that ends in a space, a similar name beside it, the same name
+    elsewhere in the project, or at least which folder relative paths start from."""
+    if os.path.lexists(p.parent / f"{p.name} "):
+        return f". There is a '{p.name} ' whose name ends in a space: write the path with a slash after it, as in '{p.name} /'."
+    if p.is_symlink():
+        return f". It is a link to '{os.readlink(p)}', which does not exist."
+    stem = p.stem.lower()
+    try:
+        near = sorted(c.name for c in p.parent.iterdir() if c.stem.lower() == stem or (len(stem) > 2 and stem in c.name.lower()))
+    except OSError:
+        near = []
+    if near:
+        return f". Did you mean: {', '.join(near[:5])}?"
+    try:
+        from axon.tools._files import workspace_files
+        same = [f for f in workspace_files(ctx.workspace) if f.rsplit("/", 1)[-1].lower() == p.name.lower()]
+    except OSError:
+        same = []
+    if same:
+        return f". The project has: {', '.join(same[:5])}."
+    return f". Relative paths start from the project folder, {ctx.workspace}."
 
 
 def display_path(p: Path, workspace: Path) -> str:
