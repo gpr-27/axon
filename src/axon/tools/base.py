@@ -10,7 +10,7 @@ import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar, Literal, TYPE_CHECKING
+from typing import Any, Callable, ClassVar, Literal, TYPE_CHECKING
 
 from axon.config import Settings
 from axon.agent.state import FileState, TodoState
@@ -35,6 +35,7 @@ class ToolContext:
     images: list[Any] = field(default_factory=list)  # ImageRef(s) a tool wants carried with its result
     approved: bool = False  # a person answered yes to this very call
     cancelled: threading.Event | None = None  # set when the user stopped the turn: a tool that waits or loops ends early
+    on_output: Callable[[str], None] | None = None
 
 
 class Tool(ABC):

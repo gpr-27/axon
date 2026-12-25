@@ -316,6 +316,8 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self.checkpoints = checkpoints or CheckpointManager(settings.workspace)
         self.on_event = on_event
         self.on_approval = on_approval
+        # (call id, text) of a running tool's output so far. A subagent has its own: a screen that shows it sets it there.
+        self.on_tool_output: Callable[[str, str], None] | None = None
         self.agent_name = agent_name
         self.is_subagent = agent_name != "main"
         self.extra_system = extra_system
