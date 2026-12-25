@@ -446,7 +446,7 @@ class EventLog:
     def append(self, etype: str, data: dict[str, Any], ts: float | None = None, seq: int | None = None) -> None:
         """Add an event. *seq* is its number in the live stream; without one the record counts on by itself."""
         with self.lock:
-            if etype == "tool_write":                         # live progress only: the tool card is the record
+            if etype in ("tool_write", "tool_output"):        # live progress only: the tool card is the record
                 return
             if etype in ("text_delta", "thinking_delta"):      # one line per burst of text, not per fragment
                 p, now = self._pending, ts or time.time()
@@ -586,6 +586,9 @@ class Runtime:
         self.key = key
         self.agent = agent
         self.workspace = Path(workspace)
+        self.live_out: dict[str, dict[str, Any]] = {}      # commands that run now: what they printed last
+        self._out_lock = threading.Lock()
+        self._output_orig: Callable[[str, str], None] | None = None
         self.external = external
         self.hub = EventHub()
         self.core = core or RuntimeCore(Store(clean=EventLog._clean))      # without a server: the same tables, in memory
@@ -813,6 +816,8 @@ class Runtime:
         self.agent.on_held_event = self._publish      # a fan-out holds events back from the terminal, not from the page
         self.agent.on_held_replay = self._terminal_only
         self.agent.background_mirror = self._publish  # Ctrl+B takes on_event; the page goes on following
+        self._output_orig = getattr(self.agent, "on_tool_output", None)
+        self.agent.on_tool_output = self._tool_output
         self.attached = True
         self.hear_notifications()
         self.hook_turns()
@@ -849,6 +854,8 @@ class Runtime:
             if run is None:
                 run = self._new_run("terminal" if self.external else "agent", [])
             self.run_id = run
+            with self._out_lock:
+                self.live_out.clear()             # of calls that a Stop cut short
             try:
                 if self.agent.__dict__.get("_turn_origin") == "agent":      # started by subagents: nobody typed it
                     self.hub.emit("note", {"message": shown or "Reading messages from subagents"})
@@ -920,6 +927,8 @@ class Runtime:
             self.agent.on_held_event = None
             self.agent.on_held_replay = None
             self.agent.background_mirror = None
+            if getattr(self.agent, "on_tool_output", None) == self._tool_output:
+                self.agent.on_tool_output = self._output_orig
         self.unhook_turns()
         self.attached = False
 
@@ -953,8 +962,45 @@ class Runtime:
         except Exception:
             pass
 
+    OUTPUT_TAIL = 2000        # what the page shows of a command that still runs: its last lines
+
+    def _tool_output(self, call_id: str, chunk: str) -> None:
+        """New output of a running command. Every event holds the whole tail, so one that is missed costs nothing, and they
+        come less often the longer the command runs, so a talkative one does not push the turn out of the replay buffer."""
+        if self._output_orig is not None:
+            self._output_orig(call_id, chunk)
+        with self._out_lock:
+            o = self.live_out.setdefault(call_id, {"raw": "", "lines": 0, "t0": time.monotonic(), "at": 0.0, "timer": None})
+            o["lines"] += chunk.count("\n")
+            o["raw"] = (o["raw"] + chunk)[-4 * self.OUTPUT_TAIL:]
+            now = time.monotonic()
+            wait = o["at"] + (0.25 if now - o["t0"] < 20 else 1.0 if now - o["t0"] < 120 else 3.0) - now
+            if o["timer"] is None and wait > 0:
+                o["timer"] = t = threading.Timer(wait, self._send_output, (call_id,))
+                t.daemon = True
+                t.start()
+        if wait <= 0:
+            self._send_output(call_id)
+
+    def _send_output(self, call_id: str) -> None:
+        with self._out_lock:
+            o = self.live_out.get(call_id)
+            if o is None:                                 # it has ended meanwhile
+                return
+            o["timer"], o["at"] = None, time.monotonic()
+            shown = self._output_event(call_id, o)
+        self.hub.emit("tool_output", shown)
+
+    def _output_event(self, call_id: str, o: dict[str, Any]) -> dict[str, Any]:
+        from axon.features.dashboard import redact_text
+        lines = [ln.rstrip("\r").rsplit("\r", 1)[-1] for ln in strip_ansi(o["raw"]).split("\n")]      # a progress bar shows its newest state
+        return {"id": call_id, "text": redact_text("\n".join(lines))[-self.OUTPUT_TAIL:], "lines": o["lines"]}
+
     def _publish(self, ev: Any) -> None:
         """Send one agent event to the page."""
+        if type(ev).__name__ == "ToolExecutionResult":
+            with self._out_lock:
+                self.live_out.pop(str(getattr(ev, "id", "")), None)
         self._publish_live_write(ev)
         try:
             d = web_event(ev)
@@ -1070,7 +1116,11 @@ class Runtime:
                 "sandbox": bool(getattr(s, "sandbox_enabled", False)),
                 "goal": self._goal_state(), "budget": self._budget_state(),
                 "suggestion": str(getattr(a, "next_suggestion", "") or ""),
-                "run": self.run_id or "", "unsent": self.unsent()}
+                "run": self.run_id or "", "unsent": self.unsent(), "output": self._outputs()}
+
+    def _outputs(self) -> list[dict[str, Any]]:
+        with self._out_lock:
+            return [self._output_event(i, o) for i, o in self.live_out.items()] if self.busy else []
 
     def unsent(self) -> list[dict[str, Any]]:
         """Messages a crash left behind: the page shows them, and the person sends them or takes them back."""
@@ -1194,9 +1244,19 @@ class Runtime:
         import json
         shown, total = _cap(json.dumps(args, ensure_ascii=False, default=str), 6000)
         hard = bool(getattr(decision, "hard", False))     # an ask that must come back every time
-        choice = str(self._wait_for("approval", {"tool": tool, "input": shown, "truncated": total > 6000, "hard": hard,
+        perms = getattr(self.agent, "permissions", None)
+        try:                                              # what "in this chat" and "always" cover, worked out where it is applied
+            rule = "" if hard else str(perms.narrow_rule_for(tool, args, Path(self.agent.settings.workspace)))
+        except Exception:
+            rule = ""
+        chat_rule = "Edit" if rule.startswith("Edit(") else rule      # file changes as a whole, but never every command
+        choice = str(self._wait_for("approval", {"tool": tool, "input": shown, "truncated": total > 6000, "hard": hard, "rule": rule, "chat_rule": chat_rule,
                                                  "reason": str(getattr(decision, "reason", "") or ""),
                                                  "args": _small_args(args)}, "deny", (tool, args)))
+        if choice == "always" and chat_rule:
+            with contextlib.suppress(Exception):
+                perms.add_session_rule("allow", chat_rule)
+            return "once"
         return "once" if hard and choice in ("always", "rule") else choice
 
     def answer(self, aid: str, choice: str, by: str = THIS_COMPUTER, args_hash: str | None = None) -> None:

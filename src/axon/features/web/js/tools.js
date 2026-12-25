@@ -214,7 +214,7 @@ async function signOutElsewhere() {
 function openPalette() {
   if (document.querySelector('.palette')) return;
   const scrim = h('div', { class: 'scrim top2', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Command palette' });
-  const input = h('input', { type: 'text', placeholder: 'Type a command or page...', 'aria-label': 'Command palette' }); const list = h('div', { class: 'list' });
+  const input = h('input', { type: 'text', placeholder: 'Go to a chat, a page or a command', 'aria-label': 'Command palette' }); const list = h('div', { class: 'list' });
   const box = h('div', { class: 'palette' }, input, list); scrim.append(box); document.body.append(scrim);
   scrim.addEventListener('click', (e) => { if (e.target === scrim) scrim.remove(); });
   let items = [], sel = 0;
@@ -222,7 +222,8 @@ function openPalette() {
     ...NAV_PANELS.filter(navOpen).map(([id, label, , help]) => ({ label: 'Open ' + label, hint: help, run: () => { location.hash = '#/' + id; } })), ...(typeof projPaletteItems === 'function' ? projPaletteItems() : [])];
   pages.push({ label: 'Open Tasks', hint: 'scheduled and background tasks', run: () => wbOpen('tasks') });
   if (IS_LOOPBACK_WB()) pages.push({ label: 'Sign out everywhere', hint: 'every other browser and all phones; this browser stays signed in', run: signOutElsewhere });
-  allCommands().then((c) => { items = [...pages, ...c.map(x => ({ label: x.name, hint: x.description, cmd: x }))]; draw(); }).catch(() => { items = pages; draw(); });
+  pages.push(...AX.rows.map(r => ({ label: r.title || 'New chat', hint: 'chat' + (r.archived ? ', archived' : '') + (r.updated ? ', ' + age(r.updated) : ''), run: () => { location.hash = '#/chat/' + encodeURIComponent(r.id); } })));
+  allCommands().then((c) => { items = [...pages.filter(i => !/^chat/.test(i.hint)), ...pages.filter(i => /^chat/.test(i.hint)), ...c.map(x => ({ label: x.name, hint: x.description, cmd: x }))]; draw(); }).catch(() => { items = pages; draw(); });
   function matches() { const q = input.value.toLowerCase().trim(); return items.filter(i => !q || i.label.toLowerCase().includes(q.replace(/^\//, '')) || (i.hint || '').toLowerCase().includes(q)).slice(0, 40); }
   function draw() { const m = matches(); sel = Math.min(sel, Math.max(0, m.length - 1)); list.replaceChildren(...m.map((i, k) => h('div', { class: 'it', 'aria-selected': String(k === sel), onclick: () => choose(i) }, h('b', null, i.label), h('span', null, i.hint || '')))); }
   function choose(i) { scrim.remove(); if (i.run) return i.run(); if (i.cmd.terminal_only) { toast(i.cmd.terminal_only); return; } location.hash = '#/commands'; setTimeout(() => { const el = [...document.querySelectorAll('.cmd-list .c b')].find(b => b.textContent === i.cmd.name); el && el.parentElement.click(); }, 400); }
@@ -321,7 +322,7 @@ document.addEventListener('keydown', (e) => {
     if (!open && !e.defaultPrevented && UI.active && UI.active.route === 'chat' && C && C.st && C.st.busy && (e.target === C.ta || !ownsKeys(e.target))) { e.preventDefault(); stopTurn(C); }
     document.querySelector('.scrim')?.remove(); return;
   }
-  const t = e.target, typing = ownsKeys(t);
+  const t = e.target, typing = ownsKeys(t) || !!(t && t.closest && t.closest('.approve'));      // letters typed at a request are not shortcuts
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === '/') { e.preventDefault(); const s = document.getElementById('search') || document.querySelector('.composer textarea'); if (s) s.focus(); else { location.hash = '#/sessions'; setTimeout(() => document.getElementById('search')?.focus(), 400); } return; }
   if (e.key === '?') { e.preventDefault(); helpModal(); return; }

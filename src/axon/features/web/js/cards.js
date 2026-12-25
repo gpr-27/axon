@@ -13,7 +13,10 @@ const AX_SENT = {
   consult_advisor: () => 'Asked the advisor model', ToolSearch: (i) => 'Looked up tools' + (i.query ? ' for ' + axQ(i.query) : ''), CheckpointList: () => 'Listed checkpoints', CheckpointUndo: () => 'Restored a checkpoint', Doctor: () => 'Checked the setup',
 };
 function axQ(v) { const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); return s ? '“' + (s.length > 70 ? s.slice(0, 70) + '…' : s) + '”' : 'something'; }
-function axPath(i, k) { const p = (i && (i[k || 'file_path'] || i.path || i.file_path || i.notebook_path)) || ''; return p ? String(p).split(/[\\/]/).slice(-3).join('/') : 'the project folder'; }
+function axPath(i, k) {
+  const p = String((i && (i[k || 'file_path'] || i.path || i.file_path || i.notebook_path)) || ''), rel = relPath(p);
+  return !p || p === '.' || p === (state.ws || {}).workspace ? 'the project folder' : rel !== p ? rel : p.split(/[\\/]/).slice(-3).join('/');
+}
 function axPlural(n, w) { return n + ' ' + (n === 1 ? w : /(ch|sh|s|x)$/.test(w) ? w + 'es' : w + 's'); }
 function axLines(s) { return s ? String(s).replace(/\n$/, '').split('\n').length : 0; }
 function axCount(oldS, newS) {   // added and removed lines between two texts, by multiset difference (cheap, no LCS)
@@ -107,11 +110,6 @@ function axMark(parent, text, pattern) {   // highlight pattern matches inside p
 function axView(model) {
   const d = model.data;
   if (model.kind === 'tests') return axBar(d.tests);
-  if (model.kind === 'diff') {
-    const box = h('div', { class: 'cview' }, h('div', { class: 'muted' }, '+' + d.added + ' added, −' + d.removed + ' removed'));
-    for (const p of d.parts.slice(0, 20)) box.append(diffEl(lineDiff(p.old, p.nw)));
-    return box;
-  }
   if (model.kind === 'grep') {
     const box = h('div', { class: 'cview gview' });
     for (const x of d.hits.slice(0, 200)) { const row = h('div', { class: 'ghit' }, h('span', { class: 'gl' }, x.file + (x.line ? ':' + x.line : ''))); if (x.text) { const t = h('span', { class: 'gt' }); axMark(t, x.text.trim(), d.pattern); row.append(' ', t); } box.append(row); }
@@ -127,10 +125,14 @@ function axView(model) {
   return null;
 }
 // The sentence of a row while its tool is still running (no output yet to describe).
-function axRunning(name, input) {
+function axRunning(name, input, asking) {
   const i = input && typeof input === 'object' ? input : {}; const fn = AX_SENT[name]; let s = '';
   if (fn) { try { s = fn(i); } catch (e) { s = ''; } }
   if (!s) { const mm = /^mcp__(.+?)__(.+)$/.exec(name || ''); s = mm ? 'Called ' + mm[2].replace(/_/g, ' ') + ' on the ' + mm[1] + ' server' : 'Used ' + (name || 'a tool'); }
+  if (asking) {
+    const DO = { Ran: 'run', Read: 'read', Wrote: 'write', Edited: 'edit', Searched: 'search', Listed: 'list', Fetched: 'fetch', Used: 'use', Called: 'call', Applied: 'apply', Changed: 'change', Made: 'make', Stopped: 'stop' };
+    const w = s.split(' ')[0]; return DO[w] ? 'Wants to ' + DO[w] + s.slice(w.length) : 'Waits for your answer';
+  }
   return s.replace(/^Ran /, 'Running ').replace(/^Read /, 'Reading ').replace(/^Wrote /, 'Writing ').replace(/^Edited /, 'Editing ').replace(/^Searched /, 'Searching ').replace(/^Listed /, 'Listing ').replace(/^Fetched /, 'Fetching ');
 }
 // One duration format for the whole turn view. Nothing known -> nothing shown; under 0.1 s -> "<0.1s".
@@ -205,8 +207,9 @@ function axMainInput(name, inp) {
   const box = h('div', { class: 'axmain' });
   const path = inp.file_path || inp.path || inp.notebook_path;
   if (typeof inp.command === 'string') { box.append(h('pre', { class: 'out nolink cmd' }, inp.command)); return box; }
-  if (typeof inp.old_string === 'string' && typeof inp.new_string === 'string') { box.append(h('div', { class: 'kv1' }, h('span', { class: 'k' }, 'file'), h('span', null, String(path || ''))), diffEl(lineDiff(inp.old_string, inp.new_string), '--- ' + (path || 'file'))); return box; }
-  if (typeof inp.content === 'string') { box.append(h('div', { class: 'kv1' }, h('span', { class: 'k' }, 'file'), h('span', null, String(path || ''))), axPager(inp.content.replace(/\n$/, '').split('\n'), axPlainLine, 'out nolink', 4, true)); return box; }
+  if (typeof inp.old_string === 'string' && typeof inp.new_string === 'string') { box.append(h('div', { class: 'kv1' }, h('span', { class: 'k' }, 'file'), h('span', null, relPath(path))), diffEl(lineDiff(inp.old_string, inp.new_string))); return box; }
+  if (Array.isArray(inp.edits)) { box.append(h('div', { class: 'kv1' }, h('span', { class: 'k' }, 'file'), h('span', null, relPath(path))), ...inp.edits.slice(0, 20).map(e => diffEl(lineDiff(String((e || {}).old_string || ''), String((e || {}).new_string || ''))))); return box; }
+  if (typeof inp.content === 'string') { box.append(h('div', { class: 'kv1' }, h('span', { class: 'k' }, 'file'), h('span', null, relPath(path))), axPager(inp.content.replace(/\n$/, '').split('\n'), axPlainLine, 'out nolink', 4, true)); return box; }
   const keys = Object.keys(inp);
   if (!keys.length) { box.append(h('div', { class: 'muted' }, '(no arguments)')); return box; }
   for (const k of keys) { const v = inp[k]; const t = typeof v === 'string' ? v : JSON.stringify(v); box.append(h('div', { class: 'kv1' }, h('span', { class: 'k' }, k), h('span', null, t.length > 400 ? t.slice(0, 400) + '…' : t))); }

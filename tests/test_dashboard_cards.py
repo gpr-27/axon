@@ -46,7 +46,7 @@ var lsGet=()=>null, lsSet=()=>{}, toast=()=>{}, usd=(x)=>'$'+x, onLeave=()=>{}, 
 def run_js(body: str, tasks: bool = False) -> object:
     # `tasks`: the notification sending (axnTell/axnTurnEnd) now lives in the Tasks script, so a real page always has it.
     stubs = "var api=async()=>({runs:[]}),dur=(x)=>x+'s',tkStatusWord=(x)=>x,setInterval=()=>1,setTimeout=()=>1; document.addEventListener=()=>{};\n" if tasks else ""
-    src = HARNESS + JS_CARDS + "\n" + (stubs + JS_TASKS if tasks else "") + "\n" + body
+    src = HARNESS + "const state = { ws: { workspace: '/w' } }; function relPath(p) { return p.startsWith('/w/') ? p.slice(3) : p; } function axTitle() {}\n" + JS_CARDS + "\n" + (stubs + JS_TASKS if tasks else "") + "\n" + body
     p = subprocess.run(["node", "-"], input=src, capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout)

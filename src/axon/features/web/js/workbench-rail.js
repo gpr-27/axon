@@ -24,8 +24,9 @@ async function wbFetch(key, url, ttl, set, C) {
 function wbRailData(C) {
   const st = C.st || {}; const busy = !!st.busy; const sig = (C.steps || []).length + ':' + busy + ':' + ((st.context || {}).used || 0);
   const sidq = encodeURIComponent(C.sid || '');
-  if (C.sid) { const force = C.wbSig !== sig; C.wbSig = sig; if (force) { WB_BUSY.ctx = Object.assign(WB_BUSY.ctx || { on: false }, { t: 0 }); WB_BUSY.usage = Object.assign(WB_BUSY.usage || { on: false }, { t: 0 }); }   // a turn starting or ending also refreshes the spending
-    wbFetch('ctx', '/api/workbench/context?session=' + sidq, busy ? 2500 : 20000, (d) => { WB.ctx = d.none ? null : d; const n = WB.nodes.memory; if (n && n.P.redraw) n.P.redraw(); }, C);
+  const other = WB.ctxSid !== C.sid; if (other) { WB.ctxSid = C.sid; WB.ctx = null; WB.ctxNone = false; }      // never the numbers of the chat shown before
+  if (C.sid) { const force = other || C.wbSig !== sig; C.wbSig = sig; if (force) { WB_BUSY.ctx = Object.assign(WB_BUSY.ctx || { on: false }, { t: 0 }); WB_BUSY.usage = Object.assign(WB_BUSY.usage || { on: false }, { t: 0 }); }   // a turn starting or ending also refreshes the spending
+    wbFetch('ctx', '/api/workbench/context?session=' + sidq, busy ? 2500 : 20000, (d) => { if (WB.ctxSid !== C.sid) { WB_BUSY.ctx.t = 0; return; } WB.ctx = d.none ? null : d; WB.ctxNone = !!d.none; const n = WB.nodes.memory; if (n && n.P.redraw) n.P.redraw(); }, C);
     wbFetch('usage', '/api/workbench/usage?session=' + sidq, 45000, (d) => { WB.lim = d; }, C); }
   wbFetch('conn', '/api/workbench/connectors', 20000, (d) => { WB.conn = d; }, C);
   wbFetch('chg', '/api/workbench/changes', busy ? 5000 : 15000, (d) => { WB_CHG = d; wbSyncGit(d); }, C);
@@ -70,7 +71,7 @@ function wbContextSection(C, sec) {
   const st = C.st || {}; const d = WB.ctx; const real = st.context || {};
   if (!d) {
     const w = real.window; return sec('Context', w ? [h('div', { class: 'cx-head' }, h('b', null, real.pct + '% used'), h('span', { class: 'muted num' }, wbTok(real.used) + ' / ' + wbTok(w))), h('div', { class: 'cx-bar' }, h('i', { style: 'width:' + Math.min(100, real.pct) + '%;background:var(--c-msg)' }))]
-      : [h('p', { class: 'rnote' }, C.sid ? 'Reading the context…' : 'Nothing in context yet. Send a message and the breakdown appears here.')]);
+      : [h('p', { class: 'rnote' }, C.sid ? (WB.ctxNone ? 'This chat is not loaded. Its next message shows the numbers again.' : 'Reading the context…') : 'Nothing in context yet. Send a message and the breakdown appears here.')]);
   }
   const used = real.used && real.used > d.used ? real.used : d.used; const pct = d.window ? Math.round(100 * used / d.window) : d.pct;
   const head = h('div', { class: 'cx-head', title: d.estimate }, h('b', null, pct + '% used'), h('span', { class: 'muted num' }, (d.calibrated || real.used ? '' : '~') + wbTok(used) + ' / ' + wbTok(d.window)));
@@ -117,7 +118,7 @@ function wbUsageSection(C, sec) {
 }
 // What a Reconnect click ended in, in words: the button alone looked the same after a failure as before the click.
 function wbReconnectWord(name, r) {
-  if (r.status === 'connected') return name + ' connected' + (r.tools != null ? ', ' + r.tools + ' tools' : '');
+  if (r.status === 'connected') return name + ' connected' + (r.tools != null ? ', ' + axPlural(r.tools, 'tool') : '');
   if (r.status === 'failed') return name + ' did not connect: ' + (r.error || 'no reason given').slice(0, 160);
   if (r.status === 'needs-auth') return name + ' needs you to sign in. Use Authenticate.';
   return 'Reconnecting ' + name;
@@ -132,7 +133,7 @@ function wbConnectorsSection(C, sec) {
     const act = s.needs_approval ? h('a', { class: 'cn-act warn', href: '#/extensions', title: 'This project server waits for your approval before it starts. Approve it on the Extensions page.', onclick: (e) => e.stopPropagation() }, 'Needs approval')
       : needsAuth ? h('button', { class: 'cn-act warn', type: 'button', onclick: (e) => { e.stopPropagation(); openInTerminal('/mcp'); } }, 'Authenticate')
       : s.status === 'disabled' ? h('span', { class: 'rr muted' }, 'Off') : s.needs_reconnect ? h('button', { class: 'cn-act warn', type: 'button', onclick: async (e) => { e.stopPropagation(); try { toast(wbReconnectWord(s.name, await api('/api/workbench/connector', { name: s.name, action: 'reconnect' }))); WB_BUSY.conn.t = 0; renderRightSoon(); } catch (er) { toast(er.message); } } }, 'Reconnect')
-        : h('span', { class: 'rr muted' }, s.status === 'connecting' || s.status === 'reconnecting' ? 'connecting' : (s.tools != null ? s.tools + ' tools' : 'on'));
+        : h('span', { class: 'rr muted' }, s.status === 'connecting' || s.status === 'reconnecting' ? 'connecting' : (s.tools != null ? axPlural(s.tools, 'tool') : 'on'));
     const r = h('div', { class: 'cn' + (open ? ' open' : '') }, h('div', { class: 'cn-row', role: 'button', tabindex: '0', 'aria-expanded': String(open), title: s.error || s.status, onclick: () => { open ? WB_EXP.delete('conn:' + s.name) : WB_EXP.add('conn:' + s.name); wbRail(C); }, onkeydown: (e) => { if (e.key === 'Enter') e.currentTarget.click(); } },
       h('span', { class: 'badge-i' }, (s.name[0] || '?').toUpperCase()), h('span', { class: 'rl' }, s.name), act));
     if (open) {

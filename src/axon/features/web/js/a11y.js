@@ -77,7 +77,7 @@
     const nodes = [...document.querySelectorAll('.vwin .node')];
     if (nodes.length && !nodes.some(n => n.tabIndex === 0 && n.getAttribute('tabindex') === '0')) nodes.forEach((n, i) => n.setAttribute('tabindex', i === 0 ? '0' : '-1'));
     document.querySelectorAll('.vwin .node').forEach((n) => { if (!n.hasAttribute('tabindex')) n.setAttribute('tabindex', '-1'); });
-    if (typeof UI !== 'undefined' && UI.active && UI.active.title) { const t = UI.active.title + ' · Axon'; if (document.title !== t) document.title = t; }
+    axTitle();
   }
   function relabel() { named.forEach(([el, text]) => { if (el.isConnected) el.setAttribute('aria-label', L(text)); }); }
   if (I) I.subscribe(() => { relabel(); landmarks(); });

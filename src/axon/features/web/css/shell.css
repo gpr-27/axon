@@ -37,6 +37,8 @@
 /* what needs an answer sits above the message box and is always on screen */
 .ax-dock,.ax-queue{width:100%;max-width:var(--measure,720px);margin:0 auto}
 .ax-dock{max-height:34vh;max-height:34dvh;overflow:auto;overscroll-behavior:contain}
+.ax-dock .approve[role=alertdialog]:focus{outline-offset:-2px}      /* the dock cuts off what is drawn outside it */
+.ax-dock .approve .acts>.why{flex-basis:100%;margin:0}
 /* a long command scrolls under its answers: Allow and Deny are always in sight */
 .ax-dock .approve .acts{position:sticky;bottom:0;padding:6px 0;margin-bottom:-6px;background:inherit}
 .ax-dock:empty,.ax-queue:empty{display:none}
@@ -122,3 +124,35 @@ body.ax-settings .ide .side-nav.ax-side a.ax-tochats{display:flex;color:var(--in
 body.ax-settings .ax-sects{display:flex;flex-direction:column;gap:1px;min-height:0;overflow:auto}
 .ide>.top .ctitle::before{content:none}      /* the project moved to the chat list */
 .ide .side-nav.ax-side a{text-align:left}
+
+/* the server cannot be reached: said once, over the page */
+.netbar{display:flex;align-items:center;gap:12px;padding:6px 8px 6px 16px;background:color-mix(in srgb,var(--warn) 14%,var(--page));border-bottom:1px solid var(--line);font-size:14px}
+.netbar span{flex:1;min-width:0}
+.ide .ide-body>.netbar{grid-column:1/-1}
+.ide .ide-body:has(>.netbar){grid-template-rows:auto minmax(0,1fr)}
+.ide .ide-body:has(>.netbar)>:not(.netbar){grid-row:2}
+
+/* chat list */
+.ax-star{color:var(--ink2)}
+.ide .side-nav.ax-side .ax-all{display:flex;align-items:center;flex:none;min-height:var(--ax-hit,32px);padding:4px 8px;border:0;border-radius:8px;background:none;color:var(--ink2);font:inherit;font-size:13px;cursor:pointer;text-align:left}
+.ide .side-nav.ax-side .ax-all:hover{background:var(--raised2);color:var(--ink)}
+
+/* answers: code with its language and Copy, task lists */
+.md .cblk{position:relative;margin:.8em 0;border:1px solid var(--line);border-radius:10px;background:var(--code-bg);overflow:clip}
+.md .cblk-h{display:flex;align-items:center;justify-content:space-between;min-height:30px;padding:0 4px 0 13px;font:12px/1.4 var(--font-ui);color:var(--ink2)}
+.md .cblk-c{min-height:26px;padding:0 9px;border:0;border-radius:6px;background:none;color:var(--ink2);font:inherit;cursor:pointer}
+.md .cblk-c:hover{background:var(--raised2);color:var(--ink)}
+.entry .md .cblk>pre,.entry.a .md .cblk>pre,.md .cblk>pre{margin:0;border:0;border-radius:0;padding-top:4px;background:none}
+@media (pointer:coarse){.md .cblk-c{min-height:40px;min-width:44px}}
+.md li.task{list-style:none;margin-left:-1.35em}
+.md li.task>input{margin:0 .35em 0 0;vertical-align:-.1em;accent-color:var(--primary)}
+.err-box>p{margin:0 0 4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.err-box>.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+/* Input and Output are small captions in a card; the side panel's sections share the class name */
+.tool.both>.tdet .psec{padding:0;border:0}
+/* a command that still runs: about twelve lines, the newest at the bottom */
+.entry.a .tool.both[data-state=run]:has(.livetail)>.tdet{display:block}
+.tool.both[data-state=run]:has(.livetail)>.tdet>:is(.psec,.p-in){display:none!important}
+.tool.both>.tdet pre.out.livetail{max-height:15.5em;overflow:auto;margin:10px 0 4px;overscroll-behavior:contain}
+/* the numbers of a turn: one quiet line until opened */
+.entry.a .tusage:not([open]){padding:0;border:0;background:none}

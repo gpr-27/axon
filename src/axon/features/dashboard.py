@@ -1575,6 +1575,7 @@ class DashServer(ThreadingHTTPServer):
         rt.attached = True
         rt.hook_turns()
         agent.on_approval = rt.approver
+        agent.on_tool_output = rt._tool_output
         agent.decline_ends_turn = True      # a person answers on the page: a plain No means stop and wait for them
         rt.install_web_tools()
         rt.key = rt.session_id
@@ -2213,13 +2214,17 @@ class _Handler(BaseHTTPRequestHandler):
         elif route == "/api/sessions":
             scope = "all" if qs.get("scope") == "all" else "project"
             live = srv.live_session_id()
+            from axon.features.dash_manage import archived
+            put_away: dict[str, set[str]] = {}
             states = {rt.session_id: "wait" if rt.asks_state()["pending"] else "run" if rt.busy else "" for rt in srv.all_runtimes()}
             rows = []
             for ref in srv.index.refs(scope, fresh=qs.get("fresh") == "1").values():
                 m = ref.meta
+                if ref.project_key not in put_away:
+                    put_away[ref.project_key] = archived(ref.project_key)
                 rows.append({"id": ref.id, "title": redact_text(m.first_prompt)[:200], "model": m.model,
                              "messages": m.message_count, "cost": m.total_cost, "tokens": m.total_tokens,
-                             "updated": m.created_at, "tags": list(m.tags), "starred": bool(m.is_starred),
+                             "updated": m.created_at, "tags": list(m.tags), "starred": bool(m.is_starred), "archived": ref.id in put_away[ref.project_key],
                              "project": ref.project, "live": ref.id == live, "state": states.get(ref.id, "")})
             rows.sort(key=lambda r: r["updated"], reverse=True)
             self._json(200, {"sessions": rows, "scope": scope})

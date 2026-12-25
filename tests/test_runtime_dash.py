@@ -110,6 +110,20 @@ def test_a_hard_ask_cannot_be_allowed_for_good(rt, choice):
     assert box["r"] == "once"
 
 
+def test_always_in_this_chat_covers_the_command_not_every_command(rt, tmp_path):
+    from axon.config import Settings
+    from axon.permissions import PermissionEngine
+    rt.agent = SimpleNamespace(permissions=PermissionEngine(Settings(workspace=tmp_path)), settings=Settings(workspace=tmp_path))
+    box = {}
+    t = threading.Thread(target=lambda: box.update(r=rt.approver("Bash", {"command": "git push origin"}, Decision())), daemon=True)
+    t.start()
+    (shown,) = _wait(lambda: _events(rt, "approval_request"), "the request")
+    assert shown["rule"] == shown["chat_rule"] == "Bash(git push:*)"
+    rt.answer(shown["id"], "always")
+    t.join(5)
+    assert box["r"] == "once" and [str(e.rule) for e in rt.agent.permissions.session_rules] == ["Bash(git push:*)"]
+
+
 def test_a_device_called_like_one_of_axons_own_words(rt):
     t, box, aid = _open(rt, "approval")
     rt.answer(aid, "once", by="stop")

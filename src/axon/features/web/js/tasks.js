@@ -126,7 +126,7 @@ function tkEdit(t, d, redraw) {
 
 // ---------- notifications: one place decides, Settings holds the choices ----------
 // Nothing here ever carries file contents or secrets: the words are fixed, plus a tool name or a checked task name.
-const AXN = { flashT: 0, orig: '', seen: null, since: 0 };
+const AXN = { done: false, flashT: 0, orig: '', seen: null, since: 0 };
 function axnAfter() { const v = parseFloat(lsGet('axon-notify-after')); return isFinite(v) && v >= 0 ? v : 30; }
 function axnFlashOn() { return lsGet('axon-notify-flash') !== '0'; }
 function axnTasksOn() { return lsGet('axon-notify-tasks') !== '0'; }
@@ -139,7 +139,7 @@ function axnFlash(text) {
     document.title = '(!) ' + text;
   }
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) axnStopFlash(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { axnStopFlash(); AXN.done = false; axTitle(); } });
 // A tab that is in the background: flash its title (if allowed) and show a browser notification (if the person turned them on).
 function axnTell(title, body, tag, force) {
   if (!document.hidden && !force) return;
@@ -150,6 +150,7 @@ function axnTell(title, body, tag, force) {
 }
 // A turn ended: tell the person only if it took long enough. Asking for permission or an answer always counts.
 function axnTurnEnd(C, ev) {
+  if (document.hidden) { AXN.done = true; axTitle(); }
   const secs = typeof ev.duration_s === 'number' ? ev.duration_s : (C.turnT0 ? (Date.now() - C.turnT0) / 1000 : 0);
   if (secs < axnAfter()) return;
   axnTell('Axon finished', turnWord(ev.stop_reason) + ' after ' + dur(secs) + (typeof COST_ON !== 'undefined' && COST_ON && ev.cost_usd != null ? ' · ' + usd(ev.cost_usd) : ''), 'axon-turn');
