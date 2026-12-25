@@ -375,7 +375,7 @@ class ModelCalls:
                     self._emit(ContextEditEvent(cleared_tool_uses=0, cleared_input_tokens=0, message="steering: interrupts paused for this session "
                                      "after a connection error; messages will be read at the next step"))
                     continue
-                if streamed and self._stream_cuts < follow_up.MAX_STREAM_CUTS and (_is_transport_failure(e) or _is_retryable(e)):
+                if streamed and self.max_retries and self._stream_cuts < follow_up.MAX_STREAM_CUTS and (_is_transport_failure(e) or _is_retryable(e)):
                     self._stream_cuts += 1
                     try:       # what was generated until then is billed as well
                         with lock:
