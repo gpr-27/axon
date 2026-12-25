@@ -51,6 +51,7 @@ _PACKAGE = [
     r"CHANGELOG\.md",
     r"py\.typed",
     rf"browser_extension/{_NAME}\.(?:js|css|html|json|md)",
+    rf"browser_extension/sw/{_NAME}\.js",
     rf"browser_extension/icons/{_NAME}\.(?:png|svg)",
     rf"evals/{_NAME}\.jsonl",
     rf"features/agents/{_NAME}\.md",
