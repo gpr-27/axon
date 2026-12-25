@@ -3901,7 +3901,8 @@ class Renderer:
             self._finish_stream()
             err = _one_line(_get(e, "error", default="") or "provider error", 120)
             _record(TranscriptEntry("note", self._turn_no, self._step, title="Retry", status="error",
-                                    summary=f"{err} · retry {_get(e, 'attempt', default='?')} of {_get(e, 'max_attempts', default='?')}"))
+                                    summary=err if err.startswith("usage limit") else
+                                    f"{err} · retry {_get(e, 'attempt', default='?')} of {_get(e, 'max_attempts', default='?')}"))
             then = "" if err.startswith("usage limit") else (        # that one says when it goes on by itself
                 f" {dot} retrying in {float(_get(e, 'delay_s', default=0) or 0):.1f}s "
                 f"(retry {_get(e, 'attempt', default='?')} of {_get(e, 'max_attempts', default='?')})")
