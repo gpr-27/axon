@@ -112,8 +112,9 @@ COMMANDS: dict[str, str] = {
     "changes": "", "diff": r"(staged|commit|[Tt]\d+)?", "git": "", "receipts": "", "history": r"\d*", "timeline": r"\d*",
     "explain": r"(\d+|last)?", "search": _NOT_A_FLAG, "bookmarks": r"(show \d+)?", "bookmark": _LINE, "star": "", "tag": _LINE,
     "rename": _NOT_A_FLAG, "recap": "", "btw": _LINE, "compact": r"(--last|--cancel|(?!-)[^\n]*)", "clear": _NOT_A_FLAG, "resume": "",
-    "stop": r"[\w\-]*",
+    "stop": r"[\w\-]*", "effort": r"(reflex|balanced|synapse|quantum|low|medium|high|max|status)?",      # this chat only
 }
+# /model is not here on purpose: it saves the model and its provider as the default of every chat on the computer.
 # Never from a phone: they decide who may use Axon, what it may do without asking, and which keys it has.
 COMPUTER_COMMANDS = frozenset({"phone", "vault", "open", "mode", "permissions", "trust", "login", "logout", "keys", "sandbox"})
 
