@@ -43,7 +43,8 @@ async function phoneModal() {
   const off = () => { top.replaceChildren(h('p', null, 'Phone access is off. Paired phones stay paired and can come back when it is on.'), h('div', { class: 'acts' }, h('button', { class: 'btn primary', type: 'button', onclick: pair }, 'Turn on and make a code'))); };
   const used = () => { top.replaceChildren(h('p', null, 'To pair another phone, make a new code.'), h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: pair }, 'New code'))); };
   const draw = (r) => {
-    if (r.active && url && r.url !== url) { url = ''; toast('This computer is on another network now, so the code is new.'); pair(); return; }
+    if (r.active && url && r.url !== url) {      // not when somebody made a code for the new address already, in the terminal for example: a second one would end it
+      url = ''; if (r.code_open) used(); else { toast('This computer is on another network now, so the code is new.'); pair(); return; } }
     const now = JSON.stringify([r.waiting.map(w => w.id), r.devices, r.online, r.active, r.code_open, r.here]); if (now === seen) return; seen = now;
     if (known && !r.waiting.length && r.devices.some(d => !known.includes(d.id))) toast(r.devices.filter(d => !known.includes(d.id)).map(d => d.name).join(', ') + ' is paired.');
     known = r.devices.map(d => d.id);
@@ -55,7 +56,7 @@ async function phoneModal() {
     let r; try { r = await api('/api/phone', { action: 'pair' }); } catch (e) { top.replaceChildren(h('p', { class: 'bad' }, e.message), h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: pair }, 'Try again'))); refresh(); return; }
     url = r.url; const net = r.about || {};
     top.replaceChildren(
-      h('p', null, 'Scan this with your phone camera. The phone has to be on the same network: ' + (net.network || 'this computer\u2019s Wi-Fi or hotspot') + '. It opens this same chat: messages show live here, in the terminal and on the phone.'),
+      h('p', null, 'Scan this with your phone camera. The link is for ' + (net.network || 'this computer\u2019s Wi-Fi or hotspot') + ': use a phone on it, or the phone that gives the hotspot. It opens this same chat: messages show live here, in the terminal and on the phone.'),
       h('div', { class: 'phone-qr', html: r.svg, style: 'width:240px;max-width:100%;margin:12px auto;background:#fff;padding:6px;border-radius:8px' }),
       h('p', { class: 'muted', style: 'word-break:break-all;user-select:all' }, r.link),
       h('p', { class: 'muted' }, 'The code works once and expires in ' + Math.round(r.expires_in / 60) + ' minutes. Then compare six digits here and press Allow.'),

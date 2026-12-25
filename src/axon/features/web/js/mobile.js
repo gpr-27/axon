@@ -61,6 +61,12 @@
 // ---- phone: say when the computer cannot be reached, go on by itself when it is back, and keep what was typed ----
 (() => {
   if (!onPhone()) return;
+  // The browser's own bars take the colour of the top bar, in light and dark.
+  const tint = h('meta', { name: 'theme-color' }), paint = () => {
+    for (let el = document.querySelector('.ide>.top') || document.body; el; el = el.parentElement) { const c = getComputedStyle(el).backgroundColor; if (!/,\s*0\)$/.test(c)) { tint.content = c; return; } }
+  };
+  document.head.append(tint); setTimeout(paint, 1000); matchMedia('(prefers-color-scheme:dark)').addEventListener('change', () => setTimeout(paint, 100));
+  new MutationObserver(paint).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   const EVERY = 5000, LONG = 20000;
   const text = h('span'), help = h('button', { class: 'mini', type: 'button', 'aria-expanded': 'false', onclick: () => { more.hidden = !more.hidden; help.setAttribute('aria-expanded', String(!more.hidden)); } }, 'Help');
   const more = h('p', { hidden: true }, 'This page keeps trying. Wake the computer and open Axon there. If the computer or this phone changed networks, or Axon was started again, type /phone in Axon and scan the new code. What you typed stays here.');

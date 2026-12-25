@@ -142,7 +142,7 @@ def about_network(own: str) -> dict[str, Any]:
     nets, vpn = _reachable()
     net = next((n for n in nets if own in n.own), None)
     if ":" in own:
-        kind = "a network without IPv4, as many phone hotspots are"
+        kind = "a phone hotspot (or another network without IPv4)"
     elif own.startswith("172.20.10."):
         kind = "an iPhone hotspot"
     elif own.startswith("192.168.43."):

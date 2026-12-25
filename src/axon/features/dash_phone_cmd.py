@@ -9,17 +9,15 @@ from typing import Any, Callable
 
 from axon.features.dash_devices import CAPS, CODE_TTL, Device, DeviceStore, Waiting
 
-HELP = """
-If the phone does not open the page:
-  1. Network. The phone and this computer must be on the same Wi-Fi, or this computer on the phone's hotspot. Guest,
-     hotel and office Wi-Fi often keep devices apart: use the phone's hotspot there.
-  2. VPN. Pause the VPN on this computer and on the phone. On an iPhone, also turn off iCloud Private Relay for this network.
-  3. Firewall. Allow incoming connections for Axon (it runs as Python). On a Mac: System Settings > Network > Firewall > Options.
-  4. Warning. The phone does not know this computer's certificate. In Safari: Show Details, then "visit this website", then
-     Visit Website. In Chrome: Advanced, then Proceed.
-  5. The link starts with https:// and holds this computer's address. After a change of network it is a new one: type /phone.
-  6. This computer must be awake with Axon open.
-"""
+HELP = "\n" + "\n".join((
+    "If the phone does not open the page:",
+    "  1. Network. The phone and this computer must be on the same Wi-Fi, or this computer on the phone's hotspot. Guest, hotel and office Wi-Fi often keep devices apart: use the phone's hotspot there.",
+    "  2. VPN. Pause the VPN on this computer and on the phone. On an iPhone, also turn off iCloud Private Relay for this network.",
+    "  3. Firewall. Allow incoming connections for Axon (it runs as Python). On a Mac: System Settings > Network > Firewall > Options.",
+    '  4. Warning. The phone does not know this computer\'s certificate. In Safari: Show Details, then "visit this website", then Visit Website. In Chrome: Advanced, then Proceed.',
+    "  5. The link starts with https:// and holds this computer's address. After a change of network it is a new one: type /phone.",
+    "  6. This computer must be awake with Axon open.",
+)) + "\n"
 _HOW = "Phones: /phone devices lists them. Use a number from that list, a name or an id."
 
 
@@ -195,7 +193,7 @@ def _show(phone: Any) -> None:
             print(f"  {note}")
         if net["others"]:
             print("  Phone on another network of this computer? " + " or ".join(f"/phone {ip}" for ip in net["others"][:3]))
-        print(f"\n  This link is for {net['network']}. The phone has to be on it too.")
+        print(f"\n  This link is for {net['network']}. Use a phone on it, or the phone that gives the hotspot.")
         print("Scan this with your phone's camera, or open the link under it:")
         try:
             from axon.features.qr import qr_terminal

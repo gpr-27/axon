@@ -227,9 +227,9 @@ SIX = "\tinet6 2001:db8:1:2:aaaa::1 prefixlen 64 autoconf temporary\n\tinet6 200
     # a VPN that takes all traffic: the phone is on the Wi-Fi, not in the VPN
     ([("utun4", "POINTOPOINT", "10.2.0.2", ""), ("en0", "BROADCAST", "192.168.1.20", "")], "10.2.0.2", "192.168.1.20", True, "Wi-Fi"),
     # the same on a hotspot without IPv4
-    ([("utun4", "POINTOPOINT", "10.2.0.2", ""), ("en0", "BROADCAST", "192.0.0.2", SIX)], "10.2.0.2", "2001:db8:1:2:bbbb::1", True, "without IPv4"),
+    ([("utun4", "POINTOPOINT", "10.2.0.2", ""), ("en0", "BROADCAST", "192.0.0.2", SIX)], "10.2.0.2", "2001:db8:1:2:bbbb::1", True, "hotspot (or"),
     # a virtual machine's network does not hide the hotspot, and a cable that is in use beats Wi-Fi
-    ([("bridge100", "BROADCAST", "192.168.64.1", ""), ("en0", "BROADCAST", "192.0.0.2", SIX)], "192.0.0.2", "2001:db8:1:2:bbbb::1", False, "without IPv4"),
+    ([("bridge100", "BROADCAST", "192.168.64.1", ""), ("en0", "BROADCAST", "192.0.0.2", SIX)], "192.0.0.2", "2001:db8:1:2:bbbb::1", False, "hotspot (or"),
     ([("en0", "BROADCAST", "192.168.1.20", ""), ("en7", "BROADCAST", "10.0.0.9", "")], "10.0.0.9", "10.0.0.9", False, "Wi-Fi or cable"),
     ([("en0", "BROADCAST", "192.168.1.20", "\tstatus: inactive\n"), ("bridge100", "BROADCAST", "192.168.2.1", "")], "192.168.2.1", "192.168.2.1", False, "shares"),
 ])
