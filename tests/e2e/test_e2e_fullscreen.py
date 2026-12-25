@@ -4,13 +4,17 @@ screen according to a terminal emulator.
 """
 from __future__ import annotations
 
+import sys
+
+import pytest
+
+if sys.platform == "win32":
+    pytest.skip("needs POSIX signals and terminals", allow_module_level=True)
+
 import os
 import re
 import signal
-import sys
 import time
-
-import pytest
 
 from fake_llm import script_from_rules
 from fullscreen_term import CLEAN, FullPty, open_full, save_screen

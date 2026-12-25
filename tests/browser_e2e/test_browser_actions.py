@@ -534,3 +534,42 @@ def test_a_captcha_gets_no_click_and_the_model_is_told_to_ask(world):
     assert "CAPTCHA" in err and "BrowserAsk" in err and world.site.count("/solved") == 0, err
     plain = _tool(bb.BrowserReadTool, {}, world.panel(world.tab("/plain")))
     assert "HUMAN STEP" not in plain and "BrowserAsk" not in plain
+
+
+# 120 seconds of silence made in the page: a <video> that can really be moved
+CLIP = """<!doctype html><title>Clip</title><video id=v width=320 height=180 muted></video><script>
+const n = 960000, b = new Uint8Array(44 + n).fill(128), d = new DataView(b.buffer);
+const tag = (at, s) => [...s].forEach((c, i) => b[at + i] = c.charCodeAt(0));
+tag(0, 'RIFF'); d.setUint32(4, 36 + n, true); tag(8, 'WAVEfmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true);
+d.setUint32(24, 8000, true); d.setUint32(28, 8000, true); d.setUint16(32, 1, true); d.setUint16(34, 8, true); tag(36, 'data'); d.setUint32(40, n, true);
+v.src = URL.createObjectURL(new Blob([b], {type: 'audio/wav'}));
+</script>"""
+
+
+def test_a_video_goes_to_a_time_that_is_written_nowhere(world):
+    world.site.pages["/clip"] = CLIP
+    world.allow("read")
+    tab = world.tab("/clip")
+    p = world.panel(tab)
+
+    def at() -> float:
+        return world.chrome.eval(world.page(tab), "document.getElementById('v').currentTime")
+    wait_for(lambda: world.chrome.eval(world.page(tab), "document.getElementById('v').readyState") >= 1, 10, "the clip")
+    assert 'action=video text="1:30"' in world.call("read", {"find": "1:30"}, p).done().ok    # a model that searches is told how
+    c = world.call("video", {"text": "1:30"}, p).done()
+    assert "1:3" in c.ok and 90 <= at() < 95, (c.ok, c.err)
+    assert "paused" in world.call("video", {"text": "pause"}, p).done().ok
+    assert "only 2:00 long" in world.call("video", {"text": "37:40"}, p).done().err
+
+
+def test_a_message_brings_a_picture_of_the_tab(world):
+    """Words on a thumbnail are in no page text: only the picture has them."""
+    from axon.providers.base import AssistantTurn, TextBlock
+    world.site.pages["/thumb"] = "<!doctype html><title>Thumb</title><h1>A title</h1>"
+    world.allow("full")
+    world.model._turns = [AssistantTurn(blocks=[TextBlock(text="It is a title.")], stop_reason="end_turn")]
+    p = world.panel(world.tab("/thumb"))
+    p.send("what is this")
+    wait_for(lambda: world.model.requests, 20, "the request")
+    sent = world.model.requests[0]["messages"][-1]["content"]
+    assert [b["type"] for b in sent] == ["image", "text"] and "The picture shows the tab now" in sent[1]["text"]

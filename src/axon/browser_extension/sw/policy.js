@@ -10,7 +10,7 @@ const store = {
 const RANK = { off: 0, read: 1, fill: 2, full: 3 };
 const NEEDED = {
   tabs: null, close: null, history: null, ask: null, approve: null, active_tab: null,
-  read: 'read', extract: 'read', debug: 'read', screenshot: 'read', wait: 'read', scroll: 'read', hover: 'read',
+  read: 'read', extract: 'read', debug: 'read', screenshot: 'read', wait: 'read', scroll: 'read', hover: 'read', video: 'read',
   fill: 'fill', upload: 'fill', type: 'fill', key: 'fill', undo: 'fill', highlight_clear: 'fill',
   click: 'full', click_at: 'full', drag: 'full', navigate: 'full',
 };

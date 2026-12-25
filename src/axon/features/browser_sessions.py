@@ -31,14 +31,18 @@ def panel_event(d: dict[str, Any]) -> dict[str, Any] | None:
     return d
 
 
-def _record(rt: Any, log: Any) -> None:
+def _record(rt: Any, log: Any, server: Any, chat_id: str) -> None:
     """Write the chat's log from the runtime's events, whether or not a panel is reading them."""
     store = rt.hub.sink
 
     def sink(kind: str, d: dict[str, Any], seq: int) -> None:
         store(kind, d, seq)
         if kind == "user" and d.get("text") != NUDGED:
-            log.user(str(d.get("text") or ""))
+            text, turn = str(d.get("text") or ""), server.turns.get(chat_id)
+            if turn is not None and turn.logged == text:
+                turn.logged = None              # written when it came in, before the picture of its page
+            else:
+                log.user(text)
         elif (out := panel_event(d)) is not None:
             log.add(out)
         if kind == "idle":
@@ -83,7 +87,7 @@ def runtime(server: Any, chat_id: str, new: bool = False, model: str | None = No
         with rt.hub.order:
             rt.hub._prepare()                    # numbers go on from the stored record before the first one is read
         log = bb.ChatLog(chat_id)
-        _record(rt, log)
+        _record(rt, log, server, chat_id)
         rt.chat_log = log
         log.add({"type": "system", "subtype": "init", "session_id": rt.session_id})     # how a restart finds the session
         server.chats[chat_id] = rt

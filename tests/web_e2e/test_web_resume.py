@@ -1,8 +1,13 @@
 """A page that is reloaded, or whose server is restarted, shows every word and every step exactly once."""
-import json
-import signal
+import sys
 
 import pytest
+
+if sys.platform == "win32":
+    pytest.skip("needs POSIX signals and terminals", allow_module_level=True)
+
+import json
+import signal
 
 from app import BOX, Gate, answers, idle, new_chat, rules, send
 

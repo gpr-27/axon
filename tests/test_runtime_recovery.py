@@ -1,16 +1,20 @@
 """kill -9 at any point of a turn: the next start says what was cut, runs nothing again, and the chat can go on."""
 from __future__ import annotations
 
+import sys
+
+import pytest
+
+if sys.platform == "win32":
+    pytest.skip("needs POSIX signals and terminals", allow_module_level=True)
+
 import json
 import os
 import signal
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
-
-import pytest
 
 sys.path[:0] = [str(Path(__file__).parent / "e2e"), str(Path(__file__).parent / "web_e2e")]
 

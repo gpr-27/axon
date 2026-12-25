@@ -1451,6 +1451,7 @@
         const said = linesWith(allText(), want);
         if (good.length) body = head2 + show.join('\n') + '\n[search: ' + good.length + ' found on the whole page' + (good.length > 40 ? ', the first 40 shown' : '') + ']';
         else if (top || show.length || said) body = head2 + '[search: Nothing on this page matches “' + one(p.find, 60) + '”' + (show.length ? '. The nearest:]\n' + show.slice(0, 8).join('\n') : ']');
+        if (!good.length && /^\s*(\d+:)?\d?\d:\d\d\s*$/.test(p.find) && document.querySelector('video')) body = 'This page has a video. To go to that time: BrowserAct action=video text="' + p.find.trim() + '".\n' + body;
         if (said) body += '\nIn the text of the page:\n' + said;
         meta.count = good.length;
       } else {
@@ -1656,6 +1657,26 @@
       m.iframe = true; m.iframe_rect = { x: Math.round(r.left), y: Math.round(r.top) }; m.iframe_src = t.el.src || '';
     }
     return { ok: true, result: m.ref + ' ' + m.tag + (m.type ? '[' + m.type + ']' : '') + ' "' + m.text + '"' + (m.risky ? ' risky' : '') + (m.sensitive ? ' sensitive' : '') + (m.inForm ? ' in-form' : ''), meta: m };
+  }
+
+  // ---------- video ----------
+  // shortcut: the biggest <video> of the top frame only; a player inside an iframe or shadow root needs openFrames.
+  async function doVideo(p) {
+    const area = (e) => e.clientWidth * e.clientHeight;
+    const v = Array.from(document.querySelectorAll('video')).sort((a, b) => area(b) - area(a))[0];
+    if (!v) return { ok: false, error: 'there is no video on this page' };
+    const want = String(p.text || '').trim().toLowerCase();
+    const clock = (t) => { const s = Math.floor(t); const m = Math.floor(s / 60) % 60; return (s >= 3600 ? Math.floor(s / 3600) + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
+    if (want === 'pause') v.pause();
+    else if (want !== 'play') {
+      if (!/^(\d+:){0,2}\d+$/.test(want)) return { ok: false, error: 'give a time like 37:40, or play, or pause' };
+      const to = want.split(':').reduce((t, n) => t * 60 + Number(n), 0);
+      if (to > v.duration) return { ok: false, error: 'the video is only ' + clock(v.duration) + ' long' };
+      v.currentTime = to;
+    }
+    if (want !== 'pause') { try { await v.play(); } catch (e) { /* the browser may want a click first: the state below says so */ } }
+    const now = 'the video is at ' + clock(v.currentTime) + ', ' + (v.paused ? 'paused' : 'playing');
+    return { ok: true, result: now, meta: { at: v.currentTime, paused: v.paused } };
   }
 
   // ---------- click / click_at ----------
@@ -2537,6 +2558,7 @@
         case 'type': r = await doType(p); break;
         case 'key': r = await doKey(p); break;
         case 'scroll': r = await doScroll(p); break;
+        case 'video': r = await doVideo(p); break;
         case 'hover': r = await doHover(p); break;
         case 'drag': r = await doDrag(p); break;
         case 'wait': r = await doWait(p); break;

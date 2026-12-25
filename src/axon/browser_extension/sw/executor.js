@@ -946,6 +946,11 @@ const actions = {
     await openFrames(ctx, tab, 'scroll', refFrame(p.ref));
     return (await call(ctx, tab.id, refFrame(p.ref), 'scroll', { ref: p.ref, direction: p.direction, amount: p.amount })).result;
   },
+  async video(p, ctx) {
+    const tab = await resolveTab(p, 'video', ctx);
+    await openFrames(ctx, tab, 'video', 0);
+    return answer(ctx, (await act(ctx, tab.id, 0, 'video', { text: p.text })).result);
+  },
   async hover(p, ctx) {
     const tab = await resolveTab(p, 'hover', ctx);
     const ref = String(p.ref || '') || await refByWords(ctx, tab, p.text, false, false, 'hover');
@@ -1351,6 +1356,7 @@ function narrate(a, p, ctx, done) {
     case 'read': return D('Reading the page', 'Read the page');
     case 'screenshot': return D('Taking a screenshot', 'Took a screenshot');
     case 'navigate': return D('Opening ', 'Opened ') + String(p.url || '').slice(0, 90);
+    case 'video': return D('Setting the video to ', 'Set the video to ') + String(p.text || '');
     case 'scroll': { const d = String(p.direction || 'down'); return D('Scrolling ', 'Scrolled ') + d; }
     case 'wait': return D('Waiting for the page', 'Waited');
     case 'extract': return D('Extracting data', 'Extracted data');

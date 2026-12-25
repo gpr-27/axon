@@ -841,7 +841,7 @@ def get_bridge() -> Bridge:
 AUTO_OBSERVE = os.environ.get("AXON_BROWSER_OBSERVE", "1") != "0"
 # How much of the page goes to the model without being asked (every token costs money):
 #   off   nothing
-#   light just the active tab's title and URL (about 50 tokens); the model reads the page itself when it needs to
+#   light the active tab's title, URL and one screenshot (about 1-2k tokens); the model reads the page itself when it needs to
 #   full  the fields, the visible text and a screenshot on every message, and again after every action
 OBSERVE_MODES = ("off", "light", "full")
 _ctx_env = os.environ.get("AXON_BROWSER_CONTEXT", "light")
@@ -1282,11 +1282,12 @@ class BrowserActTool(_BrowserTool):
                    "hover {text|ref} (opens menus that show on hover; the answer lists what appeared); "
                    "drag {from_ref,to_ref} or {from_x,from_y,to_x,to_y} in pixels of the last BrowserScreenshot (draggable "
                    "items and drop zones are listed by BrowserRead); key {key, ref?, modifiers?}; type {text, ref?} (real key events for "
-                   "widgets that ignore BrowserFill); wait {ref|text|ms, timeout_ms}; click_at {x,y} in pixels of "
+                   "widgets that ignore BrowserFill); video {text: a time like 37:40, or play, or pause} (moves or plays the video on the page: "
+                   "use it for every timestamp, a time is usually not written on the page); wait {ref|text|ms, timeout_ms}; click_at {x,y} in pixels of "
                    "the last BrowserScreenshot; undo (revert the last BrowserFill); highlight_clear; history "
                    "(the panel's action log).")
     ACTIONS: ClassVar[tuple[str, ...]] = ("scroll", "hover", "drag", "key", "type", "wait", "click_at", "undo",
-                                          "highlight_clear", "history")
+                                          "highlight_clear", "history", "video")
     schema = {"type": "object", "properties": {
         "action": {"type": "string", "enum": list(ACTIONS)}, "ref": {"type": "string"},
         "from_ref": {"type": "string"}, "to_ref": {"type": "string"}, "direction": {"type": "string"},
@@ -1492,6 +1493,7 @@ class _Turn:
         self.stopped = threading.Event()
         self.began = time.monotonic()
         self.result: dict[str, Any] = {}          # its last result event
+        self.logged: str | None = None            # the message, when the chat's log has it before the session does
 
     def stop(self) -> None:
         self.stopped.set()
@@ -1532,6 +1534,12 @@ class BridgeServer(ThreadingHTTPServer):
         if not isinstance(sys.exc_info()[1], ConnectionError):     # a panel that closes its connection is no error
             super().handle_error(request, client_address)
 
+    def working(self) -> bool:
+        """Whether any chat is in the middle of a turn."""
+        with self.session_lock:
+            return bool(self.turns) or any(e.get("busy") for e in self.sessions.values()) \
+                or any(getattr(rt, "busy", False) for rt in self.chats.values())
+
     def set_busy(self, chat_id: str | None, busy: bool) -> bool:
         """Mark a chat as running a turn. False when it already is (a second tab on the same chat)."""
         with self.session_lock:
@@ -1569,7 +1577,8 @@ class BridgeServer(ThreadingHTTPServer):
         def mine(key: str, owner: str | None) -> bool:
             return everything or bool(chat_id and key == chat_id) or bool(panel and owner == panel)
         with self.turn_end:
-            turns = [t for t in self.turns.values() if mine(t.key, t.panel)]
+            turns = [t for t in self.turns.values() if mine(t.key, t.panel)
+                     and not (keep_daemon and self.daemon and t.key != "default")]     # goes on, also while it still prepares
         with self.session_lock:
             idle = [e["session"] for k, e in self.sessions.items()
                     if mine(k, getattr(e["session"].agent, "_axon_panel", None))]
@@ -1839,7 +1848,11 @@ class _Handler(BaseHTTPRequestHandler):
                 live = None
                 if self.server.daemon is not None:
                     from axon.features import browser_sessions
-                    live = browser_sessions.snapshot(self.server, cid)
+                    end = time.monotonic() + 10
+                    # a turn that still looks at the page is not in its session yet: "nothing runs" would be wrong
+                    while (live := browser_sessions.snapshot(self.server, cid)) is None and cid in self.server.turns \
+                            and time.monotonic() < end:
+                        time.sleep(0.05)
                 evs = live["events"] if live else ChatLog.read(cid)
                 self._json(200 if evs else 404, {"id": cid, "events": evs, **(live or {})})
             elif len(parts) == 3 and parts[1] == "file" and re.match(r"^[0-9]+\.(png|jpg|webp)$", parts[2]):
@@ -2044,8 +2057,12 @@ class _Handler(BaseHTTPRequestHandler):
                 turn.result = ev
             if log is not None and not daemon:
                 log.add(ev)
-            self.wfile.write(sse_frame(ev, seq[0]).encode())
-            self.wfile.flush()
+            try:
+                self.wfile.write(sse_frame(ev, seq[0]).encode())
+                self.wfile.flush()
+            except OSError:
+                if not daemon:
+                    raise               # with the daemon the turn goes on without this panel, from its first moment
             seq[0] += 1
 
         typed = prompt          # before attachments, the tab's title and page text are added below: those are not the user's words
@@ -2068,6 +2085,9 @@ class _Handler(BaseHTTPRequestHandler):
             if turn is None:
                 emit({"type": "result", "result": "This chat is already working in another Axon panel. Press Stop there, or start a new chat here.", "is_error": True})
                 return
+            if daemon:
+                ChatLog(chat_id).user(typed)
+                turn.logged = typed
             mode = body.get("observe") if body.get("observe") in OBSERVE_MODES else OBSERVE["mode"]
             if AUTO_OBSERVE and mode != "off" and get_bridge().connected:
                 if mode == "full":
@@ -2365,16 +2385,30 @@ def _active_tab_line(owner: str | None = None, tab_id: int | None = None) -> str
             f"This chat's other tabs, to use with their tab_id: {rest}")
 
 
+def _video_hint(prompt: str, line: str) -> str:
+    """A small model looks for "37:40" as text, or says it cannot control a video: name the call for it."""
+    at = re.search(r"(?<![\d:])(?:\d{1,2}:)?\d{1,2}:[0-5]\d(?![\d:])", prompt)
+    if not at or not re.search(r"youtube\.com|youtu\.be|vimeo\.com", line):
+        return ""
+    return f" You can move this video: to go to {at.group()} call BrowserAct with action='video' and text='{at.group()}'."
+
+
 def _with_page_context(prompt: str, emit: Any = None, mode: str = "full", owner: str | None = None,
                        tab_id: int | None = None) -> str:
-    """What the model is told about the page without asking. light (default): the active tab's title and URL only,
-    like Claude in Chrome: the model calls BrowserRead / BrowserScreenshot itself when it needs more. full: the
+    """What the model is told about the page without asking. light (default): the active tab's title, URL and
+    one picture, like Claude in Chrome: the model calls BrowserRead itself when it needs more. full: the
     fields, the visible text and a screenshot (expensive: tens of thousands of tokens on a busy page)."""
     if mode == "light":
         line = _active_tab_line(owner, tab_id)
         today = time.strftime("%A %Y-%m-%d")
-        return (f"{prompt}\n\n[Active tab: {line or 'unknown'} | today is {today}. "
-                "What the user names is on this page unless they say otherwise: BrowserClick text='...' goes to it.]")
+        note = (f"{prompt}\n\n[Active tab: {line or 'unknown'} | today is {today}. "
+                f"What the user names is on this page unless they say otherwise: BrowserClick text='...' goes to it.{_video_hint(prompt, line)}")
+        # like Claude in Chrome, a picture of the tab: words on a thumbnail or a picture are in no page text
+        path = observe({"tab_id": tab_id} if tab_id is not None else None, fields=False, owner=owner)[1] if AUTO_OBSERVE else None
+        if not path:
+            return note + "]"
+        return (f"{note} The picture shows the tab now. Words seen only on a thumbnail or picture are not page text: "
+                f"press the title beside that picture.]\n[Image: {path}]")
     text, path = observe({"tab_id": tab_id} if tab_id is not None else None, page_text=True, owner=owner)
     if emit is not None:
         n = max(0, len([l for l in text.splitlines() if l.startswith(("e", "f")) and " | " in l]))
@@ -2523,11 +2557,14 @@ def browser_main(argv: list[str]) -> int:
     except (SDKError, ValueError, OSError) as e:
         sys.stderr.write(f"axon browser: {e}\n")
         return 2
+    changed = threading.Event()
     if args.daemon:
         import axon
         _write_private(daemon_file(), json.dumps({"pid": os.getpid(), "port": server.server_address[1], "id": server.instance,
                                                   "version": getattr(axon, "__version__", "")}))
         _stop_on_signals()
+        if os.name != "nt":             # there exec starts a second process and leaves this one
+            threading.Thread(target=_end_when_code_changes, args=(server, changed), daemon=True).start()
     else:
         print(f"Axon in Chrome listening on {server.url}\n  model : {settings.model}\n"
               f"  Click the Axon icon in Chrome. (First time: chrome://extensions > Load unpacked > {extension_dir()})\n"
@@ -2542,7 +2579,34 @@ def browser_main(argv: list[str]) -> int:
         server.server_close()
         if args.daemon and _daemon_info().get("id") == server.instance:
             daemon_file().unlink(missing_ok=True)
+    if changed.is_set():
+        os.execv(sys.executable, [sys.executable, "-m", "axon", "browser", *argv])
     return 0
+
+
+def _code_stamp() -> tuple[int, float]:
+    import axon
+    times = []
+    for f in Path(axon.__file__).parent.rglob("*.py"):
+        try:
+            times.append(f.stat().st_mtime)
+        except OSError:
+            pass                        # replaced this moment: the next look sees it
+    return len(times), max(times, default=0.0)
+
+
+def _end_when_code_changes(server: BridgeServer, changed: threading.Event, every: float = 3.0) -> None:
+    """Reloading the extension leaves this process running, with the code it started with. End it once Axon's files
+    changed, have been still for one look, and no chat is working; the caller starts it again."""
+    first = last = _code_stamp()
+    while not server.stopping:
+        time.sleep(every)
+        now = _code_stamp()
+        if now != first and now == last and not server.working():
+            changed.set()
+            server.shutdown()
+            return
+        last = now
 
 
 def host_bridge(port: int = DEFAULT_PORT, daemon: Any = None) -> BridgeServer | None:
