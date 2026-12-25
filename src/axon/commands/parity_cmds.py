@@ -7,6 +7,7 @@ from typing import Any
 
 from axon.commands.common import clip, err, fmt_tokens, header, info, ok, table, usage, typed_only
 from axon.commands.registry import CommandResult, command
+from axon.tools.base import plural
 from axon.ui.theme import GOLD, MINT, ROSE, RST, SLATE, WHITE
 
 CAT = "Agents, Skills & Tools"
@@ -33,7 +34,7 @@ def handle_stop(agent: Any, arg: str) -> CommandResult:
     if mgr is not None and hasattr(mgr, "cancel_all"):
         stopped += int(mgr.cancel_all() or 0)
     if stopped:
-        ok(f"Stopped {stopped} running task(s).")
+        ok(f"Stopped {plural(stopped, 'running task')}.")
     else:
         info("Nothing is running in the background.")
     return CommandResult(handled=True)
@@ -76,7 +77,7 @@ def _roster(agent: Any) -> list[Any]:
          description="List the subagents of this session, with their status and tokens (open one with /agent <n>)")
 def handle_list_agents(agent: Any, arg: str) -> CommandResult:
     tasks = _roster(agent)
-    header("Agents", f"main + {len(tasks)} subagent(s)")
+    header("Agents", f"main + {plural(len(tasks), 'subagent')}")
     if not tasks:
         info("No subagents yet. Ask for parallel work" + typed_only(", or use /subtask <task>") + ".")
         return CommandResult(handled=True)
@@ -188,7 +189,7 @@ def edit_subagent_result(agent: Any, query: str) -> CommandResult:
         return CommandResult(handled=True)
     task.result_text = new
     patched = _patch_result(agent, old, new)
-    ok(f"Updated {task.id}'s report" + (f" and {patched} place(s) in the main conversation." if patched else "."))
+    ok(f"Updated {task.id}'s report" + (f" and {plural(patched, 'place')} in the main conversation." if patched else "."))
     return CommandResult(handled=True)
 
 

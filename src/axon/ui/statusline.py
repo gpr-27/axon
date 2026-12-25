@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import subprocess
 import threading
 import time
@@ -300,6 +301,15 @@ def render_custom_status(settings: Any, agent: Any = None, idle: bool = False) -
     return text or None
 
 
+def phone_connected() -> bool:
+    """A paired phone has an open connection to this terminal's dashboard."""
+    server = (getattr(sys.modules.get("axon.features.dashboard"), "_LIVE", None) or {}).get("server")
+    try:
+        return bool(server is not None and server.conns.phones())
+    except Exception:
+        return False
+
+
 def default_status_line(agent: Any, width: int | None = None, include_mode: bool = False) -> str:
     """Built-in line: model · [mode ·] ctx% · $session · trace level · git branch."""
     from axon.ui.theme import MUTED, RST, glyph, term_width, truncate
@@ -315,6 +325,9 @@ def default_status_line(agent: Any, width: int | None = None, include_mode: bool
                                   width=10_000)
     except Exception:
         line = f"  {getattr(settings, 'model', '')}"
+    if phone_connected():
+        from axon.ui.theme import TEAL
+        line += f" {MUTED}{glyph('dot')}{RST} {TEAL}phone connected{RST}"
     branch = git_branch(getattr(settings, "workspace", None) or os.getcwd())
     if branch:
         line += f" {MUTED}{glyph('dot')}{RST} {MUTED}{glyph('git')} {branch}{RST}"

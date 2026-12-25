@@ -1079,6 +1079,21 @@ def compact_footer_parts(tool_count: int, spent: Any) -> list[str]:
     return parts
 
 
+ONE_SHOT = False           # `axon -p`: there is no prompt to type /retry or "continue" at
+
+# What agent/loop.py adds to a provider error. The footer's last row says the same thing.
+_RETRY_HINT_RE = re.compile(r"\s*(?:Your message was not answered and is not in the history; /retry sends it again\.|"
+                            r"Progress from this turn is kept \([^)\n]*(?:\(s\))?[^)\n]*\); type 'continue' or /retry to resume\.)")
+
+
+def error_lines(error: str) -> list[str]:
+    """A provider error, one statement per line: what happened, what to do, the server's own words."""
+    text = _RETRY_HINT_RE.sub("", _clean(error)).strip()
+    text = re.sub(r"\s+(?=(?:Details|How to fix|Fix): )", "\n", text)
+    lines = [" ".join(line.split()) for line in text.split("\n")]
+    return list(dict.fromkeys(line for line in lines if line and line.lower() not in ("details: error", "how to fix:")))
+
+
 def footer_rows(stop_reason: str, elapsed: float | None, parts: list[str], *, railed: bool = True,
                 denied: bool = False, error: str = "", kept: bool = False) -> list[str]:
     """The rows that close a turn, the same for the live view and every redraw: how it ended, then why and what to
@@ -1093,12 +1108,12 @@ def footer_rows(stop_reason: str, elapsed: float | None, parts: list[str], *, ra
         lead += f"{mark} Done{RST}" + (f" {MUTED}in {took}{RST}" if took else "") + sep
     dot = f" {SUBTLE}{glyph('dot')}{RST} "
     rows = _join_wrapped(lead, parts, dot, max(20, layout_width(5))) if parts else [lead]
-    detail = _clean(error).strip() if stop_reason in STOP_LABELS else ""   # provider bodies, model text: no raw escapes
-    if detail:
-        err_rows = wrap_ansi(" ".join(detail.split()), max(20, term_width() - 6))
-        if len(err_rows) > 6:
-            err_rows = err_rows[:6] + ["…"]
-        rows += [f"{ERROR}{r}{RST}" for r in err_rows]
+    if stop_reason in STOP_LABELS:
+        err_rows = [f"{MUTED if i else ERROR}{row}{RST}" for i, line in enumerate(error_lines(error))
+                    for row in wrap_ansi(line, max(20, term_width() - 6))]
+        rows += err_rows[:9] + (["…"] if len(err_rows) > 9 else [])
+    if ONE_SHOT:
+        return rows
     if stop_reason in ("error", "exception", "interrupted"):
         note = (f"{MUTED}Work done so far is kept {glyph('dot')} type {BOLD}continue{RST}{MUTED} to resume{RST}" if kept else
                 f"{MUTED}Nothing was done yet {glyph('dot')} {BOLD}/retry{RST}{MUTED} sends your message again{RST}")
@@ -1851,7 +1866,7 @@ def _summarize_tool_result(name: str, inp: dict[str, Any], content: str, is_erro
 
 _NO_OUTPUT_RE = re.compile(r"^\(Command completed with exit code 0 and no output(?: in ([\d.]+)s)?\)$")
 _CWD_NOTE_RE = re.compile(r"^\(cwd: (.+)\)$")
-_EXIT_RE = re.compile(r"^Command exited with non-zero code (-?\d+)\.?[ \t]*\n?(?:Output:[ \t]*\n?)?")
+_EXIT_RE = re.compile(r"^Command exited with non-zero code (-?\d+)(?: \(killed by \w+\))?(?: and no output)?\.?[ \t]*\n?(?:Output:[ \t]*\n?)?")
 
 
 def _trim_blank(lines: list[str]) -> list[str]:
@@ -1907,7 +1922,7 @@ def _bash_rows(content: str, width: int, detail: int) -> list[str]:
         elif not _NO_OUTPUT_RE.match(l.strip()):
             kept.append(l)
     lines = _trim_blank(kept)
-    status = (f"{ERROR}{BOLD}{glyph('fail')} exit {code}{RST}" if code else f"{SUCCESS}{glyph('ok')} exit 0{RST}")
+    status = (f"{ERROR}{BOLD}{glyph('fail')} {_tool_cards.exit_text(code)}{RST}" if code else f"{SUCCESS}{glyph('ok')} exit 0{RST}")
     where = f"{dot}{MUTED}in {_short_path(cwd)}{RST}" if cwd else ""
     n = len(lines)
     if not n:
@@ -2228,6 +2243,7 @@ class Spinner:
         self.live: Any = None   # axon.ui.live_status.LiveStatus: the "now" and tip rows (set by the Renderer)
         self.preview_provider: Callable[[], str] | None = None   # the response's unfinished line
         self.board_provider: Callable[[int, int, str], list[str] | None] | None = None   # parallel calls block (parallel_board.py)
+        self.output_provider: Callable[[int, int], list[str]] | None = None   # last rows a running command printed
 
     @staticmethod
     def enabled() -> bool:
@@ -2417,7 +2433,8 @@ class Spinner:
         if board:           # the block's header row is the spinner row: one place for the status, the clock and the hint
             rows = ([preview] if preview else []) + board
         else:
-            rows = ([preview] if preview else []) + [self.render_line(frame)] + self.status_rows()
+            output = self.output_provider(max(10, term_width() - 1), term_height()) if self.output_provider is not None else []
+            rows = ([preview] if preview else []) + [self.render_line(frame), *output] + ([] if output else self.status_rows())
         return "\n\033[2K".join(rows), len(rows)
 
     def _board_rows(self) -> list[str]:
@@ -2545,6 +2562,7 @@ class Renderer:
         self.spinner.preview_provider = self._stream_preview
         self.board = _ParallelBoard()
         self.spinner.board_provider = self.board.frame_rows
+        self.spinner.output_provider = self._output_tail
         _live.set_current(self.live)
         self._tail = "\n\n"
         self._md: MarkdownStream | None = None
@@ -2626,6 +2644,8 @@ class Renderer:
         """Bind to an agent: its tool registry supplies result summaries; trace level from settings."""
         self.registry = getattr(agent, "registry", None) or getattr(agent, "tools", None) or self.registry
         self._agent = agent
+        if hasattr(agent, "on_tool_output"):
+            agent.on_tool_output = self.on_tool_output
         settings = getattr(agent, "settings", None)
         try:
             from axon.ui.theme import set_max_layout_width
@@ -3471,6 +3491,27 @@ class Renderer:
         self.spinner.start(label)
         self.spinner.set_label(label)
 
+    OUTPUT_ROWS = 5
+
+    def on_tool_output(self, call_id: str, text: str) -> None:
+        """The next piece of a running command's output (any thread). Its last rows stand under the spinner until the
+        result takes their place."""
+        info = self._active_tools.get(call_id)
+        if info is not None:
+            info["out"] = (info.get("out", "") + text)[-8000:]
+            self.spinner.nudge()
+
+    def _output_tail(self, width: int, height: int) -> list[str]:
+        """The last rows the running command printed; [] when there are none, several calls run, or the window is low."""
+        running = list(self._active_tools.values())
+        out = running[0].get("out", "") if len(running) == 1 else ""
+        if not out or height < 14:
+            return []
+        # a progress bar goes back with \r and writes over itself: only what it wrote last is on the row
+        rows = [r for r in (line.rstrip("\r").rsplit("\r", 1)[-1].rstrip() for line in out.split("\n")) if r]
+        return [truncate(f"{self.spinner.prefix}  {SUBTLE}{glyph('v')}{RST} {MUTED}{sanitize(strip_ansi(r)).expandtabs(4)}{RST}", width)
+                for r in rows[-self.OUTPUT_ROWS:]]
+
     def _exact_call(self, e: ToolExecutionStart, inp: dict[str, Any]) -> list[str]:
         """The 'exact call' rows of a call: its arguments exactly as the model sent them."""
         raw = ""
@@ -3860,9 +3901,12 @@ class Renderer:
             self._finish_stream()
             err = _one_line(_get(e, "error", default="") or "provider error", 120)
             _record(TranscriptEntry("note", self._turn_no, self._step, title="Retry", status="error",
-                                    summary=f"{err} · retry {_get(e, 'attempt', default='?')} of {_get(e, 'max_attempts', default='?')}"))
-            self._line(f"{WARNING}{glyph('warn')} {err} {dot} retrying in {float(_get(e, 'delay_s', default=0) or 0):.1f}s "
-                       f"(retry {_get(e, 'attempt', default='?')} of {_get(e, 'max_attempts', default='?')}){RST}", "  ")
+                                    summary=err if err.startswith("usage limit") else
+                                    f"{err} · retry {_get(e, 'attempt', default='?')} of {_get(e, 'max_attempts', default='?')}"))
+            then = "" if err.startswith("usage limit") else (        # that one says when it goes on by itself
+                f" {dot} retrying in {float(_get(e, 'delay_s', default=0) or 0):.1f}s "
+                f"(retry {_get(e, 'attempt', default='?')} of {_get(e, 'max_attempts', default='?')})")
+            self._line(f"{WARNING}{glyph('warn')} {err}{then}{RST}", "  ")
         elif kind == "AutoContinueEvent":
             self._finish_stream()
             rnd, most = int(_get(e, "round", default=1) or 1), int(_get(e, "max_rounds", default=1) or 1)
@@ -4194,6 +4238,25 @@ class Renderer:
             self._turn_open = False
             self._out(text + "\n")
             _tag_rows(None)
+
+    def detach_turn(self) -> None:
+        """The turn goes on in the background and its events stop coming here: close it without a word on its calls,
+        which are not stopped."""
+        with self._lock:
+            self._finish_stream()
+            if self._railed:
+                self._out(("" if self._tail.endswith("\n") else "\n") + f"{BORDER}{glyph('sq_bl')}{RST} {MUTED}goes on in the background{RST}\n")
+            self.spinner.stop()
+            self.spinner.started_at = 0.0
+            self.live.end_turn()
+            for calls in (self._calls, self._ready_cards, self._active_tools, self._t_tools, self._pending_exact):
+                calls.clear()
+            self._batch_order, self._batch_next, self._turn_steps = [], 0, []
+            self._step_line_open = self._turn_open = self._turn_denied = False
+            self._answer_step = (0, "")
+            if self._t_turn is not None:
+                self._t_turn.status, self._t_turn.summary = "ok", "Went on in the background"
+                self._t_turn = None
 
     def _note_unfinished_step(self) -> None:
         """A step that never reported its usage (interrupted or failed mid-call) still gets a table row."""

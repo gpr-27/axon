@@ -22,5 +22,5 @@ def test_cmd_keybindings(workspace: Path):
         ledger=Ledger(),
         settings=settings,
     )
-    res = dispatch_command("/keybindings", agent)
+    res = dispatch_command("/keybindings all", agent)
     assert res is not None and res.handled is True

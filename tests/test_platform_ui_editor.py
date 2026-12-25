@@ -60,9 +60,9 @@ def test_shift_tab_cycles_mode(keys) -> None:
     assert read_input(mode="default") == ("x", "plan", 0)
 
 
-def test_ctrl_c_clears_then_interrupts(keys) -> None:
-    keys(list("draft") + ["ctrl-c", "ctrl-c"])
-    with pytest.raises(KeyboardInterrupt):
+def test_ctrl_c_clears_then_twice_exits(keys) -> None:
+    keys(list("draft") + ["ctrl-c", "ctrl-c", "ctrl-c"])
+    with pytest.raises(EOFError):
         read_input()
 
 

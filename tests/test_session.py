@@ -101,7 +101,7 @@ def test_unlimited_session_loading_and_token_metrics(workspace: Path):
 
     assert "$" not in restored(False)                    # dollar figures only with the usage_summary setting
     rendered_text = restored(True)
-    assert "Restored Chat Session" in rendered_text
+    assert "Restored chat" in rendered_text
     assert "tokens" in rendered_text
     assert "Total Cost" in rendered_text
 

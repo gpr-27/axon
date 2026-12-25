@@ -216,11 +216,26 @@ def handle_model(agent: Any, arg: str) -> CommandResult:
     return CommandResult(handled=True)
 
 
-@command("provider", category=CAT, description="Connect or switch provider (API key + endpoint)", aliases=("providers",))
+@command("provider", category=CAT, description="Connect or switch provider (API key + endpoint)", aliases=("providers",),
+         usage="/provider           choose a provider, its key and a model\n/provider <id>      switch to it now with its default model, e.g. /provider openai")
 def handle_provider(agent: Any, arg: str = "") -> CommandResult:
-    from axon.ui.provider_picker import run_provider_picker
-    run_provider_picker(agent)
-    return CommandResult(handled=True)
+    from axon.ui import provider_picker as pp
+    name = arg.strip().lower()
+    if not name:
+        pp.run_provider_picker(agent)
+        return CommandResult(handled=True)
+    from axon.providers.catalog import PROVIDER_PRESETS
+    preset = next((p for p in PROVIDER_PRESETS if name in (p.id, p.name.lower())), None)
+    if preset is None:
+        import difflib
+        ids = [p.id for p in PROVIDER_PRESETS]
+        near = difflib.get_close_matches(name, ids, n=1)
+        err(f"No provider '{name}'." + (f" Did you mean /provider {near[0]}?" if near else f" Choose from: {', '.join(ids)}."))
+        return CommandResult(handled=True, success=False)
+    key = pp.find_key(preset)
+    if key or not preset.requires_key:
+        return CommandResult(handled=True, success=pp.apply_provider(agent, preset, preset.default_model, key))
+    return CommandResult(handled=True, success=pp._configure_and_apply_preset(agent, preset))
 
 
 _EFFORTS = ["reflex", "balanced", "synapse", "quantum"]
@@ -231,6 +246,19 @@ _EFFORT_ALIASES = {
     "quantum": "quantum", "xhigh": "quantum", "max": "quantum", "hyper": "quantum",
 }
 _EFFORT_DESC = {"reflex": "fast, minimal reasoning", "balanced": "standard depth", "synapse": "deep analysis", "quantum": "maximum reasoning"}
+
+
+def step_effort(agent: Any, step: int) -> str:
+    """One effort step up or down, of those the model takes. Returns the line to show under the prompt."""
+    from axon.providers.model_caps import offered_efforts
+    offered = offered_efforts(str(agent.settings.model), tuple(_EFFORTS))
+    now = _EFFORT_ALIASES.get(str(agent.settings.effort).lower(), "quantum")
+    at = offered.index(now) if now in offered else len(offered) - 1
+    chosen = offered[max(0, min(at + step, len(offered) - 1))]
+    if chosen == now:
+        return f"effort is {now}, the {'highest' if step > 0 else 'lowest'} this model takes"
+    update_settings(agent, effort=chosen)
+    return f"effort: {chosen} · {_EFFORT_DESC[chosen]}"
 
 
 @command("effort", category=CAT, description="Reasoning effort: reflex | balanced | synapse | quantum",

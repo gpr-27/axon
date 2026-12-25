@@ -77,7 +77,7 @@ def test_the_doctor_box_fits_the_window(monkeypatch):
 
 def test_the_shortcut_list_lines_up(monkeypatch):
     window = _window(monkeypatch, 200)
-    registry.dispatch_command("/keybindings", None)
+    registry.dispatch_command("/keybindings all", None)
     rows = [r for r in strip_ansi(window.getvalue()).splitlines() if r.startswith("    ") and ":" in r]
     from axon.ui.keybindings import describe_action, effective_keybindings
     starts = {r.index(describe_action(r.split()[-1])) for r in rows if r.split()[-1] in effective_keybindings()}

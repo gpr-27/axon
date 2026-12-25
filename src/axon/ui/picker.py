@@ -558,6 +558,8 @@ def rewind_point_items(points: Sequence[Any]) -> list[SelectItem]:
         n_files = len(files) if isinstance(files, (list, tuple, set)) else int(files or 0)
         hint_bits = [b for b in (_ago(getattr(p, "ts", None)),
                                  f"{n_files} file{'s' if n_files != 1 else ''} changed" if n_files else "no file changes") if b]
+        if getattr(p, "resume", ""):              # the chat that /clear left, not a prompt
+            idx, hint_bits = None, ["go back to it"]
         items.append(SelectItem(label=(prompt[:70] + ("…" if len(prompt) > 70 else "")), value=p,
                                 hint=" · ".join(hint_bits), badge=f"{DARK_SLATE}#{idx}{RST}" if idx is not None else ""))
     return items
@@ -575,6 +577,8 @@ def run_rewind_menu(points: Sequence[Any]) -> tuple[Any, str] | None:
     if not isinstance(chosen, SelectItem):
         return None
     point = chosen.value
+    if getattr(point, "resume", ""):
+        return point, ""
     files = getattr(point, "files_changed", 0)
     has_files = bool(len(files) if isinstance(files, (list, tuple, set)) else files)
     modes = [m for m in REWIND_MODES if has_files or m[1] not in ("code_and_conversation", "code")]

@@ -133,6 +133,11 @@ def _path_link(path: str, label: str | None = None) -> str:
     return hyperlink(file_uri(path), label if label is not None else _safe(path)) if path else (label or "")
 
 
+def _title_path(path: str, whole: bool) -> str:
+    """The path in a card's header row: whole, or short enough to leave the file name and the counts on the row."""
+    return _path_link(path) if whole else _path_link(path, _theme.shorten_path(_safe(path), max(16, _theme.layout_width() - 36)))
+
+
 def _with_bg(styled: str, bg: str) -> str:
     """Keep *bg* active across the resets inside *styled* (highlighted code on a tinted row)."""
     if not bg or not RST:
@@ -175,11 +180,11 @@ def code_body(content: str, path: str, width: int, max_lines: int, hint: str = "
 
 
 def code_card_header(path: str, content: str, verb: str = "Created", added: int | None = None,
-                     removed: int | None = None) -> str:
+                     removed: int | None = None, whole: bool = False) -> str:
     """'✚ Created src/shop/cart.py · +42 · ■ Python · 42 lines · 1.2 KB' (counts when known)."""
     dot = f" {SUBTLE}{glyph('dot')}{RST} "
     mark = {"Created": (SUCCESS, glyph("created")), "Create": (SUCCESS, glyph("created")), "Overwrote": (WARNING, glyph("overwrote"))}.get(verb, (INFO, glyph("edited")))
-    head = f"{mark[0]}{mark[1]} {verb}{RST} {BOLD}{_path_link(path)}{RST}"
+    head = f"{mark[0]}{mark[1]} {verb}{RST} {BOLD}{_title_path(path, whole)}{RST}"
     counts = count_badge(added, removed)
     if counts:
         head += dot + counts
@@ -475,12 +480,12 @@ def file_change_rows(changes: list[Any], width: int = 80, max_rows: int = 60, hi
     return rows
 
 
-def diff_header(path: str, added: int, removed: int, verb: str = "Edited", extra: str = "") -> str:
+def diff_header(path: str, added: int, removed: int, verb: str = "Edited", extra: str = "", whole: bool = False) -> str:
     """'✎ Edited src/app.py · +3 −1'."""
     dot = f" {SUBTLE}{glyph('dot')}{RST} "
     mark = glyph("overwrote") if verb == "Overwrote" else glyph("edited")
     color = WARNING if verb == "Overwrote" else INFO
-    head = f"{color}{mark} {verb}{RST} {BOLD}{_path_link(path)}{RST}{dot}{change_badge(added, removed)}"
+    head = f"{color}{mark} {verb}{RST} {BOLD}{_title_path(path, whole)}{RST}{dot}{change_badge(added, removed)}"
     return head + (dot + f"{MUTED}{extra}{RST}" if extra else "")
 
 

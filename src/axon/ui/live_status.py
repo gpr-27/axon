@@ -109,6 +109,8 @@ def _join(*parts: str) -> str:
 
 def secs(seconds: float) -> str:
     s = max(0, int(seconds))
+    if s >= 3600:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
     return f"{s}s" if s < 60 else f"{s // 60}m{s % 60:02d}s"
 
 
@@ -153,6 +155,10 @@ def _retry_lines(v: View, now: float) -> list[str]:
     assert r is not None
     reason = _http_reason(r.reason) or _clip(r.reason, 50) or "a provider error"
     count = f"retry {r.attempt} of {r.max_attempts}"
+    if (r.reason or "").startswith("usage limit"):
+        left = secs(math.ceil(r.until - now))
+        return [_join("waiting for the usage limit", f"goes on in {left}", "esc stops the wait"),
+                _join("usage limit", f"goes on in {left}"), f"goes on in {left}"]
     if "failover" in (r.reason or "").lower():
         return [_join("switching to the fallback model", _clip(r.reason, 80)), "switching to the fallback model"]
     left = r.until - now

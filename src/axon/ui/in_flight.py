@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import _thread
 import contextlib
+import os
+import signal
 import sys
 import threading
 from typing import TYPE_CHECKING, Any, Iterator
@@ -146,6 +148,7 @@ class InFlightInputListener:
         self._lock = threading.Lock()
         self._pending_ctrl_x = False
         self._kill_armed = 0.0
+        self._suspend = False           # Ctrl+Z was pressed
         self._interrupting = False      # "Interrupting…" was printed for this turn
         self._footer: Any = None
 
@@ -256,15 +259,30 @@ class InFlightInputListener:
             self._idle_event.clear()
             try:
                 with plat.raw_terminal(isig=False):
-                    while not self._stop_event.is_set() and not self.is_paused:
+                    while not self._stop_event.is_set() and not self.is_paused and not self._suspend:
                         key = plat.read_key(timeout=0.05, report_resize=False)
                         if key:
                             self._handle_key_safely(key)
+                if self._suspend:
+                    self._suspend = False
+                    self._stop_process()
             except EOFError:
                 break
             except Exception:
                 break
         self._idle_event.set()
+
+    def _stop_process(self) -> None:
+        """Ctrl+Z: back to the shell in the middle of a turn; ``fg`` draws the live rows again and the turn goes on."""
+        from axon.ui.render import pause_spinners
+        with pause_spinners(), _output_lock():
+            if self._footer is not None:
+                self._footer.suspend()
+            sys.stdout.write("\n  [Axon suspended: run `fg` to come back. The turn waits.]\n")
+            sys.stdout.flush()
+            os.kill(os.getpid(), signal.SIGTSTP)        # returns after `fg`
+            if self._footer is not None:
+                self._footer.resume()
 
     # ── key handling (public for tests) ────────────────────────────────────
     def _handle_key_safely(self, key: str) -> None:
@@ -325,6 +343,9 @@ class InFlightInputListener:
         if key == "ctrl-b":
             self._background_running()
             return
+        if key == "ctrl-z" and hasattr(signal, "SIGTSTP"):
+            self._suspend = True
+            return
         if key.startswith(plat.PASTE_PREFIX):
             from axon.ui.input import strip_paste_controls
             with self._lock:
@@ -358,7 +379,7 @@ class InFlightInputListener:
             elif key in ("ctrl-right", "alt-f"):
                 ed.pos = ed.word_right()
             elif key == "ctrl-u":
-                ed.set_text("")
+                ed.kill(ed.buf.rfind("\n", 0, ed.pos) + 1, ed.pos)
             elif key == "ctrl-k":
                 ed.kill(ed.pos, len(ed.buf))
             elif key in ("ctrl-w", "alt-backspace"):
@@ -380,8 +401,7 @@ class InFlightInputListener:
         background = getattr(self.agent, "background_current_turn", None)
         if callable(background):
             try:
-                background()
-                _say(f"\n  {CYAN}⇢ Moved the running task to the background.{RST}\n")
+                background()                # the main loop says it: "Turn moved to the background"
             except Exception as e:
                 _say(f"\n  {ROSE}Could not background the task: {e}{RST}\n")
         else:

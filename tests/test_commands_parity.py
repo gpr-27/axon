@@ -721,7 +721,7 @@ def test_changed_files_lists_tracked_and_untracked(workspace: Path):
 
 
 def test_keybindings_lists_effective_bindings(agent: Agent, capsys):
-    dispatch_command("/keybindings", agent)
+    dispatch_command("/keybindings all", agent)
     out = capsys.readouterr().out
     assert "Keyboard shortcuts" in out
     try:

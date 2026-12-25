@@ -1142,7 +1142,8 @@ class Screen:
         return buf
 
     # ── restored conversations and the end of the session ──────────────
-    def show_history(self, conversation: Any, session_id: str = "", ledger: Any = None, path: Any = None) -> None:
+    def show_history(self, conversation: Any, session_id: str = "", ledger: Any = None, path: Any = None,
+                     title: str = "") -> None:
         """Draw a restored conversation so that its blocks open like live ones."""
         from pathlib import Path
 

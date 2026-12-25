@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from axon.session.store import SessionStore
 from axon.tools.base import plural
 from axon.ui.picker import pick
-from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, display_width, term_width, truncate
+from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, display_width, strip_ansi, term_width, truncate
 
 if TYPE_CHECKING:
     from axon.agent.loop import Agent
@@ -144,7 +144,7 @@ def handle_session_delete(store: SessionStore, session_id: str = "") -> None:
         print(f"\n  {ROSE}✗ Failed to delete session {chosen_id}{RST}\n")
 
 
-def render_restored_conversation(conversation: Any, session_id: str, ledger: Any = None, path: Any = None) -> None:
+def render_restored_conversation(conversation: Any, session_id: str, ledger: Any = None, path: Any = None, title: str = "") -> None:
     """Render a restored session like the live timeline, from its transcript file when available
     (every turn complete: thinking, tool calls and outputs, timings, cost), else from the messages."""
 
@@ -161,8 +161,9 @@ def render_restored_conversation(conversation: Any, session_id: str, ledger: Any
     from axon.ui import render
     hdr_metrics = f" · {tot_tok:,} tokens" if tot_tok > 0 else ""
 
-    head = truncate(f"{TEAL}Restored Chat Session:{RST} {BOLD}{WHITE}{session_id}{RST} "
-                    f"{SLATE}({plural(len(msgs), 'message')}{hdr_metrics}){RST}", width - 7)
+    size = f"{SLATE}· {plural(len(msgs), 'message')}{hdr_metrics}{RST}"
+    name = truncate(f"{BOLD}{WHITE}{' '.join(title.split()) or session_id}{RST}", max(12, width - 23 - display_width(size)))
+    head = truncate(f"{TEAL}Restored chat:{RST} {name} {size}", width - 7)
     print(f"\n  {DARK_SLATE}╭──{RST} {head} {DARK_SLATE}{'─' * (width - 6 - display_width(head))}╮{RST}\n")
 
     rows: list[str] = []
@@ -178,8 +179,11 @@ def render_restored_conversation(conversation: Any, session_id: str, ledger: Any
             rows = format_conversation_replay(msgs, width=width - 2)
         except Exception:
             rows = [f"  {SLATE}(could not draw the restored conversation){RST}"]
-    sys.stdout.write("\n".join(rows) + "\n")
-    print(f"  {SLATE}{_typed_only('/transcript opens it with every tool output expandable')}{RST}\n")
+    while rows and not strip_ansi(rows[-1]).strip():
+        rows.pop()
+    sys.stdout.write("\n".join(rows) + "\n\n")
+    if hint := _typed_only("/transcript opens it with every tool output expandable"):
+        print(f"  {SLATE}{hint}{RST}\n")
 
     if ledger is not None and render.USAGE_SUMMARY:
         reason_tok = int(getattr(ledger, "total_reasoning_tokens", 0) or 0)
@@ -189,8 +193,21 @@ def render_restored_conversation(conversation: Any, session_id: str, ledger: Any
     print(f"  {DARK_SLATE}╰──{'─' * max(2, width - 4)}╯{RST}\n")
 
 
-def pick_session(recent: list[Any], active_id: str = "", project: str = "") -> str | None:
-    """Searchable session picker (type to filter by title, id, tag or model). Non-TTY: numbered menu."""
+def _resume_preview(m: Any) -> list[str]:
+    """What is in a chat, under the list: your first messages and how it ended."""
+    from axon import platform as plat
+    from axon.ui.theme import sanitize, term_width
+    def row(text: str) -> str:
+        return plat.truncate_ansi("    " + " ".join(sanitize(text).split()), term_width() - 2)
+    prompts = getattr(m, "prompts", None) or [m.first_prompt]
+    out = [""] + [f"{WHITE}{row('› ' + p)}{RST}" for p in prompts[:4]]
+    end = getattr(m, "last_message", "") or getattr(m, "first_answer", "")
+    return out + ([f"{SLATE}{row(end)}{RST}"] if end else [])
+
+
+def pick_session(recent: list[Any], active_id: str = "", project: str = "", store: Any = None) -> str | None:
+    """Searchable session picker (type to filter by title, id, tag or model). Non-TTY: numbered menu.
+    With *store*: Ctrl+R renames, Ctrl+A lists the chats of all projects."""
     from axon import platform as plat
     if not plat.is_interactive():
         labels = {f"{m.session_id}  · {m.first_prompt[:40]}": m.session_id for m in recent}
@@ -198,18 +215,56 @@ def pick_session(recent: list[Any], active_id: str = "", project: str = "") -> s
         return labels.get(sel) if sel else None
     from axon.ui import render
     from axon.ui.picker import SelectItem, Selector
-    items = []
-    for m in recent:
-        star = f"{GOLD}★{RST}" if getattr(m, "is_starred", False) else " "
-        tags = " ".join(f"#{t}" for t in getattr(m, "tags", []) or [])
-        hint = f"{_fmt_ts(m.created_at)} · {m.message_count} msgs{render.cost_note(getattr(m, 'total_cost', 0.0))}"
-        items.append(SelectItem(label=(m.first_prompt or m.session_id)[:70], value=m.session_id, hint=hint, badge=star,
-                                search=f"{m.session_id} {tags} {m.model}"))
+    here = {m.session_id for m in recent}
+    everywhere = getattr(store, "list_everywhere", None)
+    state = {"all": False, "preview": False}
+
+    def items(metas: list[Any]) -> list[SelectItem]:
+        out = []
+        for m in metas:
+            star = f"{GOLD}★{RST}" if getattr(m, "is_starred", False) else " "
+            tags = " ".join(f"#{t}" for t in getattr(m, "tags", []) or [])
+            hint = f"{_fmt_ts(m.created_at)} · {m.message_count} msgs{render.cost_note(getattr(m, 'total_cost', 0.0))}"
+            if state["all"] and getattr(m, "workspace", ""):
+                hint = f"{Path(m.workspace).name} · {hint}"
+            out.append(SelectItem(label=(m.first_prompt or m.session_id)[:70], value=m, hint=hint, badge=star,
+                                  search=f"{m.session_id} {tags} {m.model} {getattr(m, 'workspace', '')}"))
+        return out
+
+    def on_key(sel: Selector, key: str) -> bool:
+        cur = sel.current()
+        m = cur.value if cur is not None else None
+        if key == "enter" and m is not None and m.session_id not in here:
+            sel.flash(f"That chat is in {m.workspace or 'another folder'}. Start Axon there: axon --resume {m.session_id}", GOLD)
+        elif key == " " and not sel.query:
+            state["preview"] = not state["preview"]
+        elif key == "ctrl-r" and m is not None and store is not None:
+            title = sel.prompt_line(f"{GOLD}New name:{RST} ")
+            if title:
+                if m.session_id in here:
+                    store.rename_session(title, m.session_id)
+                else:
+                    store.rename_session(title, m.session_id, path=m.path)
+                m.first_prompt = cur.label = title
+                sel.flash("✓ Renamed")
+        elif key == "ctrl-a" and callable(everywhere):
+            state["all"] = not state["all"]
+            sel.set_items(items(everywhere() if state["all"] else recent), keep_index=False)
+            sel.subtitle = "all projects" if state["all"] else "this project"
+        else:
+            return False
+        return True
+
+    keys = ["↑↓ move", "enter open", "space preview"] + (["ctrl+r rename"] if store is not None else []) \
+        + (["ctrl+a all projects"] if callable(everywhere) else []) + ["esc cancel"]
     title = f"Resume session · {project}" if project else "Resume session"
-    chosen = Selector(items, title=title, subtitle=f"{len(recent)} saved · type to search",
-                      filterable=True, placeholder="search title, id, #tag or model", max_visible=12).run()
+    chosen = Selector(items(recent), title=title, subtitle=f"{len(recent)} saved · type to search",
+                      filterable=True, placeholder="search title, id, #tag or model", max_visible=12, on_key=on_key,
+                      footer=" · ".join(keys),
+                      extra_lines=lambda s: _resume_preview(s.current().value) if state["preview"] and s.current() else [],
+                      ).run()
     value = getattr(chosen, "value", None)
-    return str(value) if value else None
+    return str(getattr(value, "session_id", value)) if value else None
 
 
 def handle_resume(agent: Agent, session_id: str = "") -> None:
@@ -240,7 +295,7 @@ def handle_resume(agent: Agent, session_id: str = "") -> None:
             return
     else:
         try:
-            chosen = pick_session(recent, store.active_session_id, project=_project_name(store))
+            chosen = pick_session(recent, store.active_session_id, project=_project_name(store), store=store)
         except TypeError:  # a patched picker with the old signature
             chosen = pick_session(recent, store.active_session_id)
 
@@ -272,7 +327,8 @@ def handle_resume(agent: Agent, session_id: str = "") -> None:
     except Exception:
         pass
     from axon.ui.history_view import session_file
-    render_restored_conversation(agent.conversation, chosen, ledger=agent.ledger, path=session_file(agent, chosen))
+    render_restored_conversation(agent.conversation, chosen, ledger=agent.ledger, path=session_file(agent, chosen),
+                                 title=next((m.first_prompt for m in recent if m.session_id == chosen), ""))
 
 
 def _assistant_text_and_tools(content: Any, tool_calls: Any = None) -> tuple[str, list[dict[str, Any]]]:

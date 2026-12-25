@@ -118,7 +118,7 @@ def handle_status(agent: Any, arg: str) -> CommandResult:
     if q is not None and len(q):
         extras.append(f"{len(q)} queued")
     if subs is not None and hasattr(subs, "all_tasks") and subs.all_tasks():
-        extras.append(f"{len(subs.all_tasks())} subagent task(s)")
+        extras.append(plural(len(subs.all_tasks()), 'subagent task'))
     if todos is not None and hasattr(todos, "progress"):
         try:
             done, total, _ = todos.progress()
@@ -559,10 +559,44 @@ def handle_env(agent: Any, arg: str) -> CommandResult:
     return CommandResult(handled=True)
 
 
+# What "?" shows: the keys worth knowing, as (action or fixed keys, what it does).
+_MAIN_KEYS: list[list[tuple[str, str]]] = [
+    [("/", "commands"), ("@", "add a file"), ("!", "run a shell command yourself"), ("#", "save something to memory")],
+    [("chat:newline", "new line"), ("esc", "stop Axon, close a list"), ("esc esc", "clear the text, or go back to an earlier message"),
+     ("ctrl-c ctrl-c", "leave Axon"), ("chat:cycleMode", "what Axon may do without asking")],
+    [("history:search", "search earlier prompts"), ("chat:stash", "put the text aside, and back"),
+     ("chat:externalEditor", "write in your editor"), ("chat:paste", "paste an image"), ("edit:undo", "undo typing")],
+    [("app:transcript", "everything in this chat, step by step"), ("app:todos", "the task list"),
+     ("ctrl-b", "let the running work go on in the background"), ("app:suspend", "back to the shell, fg returns")],
+    [("app:modelPicker", "change the model"), ("app:effortUp", "think harder"), ("app:effortDown", "think less"),
+     ("app:thinkingToggle", "show the thinking or not"), ("app:traceCycle", "how much of each step is shown")],
+]
+
+
+def _key_name(key: str) -> str:
+    return "+".join(part.capitalize() if len(part) > 1 else part.upper() for part in key.split("-")) if len(key) > 2 else key
+
+
+def _main_keys(bindings: dict[str, list[str]]) -> None:
+    rows = [[(" or ".join(" ".join(map(_key_name, k.split())) for k in bindings[a][:2]) if a in bindings else
+              " ".join(map(_key_name, a.split())), text) for a, text in group if a not in bindings or bindings[a]]
+            for group in _MAIN_KEYS]
+    room = max(len(keys) for group in rows for keys, _ in group)
+    for group in rows:
+        for keys, text in group:
+            print(f"    {WHITE}{keys:<{room}}{RST}  {SLATE}{text}{RST}")
+        print()
+    hint("  /keybindings all lists every key, with the names to change them in ~/.axon/keybindings.json")
+
+
 @command("keybindings", category=CAT, description="Keyboard shortcuts in effect (remap in ~/.axon/keybindings.json)",
-         aliases=("shortcuts", "kb"))
+         aliases=("shortcuts", "kb"), usage="/keybindings        the keys worth knowing\n/keybindings all    every key and its action name")
 def handle_keybindings(agent: Any, arg: str) -> CommandResult:
-    header("Keyboard shortcuts", "defaults merged with ~/.axon/keybindings.json")
+    every = arg.strip().lower() == "all"
+    if arg.strip() and not every:
+        usage("/keybindings [all]")
+        return CommandResult(handled=True)
+    header("Keyboard shortcuts", "defaults merged with ~/.axon/keybindings.json" if every else "")
     try:
         from axon.ui.keybindings import describe_action, effective_keybindings, keybinding_errors
         bindings = effective_keybindings()
@@ -570,6 +604,12 @@ def handle_keybindings(agent: Any, arg: str) -> CommandResult:
     except (ImportError, AttributeError):
         from axon.ui.render import render_shortcuts_footer
         print(render_shortcuts_footer())
+        print()
+        return CommandResult(handled=True)
+    if not every:
+        _main_keys(bindings)
+        for e in errors:
+            print(f"    {ROSE}✗{RST} {SLATE}{e}{RST}")
         print()
         return CommandResult(handled=True)
     shown = {action: ", ".join(keys) or "(no key)" for action, keys in sorted(bindings.items())}

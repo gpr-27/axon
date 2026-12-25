@@ -395,10 +395,18 @@ def _pick_block(blocks: list[tuple[str, str]]) -> str | None:
 
 
 @command("copy", category=CAT, description="Copy an answer (N = Nth latest), its code blocks, or the git diff",
-         aliases=("cp",), usage="/copy            last answer\n/copy <N>        Nth-latest answer (1 = last)\n/copy code [N]   code blocks of an answer (picker when there are several)\n/copy diff       git diff")
+         aliases=("cp",), usage="/copy            last answer\n/copy [...] file <path>   write it to a file instead\n/copy <N>        Nth-latest answer (1 = last)\n/copy code [N]   code blocks of an answer (picker when there are several)\n/copy diff       git diff")
 def handle_copy(agent: Any, arg: str) -> CommandResult:
-    from axon.ui.clipboard import copy_to_clipboard
-    words = arg.strip().lower().split()
+    from axon.ui.clipboard import copy_to_clipboard, copy_via_terminal
+    raw = arg.strip().split()
+    target = ""
+    if "file" in [w.lower() for w in raw]:
+        at = [w.lower() for w in raw].index("file")
+        target, raw = " ".join(arg.strip().split(None, at + 1)[at + 1:]), raw[:at]
+        if not target:
+            usage("/copy [N] file <path>")
+            return CommandResult(handled=True)
+    words = [w.lower() for w in raw]
     sub = words[0] if words and not words[0].isdigit() else ""
     nums = [int(w) for w in words if w.isdigit()]
     n = nums[0] if nums else 1
@@ -407,7 +415,7 @@ def handle_copy(agent: Any, arg: str) -> CommandResult:
         label = "git diff"
         text = text if code == 0 else ""
     elif sub and sub != "code":
-        usage("/copy [N] | /copy code [N] | /copy diff")
+        usage("/copy [N] | /copy code [N] | /copy diff, each with an optional: file <path>")
         return CommandResult(handled=True)
     else:
         all_answers = answers(agent)
@@ -430,10 +438,22 @@ def handle_copy(agent: Any, arg: str) -> CommandResult:
     if not text.strip():
         info("Nothing to copy.")
         return CommandResult(handled=True)
-    if copy_to_clipboard(text):
+    if target:
+        path = ws_of(agent) / Path(target).expanduser()
+        try:
+            with open(path, "x", encoding="utf-8") as fh:     # never over an existing file
+                fh.write(text if text.endswith("\n") else text + "\n")
+            ok(f"Wrote {label} to {path}")
+        except FileExistsError:
+            err(f"{path} is there already. Choose another name.")
+        except OSError as e:
+            err(f"Could not write {path}: {e.strerror or e}")
+    elif copy_to_clipboard(text):
         ok(f"Copied {label} ({len(text):,} chars)")
+    elif copy_via_terminal(text):
+        ok(f"Sent {label} ({len(text):,} chars) to your terminal's clipboard. Not there? /copy file <path> writes a file.")
     else:
-        err("No clipboard utility available (pbcopy, clip, xclip, wl-copy).")
+        err("No clipboard here. /copy file <path> writes it to a file instead.")
     return CommandResult(handled=True)
 
 
@@ -700,13 +720,37 @@ def session_context(agent: Any, max_messages: int = 40, max_chars: int = 12_000)
     return text, len(msgs) if lines else 0
 
 
+def _past_side_questions(agent: Any) -> None:
+    """The /btw answers of this chat: pick one to read it again."""
+    from axon.session.store import iter_records
+    from axon.ui.menus import choose_value
+    from axon.ui.render import render_side_question_box
+    try:
+        path = agent.session._file(agent.session.active_session_id)
+        asked = [d for r in iter_records(path) if r.get("type") == "side_question"
+                 and isinstance(d := r.get("data"), dict) and d.get("answer")][::-1]
+    except (AttributeError, OSError):
+        asked = []
+    if not asked:
+        usage("/btw <question>   (a quick side question that is not added to the conversation)")
+        return
+    if is_tty():
+        i = choose_value("Side questions of this chat", [(" ".join(str(d["question"]).split())[:70], i, "") for i, d in enumerate(asked)],
+                         subtitle="Enter shows the answer again")
+        shown = [] if i is None else [asked[i]]
+    else:
+        shown = asked[:1]
+    for d in shown:
+        print(f"\n{render_side_question_box(str(d['question']), str(d['answer']))}\n")
+
+
 @command("btw", category=CAT, description="Quick side question, kept out of the conversation",
-         aliases=("ptw",), usage="/btw <question>")
+         aliases=("ptw",), usage="/btw <question>\n/btw          the answers so far in this chat")
 def handle_btw(agent: Any, arg: str) -> CommandResult:
     from axon.ui.render import render_side_question_box
     question = arg.strip()
     if not question:
-        usage("/btw <question>   (a quick side question that is not added to the conversation)")
+        _past_side_questions(agent)
         return CommandResult(handled=True)
     context = session_context(agent)
     note = f" {SLATE}(with context of the last {context[1]} message(s)){RST}" if context[1] else ""

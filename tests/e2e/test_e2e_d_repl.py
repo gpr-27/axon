@@ -514,14 +514,14 @@ def test_history_up_down_navigation(axon_env: AxonEnv) -> None:
 
 
 def test_ctrl_r_reverse_search_runs_match(axon_env: AxonEnv) -> None:
-    """Ctrl+R opens reverse-i-search, typing finds the matching prompt and Enter runs it."""
+    """Ctrl+R opens the search of earlier prompts, typing finds the matching prompt and Enter runs it."""
     axon_env.llm.enqueue([{"text": "1"}], [{"text": "2"}], [{"text": "3"}])
     with open_repl(axon_env) as s:
         s.turn("alpha query")
         s.turn("beta query")
         m = s.mark()
         s.send(CTRL_R)
-        s.expect("reverse-i-search", since=m)
+        s.expect("Search earlier prompts", since=m)
         s.send("alp")
         s.expect("❯ alpha query", since=m)
         time.sleep(0.3)
