@@ -1250,12 +1250,18 @@ class Runtime:
         except Exception:
             rule = ""
         chat_rule = "Edit" if rule.startswith("Edit(") else rule      # file changes as a whole, but never every command
+        grant = getattr(perms, "grant_session", None)     # the engine's own "this session", where a * in a command stays a plain *
+        if grant and not hard:
+            try:
+                chat_rule = str(perms.session_rule_for(tool, args, Path(self.agent.settings.workspace)) or "")
+            except Exception:
+                chat_rule = ""
         choice = str(self._wait_for("approval", {"tool": tool, "input": shown, "truncated": total > 6000, "hard": hard, "rule": rule, "chat_rule": chat_rule,
                                                  "reason": str(getattr(decision, "reason", "") or ""),
                                                  "args": _small_args(args)}, "deny", (tool, args)))
         if choice == "always" and chat_rule:
             with contextlib.suppress(Exception):
-                perms.add_session_rule("allow", chat_rule)
+                grant(tool, args) if grant else perms.add_session_rule("allow", chat_rule)
             return "once"
         return "once" if hard and choice in ("always", "rule") else choice
 
