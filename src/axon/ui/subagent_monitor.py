@@ -21,7 +21,7 @@ from typing import Any
 from axon import platform as plat
 from axon.ui.picker import LiveFrame, _write
 from axon.ui.parallel_board import span_bar
-from axon.ui.theme import BOLD, ERROR, ITALIC, MUTED, PRIMARY, RST, SUBTLE, TEXT, glyph, sanitize, strip_ansi, wrap_ansi
+from axon.ui.theme import SYNAPSE, BOLD, ERROR, ITALIC, MUTED, PRIMARY, RST, SUBTLE, TEXT, glyph, sanitize, strip_ansi, wrap_ansi
 from axon.untrusted import unwrap
 
 _HAS_TERMIOS = plat.HAS_TERMIOS  # back-compat flag
@@ -359,7 +359,7 @@ def _header(tasks: list[Any], width: int, now: float, title: str = "Subagents") 
     for long in (True, False):
         chips = "  ".join(f"{_mark(k)[1]}{_mark(k)[0]} {counts[k]}{' ' + _mark(k)[2] if long else ''}{RST}"
                           for k in shown)
-        left = f"  {PRIMARY}{BOLD}{glyph('diamond')} {title}{RST}   {chips}"
+        left = f"  {SYNAPSE}{BOLD}{glyph('diamond')} {title}{RST}   {chips}"
         gap = width - plat.str_width(left) - plat.str_width(right)
         if gap >= 2:
             return left + " " * gap + right

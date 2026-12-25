@@ -876,11 +876,16 @@ def tools_label(count: int, mode: str = "", allowed: str = "", width: int = 0) -
         if not width or display_width("▣ TOOLS" + option) <= width:
             tail = option
             break
-    return f"{PRIMARY}{BOLD}{_mark('▣', '#')} TOOLS{RST}{MUTED}{tail}{RST}"
+    return f"{SYNAPSE}{BOLD}{_mark('▣', '#')} TOOLS{RST}{MUTED}{tail}{RST}"
+
+
+def answer_bar() -> str:
+    """The bar beside what the model says. Every view draws it through here: live, repaint, replay, transcript."""
+    return f"{SYNAPSE}{glyph('quote')}{RST}"
 
 
 def answer_label() -> str:
-    return f"{SYNAPSE}{BOLD}{_mark('▍', '|')}{RST} {TEXT}{BOLD}ANSWER{RST}"
+    return f"{SYNAPSE}{BOLD}{_mark('▍', '|')} ANSWER{RST}"
 
 
 def batch_mode(names: list[str], registry: Any = None) -> str:
@@ -906,7 +911,7 @@ def thinking_line(seconds: float | None, text: str, width: int) -> str:
     flat = " ".join(sanitize(strip_ansi(str(text or ""))).split())
     cut = flat[:THINK_PREVIEW_CHARS].rstrip()
     preview = cut + (glyph("ellipsis") if len(flat) > len(cut) else "")
-    head = f"{SUBTLE}{glyph('star')} THINKING{RST}"
+    head = f"{SYNAPSE}{BOLD}{glyph('star')} THINKING{RST}"
     if seconds is not None:
         head += f"  {MUTED}{seconds:.1f}s{RST}"
     if preview:
@@ -918,7 +923,7 @@ def thinking_rows(seconds: float | None, text: str, width: int, hint: str = "/tr
                   indent: str = "  ") -> list[str]:
     """The thought as it was written: '✻ THINKING  0.1s' then the text wrapped and indented, dim italic, at most
     *max_rows* rows and then a pointer to the rest. A thought with no text is just the header."""
-    head = f"{PRIMARY}{BOLD}{glyph('star')} THINKING{RST}" + (f"  {MUTED}{seconds:.1f}s{RST}" if seconds is not None else "")
+    head = f"{SYNAPSE}{BOLD}{glyph('star')} THINKING{RST}" + (f"  {MUTED}{seconds:.1f}s{RST}" if seconds is not None else "")
     flat = " ".join(sanitize(strip_ansi(str(text or ""))).split())    # restored thinking is raw model text
     if not flat:
         return [truncate(head, width)]

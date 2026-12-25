@@ -30,6 +30,7 @@ from typing import Any, Callable, Iterable
 from axon import platform as plat
 from axon.ui import theme as T
 from axon.ui.theme import display_width, glyph, hard_wrap_ansi, sanitize, strip_ansi, truncate, wrap_ansi
+from axon.ui.tool_cards import answer_bar
 from axon.untrusted import unwrap
 
 FOLDABLE = ("turn", "step")
@@ -406,7 +407,7 @@ class Layout:
             mark = _sym("▸", "+") if folded else _sym("▾", "-")
             extra = f" {T.SUBTLE}({hidden} hidden){R}" if folded and hidden else ""
             if kind == "turn":
-                left = f"{T.MUTED}{mark}{R} {T.BOLD}{T.TEXT}{_one_line(e.title, 200)}{R}{extra}"
+                left = f"{T.MUTED}{mark}{R} {T.PRIMARY}{T.BOLD}{_one_line(e.title, 200)}{R}{extra}"
                 right = f"{T.MUTED}{_one_line(e.summary, 120)}{R}  {_status_mark(e, now)}" if e.summary else _status_mark(e, now)
                 if display_width(left) + display_width(right) + 2 > avail and e.summary:
                     return [_fit(left, _status_mark(e, now), avail),
@@ -414,7 +415,7 @@ class Layout:
                 return [_fit(left, right, avail)]
             title = _one_line(e.title, 200)
             summ = _one_line(e.summary, 200)
-            left = (f"{T.MUTED}{mark}{R} {T.ACCENT}{glyph('diamond')}{R} {T.BOLD}{title}{R}"
+            left = (f"{T.MUTED}{mark}{R} {T.PRIMARY}{glyph('diamond')}{R} {T.PRIMARY}{T.BOLD}{title}{R}"
                     + (f"  {T.MUTED}{summ}{R}" if summ and getattr(e, "status", "") != "running" else "") + extra)
             right = _status_mark(e, now) if getattr(e, "status", "") == "running" else ""
             return [_fit(left, right, avail)] if right else wrap_ansi(left, avail)[:2]
@@ -432,7 +433,7 @@ class Layout:
             rows += [f"  {bar} {T.DIM}{T.ITALIC}{ln}{R}" if ln else f"  {bar}" for ln in _wrap_plain(e.body, avail - 4)]
             return rows
         if kind == "text":
-            bar = f"{T.ACCENT}{glyph('quote')}{R}"
+            bar = answer_bar()
             body = _markdown(e.body.strip(), avail - 4)
             while body and not strip_ansi(body[0]).strip():
                 body.pop(0)

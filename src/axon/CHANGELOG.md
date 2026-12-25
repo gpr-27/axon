@@ -4,7 +4,7 @@
 
 ## 0.35.1
 
-- Terminal: the bar beside an answer is pink, fourth-level headings are white instead of gray, and `\le`, `\ge`, `\ne` in math show as ≤, ≥, ≠.
+- Terminal: one colour rule. Turn and Step are sky blue; THINKING, TOOLS, ANSWER, subagents and the answer bar are pink. fourth-level headings are white instead of gray, and `\le`, `\ge`, `\ne` in math show as ≤, ≥, ≠.
 - Web: the model menu has one tab per connected provider, like the terminal, and Gemini's models lose their `models/` prefix. The row under the message box stays on one line.
 - Phone: the message box takes about half the height it did, and the Files tab is hidden on a phone that may not open files.
 - The logo has its pink cell body and tips again, in the terminal and the web page.

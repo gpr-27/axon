@@ -19,8 +19,9 @@ from axon.context.messages import split_notices
 from axon.agent import decision as _decision
 from axon.ui.markdown import format_markdown
 from axon.ui.theme import (
-    ACCENT, BOLD, BORDER, DIM, ERROR, INFO, ITALIC, MUTED, RST, SUBTLE, SUCCESS, TEXT, WARNING,
+    BOLD, BORDER, DIM, ERROR, INFO, ITALIC, MUTED, RST, SUBTLE, SUCCESS, TEXT, WARNING,
     display_width, glyph, layout_width, sanitize, truncate, wrap_ansi,
+    PRIMARY,
 )
 from axon.untrusted import unwrap
 
@@ -154,7 +155,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
             permissions[str(r["data"]["tool_use_id"])] = r["data"]
 
     rail = "  " if clean else f"{BORDER}{glyph('v')}{RST} "
-    says = "" if clean else f"{ACCENT}{glyph('quote')}{RST} "
+    says = "" if clean else f"{tool_cards.answer_bar()} "
     dot = glyph("dot")
     out: list[str] = []
     tags: list[Any] = []
@@ -234,7 +235,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
         state["open"] = True
         if clean:
             return
-        head = f"{BORDER}{glyph('sq_tl')}{RST} {BOLD}Turn {state['turn']}{RST}" + (f" {MUTED}{tag}{RST}" if tag else "")
+        head = f"{BORDER}{glyph('sq_tl')}{RST} {PRIMARY}{BOLD}Turn {state['turn']}{RST}" + (f" {MUTED}{tag}{RST}" if tag else "")
         if prompt:
             head += f" {MUTED}{dot}{RST} {TEXT}\"{_one_line(prompt, 60)}\"{RST}"
         add(truncate(head, width + 2))
@@ -374,7 +375,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
                 pass
             elif phased:     # normal: 'Step 4 · model · 7 messages · ~17.2k tokens' (the turn header names the provider)
                 tokens = f" {dot} ~{_fmt_tokens(int(call.get('tokens_in') or 0))} tokens" if call.get("tokens_in") else ""
-                add(truncate(f"{rail}{ACCENT}{glyph('diamond')}{RST} {BOLD}Step {state['step']}{RST} {MUTED}{dot}{RST} {TEXT}{model}{RST}"
+                add(truncate(f"{rail}{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {state['step']}{RST} {MUTED}{dot}{RST} {TEXT}{model}{RST}"
                              + (f" {MUTED}{dot} {_plural(reads, 'message')}{tokens}{RST}" if reads else ""), width + 2))
                 state["after_header"] = True
                 if state["step"] == 1 and state["head"] >= 0 and model:     # put model + provider in the turn header
@@ -384,7 +385,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
                     if room >= 2:
                         out[state["head"]] = head + " " * room + right
             else:
-                add(truncate(f"{rail}{ACCENT}{glyph('diamond')}{RST} {BOLD}Step {state['step']}{RST}  {TEXT}LLM call{RST}"
+                add(truncate(f"{rail}{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {state['step']}{RST}  {TEXT}LLM call{RST}"
                              + (f" {MUTED}{dot}{RST} {TEXT}{model}{RST}" if model else "")
                              + (f" {MUTED}({prov}){RST}" if prov else "")
                              + (f" {MUTED}{dot} reads {_plural(reads, 'message')}{size}{RST}" if reads else ""), width + 2))

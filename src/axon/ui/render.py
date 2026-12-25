@@ -90,7 +90,6 @@ from axon.ui.theme import (
     STRIKE,
     SUBTLE,
     SUCCESS,
-    SYNAPSE,
     TEXT,
     UNDER,
     WARNING,
@@ -109,6 +108,7 @@ from axon.ui.theme import (
     term_width,
     truncate,
     wrap_ansi,
+    SYNAPSE,
 )
 
 # Legacy aliases kept for importers of this module.
@@ -2955,7 +2955,7 @@ class Renderer:
             return
         self._gap()
         dot = glyph("dot")
-        left = f"{BORDER}{glyph('sq_tl')}{RST} {BOLD}Turn {self._turn_no}{RST}"
+        left = f"{BORDER}{glyph('sq_tl')}{RST} {PRIMARY}{BOLD}Turn {self._turn_no}{RST}"
         if prompt:
             left += f" {MUTED}{dot}{RST} {TEXT}\"{_one_line(prompt, 60)}\"{RST}"
         prov = self._provider_for(model)
@@ -3011,9 +3011,9 @@ class Renderer:
             def step_row(with_prov: bool) -> str:
                 if self.level == 1:       # normal: the turn header names the provider; no 'LLM call' / 'reads'
                     tokens = f" {dot} ~{_fmt_tokens(e.tokens_in)} tokens" if e.tokens_in else ""
-                    return (f"{ACCENT}{glyph('diamond')}{RST} {BOLD}Step {e.iteration}{RST} {MUTED}{dot}{RST} {TEXT}{e.model}{RST}"
+                    return (f"{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {e.iteration}{RST} {MUTED}{dot}{RST} {TEXT}{e.model}{RST}"
                             f" {MUTED}{dot} {_plural(e.message_count, 'message')}{tokens}{RST}")
-                return (f"{ACCENT}{glyph('diamond')}{RST} {BOLD}Step {e.iteration}{RST}  {TEXT}LLM call{RST} {MUTED}{dot}{RST} "
+                return (f"{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {e.iteration}{RST}  {TEXT}LLM call{RST} {MUTED}{dot}{RST} "
                         f"{TEXT}{e.model}{RST}" + (f" {MUTED}({prov}){RST}" if with_prov and prov else "")
                         + f" {MUTED}{dot} reads {_plural(e.message_count, 'message')}{size}{RST}")
             row = step_row(True)
@@ -3021,7 +3021,7 @@ class Renderer:
                 row = step_row(False)          # narrow window: the turn header already names the provider
             if self.level == 1 and display_width(self._rail() + row) > term_width() - 1:
                 short = f" {MUTED}{dot} {_plural(e.message_count, 'message')}{RST}"      # then the token count goes,
-                row = (f"{ACCENT}{glyph('diamond')}{RST} {BOLD}Step {e.iteration}{RST} {MUTED}{dot}{RST} {TEXT}{e.model}{RST}"
+                row = (f"{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {e.iteration}{RST} {MUTED}{dot}{RST} {TEXT}{e.model}{RST}"
                        + (short if display_width(self._rail() + f'Step {e.iteration} {dot} {e.model} {dot} {_plural(e.message_count, "message")}') <= term_width() - 1 else ""))
             self._line(row)
             self._after_header = True
@@ -3134,7 +3134,7 @@ class Renderer:
         if self._think_full and len(self._thinking_lines) == 1:
             # thinking is its own block, set apart from tool calls and the response
             if self.level == 1:       # normal: the same THINKING label as the finished card, then the thought as it arrives
-                self._section(f"{PRIMARY}{BOLD}{glyph('star')} THINKING{RST}")
+                self._section(f"{SYNAPSE}{BOLD}{glyph('star')} THINKING{RST}")
             else:
                 self._line(f"{SUBTLE}{glyph('star')}{RST} {MUTED}{ITALIC}Thinking{RST}", "  ")
         if self._think_full:
@@ -3260,7 +3260,7 @@ class Renderer:
     @staticmethod
     def _railed_row(row: str) -> str:
         # rail + a pink bar: what the model *says* is easy to tell apart from trace rows
-        return f"{BORDER}{glyph('v')}{RST} {SYNAPSE}{glyph('quote')}{RST} {row[2:] if row.startswith('  ') else row}"
+        return f"{BORDER}{glyph('v')}{RST} {_tool_cards.answer_bar()} {row[2:] if row.startswith('  ') else row}"
 
     def _stream_preview(self) -> str:
         """The response's unfinished line, styled like the rows it will become."""
@@ -4005,7 +4005,7 @@ class Renderer:
                 facts.append(f"${float(_get(e, 'cost', default=0) or 0):.4f}")
             agent = _one_line(_get(e, "agent_type", default=""), 40)
             num = _subagent_number(_get(e, "task_id", default=""))
-            tag = f"{CYAN}subagent #{num}{RST} {SUBTLE}({agent}){RST} " if num else ""
+            tag = f"{SYNAPSE}subagent #{num}{RST} {SUBTLE}({agent}){RST} " if num else ""
             self._line(f"{SUBTLE}{glyph('thinking_bar')}{RST} {tag}{mark} {label}" + (f" {MUTED}{dot} {f' {dot} '.join(facts)}{RST}" if facts else ""), "    ")
         elif kind == "SteerEvent":
             self._finish_stream()
@@ -4139,7 +4139,7 @@ class Renderer:
         held, self._sub_steps = {i: s for i, s in self._sub_steps.items() if i not in keep}, keep
         for task_id, steps in held.items():
             num = _subagent_number(task_id)
-            self._line(f"{CYAN}subagent {'#' + num if num else task_id}{RST} {MUTED}{glyph('dot')} {_plural(len(steps), 'step')} so far{RST}", "  ")
+            self._line(f"{SYNAPSE}subagent {'#' + num if num else task_id}{RST} {MUTED}{glyph('dot')} {_plural(len(steps), 'step')} so far{RST}", "  ")
             self._sub_step_out(steps)
 
     def _annotate_tool(self, call_id: str, tool: str, text: str) -> None:
@@ -4329,7 +4329,7 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
     prompt = _get(turn_trace, "prompt", default="")
     model = _get(turn_trace, "model", default="")
     mode = _get(turn_trace, "mode", default="")
-    head = f"{BORDER}{glyph('sq_tl')}{RST} {BOLD}Turn {_get(turn_trace, 'turn', 'index', default='?')}{RST}"
+    head = f"{BORDER}{glyph('sq_tl')}{RST} {PRIMARY}{BOLD}Turn {_get(turn_trace, 'turn', 'index', default='?')}{RST}"
     if prompt:
         head += f" {MUTED}{dot}{RST} {TEXT}\"{_one_line(prompt, 60)}\"{RST}"
     head += f"  {MUTED}{model}" + (f" {dot} {mode} mode" if mode else "") + RST
@@ -4350,10 +4350,10 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
             if d.get("stop_reason") and d.get("stop_reason") != "tool_use" and d.get("outcome", "ok") == "ok":
                 answer_step = (llm["step"], llm["model"])
             if lvl <= 1:        # normal: no 'LLM call' / 'reads' (the turn header names the provider)
-                out.append(f"{v}{ACCENT}{glyph('diamond')}{RST} {BOLD}Step {d.get('iteration', '?')}{RST} {MUTED}{dot}{RST} {TEXT}{d.get('model', model)}{RST}"
+                out.append(f"{v}{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {d.get('iteration', '?')}{RST} {MUTED}{dot}{RST} {TEXT}{d.get('model', model)}{RST}"
                            + (f" {MUTED}{dot} {_plural(int(d.get('message_count') or 0), 'message')}{RST}" if d.get("message_count") else ""))
             else:
-                out.append(f"{v}{ACCENT}{glyph('diamond')}{RST} {BOLD}Step {d.get('iteration', '?')}{RST}  {TEXT}LLM call{RST} {MUTED}{dot}{RST} {TEXT}{d.get('model', model)}{RST}"
+                out.append(f"{v}{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {d.get('iteration', '?')}{RST}  {TEXT}LLM call{RST} {MUTED}{dot}{RST} {TEXT}{d.get('model', model)}{RST}"
                            + (f" {MUTED}{dot} reads {_plural(int(d.get('message_count') or 0), 'message')}{RST}" if d.get("message_count") else ""))
             fed = (d.get("fed_back") or []) if lvl >= 2 else []
             if fed:
@@ -4465,7 +4465,7 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
                 facts.append(f"{float(d.get('duration_s') or 0):.1f}s")
             if USAGE_SUMMARY:
                 facts.append(f"${float(d.get('cost') or 0):.4f}")
-            out.append(f"{v}  {CYAN}{glyph('play')} subagent{RST} {TEXT}{label}{RST} {MUTED}"
+            out.append(f"{v}  {SYNAPSE}{glyph('play')} subagent{RST} {TEXT}{label}{RST} {MUTED}"
                        + f" {dot} ".join(f for f in facts if f) + RST)
             for sub in d.get("steps") or []:
                 if not isinstance(sub, dict):
@@ -4551,7 +4551,7 @@ def format_conversation_replay(messages: list[Any], registry: Any = None, width:
             if isinstance(b, dict) and b.get("type") == "tool_result":
                 results[str(b.get("tool_use_id", ""))] = (_block_text(b.get("content")), bool(b.get("is_error")))
     rail = f"{BORDER}{glyph('v')}{RST} "
-    says = f"{ACCENT}{glyph('quote')}{RST} "
+    says = f"{_tool_cards.answer_bar()} "
     out: list[str] = []
     turn_open = False
     turn = 0
@@ -4658,11 +4658,11 @@ def format_conversation_replay(messages: list[Any], registry: Any = None, width:
             turn += 1
             msg["step"] = 0
             out += format_user_prompt_banner(text, max_w=width + 2).splitlines() + [""]
-            out.append(f"{BORDER}{glyph('sq_tl')}{RST} {BOLD}Turn {turn}{RST}" + (f" {MUTED}{tag}{RST}" if tag else ""))
+            out.append(f"{BORDER}{glyph('sq_tl')}{RST} {PRIMARY}{BOLD}Turn {turn}{RST}" + (f" {MUTED}{tag}{RST}" if tag else ""))
             turn_open = True
         elif role == "assistant":
             if not turn_open:
-                out.append(f"{BORDER}{glyph('sq_tl')}{RST} {BOLD}Turn {turn or 1}{RST}" + (f" {MUTED}{tag}{RST}" if tag else ""))
+                out.append(f"{BORDER}{glyph('sq_tl')}{RST} {PRIMARY}{BOLD}Turn {turn or 1}{RST}" + (f" {MUTED}{tag}{RST}" if tag else ""))
                 turn_open = True
             blocks = content if isinstance(content, list) else ([{"type": "text", "text": content}] if content else [])
             start_message(m, blocks)
@@ -4829,7 +4829,7 @@ def _subagent_step_rows(tasks: list[Any], steps: list[Any], width: int) -> list[
         mine = by_task.get(str(getattr(t, "id", "") or f"sub-{t.index}"), [])
         if not mine:
             continue
-        out.append(f"  {CYAN}{BOLD}#{t.index}{RST} {TEXT}{BOLD}{_one_line(t.title, max(10, width - 20))}{RST}")
+        out.append(f"  {SYNAPSE}{BOLD}#{t.index}{RST} {TEXT}{BOLD}{_one_line(t.title, max(10, width - 20))}{RST}")
         out += [truncate("    " + _subagent_step_row(ev), width) for ev in mine]
         out.append("")
     return out
@@ -4863,7 +4863,7 @@ def render_subagent_dashboard(tasks: list[Any], step_events: list[Any] | None = 
         facts.append(f"{_fmt_secs(wall)} wall time")
     if cost and USAGE_SUMMARY:
         facts.append(f"${cost:.4f}")
-    head = (f"{PRIMARY}{BOLD}Subagents{RST}{MUTED}{dot}{len(tasks)} in parallel{dot}{RST}"
+    head = (f"{SYNAPSE}{BOLD}Subagents{RST}{MUTED}{dot}{len(tasks)} in parallel{dot}{RST}"
             + f"{MUTED}{dot}{RST}".join(parts) + (f"{MUTED}{dot}{dot.join(facts)}{RST}" if facts else ""))
 
     # columns sized to their content; the title takes what is left (and is only cut when it must be)
@@ -4955,7 +4955,7 @@ def render_subagent_transcript(task: Any, show_all: bool = True) -> None:
     if extra:
         facts.append(f"{MUTED}{extra}{RST}")
     out = [f"\n{color}{hh * width}{RST}",
-           *_hang(f"{CYAN}{BOLD}Subagent #{task.index}{RST}{MUTED}{dot}{RST}{TEXT}{BOLD}{_one_line(task.title, 300)}{RST}", width, "  ", "  "),
+           *_hang(f"{SYNAPSE}{BOLD}Subagent #{task.index}{RST}{MUTED}{dot}{RST}{TEXT}{BOLD}{_one_line(task.title, 300)}{RST}", width, "  ", "  "),
            *_hang_facts(f"{SUBTLE}{dot}{RST}".join(facts), width)]
     if task.status == "error" and getattr(task, "error_msg", ""):
         out += _hang(f"{ERROR}{' '.join(_clean(task.error_msg).split())}{RST}", width, f"  {ERROR}{glyph('fail')} failed:{RST} ", "    ")

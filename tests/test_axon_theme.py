@@ -93,9 +93,39 @@ def test_axon_ascii_also_switches_the_logo(monkeypatch):
     assert all(theme.strip_ansi(r).isascii() for r in brand.logo_rows())
 
 
-def test_the_answer_bar_is_pink_and_math_signs_render():
-    from axon.ui import markdown, render, tool_cards
+def test_every_view_has_blue_turns_and_steps_and_pink_work(tmp_path, monkeypatch):
+    import json
+
+    from axon.ui import history_view, markdown, render, tool_cards
+    monkeypatch.setattr(theme, "COLOR_ENABLED", True)       # piped output has no colour, and then every check passes
+    monkeypatch.setattr(theme, "COLOR_LEVEL", 2)
+    theme.set_theme("mono")
     theme.set_theme("axon")
-    pink = theme.SYNAPSE
-    assert pink in render.Renderer._railed_row("  text") and pink in tool_cards.answer_label()
+    assert theme.SYNAPSE
+    said = "First line.\n\n1. a point\n2. another"
+    records = [{"type": "user_message", "data": {"content": "hi"}},
+               {"type": "assistant_turn", "data": {"model": "m", "text": said, "thinking": "hmm", "call": {"provider": "p"}, "stop_reason": "end_turn"}}]
+    path = tmp_path / "s.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    views = {level: history_view.format_session_history(path, width=80, trace_level=level) for level in ("compact", "normal", "detailed")}
+    views["replay"] = render.format_conversation_replay([{"role": "user", "content": "hi"}, {"role": "assistant", "content": said}], width=80)
+    views["live"] = [render.Renderer._railed_row("  " + said.split("\n")[0])]
+    bar = theme.glyph("quote")
+    for name, rows in views.items():
+        barred = [r for r in "\n".join(rows).split("\n") if bar in r]
+        assert barred or name == "compact", name          # the compact view draws no bar
+        for r in barred:
+            assert tool_cards.answer_bar() in r, (name, r)          # no row draws its own, in another colour
+    # where you are is sky blue, what Axon is doing is pink
+    for name, rows in views.items():
+        for r in "\n".join(rows).split("\n"):
+            for word, colour in (("Turn ", theme.PRIMARY), ("Step ", theme.PRIMARY), ("THINKING", theme.SYNAPSE), ("ANSWER", theme.SYNAPSE)):
+                if word in theme.strip_ansi(r) and name != "live":
+                    before = r[:r.index(word)]
+                    assert colour in before and before.rfind(colour) >= before.rfind("\x1b[38"), (name, word, r)
+    assert theme.SYNAPSE in tool_cards.answer_bar() and tool_cards.answer_label().startswith(theme.SYNAPSE)
+    assert tool_cards.tools_label(1).startswith(theme.SYNAPSE)
     assert markdown.latex_to_unicode(r"\le 2, \ge 3, \ne 4") == "≤ 2, ≥ 3, ≠ 4"
+    monkeypatch.undo()
+    theme.set_theme("mono")
+    theme.set_theme("axon")                                  # colour off again for the tests that follow
