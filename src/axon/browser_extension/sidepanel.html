@@ -53,7 +53,7 @@
       <option value="fill">Read + fill</option>
       <option value="full">Full control</option>
     </select>
-    <button id="stopAll" class="danger" type="button" title="Stop everything (Esc)">Stop</button>
+    <button id="stopAll" class="danger" type="button" title="Stop, and do nothing in this tab until Resume">Stop</button>
     <button id="resume" type="button" hidden>Resume</button>
   </div>
   <section id="settings" hidden>
@@ -73,6 +73,7 @@
         <option value="full">Full control (banks and payment sites still ask)</option>
       </select>
     </label>
+    <label class="switch"><input id="notifyDone" type="checkbox"> Notify me when a long task ends while I look elsewhere</label>
     <div class="row">
       <button id="save" type="button">Save</button>
       <button id="test" class="ghost" type="button">Test connection</button>
@@ -87,10 +88,13 @@
 </header>
 <div id="historyView" class="histview" hidden>
   <div class="row"><strong>History</strong><span class="spacer"></span><button id="histClose" class="ghost" type="button">Close</button></div>
-  <div class="muted small">Past chats are stored in this browser only. Reopening shows the old messages; the next message starts a fresh server session without that earlier context.</div>
+  <div class="muted small">Kept on this computer. Open one to read it or to go on where it ended.</div>
+  <input id="histFind" type="text" placeholder="Search chats" aria-label="Search chats" autocomplete="off" spellcheck="false">
+  <div id="histNone" class="muted small" role="status" hidden></div>
   <div id="histList" class="histlist"></div>
 </div>
 <main id="messages" aria-live="polite" aria-label="Conversation"></main>
+<button id="toEnd" class="toend" type="button" hidden>&darr; Latest</button>
 <div id="empty" class="empty" aria-hidden="true">
   <img src="icons/logo.svg" alt="" class="logo">
 </div>

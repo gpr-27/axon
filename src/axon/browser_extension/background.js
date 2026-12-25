@@ -153,7 +153,7 @@ async function onTaskAlarm(alarm) {
     chrome.notifications.create(NOTE_ID, {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/icon128.png'),
-      title: 'Axon in Chrome',
+      title: 'Axon in ' + BROWSER,
       message: 'Axon: ' + t.name + ' is ready to run',
       contextMessage: 'Click to open the Axon panel. It runs after a 3 second countdown.',
       priority: 1
@@ -167,8 +167,13 @@ try {
 
 try {
   chrome.notifications.onClicked.addListener((id) => {
-    const waiting = id.startsWith('axon-wait:') ? Number(id.slice(10)) : 0;
-    if (waiting) { chrome.sidePanel.open({ tabId: waiting }).catch(() => {}); chrome.tabs.update(waiting, { active: true }).catch(() => {}); return; }
+    const about = /^axon-(?:wait|done):(\d+)$/.exec(id), tab = about && Number(about[1]);
+    if (tab) {
+      chrome.sidePanel.open({ tabId: tab }).catch(() => {});       // first: Chrome opens it only inside the click
+      chrome.tabs.update(tab, { active: true }).then((t) => chrome.windows.update(t.windowId, { focused: true })).catch(() => {});
+      chrome.notifications.clear(id, () => void chrome.runtime.lastError);
+      return;
+    }
     if (id !== NOTE_ID) return;
     try { chrome.notifications.clear(id); } catch (e) { /* ignore */ }
     // Called inside the click handler so the side panel is allowed to open.

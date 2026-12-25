@@ -432,6 +432,7 @@ class Bridge:
         self._latest: dict[tuple[str, str], object] = {}   # (panel, page) -> its newest poll
         self._serving: dict[tuple[str, str], list[str]] = {}   # (panel, page) -> the panels that poll is for
         self._notices: dict[str, list[str]] = {}         # panel -> ids of commands that ended while it held them
+        self._news: dict[str, dict[str, Any]] = {}       # panel -> what the extension should know about its chat (tell)
         self.pins: dict[Any, str] = {}                   # session without a panel of its own -> the panel it works in
         self.grace = 0.0                                 # how long a command waits for its panel to come back
         self._stops = 0
@@ -638,6 +639,9 @@ class Bridge:
         ended = [cid for p in panels for cid in self._notices.pop(p, [])] if exact else []
         if ended:
             return {"type": "cancel", "ids": ended}
+        news = next((n for p in panels if exact and (n := self._news.pop(p, None))), None)
+        if news:
+            return news
         for i, c in enumerate(self._cmds):
             if c.get("owner") in (None, "") or c.get("owner") in panels:
                 del self._cmds[i]
@@ -650,12 +654,23 @@ class Bridge:
                 return {**c, "owner": slot.owner, "deadline_ms": max(0, int(slot.left * 1000))}
         return None
 
+    def tell(self, panel: str, kind: str, **more: Any) -> None:
+        """Something about the chat of a panel that the person should hear of when nobody looks at it: ``turn_over`` or
+        ``waiting`` (for an answer). Only the newest counts."""
+        with self._cv:
+            if panel and self.panel_connected(panel):
+                self._news[panel] = {"type": "news", "panel": panel, "kind": kind, **more}
+                self._cv.notify_all()
+
     def requeue(self, cmd: dict[str, Any], panel: str | None = None) -> None:
         """The answer to a poll could not be written: what it carried goes back to the front of the queue."""
         with self._cv:
             if cmd.get("type") == "cancel":
                 if panel:
                     self._notices.setdefault(panel, []).extend(cmd["ids"])
+                return
+            if cmd.get("type") == "news":
+                self._news.setdefault(cmd["panel"], cmd)
                 return
             slot = self._slots.get(cmd["id"])
             if slot is not None and slot.state == "given":
@@ -692,6 +707,7 @@ class Bridge:
             for s in [s for s in self._slots.values() if s.owner == panel]:
                 self._end(s, CLOSED)
             self._notices.pop(panel, None)
+            self._news.pop(panel, None)
             self._cv.notify_all()
         return True
 
@@ -1473,6 +1489,8 @@ class _Turn:
         self.key, self.panel = key, panel
         self.session: Any = None
         self.stopped = threading.Event()
+        self.began = time.monotonic()
+        self.result: dict[str, Any] = {}          # its last result event
 
     def stop(self) -> None:
         self.stopped.set()
@@ -2006,6 +2024,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
         seq = [0]
+        turn: _Turn | None = None
 
         chat_id = str(body.get("chat_id") or "")
         panel = str(body.get("panel") or "")
@@ -2020,6 +2039,8 @@ class _Handler(BaseHTTPRequestHandler):
             log.user(prompt)
 
         def emit(ev: dict[str, Any]) -> None:
+            if turn is not None and ev.get("type") == "result":
+                turn.result = ev
             if log is not None and not daemon:
                 log.add(ev)
             self.wfile.write(sse_frame(ev, seq[0]).encode())
@@ -2099,6 +2120,9 @@ class _Handler(BaseHTTPRequestHandler):
                 if turn.session is not None:
                     self.server.set_busy(chat_id or None, False)
                 self.server.end_turn(turn)
+                if turn.result and not turn.stopped.is_set() and turn.result.get("stop_reason") != "interrupted":
+                    get_bridge().tell(panel, "turn_over", ok=not turn.result.get("is_error"),
+                                      seconds=round(time.monotonic() - turn.began), about=" ".join(typed.split())[:80])
             if log is not None:
                 log.flush_text()
 
@@ -2132,6 +2156,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         def watch(ev: dict[str, Any]) -> None:
             deeds.see(ev)
+            if ev.get("type") == "result":
+                turn.result = ev
+            elif ev.get("type") == "approval_request":        # the panel may be closed, and then nobody sees the question
+                get_bridge().tell(panel, "waiting")
             if ev.get("type") == "axon_done":
                 did["done"] = ev            # held back until we know whether the model is asked again
             else:
@@ -2195,11 +2223,21 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True})
 
 
+def _in_words(tool: str, args: dict[str, Any]) -> str:
+    """What a tool call does, for the person who has to allow it."""
+    name = " ".join(str(args.get("text") or args.get("ref") or "").split())[:80]
+    said = {"BrowserClick": f"click “{name}”", "BrowserFill": f"fill in {len(args.get('fields') or [])} field(s)",
+            "BrowserNavigate": f"open {str(args.get('url') or '')[:120]}", "BrowserUpload": "upload a file",
+            "BrowserDebug": "look at the errors of the page",
+            "BrowserAct": f"{str(args.get('action') or 'act').replace('_', ' ')} on the page"}.get(tool)
+    return f"{said} ({tool})" if said else f"use {tool}"
+
+
 def _panel_approver(agent: Any) -> Any:
     """Agent.on_approval for a panel chat: the question is shown as a card in that chat's own panel."""
     def ask(tool: str, args: dict[str, Any], decision: Any) -> str:
         parts = tool.split("__", 2)
-        what = f"use {parts[1]}: {parts[2].replace('_', ' ')}" if len(parts) == 3 and parts[0] == "mcp" else f"use {tool}"
+        what = f"use {parts[1]}: {parts[2].replace('_', ' ')}" if len(parts) == 3 and parts[0] == "mcp" else _in_words(tool, args or {})
         lines = [f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)}"[:300]
                  for k, v in list((args or {}).items())[:8]]
         if getattr(decision, "hard", False) and getattr(decision, "reason", ""):
@@ -2458,9 +2496,9 @@ def browser_main(argv: list[str]) -> int:
         files = install_native_host()
         print("Registered the Axon launcher with your browser(s):\n"
               + ("".join(f"  {f}\n" for f in files) if files else
-                 "  (no Chromium browser profile folder found: open Chrome once, then run this again)\n")
-              + f"  Next: chrome://extensions > Developer mode > Load unpacked > {extension_dir()}\n"
-              "  After that, just click the Axon icon in Chrome: it starts Axon and connects by itself.\n"
+                 "  (no browser profile folder found: open Chrome or Edge once, then run this again)\n")
+              + f"  Next: chrome://extensions (Edge: edge://extensions) > Developer mode > Load unpacked > {extension_dir()}\n"
+              "  After that, just click the Axon icon in the browser: it starts Axon and connects by itself.\n"
               "  Undo any time: delete those files.")
         return 0
     p = argparse.ArgumentParser(prog="axon browser", description="Axon in Chrome: bridge + chat endpoint for the extension.")
@@ -2831,11 +2869,12 @@ def _native_host_dirs() -> list[Path]:
     home = Path.home()
     if sys.platform == "darwin":
         base = home / "Library" / "Application Support"
-        rel = ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium", "BraveSoftware/Brave-Browser",
-               "Microsoft Edge", "Arc/User Data", "Vivaldi"]
+        rel = ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Dev", "Google/Chrome Canary", "Chromium", "BraveSoftware/Brave-Browser",
+               "Microsoft Edge", "Microsoft Edge Beta", "Microsoft Edge Dev", "Arc/User Data", "Vivaldi"]
     elif sys.platform.startswith("linux"):
         base = home / ".config"
-        rel = ["google-chrome", "google-chrome-beta", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge", "vivaldi"]
+        rel = ["google-chrome", "google-chrome-beta", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge", "microsoft-edge-beta",
+               "microsoft-edge-dev", "vivaldi"]
     else:
         return []
     return [base / r / "NativeMessagingHosts" for r in rel if (base / r).exists()]

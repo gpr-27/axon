@@ -59,6 +59,7 @@ async function recover() {
   }
 }
 async function receive(cmd) {
+  if (cmd.type === 'news') { const p = panels.get(cmd.panel); if (p) (cmd.kind === 'turn_over' ? tellDone(p, cmd) : tellWaiting(p)); return; }
   if (cmd.type === 'cancel') { for (const p of panels.values()) p.executor.dropCommands(cmd.ids || []); return; }
   if (!cmd.id || !cmd.action || !cmd.owner) return;
   const panel = panelFor(cmd.owner);
@@ -165,23 +166,41 @@ async function tabGone(tabId) {
   }
   each((ex) => ex.tabRemoved(tabId));
 }
-// A question that nobody can see (no panel is open, or its tab is not in front): it waits, and Chrome says so.
-function tellWaiting(panel) {
+// Can the person see this panel now: it is open, and its window is the one in front?
+async function inFront(panel) {
+  const open = [...panel.ports].filter((p) => p.shown);
+  if (!open.length) return false;
+  if (panel.working == null) return true;
+  const w = await chrome.tabs.get(panel.working).then((t) => chrome.windows.get(t.windowId)).catch(() => null);
+  return !w || !!w.focused;
+}
+async function notify(panel, kind, badge, message, contextMessage, priority) {
+  if (await inFront(panel)) return;
   const tab = panel.working;
   try {
-    chrome.action.setBadgeText({ text: '?' });
-    panel.note = 'axon-wait:' + (tab == null ? '' : tab);
+    chrome.action.setBadgeText({ text: badge });
+    panel.note = 'axon-' + kind + ':' + (tab == null ? '' : tab);
     chrome.notifications.create(panel.note, {
-      type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: 'Axon in Chrome',
-      message: 'Axon is waiting for your answer.', contextMessage: 'Click to open the Axon panel.', priority: 2,
+      type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: 'Axon in ' + BROWSER, message, contextMessage, priority, silent: true,
     }, () => void chrome.runtime.lastError);
   } catch (e) { /* notifications unavailable */ }
+}
+// A question that nobody can see (no panel is open, its tab or its window is not in front): it waits, and the browser says so.
+function tellWaiting(panel) { return notify(panel, 'wait', '?', 'Axon is waiting for your answer.', 'Click to open the Axon panel.', 2); }
+// A task that took a while is over, and nobody was looking.
+const LONG_TASK = 30;              // seconds
+async function tellDone(panel, { ok, seconds, about }) {
+  if (seconds < LONG_TASK || (await store.get('notifyDone')).notifyDone === false) return;
+  const took = seconds < 60 ? seconds + ' seconds' : Math.round(seconds / 60) + ' min';
+  await notify(panel, 'done', ok ? '✓' : '!', (ok ? 'Done: ' : 'Stopped with an error: ') + (about || 'your task'), 'After ' + took + '. Click to open the chat.', 1);
 }
 function clearWaiting(panel) {
   if (!panel.note) return;
   try { chrome.action.setBadgeText({ text: '' }); chrome.notifications.clear(panel.note, () => void chrome.runtime.lastError); } catch (e) { /* no badge */ }
   panel.note = '';
 }
+// The person came back to a window: what its panel shows needs no notice any more.
+chrome.windows.onFocusChanged.addListener(() => { for (const p of panels.values()) if (p.note) inFront(p).then((yes) => { if (yes) clearWaiting(p); }); });
 // `from`: the page of the panel that has stopped its part already.
 function stopPanel(panel, pause, chatId, from) {
   panel.executor.stop(pause, chatId);
@@ -217,7 +236,6 @@ function onPanelMessage(panel, port, m) {
   else if (m.type === 'peer') toPanel(panel, m, port);              // from one page of the panel to the others
   else if (m.type === 'release') { if (panel.lead === port) panel.lead = null; }
   else if (m.type === 'shown') { port.shown = m.on; if (m.on) clearWaiting(panel); }
-  else if (m.type === 'waiting') tellWaiting(panel);
   else if (m.type === 'turn') { if (m.on && m.tabId != null) ex.startTurnOverlay(m.tabId); else ex.endTurnOverlay(); }
   else if (m.type === 'rpc' && Object.prototype.hasOwnProperty.call(RPC, m.name)) {
     const answer = (more) => { try { port.postMessage({ type: 'rpc_result', id: m.id, ...more }); } catch (e) { /* the panel closed */ } };

@@ -1,7 +1,10 @@
 """Pages that are harder than a form: apps that scroll inside, menus that open on hover, web components, adverts that hang."""
 from __future__ import annotations
 
+import time
+
 from browser_harness import wait_for
+from fakes import scripted
 
 
 def _run(world, panel, action, **params):
@@ -75,3 +78,71 @@ def test_a_command_outlives_a_new_proof_of_the_connection(world):
     p.press("Allow")
     assert call.done().ok, call.err
     wait_for(lambda: world.site.count("/deleted") == 1, 5, "the click")
+
+
+def test_a_long_task_that_ends_unseen_is_told_and_a_click_opens_its_chat(world, monkeypatch):
+    world.allow("full")
+    world.ext("""self.told = []; self.gone = []; self.opened = [];
+      chrome.notifications.create = (id, o) => { told.push([id, o.message, o.silent]); };
+      chrome.sidePanel.open = async (o) => { opened.push(o.tabId); }; 1""")
+    bridge, real = world.bridge, type(world.bridge).tell
+    took = [45]
+    monkeypatch.setattr(bridge, "tell", lambda panel, kind, **m: real(bridge, panel, kind, **{**m, "seconds": took[0]}))
+    tab = world.tab("/")
+    p = world.panel(tab)
+    other = world.tab("/other")                          # the person looks at another tab
+    p.eval("Object.defineProperty(document, 'hidden', {configurable: true, get: () => true}); document.dispatchEvent(new Event('visibilitychange')); 1")
+    world.model._turns = scripted("done", "done", "done", "done")
+    p.send("collect the prices")
+    assert wait_for(lambda: world.ext("told"), 20, "the notification") == [[f"axon-done:{tab}", "Done: collect the prices", True]]
+    world.ext(f"chrome.notifications.onClicked.dispatch('axon-done:{tab}'); 1")
+    wait_for(lambda: world.ext(f"chrome.tabs.get({tab}).then((t) => t.active)"), 10, "the tab of the chat")
+    assert world.ext("opened") == [tab]
+
+    def ends(prompt):
+        wait_for(lambda: not p.eval("!!chatAbort"), 20, "the end of the turn")
+        p.send(prompt)
+        wait_for(lambda: not p.eval("!!chatAbort"), 20, "the end")
+        time.sleep(1)
+        return len(world.ext("told"))
+    world.ext(f"chrome.tabs.update({other}, {{active: true}}).then(() => 1)")
+    took[0] = 5
+    assert ends("a short one") == 1
+    took[0] = 45
+    world.ext("chrome.storage.local.set({notifyDone: false}).then(() => 1)")
+    assert ends("switched off") == 1
+
+
+def test_what_the_panel_says_when_a_provider_fails_and_trying_again(world, monkeypatch):
+    p = world.panel(world.tab("/"))
+    works = world.model.stream
+
+    def fails(**k):
+        raise RuntimeError("Error code: 401 - invalid api key")
+        yield
+    monkeypatch.setattr(world.model, "stream", fails)
+    p.send("hello there")
+    wait_for(lambda: "Try again" in p.steps(), 20, "the way out")
+    assert "did not accept the API key" in p.steps() and "/retry" not in p.steps()
+    monkeypatch.setattr(world.model, "stream", works)
+    world.model._turns = scripted("Hello **you**.")
+    p.eval("document.getElementById('prompt').value = 'half written'; document.querySelector('.again button').click(); 1")
+    wait_for(lambda: "Hello you." in p.steps() and not p.eval("!!chatAbort"), 20, "the answer")
+    assert "Try again" not in p.steps() and p.eval("document.getElementById('prompt').value") == "half written"
+    assert p.eval("document.querySelector('.ans-tools').previousSibling.axText") == "Hello **you**."      # what Copy takes
+
+
+def test_escape_closes_or_stops_but_never_blocks_the_next_message(world):
+    p = world.panel(world.tab("/"))
+    esc = "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); 1"
+    p.eval("document.getElementById('settings').hidden = false; 1")
+    p.eval(esc)
+    assert p.eval("document.getElementById('settings').hidden") and not p.eval("paused")
+    p.eval(esc)
+    assert not p.eval("paused")
+    p.eval("document.getElementById('stopAll').click(); 1")
+    assert p.eval("paused")
+    world.model._turns = scripted("here again")
+    p.send("go on")
+    wait_for(lambda: "here again" in p.steps(), 20, "the answer")
+    assert not p.eval("paused")

@@ -198,7 +198,8 @@ function askCard({ ctx, kind, data, cancelValue = null, timeoutMs = 300000, onOp
     handle.answer = finish;
     handle.finish = () => finish(cancelValue);
     openCards.add(handle);
-    if (!ui.send(handle.message)) ui.waiting();
+    ui.send(handle.message);
+    ui.waiting();                                    // says so when the panel is not in view
     if (onOpen) onOpen(finish);
   });
 }
