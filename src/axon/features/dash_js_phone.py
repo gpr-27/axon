@@ -42,7 +42,7 @@ _PAIR_FORM = """<form id="pair" novalidate>
 <noscript><p>This page needs JavaScript to pair the phone.</p></noscript>"""
 
 _HOW = (
-    "<p>Scan the QR code the computer shows, or type its code here. To get one, type <code>/phone</code> in Axon in the terminal, "
+    "<p id=\"how\">Scan the QR code the computer shows, or type its code here. To get one, type <code>/phone</code> in Axon in the terminal, "
     "or choose More, then Open on your phone, in Axon's web page.</p>\n")
 PAIR_PAGE = _SHELL.format(title="Axon: pair this phone", script='<script src="/static/pair.js" defer></script>\n',
                           body="<h1>Pair this phone with Axon</h1>\n" + _HOW + _PAIR_FORM)

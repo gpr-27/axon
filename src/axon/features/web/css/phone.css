@@ -8,3 +8,4 @@ html.no-control .cfoot .fw:not(.fw-effort){pointer-events:none}
 html.no-control .approve[id^="ap-"] .acts .btn:not(.primary):not(.danger){display:none}
 html.no-chat .composer{display:none}
 html.no-approve .approve .acts{display:none}
+.phone-help{margin:0 0 10px;padding-left:20px}.phone-help li{margin:6px 0}

@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import os
+import signal
 from pathlib import Path
 
 import pytest
-from app import BOX, new_chat, send
+from app import BOX, answers, new_chat, send
 
 SHOTS = os.environ.get("AXON_TEST_SHOTS", "")          # a folder to keep screenshots in, for looking at them
 FEED = "document.querySelector('.pane.on .feed')"
@@ -134,3 +135,58 @@ def test_a_refused_and_a_used_code_say_what_to_do(app, browser, link):
     shot(q, "phone-7-used")
     p.close()
     q.close()
+
+
+def paired(app, browser, link):
+    p = phone_page(browser, link)
+    p.wait("document.getElementById('code') && document.getElementById('code').value.length === 10")
+    p.click(".go")
+    p.wait("!document.getElementById('match').hidden")
+    app.api("/api/phone", {"action": "allow", "id": app.api("/api/phone")["waiting"][0]["id"]})
+    p.wait(f"!!{BOX}")
+    return p
+
+
+def test_back_closes_what_is_open_and_leaves_the_chat_alone(app, browser, link):
+    sid = app.api("/api/chat/new", {})["session"]
+    p = paired(app, browser, link)
+    p.js(f"location.hash = '#/chat/{sid}'")
+    p.wait(f"location.hash.includes('{sid}') && !!{BOX}")
+    for button, layer in (('.tbicons [aria-label="More"]', ".wbmenu"), (".top .ctitle", ".wbmenu")):
+        p.js(f"document.querySelector('{button}').click()")
+        p.wait(f"!!document.querySelector('{layer}') && history.state && history.state.axLayer")
+        p.js("history.back()")
+        p.wait(f"!document.querySelector('{layer}') && !history.state")
+        assert sid in p.js("location.hash")
+    p.js("[...document.querySelectorAll('.tbicons button')].find(b => b.getAttribute('aria-label') === 'More').click()")
+    p.click(".wbmenu button", "Progress")                                 # a menu that opens a panel: one step for both
+    p.wait("document.body.classList.contains('drawer-right')")
+    p.js("history.back()")
+    p.wait("!document.body.classList.contains('drawer-right')")
+    assert sid in p.js("location.hash")
+    p.close()
+
+
+def test_a_sleeping_computer_is_named_and_nothing_is_lost_or_doubled(app, browser, link):
+    p = paired(app, browser, link)
+    p.js(f"location.hash = '#/chat/{app.api('/api/chat/new', {})['session']}'")
+    p.pause(1)
+    send(p, "hello")
+    p.wait(f"{FEED}.innerText.includes('OK, noted.')")
+    app.proc.send_signal(signal.SIGSTOP)
+    try:
+        p.wait("!document.querySelector('.ax-down').hidden", timeout=20)
+        assert fits(p)
+        shot(p, "phone-8-lost")
+        p.js(f"{BOX}.value = 'typed meanwhile'")
+    finally:
+        app.proc.send_signal(signal.SIGCONT)
+    p.wait("document.querySelector('.ax-down').hidden", timeout=30)
+    p.reload()
+    p.wait(f"{BOX} && {BOX}.value === 'typed meanwhile'")
+    p.wait(f"{FEED}.innerText.includes('OK, noted.')")
+    assert len(answers(p)) == 1
+    p.goto("about:blank")                                                 # the code scanned again: straight to the chat
+    p.goto(app.api("/api/phone", {"action": "pair", "ip": "127.0.0.1"})["link"])
+    p.wait(f"location.pathname === '/' && !!{BOX}")
+    p.close()

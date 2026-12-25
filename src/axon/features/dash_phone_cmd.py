@@ -222,9 +222,13 @@ def _wait(phone: Any) -> None:
     print("  Waiting for the phone. Esc goes back; then /phone allow <six digits>.")
     end = time.monotonic() + CODE_TTL + 5
     before = {d.id for d in phone.store.all()}
-    url = phone.url
+    url, online = phone.url, set(phone.server.conns.phones())
     try:
         while time.monotonic() < end and phone.active:
+            for d in phone.store.all():
+                if d.id in before and d.id in set(phone.server.conns.phones()) - online:
+                    online.add(d.id)
+                    print(f"  {d.name} is paired already and is connected now.")
             if phone.url != url:
                 print("\n  This computer is on another network now, so here is a new code.")
                 _show(phone)
