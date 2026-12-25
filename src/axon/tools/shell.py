@@ -610,7 +610,6 @@ class BashTool(Tool):
         self._token = secrets.token_hex(6)
         self._cwd: str | None = None
         self._cwd_ws: str | None = None
-        self._seen_cwd: str | None = None
 
     # ── cwd tracking ──────────────────────────────────────────────────────
     @property
@@ -652,37 +651,34 @@ class BashTool(Tool):
             one = " & ".join(line for line in cmd.splitlines() if line.strip()) or cmd
             return (f'"{info.path}" /d /s /v:on /c "chcp 65001>nul & {one} & set __AXON_EC=!errorlevel! & '
                     f'echo.& echo {s}!CD!& exit /b !__AXON_EC!"')
-        script = f"{self._prelude(info)}{cmd}\n__axon_ec=$?\nprintf '\\n%s%s\\n' '{s}' \"$PWD\"\nexit $__axon_ec"
+        script = f"{self._prelude(info)}{cmd}\n\n__axon_ec=$?\nprintf '\\n%s%s\\n' '{s}' \"$PWD\"\nexit $__axon_ec"
         return plat.shell_command_argv(script, info)
 
-    def _extract_cwd(self, text: str) -> str:
+    def _extract_cwd(self, text: str, seen: list[str] | None = None) -> str:
+        """*text* without the working-directory line; the directory is added to *seen* (its name may end in a space)."""
         s = self._sentinel
         idx = text.rfind(s)
         if idx == -1:
             return text
         line_end = text.find("\n", idx)
-        new_dir = text[idx + len(s): line_end if line_end != -1 else len(text)].strip()
-        if new_dir and os.path.isdir(new_dir):
-            self._cwd = self._seen_cwd = new_dir
+        new_dir = text[idx + len(s): line_end if line_end != -1 else len(text)].rstrip("\r")
+        if seen is not None and new_dir and os.path.isdir(new_dir):
+            seen.append(new_dir)
         before = text[:idx]
         if before.endswith("\n"):
             before = before[:-1]
         return before + (text[line_end + 1:] if line_end != -1 else "")
 
     # ── execution ─────────────────────────────────────────────────────────
-    def _keep_cwd(self, ctx: ToolContext, before: str | None) -> str:
+    def _keep_cwd(self, ctx: ToolContext, seen: str) -> str:
         """Decide what the directory the command ended in means for the next one. Only the main session carries it
         over, only inside the project or an additional working directory, and not with
         AXON_BASH_MAINTAIN_PROJECT_WORKING_DIR. Returns a notice for the model."""
-        seen, self._seen_cwd = self._seen_cwd, None
         if envvars.on("AXON_BASH_MAINTAIN_PROJECT_WORKING_DIR"):
             self._cwd = str(ctx.workspace)
             return ""
-        if getattr(getattr(ctx, "agent", None), "parent_agent", None) is not None:
-            self._cwd = before   # subagent sessions never carry over working directory changes
-            return ""
-        if not seen:
-            return ""
+        if not seen or getattr(getattr(ctx, "agent", None), "parent_agent", None) is not None:
+            return ""            # subagents share this tool, and never carry over working directory changes
         roots = [Path(ctx.workspace)] + [Path(str(d)) for d in (getattr(ctx.settings, "additional_dirs", None) or [])]
         try:
             target = Path(seen).resolve()
@@ -690,6 +686,7 @@ class BashTool(Tool):
         except OSError:
             inside = False
         if inside:
+            self._cwd, self._cwd_ws = seen, str(ctx.workspace)
             return ""
         self._cwd = str(ctx.workspace)
         return f"Shell cwd was reset to {ctx.workspace}"
@@ -752,14 +749,13 @@ class BashTool(Tool):
                 live.close()
 
     def _run(self, args: dict[str, Any], ctx: ToolContext, live: _Live | None) -> str:
-        cmd = str(args.get("command", "")).strip()
-        if not cmd:
+        cmd = str(args.get("command", "")).strip("\r\n")       # not spaces: "ls My\\ Files\\ " ends in an escaped one
+        if not cmd.strip():
             raise ToolError("Bash requires a non-empty 'command'.")
         default_t, ceiling = timeout_limits(ctx.settings)
         timeout = int_arg(args, "timeout_s", default_t, lo=1, hi=ceiling, strict=True)
         inline, window = output_limits(ctx.settings, Path(ctx.workspace))
         info = self.shell_for()
-        cwd_before = self._cwd
         cwd = self._subagent_cwd(ctx) or self.current_dir(ctx.workspace)
         env = _child_env(ctx.workspace, _session_of(ctx)[1])
         if args.get("run_in_background"):
@@ -854,7 +850,8 @@ class BashTool(Tool):
                 recorded[0].finish(proc.returncode)
         reader.join(timeout=2.0 if timed_out else 1.0)
         detached = reader.is_alive()  # a background child still holds the pipe; the daemon reader drains it
-        output = self._extract_cwd(_clean_output(capture.text())).strip("\n")
+        ended_in: list[str] = []
+        output = self._extract_cwd(_clean_output(capture.text()), ended_in).strip("\n")
         code = proc.returncode
         valid = code in (0, None) or (code == 1 and benign_exit_one(cmd))
         marker = "characters elided by Axon ...]"
@@ -867,12 +864,13 @@ class BashTool(Tool):
             if full_note and marker in output:  # keep the tail intact: the note goes inside the marker
                 output = output.replace(marker, f"characters elided by Axon {full_note} ...]", 1)
                 full_note = ""
-        cwd_note = self._keep_cwd(ctx, cwd_before)
+        cwd_note = self._keep_cwd(ctx, ended_in[-1] if ended_in else "")
         elapsed = time.monotonic() - started
         if timed_out:
             tail = output[-4000:]
-            raise ToolError(f"Command timed out after {timeout}s; the process tree was killed.\nPartial output:\n{tail}"
-                            + (f"\n{full_note}" if full_note else ""))
+            raise ToolError(f"Command timed out after {timeout}s; the process tree was killed. If it needs longer, raise timeout_s "
+                            f"(at most {ceiling}); for a server or watcher use run_in_background.\n"
+                            f"Partial output:\n{tail or '(none)'}" + (f"\n{full_note}" if full_note else ""))
         notes = []
         if sandbox.enabled(ctx.settings):
             failed = sandbox.start_failure(output, code)
@@ -887,7 +885,7 @@ class BashTool(Tool):
             notes.append(_python_hint(env))
         if cwd_note:
             notes.append(cwd_note)
-        elif self._cwd and os.path.normcase(self._cwd) != os.path.normcase(str(ctx.workspace)):
+        elif self._subagent_cwd(ctx) is None and self._cwd and os.path.normcase(self._cwd) != os.path.normcase(str(ctx.workspace)):
             notes.append(f"(cwd: {self._cwd})")
         if full_note:
             notes.append(full_note)
@@ -1218,6 +1216,8 @@ class BackgroundShells:
 
     def get(self, shell_id: str) -> BackgroundShell:
         with self._lock:
+            if shell_id.isdigit():
+                shell_id = f"bash_{shell_id}"
             shell = self._shells.get(shell_id)
             if shell is None:
                 shell = self._read_back(shell_id)
@@ -1294,7 +1294,7 @@ class BashOutputTool(Tool):
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
         import re
-        shell = BACKGROUND.get(str(args.get("shell_id", "")).strip())
+        shell = BACKGROUND.get(str(args.get("shell_id") or args.get("bash_id") or "").strip())
         pattern = str(args.get("filter") or "")
         try:        # before anything is marked as read: a bad filter must lose nothing
             rx = re.compile(pattern) if pattern else None
@@ -1332,7 +1332,7 @@ class KillShellTool(Tool):
     default_permission: ClassVar[str] = "allow"
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        shell_id = str(args.get("shell_id", "")).strip()
+        shell_id = str(args.get("shell_id") or args.get("bash_id") or "").strip()
         shell = BACKGROUND.get(shell_id)
         agent = getattr(ctx, "agent", None)
         shell_notices.seen(shell, agent)        # the result of this call says how it ended

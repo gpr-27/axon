@@ -41,7 +41,7 @@ from axon import untrusted
 from axon.storage import axon_home as _axon_home, secret_home_kind
 from axon.config import Mode, Settings
 from axon.permissions.paths import additional_dirs, critical_removal_targets, is_network_path, is_protected_path, is_within, named, outside_allowlist, protected_write, same_place
-from axon.permissions.rules import (EDIT_TOOLS, QUIET_REDIRECT, READ_TOOLS, Rule, all_subcommands, apply_carve_outs, bare_simple_command, bash_file_targets, git_call, input_redirect_targets, parse_rule, prefix_rule_cannot_approve, primary_param_rule, redirect_targets, split_shell_commands,
+from axon.permissions.rules import (EDIT_TOOLS, QUIET_REDIRECT, READ_TOOLS, Rule, all_subcommands, apply_carve_outs, bare_simple_command, bash_file_targets, git_call, inner_commands, input_redirect_targets, parse_rule, prefix_rule_cannot_approve, primary_param_rule, redirect_targets, split_shell_commands,
                                     strip_allow_wrappers, strip_wrappers, tool_paths, validate_rule_spec)
 
 DecisionOutcome = Literal["allow", "ask", "deny"]
@@ -146,6 +146,8 @@ def _simple_commands(cmd: str, _depth: int = 0) -> list[list[str]]:
         if not argv:
             continue
         out.append(argv)
+        if _depth < _MAX_NESTED_SHELLS:
+            out += inner_commands(argv)       # setsid rm, xargs -n1 rm, find -exec rm
         payload = _shell_payload(argv)
         if payload and _depth < _MAX_NESTED_SHELLS:
             out += _simple_commands(payload, _depth + 1)
@@ -719,7 +721,30 @@ class PermissionEngine:
                 groups.setdefault(e.source, []).append(e.rule)
         return list(groups.values())
 
-    def _restricting_rule(self, kind: str, name: str, args: dict[str, Any], server: str | None = None) -> Rule | None:
+    def _as_the_shell_finds_them(self, targets: list[str], command: str, folder: Path | None) -> list[str]:
+        """The files a command names, also as seen from the folder the shell is in and from the ones the command moves to,
+        and with ``.e*`` filled in. For deny and ask rules, where one name too many does no harm."""
+        folders = [self.workspace]
+        if folder is not None and folder != self.workspace:
+            folders.append(folder)
+        for argv in _simple_commands(command):
+            if argv[0] in ("cd", "pushd") and len(argv) > 1 and not any(c in argv[-1] for c in "$`"):
+                folders += [f / os.path.expanduser(argv[-1]) for f in list(folders)][:16]
+        found: list[str] = []
+        for t in dict.fromkeys(targets):
+            found.append(t)
+            path = os.path.expanduser(t)
+            for f in folders:
+                if f != self.workspace and not os.path.isabs(path):
+                    found.append(str(f / path))
+                if any(c in path for c in "*?["):
+                    try:
+                        found += [str(f / m) for m in itertools.islice(glob.iglob(path, root_dir=str(f)), _MAX_GLOB_MATCHES)]
+                    except (OSError, ValueError, re.error):
+                        pass
+        return list(dict.fromkeys(found))
+
+    def _restricting_rule(self, kind: str, name: str, args: dict[str, Any], server: str | None = None, folder: Path | None = None) -> Rule | None:
         ws = self.workspace
         for group in self._groups(kind):
             hit = apply_carve_outs(group, name, args, ws, kind) if server is None else next(
@@ -729,7 +754,8 @@ class PermissionEngine:
         if name != "Bash":
             return None
         # Read and Edit rules also cover the files a command names: cat, sed, tee, cp and redirection targets.
-        reads, writes = bash_file_targets(str(args.get("command", "")))
+        command = str(args.get("command", ""))
+        reads, writes = (self._as_the_shell_finds_them(t, command, folder) for t in bash_file_targets(command))
         for group in self._groups(kind):
             for tool_name, selector, targets in (("Read", "Read", reads), ("Edit", "Edit", writes), ("Edit", "Read", writes if kind == "deny" else [])):
                 for target in targets:
@@ -740,6 +766,12 @@ class PermissionEngine:
                     if hit:
                         return hit
         return None
+
+    def _shell_folder(self, tool: Any) -> Path:
+        """Where the next Bash command starts: a ``cd`` in an earlier call stays."""
+        tool = getattr(tool, "target", tool)
+        folder = getattr(tool, "_cwd", None) if getattr(tool, "_cwd_ws", None) == str(self.workspace) else None
+        return Path(folder) if isinstance(folder, str) else self.workspace
 
     def _block_dirs(self) -> list[Path]:
         ws = self.workspace
@@ -808,7 +840,8 @@ class PermissionEngine:
                                             "Settings files are always refused while it is on; edit them yourself.")
 
         # 2. Deny rules
-        hit = self._restricting_rule("deny", name, args, server)
+        folder = self._shell_folder(tool) if name == "Bash" else None
+        hit = self._restricting_rule("deny", name, args, server, folder)
         if hit:
             return Decision("deny", f"Blocked by deny rule: {hit}", str(hit))
 
@@ -834,7 +867,7 @@ class PermissionEngine:
             return Decision("deny", "dontAsk mode never waits for an answer, so AskUserQuestion is denied.")
 
         # 3b. Ask rules beat allow rules, hooks and bypass: the user asked to be consulted
-        hit = self._restricting_rule("ask", name, args, server)
+        hit = self._restricting_rule("ask", name, args, server, folder)
         if hit:
             return Decision("ask", f"Ask rule: {hit}", str(hit), hard=True)
 

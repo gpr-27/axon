@@ -269,6 +269,8 @@ _EXTRA_ARGS: dict[str, dict[str, str | None]] = {
     "Patch": {"diff": "patch"},
     "NotebookEdit": {"path": "notebook_path", "source": "new_source", "action": "edit_mode"},
     "Grep": {"case_insensitive": "-i"},
+    "BashOutput": {"bash_id": "shell_id"},
+    "KillShell": {"bash_id": "shell_id"},
     "Ls": {"include_hidden": None, "max_depth": "depth"},
     "CodeSearch": {"symbol": "query", "file_hint": None},
     "Task": {"subtask": "prompt"},
