@@ -14,6 +14,7 @@ the project ``base_url`` is ignored and a warning is printed.
 """
 from __future__ import annotations
 import os
+import re
 import sys
 try:
     import tomllib
@@ -21,8 +22,8 @@ except ModuleNotFoundError:
     import tomli as tomllib  # type: ignore[no-redef]
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from typing import Annotated, Any, Literal
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from axon.errors import ConfigError
 from axon.project_policy import NOW, STRICT_MODES, TIGHTEN, TRUST, USER, env_class, is_tighter, setting_class
@@ -415,6 +416,7 @@ class Settings(BaseSettings):
         user_cfg = _axon_home() / "config.toml"
         user_data = _load_toml(user_cfg, fatal=True)
         merged.update(user_data)
+        warnings += _misspelt(user_data, user_cfg)
         # 1a. [endpoints.*] (user config only): preset base-URL overrides and custom endpoints.
         try:
             from axon.providers.endpoints import apply_endpoint_overrides
@@ -474,6 +476,7 @@ class Settings(BaseSettings):
                 proj_data.pop("api_key", None)
                 proj_data.pop("base_url", None)
             _restrict_project_values(proj_data, str(proj_cfg), warnings, yours, grants)
+            _drop_bad_values(proj_data, proj_cfg, warnings)
             merged.update({k: v for k, v in proj_data.items() if k not in ("permissions", "hooks")})
         # Keys the project config.toml set: the user-level settings.json read below must not override them.
         proj_toml_keys = {k for k in proj_data if k not in ("permissions", "hooks")}
@@ -533,6 +536,7 @@ class Settings(BaseSettings):
                         warnings.append(f"Ignoring '{blocked}' from project settings file {src} (set it in user config).")
                         mapped.pop(blocked)
                 _restrict_project_values(mapped, str(src), warnings, {**yours, **_tightened(merged, yours)}, may_grant)
+                _drop_bad_values(mapped, src, warnings)
                 if isinstance(mapped.get("permissions"), dict):
                     mapped["permissions"] = {**mapped["permissions"], "allow": []}    # read, and gated, by PermissionEngine
                 proj_data.update({k: v for k, v in mapped.items() if k not in ("permissions",)})
@@ -620,7 +624,8 @@ class Settings(BaseSettings):
         try:
             settings = cls(**merged)
         except Exception as e:  # pydantic ValidationError -> friendly ConfigError
-            raise ConfigError(f"Invalid configuration: {e}") from e
+            files = [extra_settings, *(src for _, src in reversed(json_layers)), proj_cfg, user_cfg]
+            raise ConfigError(_explain_bad_values(e, files, cli_overrides)) from e
 
         for w in warnings:
             _warn(w)
@@ -945,8 +950,94 @@ def _load_toml(path: Path, fatal: bool) -> dict[str, Any]:
         return tomllib.loads(text)
     except Exception as e:
         if fatal:
-            raise ConfigError(f"Malformed config at {path}: {e}") from e
+            raise ConfigError(f"Malformed config at {path}: {e}{_toml_hint(path, e)}") from e
         return {}
+
+
+def _toml_hint(path: Path, e: Exception) -> str:
+    """The line the parser stopped at, and what is usually wrong with it."""
+    at = re.search(r"line (\d+)", str(e))
+    try:
+        line = decode_config_bytes(path.read_bytes()).splitlines()[int(at.group(1)) - 1].strip() if at else ""
+    except (OSError, IndexError):
+        line = ""
+    if not line:
+        return "\n  Correct the file, or rename it to start with the defaults."
+    tip = ("The same name is there twice: remove one." if "overwrite" in str(e).lower() else
+           'Text goes in quotes: name = "value".' if re.match(r"[\w.\"'-]+\s*=\s*[A-Za-z]", line) and not re.search(r"=\s*(true|false)\b", line)
+           else "Correct that line, or put a # before it.")
+    return f"\n  Line {at.group(1) if at else ''}: {line[:120]}\n  {tip}"
+
+
+def _misspelt(data: dict[str, Any], path: Path) -> list[str]:
+    """A name in config.toml that is almost a setting: it would be left out without a word."""
+    known = {*Settings.model_fields, "endpoints", "pricing", "custom_models", "hidden_models", "budget"}
+    if not (odd := [k for k in data if k not in known]):
+        return []
+    import difflib
+    return [f"{_line_of(path, k) or path}: there is no setting '{k}', so it does nothing. Did you mean {' or '.join(near)}?"
+            for k in odd if (near := difflib.get_close_matches(k, known, 2, 0.8))]
+
+
+def _names_of(field: str) -> list[str]:
+    """The setting's name in config.toml, and its names in settings.json."""
+    return [field, *(k for k, f in _JSON_KEY_MAP.items() if f == field and k != field)]
+
+
+def _line_of(src: Any, field: str) -> str:
+    """"<file>, line N" when the file sets the field, else ""."""
+    if str(src).lstrip().startswith("{"):
+        return "--settings" if any(n in str(src) for n in _names_of(field)) else ""
+    try:
+        path = Path(os.path.expanduser(str(src)))
+        lines = decode_config_bytes(path.read_bytes()).splitlines() if path.is_file() else []
+    except (OSError, ValueError):
+        return ""
+    want = re.compile(r"""[\s{,]*["']?(?:""" + "|".join(map(re.escape, _names_of(field))) + r""")["']?\s*[:=]""")
+    return next((f"{path}, line {n}" for n, line in enumerate(lines, 1) if want.match(line)), "")
+
+
+def _needed(error: Any) -> str:
+    kind, ctx = str(error.get("type")), error.get("ctx") or {}
+    if kind == "literal_error":
+        return f"one of {ctx.get('expected')}"
+    for word, said in (("int", "a whole number"), ("float", "a number"), ("decimal", "a number"), ("bool", "true or false"),
+                       ("string", 'text in quotes'), ("list", "a list"), ("dict", "a table")):
+        if kind.startswith(word):
+            return said
+    return str(error.get("msg") or "another value")
+
+
+def _explain_bad_values(e: Exception, files: list[Any], cli: dict[str, Any]) -> str:
+    """What is wrong, where, and what to write instead."""
+    if not isinstance(e, ValidationError):
+        return f"Invalid configuration: {e}"
+    said: list[str] = []
+    for err in e.errors():
+        field = str(err["loc"][0]) if err["loc"] else ""
+        if field.lower().startswith("axon_"):
+            field = field[5:].lower()
+        var = f"AXON_{field.upper()}"
+        where = (f"--{field.replace('_', '-')}" if cli.get(field) is not None else f"the environment variable {var}" if var in os.environ
+                 else next(filter(None, (_line_of(f, field) for f in files if f)), "your settings"))
+        name = ".".join(map(str, err["loc"])) if len(err["loc"]) > 1 else field
+        line = f"{name} is {str(err.get('input'))[:60]!r}, but it must be {_needed(err)} ({where})."
+        if field not in ("api_key", "") and line not in said:
+            said.append(line)
+    return "A setting has a value Axon cannot use.\n  " + "\n  ".join(said or ["Check your settings files."])
+
+
+def _drop_bad_values(values: dict[str, Any], src: Any, warnings: list[str]) -> None:
+    """A project file with a value of the wrong kind does not stop Axon in that folder: yours is used instead."""
+    for name in [n for n in values if n in Settings.model_fields and n not in ("permissions", "hooks", "model", "effort")]:
+        info = Settings.model_fields[name]
+        try:
+            TypeAdapter(Annotated[info.annotation, info]).validate_python(values[name])
+        except ValidationError as e:
+            warnings.append(f"Ignoring '{name}' from project settings {_line_of(src, name) or src}: it must be {_needed(e.errors()[0])}.")
+            del values[name]
+        except Exception:
+            continue                         # a kind that cannot be checked alone: the whole is checked at the end
 
 
 # ─── Writing config.toml back ───────────────────────────────────────────────

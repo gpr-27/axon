@@ -157,3 +157,30 @@ def test_a_setting_is_saved_without_losing_comments_or_order(tmp_path: Path) -> 
                     {"pricing": 3}, {"theme": {"a": 1}}):
         text = after(**changes)
         assert "# My Axon" in text and '# the "good" one' in text and "# spending" in text and "# note about pricing" in text
+
+
+def test_a_wrong_setting_is_named_with_its_file_and_line(tmp_path: Path, monkeypatch, capsys) -> None:
+    import pytest
+
+    from axon import storage
+    from axon.config import Settings
+    from axon.errors import ConfigError
+    monkeypatch.chdir(tmp_path)
+    cfg = storage.axon_home() / "config.toml"
+    storage.make_dirs(cfg.parent)
+
+    def problem(text: str) -> str:
+        cfg.write_text(text)
+        with pytest.raises(ConfigError) as e:
+            Settings.load(require_api_key=False)
+        return str(e.value)
+
+    said = problem('# mine\nmax_iterations = "many"\n')
+    assert "max_iterations is 'many', but it must be a whole number" in said and f"{cfg}, line 2" in said and "pydantic" not in said
+    assert "Line 2: theme = dark" in problem('model = "a"\ntheme = dark\n')
+    cfg.write_text('modle = "x"\n')
+    (tmp_path / ".axon").mkdir()
+    (tmp_path / ".axon" / "settings.json").write_text('{"theme": 4}')
+    assert Settings.load(require_api_key=False).theme == "auto"        # a project's slip does not stop Axon there
+    err = capsys.readouterr().err
+    assert "Did you mean mode or model?" in err and "Ignoring 'theme' from project settings" in err
