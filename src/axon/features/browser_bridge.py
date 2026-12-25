@@ -1141,11 +1141,18 @@ class BrowserClickTool(_ObservingTool):
     action = "click"
     description = ("Click something on the page: a link, button, menu entry, tab, option, suggestion. text='the words on it' finds it "
                    "on the whole page and clicks it in one step (upper case, plural and symbols do not matter); use this for anything the user names. "
-                   "ref=... clicks an element that BrowserRead or an earlier answer listed. Submit/purchase/delete-style buttons need the "
+                   "ref=... clicks an element that BrowserRead or an earlier answer listed. double=true double-clicks, right=true opens the page's own right-click menu. Submit/purchase/delete-style buttons need the "
                    "user's confirmation in the Axon panel; only click them when the user asked you to submit.")
     schema = {"type": "object", "properties": {
         "text": {"type": "string", "description": "the words on it, as the user or the page says them"},
-        "ref": {"type": "string"}, "tab_id": {"type": "integer"}}, "additionalProperties": False}
+        "ref": {"type": "string"}, "double": {"type": "boolean"}, "right": {"type": "boolean"},
+        "tab_id": {"type": "integer"}}, "additionalProperties": False}
+
+    def params(self, args: dict[str, Any]) -> dict[str, Any]:
+        p = super().params(args)
+        if p.pop("right", None):
+            p["button"] = "right"
+        return p
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not str(args.get("ref") or args.get("text") or "").strip():
@@ -1254,7 +1261,8 @@ class BrowserExtractTool(_BrowserTool):
 
 class BrowserActTool(_BrowserTool):
     name = "BrowserAct"
-    description = ("Low-level page actions. action=scroll {ref|direction up/down/top/bottom, amount}; hover {ref}; "
+    description = ("Low-level page actions. action=scroll {ref|direction up/down/left/right/top/bottom, amount} (moves the part of the page that scrolls); "
+                   "hover {text|ref} (opens menus that show on hover; the answer lists what appeared); "
                    "drag {from_ref,to_ref} or {from_x,from_y,to_x,to_y} in pixels of the last BrowserScreenshot (draggable "
                    "items and drop zones are listed by BrowserRead); key {key, ref?, modifiers?}; type {text, ref?} (real key events for "
                    "widgets that ignore BrowserFill); wait {ref|text|ms, timeout_ms}; click_at {x,y} in pixels of "

@@ -8,7 +8,9 @@ let link = null;                   // {base, token} of the program that has prov
 let poll = null;                   // AbortController of the running poll loop
 let linkUp = null;
 
-async function connect() {
+let proving = null;                // one proof at a time, whoever asks for it
+function connect() { return (proving = proving || prove().finally(() => { proving = null; })); }
+async function prove() {
   const c = await store.get(['serverUrl', 'token']);
   const base = (c.serverUrl || 'http://127.0.0.1:8799').replace(/\/+$/, '');
   if (!c.token) return false;
@@ -17,8 +19,9 @@ async function connect() {
   if ((await axonPing(base, c.token)).ours) link = { base, token: c.token };
   return !!link;
 }
-function bridgeApi(path, opts = {}) {
-  if (!link) return Promise.reject(new Error('Axon is not connected'));
+// A panel that opens, or one lost poll, makes Axon prove itself again. What is running meanwhile waits for that.
+async function bridgeApi(path, opts = {}) {
+  if (!link && !(await connect())) throw new Error('Axon is not connected');
   return fetch(link.base + path, {
     ...opts,
     headers: { 'Authorization': 'Bearer ' + link.token, 'Content-Type': 'application/json', ...(opts.headers || {}) },

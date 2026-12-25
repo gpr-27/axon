@@ -4,7 +4,7 @@
 // Entry point: window.__axon.run(action, params, frameId) -> Promise<{ok,result?,error?,meta?}>
 (() => {
   'use strict';
-  if (window.__axon && window.__axon.version === 5) return;
+  if (window.__axon && window.__axon.version === 6) return;
 
   const S = {
     frame: 0,
@@ -21,6 +21,8 @@
     markRoot: null,
     banner: null,
     bannerTimer: null,
+    hovered: null,            // the element Axon's pointer is on, and what it is in
+    hoverSheets: [],
     cancelled: new Set(),     // jobs the user stopped, also ones that have not started here yet
   };
   // Stop takes effect before the next step of a running action: each step calls stopIf first. `done` says what had been
@@ -263,7 +265,7 @@
       extra = 'options: ' + Array.from(el.options).slice(0, 40).map((o) => clean(o.text) || o.value).join(' / ');
     } else if (kind === 'contenteditable') value = clean(el.textContent);
     else if (kind === 'link') value = (el.href || '').slice(0, 120);
-    else if (kind !== 'button') value = el.value !== undefined ? el.value : '';
+    else if (kind !== 'button') value = el.value !== undefined ? el.value : attr(el, 'aria-valuetext') || attr(el, 'aria-valuenow') || (role === 'combobox' ? textOf(el) : '');
     if (el.tagName === 'INPUT' && el.list && el.list.options) {
       extra = (extra ? extra + '; ' : '') + 'suggestions: ' + Array.from(el.list.options).slice(0, 20).map((o) => o.value).join(' / ');
     }
@@ -323,20 +325,28 @@
   function mouse(el, type, p, extra) {
     const init = Object.assign({ bubbles: true, cancelable: true, composed: true, view: window, clientX: p.x, clientY: p.y, button: 0 }, extra || {});
     const Ctor = /^pointer/.test(type) ? PointerEv : MouseEvent;
-    el.dispatchEvent(new Ctor(type, init));
+    return el.dispatchEvent(new Ctor(type, init));
   }
   // `at`: where to press. `check` is asked once more right before the click itself, because the page's own handlers for
   // the press have run by then; what it returns is why nothing was clicked.
-  function clickSeq(el, at, check) {
-    const p = at || center(el);
-    mouse(el, 'pointerdown', p, { buttons: 1 });
-    mouse(el, 'mousedown', p, { buttons: 1 });
-    try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
-    mouse(el, 'pointerup', p);
-    mouse(el, 'mouseup', p);
-    const no = check && check();
-    if (no) return no;
-    el.click();
+  // `how`: 'double', or 'right' for the menu the page itself opens there.
+  function clickSeq(el, at, check, how) {
+    const p = at || center(el), right = how === 'right', times = how === 'double' ? 2 : 1;
+    if (S.hovered) hoverOver(el, p);                       // the pointer is here now
+    for (let n = 1; n <= times; n++) {
+      const down = right ? { button: 2, buttons: 2, detail: n } : { buttons: 1, detail: n }, up = { button: down.button || 0, detail: n };
+      mouse(el, 'pointerdown', p, down);
+      mouse(el, 'mousedown', p, down);
+      try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+      if (right) { const no = check && check(); if (no) return no; S.ownMenu = !mouse(el, 'contextmenu', p, { button: 2 }); }
+      mouse(el, 'pointerup', p, up);
+      mouse(el, 'mouseup', p, up);
+      if (right) return null;
+      const no = check && check();
+      if (no) return no;
+      el.click();
+    }
+    if (times === 2) mouse(el, 'dblclick', p, { detail: 2 });
     return null;
   }
 
@@ -703,9 +713,9 @@
       '@media (prefers-reduced-motion:reduce){.in{animation:none}.wrap{transition:none}}' +
       '@keyframes breathe{0%,100%{opacity:.6}50%{opacity:1}}' +
       '.ring{position:absolute;inset:0;padding:8px;filter:blur(2.5px);' +
-      'background:conic-gradient(#38E8C6,#FF6FB5 45deg,#38E8C6 90deg,#FF6FB5 135deg,#38E8C6 180deg,#FF6FB5 225deg,#38E8C6 270deg,#FF6FB5 315deg,#38E8C6 360deg);' +
+      'background:#38E8C6;' +
       '-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}' +
-      '.halo{position:absolute;inset:0;box-shadow:inset 0 0 34px 4px rgba(56,232,198,.22),inset 0 0 70px 6px rgba(255,111,181,.10)}';
+      '.halo{position:absolute;inset:0;box-shadow:inset 0 0 34px 4px rgba(56,232,198,.22),inset 0 0 70px 6px rgba(56,232,198,.08)}';
     const wrap = document.createElement('div'); wrap.className = 'wrap';
     const inn = document.createElement('div'); inn.className = 'in';
     const ring = document.createElement('div'); ring.className = 'ring';
@@ -1256,11 +1266,13 @@
       found.length = 0;
       for (const [el, members] of all) { const s = same(el) ? 5 : fits(want, label(el)); if (s) found.push({ el, members, s }); }
       if (found.some((f) => f.s >= 2)) return true;
-      const tw = document.createTreeWalker(document.body || document, NodeFilter.SHOW_TEXT);
-      for (let t = tw.nextNode(); t; t = tw.nextNode()) {
-        const el = t.parentElement, s = el && t.nodeValue.length < 200 ? fits(want, t.nodeValue) : 0;
-        if (s < 3 || !visible(el) || /^(SCRIPT|STYLE|NOSCRIPT|TITLE)$/.test(el.tagName) || found.some((f) => f.el === el || f.el.contains(el))) continue;
-        found.push({ el, members: null, s, plain: true });
+      for (const root of [document.body || document, ...deepQuery(document, '*').map((h) => h.shadowRoot).filter(Boolean)]) {
+        const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let t = tw.nextNode(); t; t = tw.nextNode()) {
+          const el = t.parentElement, s = el && t.nodeValue.length < 200 ? fits(want, t.nodeValue) : 0;
+          if (s < 3 || !visible(el) || /^(SCRIPT|STYLE|NOSCRIPT|TITLE)$/.test(el.tagName) || el.closest('[data-axon-ui]') || found.some((f) => inside(el, f.el))) continue;
+          found.push({ el, members: null, s, plain: true });
+        }
       }
       return found.some((f) => f.s >= 2);
     };
@@ -1280,7 +1292,7 @@
   // For a click by words: the candidates with their references. The caller decides whether there is only one.
   function doFind(p) {
     const seen = new Set(), out = [];
-    const front = overPage(), hits = seek(p.text).filter((h) => (p.field ? !h.plain && (isTextField(h.el) || h.el.tagName === 'SELECT' || /^(checkbox|radio|range|combobox|listbox|switch)$/.test(lc(attr(h.el, 'role') || h.el.type))) : !isTextField(h.el)));
+    const front = overPage(), hits = seek(p.text).filter((h) => (p.field ? !h.plain && (isTextField(h.el) || h.el.tagName === 'SELECT' || /^(checkbox|radio|range|color|combobox|listbox|slider|switch)$/.test(lc(attr(h.el, 'role') || h.el.type))) : !isTextField(h.el)));
     if (p.field) {                                              // one choice of a group: "Hybrid" of "Work preference"
       for (const [, members] of listed(Infinity, Infinity).list) for (const m of members || []) {
         const s = fits(wordsOf(p.text), label(m).replace(/^.*?: /, ''));
@@ -1327,13 +1339,18 @@
     for (let now = t0; !((now - t0 >= min + later && now - last >= 200) || now - t0 >= max + later); now = Date.now()) await sleep(later ? 250 : 50);
     mo.disconnect();
   }
+  const LOADING = /^[\s\p{P}]*(loading|please wait|searching|one moment|just a moment|laden|wird geladen|bitte warten|chargement|cargando|carregando|caricamento|загрузка|読み込み中|加载中|載入中|로딩 ?중|लोड हो रहा है)?\s*(…|\.{3})[\s\p{P}]*$|^(loading|please wait)$/iu;
   const CELLS = ['', '', 'label', '', 'required', 'value', '', ''];
   // The lines that are different now, short: a few of them say what happened, a new copy of the page would bury it.
   async function doChanges(p) {
     const was = S.before, mine = S.acted || new Map();
     if (!was) return { ok: true, result: '', meta: { lines: [], more: 0 } };
     await quiet(Number(p.min) || 300, 1500);
-    const now = outline(), first = [], lines = [], told = new Set(), names = new Set();
+    let now = outline();
+    // "Loading…" is not what came of it: wait for the thing itself, for a moment.
+    const old = new Set(was.text), loads = () => now.text.some((t) => !old.has(t) && LOADING.test(t));
+    for (const end = Date.now() + 4000; loads() && Date.now() < end; now = outline()) { stopIf(p); await quiet(200, 800); }
+    const first = [], lines = [], told = new Set(), names = new Set();
     for (const [el, cells] of now.rows) {
       const old = was.rows.get(el);
       if (!old) { lines.push([1, el, '+ ' + cells.filter((x, i) => i < 3 || (x !== '-' && x !== 'optional' && x !== 'enabled')).join(' | ')]); names.add(cells[2]); continue; }
@@ -1650,7 +1667,8 @@
     const m = info(el);
     const no = barred(effect(el, 'click'), p);
     if (no) return no;
-    try { const ri = addRect(m, el); if (ri) await showAction({ rect: ri.local, label: 'Clicking' + nm(m.label || m.text), kind: 'click' }); } catch (e) { /* ignore */ }
+    const how = p.button === 'right' ? 'right' : p.double ? 'double' : '';
+    try { const ri = addRect(m, el); if (ri) await showAction({ rect: ri.local, label: (how === 'right' ? 'Right-clicking' : how ? 'Double-clicking' : 'Clicking') + nm(m.label || m.text), kind: 'click' }); } catch (e) { /* ignore */ }
     r = await ready(el, p);
     stopIf(p);
     // From here to the click nothing waits: what is checked now is what is pressed.
@@ -1659,9 +1677,10 @@
     if (!r.why) r = reach(el);
     if (r.why) return unready(el, r.why);
     acted(el);
-    const no2 = clickSeq(el, r.at, () => barred(effect(el, 'click'), p));
+    const no2 = clickSeq(el, r.at, () => barred(effect(el, 'click'), p), how);
     if (no2) return no2;
-    return { ok: true, result: 'clicked ' + m.ref + ' ' + page(m.text), meta: m };
+    if (how === 'right' && !S.ownMenu) return { ok: true, result: 'right-clicked ' + m.ref + ' ' + page(m.text) + ', but the page has no menu of its own there', meta: m };
+    return { ok: true, result: (how === 'right' ? 'right-clicked ' : how ? 'double-clicked ' : 'clicked ') + m.ref + ' ' + page(m.text), meta: m };
   }
   async function doClickAt(p) {
     const x = Number(p.x), y = Number(p.y);
@@ -1810,29 +1829,84 @@
   }
 
   // ---------- scroll / hover / drag ----------
+  // What scrolls when no element is named: the window, or in an app whose window stands still the part of it that does.
+  function mainScroller(across) {
+    const root = document.scrollingElement || document.documentElement;
+    const can = (n) => (across ? n.scrollWidth - n.clientWidth : n.scrollHeight - n.clientHeight) > 4 && /(auto|scroll|overlay)/.test(getComputedStyle(n)[across ? 'overflowX' : 'overflowY']);
+    const still = (n) => getComputedStyle(n)[across ? 'overflowX' : 'overflowY'] === 'hidden';
+    const free = (across ? root.scrollWidth - window.innerWidth : root.scrollHeight - window.innerHeight) > 4 && !still(root) && !(document.body && still(document.body) && getComputedStyle(root).overflowY === 'visible');
+    const mid = deepFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+    if (free && !overPage()) return root;
+    const at = mid && closestUp(mid, (n) => n !== root && n !== document.body && can(n));
+    if (at || free) return at || root;
+    const size = (n) => { const b = seenBox(n); return b && !b.out ? b.w * b.h : 0; };
+    return deepQuery(document, '*').filter((n) => n !== root && n !== document.body && can(n) && visible(n)).sort((a, b) => size(b) - size(a))[0] || root;
+  }
   async function doScroll(p) {
     let el = null;
     if (p.ref) { const f = findRef(p.ref); if (f.err) return { ok: false, error: f.err }; el = f.el; }
-    const dir = lc(p.direction || '');
-    const root = document.scrollingElement || document.documentElement;
-    const sm = reducedMotion() ? 'instant' : 'smooth';
-    const rd = () => Math.round(window.scrollY) + ',' + Math.round(window.scrollX) + ',' + (el ? Math.round(el.scrollTop) + ',' + Math.round(el.getBoundingClientRect().top) : '');
-    if (el && !dir) { el.scrollIntoView({ behavior: sm, block: 'center', inline: 'nearest' }); }
+    const dir = lc(p.direction || p.to || '');
+    if (dir && !/^(up|down|left|right|top|bottom)$/.test(dir)) return { ok: false, error: 'direction is up, down, left, right, top or bottom' };
+    const root = document.scrollingElement || document.documentElement, across = dir === 'left' || dir === 'right';
+    const sm = reducedMotion() || document.hidden ? 'instant' : 'smooth';
+    const fits = (n) => n === root || (across ? n.scrollWidth - n.clientWidth : n.scrollHeight - n.clientHeight) > 4;
+    const box = el ? (dir ? closestUp(el, fits) || root : el) : mainScroller(across), win = box === root;
+    const rd = () => [window.scrollY, window.scrollX, box.scrollTop, box.scrollLeft, el ? el.getBoundingClientRect().top : 0].map(Math.round).join();
+    const was = [box.scrollTop, box.scrollLeft], tall = box.scrollHeight;
+    if (el && !dir) el.scrollIntoView({ behavior: sm, block: 'center', inline: 'nearest' });
     else {
-      const scroller = el || root;
-      const vh = el ? el.clientHeight : window.innerHeight;
-      const amt = Number(p.amount) > 0 ? Number(p.amount) : Math.round(vh * 0.8);
-      const bh = scroller.scrollHeight;
-      if (dir === 'top') scroller.scrollTo({ top: 0, behavior: sm });
-      else if (dir === 'bottom') scroller.scrollTo({ top: bh, behavior: sm });
-      else if (dir === 'up') scroller.scrollBy({ top: -amt, behavior: sm });
-      else scroller.scrollBy({ top: amt, behavior: sm });
+      const amt = Number(p.amount) > 0 ? Number(p.amount) : Math.round((across ? box.clientWidth : win ? window.innerHeight : box.clientHeight) * 0.8);
+      if (dir === 'top') box.scrollTo({ top: 0, behavior: sm });
+      else if (dir === 'bottom') box.scrollTo({ top: tall, behavior: sm });
+      else if (across) box.scrollBy({ left: dir === 'left' ? -amt : amt, behavior: sm });
+      else box.scrollBy({ top: dir === 'up' ? -amt : amt, behavior: sm });
     }
     if (sm === 'smooth') { try { await settle(rd, 800); } catch (e) { /* ignore */ } }
-    const y = Math.round(window.scrollY), h = root.scrollHeight, vh = window.innerHeight, vw = window.innerWidth;
-    const meta = { scrollY: y, scrollHeight: h, viewportHeight: vh, viewportWidth: vw, atTop: y <= 0, atBottom: y + vh >= h - 2 };
-    if (el && dir) { meta.elementScrollTop = Math.round(el.scrollTop); meta.elementScrollHeight = el.scrollHeight; }
-    return { ok: true, result: 'scrollY=' + y + ' scrollHeight=' + h + ' viewport=' + vw + 'x' + vh + (meta.atBottom ? ' (at bottom)' : meta.atTop ? ' (at top)' : ''), meta };
+    if (dir === 'top' || dir === 'bottom') box.scrollTo({ top: dir === 'top' ? 0 : tall, behavior: 'instant' });      // a long way takes longer than is waited
+    const end = () => box.scrollTop + (win ? window.innerHeight : box.clientHeight) >= box.scrollHeight - 2;
+    if (dir && !across && dir !== 'up' && dir !== 'top' && end()) await quiet(400, 1500);       // a list that loads more at its end
+    const vh = window.innerHeight, vw = window.innerWidth, moved = Math.abs(box.scrollTop - was[0]) + Math.abs(box.scrollLeft - was[1]) > 1;
+    const top = Math.round(box.scrollTop), all = box.scrollHeight;
+    const meta = { scrollY: Math.round(window.scrollY), scrollHeight: root.scrollHeight, viewportHeight: vh, viewportWidth: vw, atTop: top <= 0, atBottom: end() };
+    const say = [across ? ' x=' + Math.round(box.scrollLeft) + ' of ' + (box.scrollWidth - box.clientWidth) : '', all > tall + 4 && dir ? ' (the page loaded more below)' : meta.atBottom ? ' (at bottom)' : meta.atTop ? ' (at top)' : '',
+      el && !dir ? '' : moved ? '' : ' Nothing moved.'].join('');
+    if (win) return { ok: true, result: 'scrollY=' + top + ' scrollHeight=' + all + ' viewport=' + vw + 'x' + vh + say, meta };
+    return { ok: true, result: el && !dir ? 'scrolled to ' + refFor(el) + ' ' + page(label(el) || textOf(el), 50) : 'scrolled a part of the page (' + area(box) + '): ' + top + ' of ' + (all - box.clientHeight) + say, meta };
+  }
+  // The pointer moves onto an element: what it leaves is told, then what it enters. `:hover` in the styles of the page is
+  // for a real mouse only, so those rules are repeated for a mark that Axon sets (menus that open by style alone).
+  // shortcut: rules in style sheets of another site and nested `&:hover` rules are not seen, add them when a page needs it.
+  function hoverOver(el, at) {
+    const line = (n) => { const out = []; closestUp(n, (x) => { out.push(x); return false; }); return out; };
+    const now = line(el), was = (S.hovered || []).filter((n) => n.isConnected);
+    const left = was.filter((n) => !now.includes(n)), come = now.filter((n) => !was.includes(n)).reverse();
+    if (was[0] && was[0] !== el) { mouse(was[0], 'pointerout', at, { relatedTarget: el }); mouse(was[0], 'mouseout', at, { relatedTarget: el }); }
+    for (const n of left) { n.removeAttribute('data-axon-hover'); mouse(n, 'pointerleave', at, { bubbles: false }); mouse(n, 'mouseleave', at, { bubbles: false }); }
+    if (!S.hovered) hoverStyles();
+    for (const n of now) n.setAttribute('data-axon-hover', '');
+    if (was[0] !== el) { mouse(el, 'pointerover', at); mouse(el, 'mouseover', at); }
+    for (const n of come) { mouse(n, 'pointerenter', at, { bubbles: false }); mouse(n, 'mouseenter', at, { bubbles: false }); }
+    mouse(el, 'pointermove', at); mouse(el, 'mousemove', at);
+    S.hovered = now;
+    clearTimeout(S.hoverTimer);
+    S.hoverTimer = setTimeout(() => { for (const n of S.hovered || []) n.removeAttribute('data-axon-hover'); S.hovered = null; S.hoverSheets.splice(0).forEach(([root, s]) => { root.adoptedStyleSheets = [...root.adoptedStyleSheets].filter((x) => x !== s); }); }, 60000);
+  }
+  function hoverStyles() {
+    const css = [];
+    const take = (rules) => {
+      for (const r of rules) {
+        if (css.length > 5000) return;
+        if (r.selectorText) { if (r.selectorText.includes(':hover')) css.push(r.selectorText.replace(/:hover/g, '[data-axon-hover]') + '{' + r.style.cssText + '}'); }
+        else if (r.cssRules && (!r.media || matchMedia(r.media.mediaText).matches) && (r.media || !r.conditionText || CSS.supports(r.conditionText))) take(r.cssRules);
+        else if (r.styleSheet) { try { take(r.styleSheet.cssRules); } catch (e) { /* a sheet of another site */ } }
+      }
+    };
+    for (const root of [document, ...deepQuery(document, '*').map((h) => h.shadowRoot).filter(Boolean)]) {
+      css.length = 0;
+      for (const s of [...root.styleSheets, ...root.adoptedStyleSheets]) { try { if (!s.disabled && (!s.media.length || matchMedia(s.media.mediaText).matches)) take(s.cssRules); } catch (e) { /* a sheet of another site */ } }
+      if (!css.length) continue;
+      try { const mine = new CSSStyleSheet(); mine.replaceSync(css.join('\n')); root.adoptedStyleSheets = [...root.adoptedStyleSheets, mine]; S.hoverSheets.push([root, mine]); } catch (e) { /* the events alone, then */ }
+    }
   }
   async function doHover(p) {
     const { el, err } = findRef(p.ref);
@@ -1842,10 +1916,8 @@
     try { const ri = addRect(hmeta, el); if (ri) await showAction({ rect: ri.local, label: 'Hovering' + nm(hmeta.label), kind: 'hover' }); } catch (e) { /* ignore */ }
     const r = await ready(el, p);
     if (r.why) return unready(el, r.why);
-    const c = r.at;
-    mouse(el, 'pointerover', c); mouse(el, 'pointerenter', c, { bubbles: false });
-    mouse(el, 'mouseover', c); mouse(el, 'mouseenter', c, { bubbles: false });
-    mouse(el, 'pointermove', c); mouse(el, 'mousemove', c);
+    acted(el);
+    hoverOver(el, r.at);
     return { ok: true, result: 'hovered ' + refFor(el) + ' ' + page(label(el) || textOf(el), 50), meta: hmeta };
   }
   function dragEnds(p) {
@@ -2487,5 +2559,5 @@
     }
   }
 
-  window.__axon = { run, cancel, version: 5 };
+  window.__axon = { run, cancel, version: 6 };
 })();
