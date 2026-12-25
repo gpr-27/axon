@@ -288,7 +288,7 @@ class StdioTransport(Transport):
         try:
             self.proc = subprocess.Popen(
                 argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log_file,
-                env=full_env, cwd=self.cwd, bufsize=0, **kwargs,
+                env=full_env, cwd=self.cwd, **kwargs,       # buffered: an unbuffered readline is one system call per byte
             )
         except FileNotFoundError as e:
             self._log(f"command not found: {e}\n")
@@ -526,22 +526,28 @@ class StreamableHTTPTransport(Transport):
             raise TransportError(f"HTTP {resp.status_code} from {self.url}: {detail}".strip(),
                                  status=resp.status_code, headers=dict(resp.headers))
         ctype = resp.headers.get("content-type", "").lower()
+        on_message = self._on_message
+
+        def unanswered(why: str) -> None:
+            """Fail the request now if it is still waiting (an answer that did come wins), not after its whole time limit."""
+            if message.get("id") is not None and "method" in message:
+                on_message({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": why}})
+
         if resp.status_code == 202 or not ctype:
             resp.close()
+            if resp.status_code != 202:
+                unanswered(f"{self.name} sent an empty answer (HTTP {resp.status_code})")
             return
         if "text/event-stream" in ctype:
             _stream_mode(resp)
             with self._lock:
                 self._streams.append(resp)
-            on_message = self._on_message
 
             def _consume() -> None:
                 try:
                     _deliver_sse(_bounded_lines(resp), on_message)
-                except ResponseTooLarge as e:
-                    if message.get("id") is not None:  # the request fails; the connection stays usable
-                        on_message({"jsonrpc": "2.0", "id": message["id"],
-                                    "error": {"code": -32000, "message": f"{self.name}: {e}"}})
+                except ResponseTooLarge as e:          # the request fails; the connection stays usable
+                    unanswered(f"{self.name}: {e}")
                 except (httpx.HTTPError, OSError, RuntimeError):
                     pass
                 finally:
@@ -549,6 +555,8 @@ class StreamableHTTPTransport(Transport):
                     with self._lock:
                         if resp in self._streams:
                             self._streams.remove(resp)
+                    if not self._closed:
+                        unanswered(f"{self.name} closed the connection before it answered")
 
             threading.Thread(target=_consume, name=f"mcp-{self.name}-sse", daemon=True).start()
             return
