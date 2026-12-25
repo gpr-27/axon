@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from axon.ui.theme import MUTED, RST, SUBTLE, display_width, glyph, truncate
+from axon.ui.theme import MUTED, RST, SUBTLE, glyph, truncate, wrap_ansi
 
 EOF_NOTE = "No newline at end of file"
 CREATE_PREVIEW_ROWS = 12          # a new file's preview: its first lines, the rest behind a pointer
@@ -145,9 +145,9 @@ def approval_rows(tool_name: str, args: dict[str, Any], width: int, max_rows: in
         new = str(args.get("content") if args.get("content") is not None else args.get("CodeContent") or "")
         old = _read_text(path)
         if old is None:
-            head = cards.code_card_header(shown, new, "Create")
+            head = cards.code_card_header(shown, new, "Create", whole=True)
             body = cards.diff_rows("", new, 1, width, lang, max_rows=CREATE_PREVIEW_ROWS)
-            return [indent + (truncate(r, width) if display_width(r) > width else r) for r in [head] + body]
+            return [indent + r for r in wrap_ansi(head, width) + [truncate(r, width) for r in body]]
         pairs = [(old, new)]
         verb, eof = "Overwrite", True
     elif tool_name in _EDIT_NAMES or tool_name == "MultiEdit":
@@ -177,12 +177,12 @@ def approval_rows(tool_name: str, args: dict[str, Any], width: int, max_rows: in
         body += cards.diff_rows(a, b, start, width, lang, max_rows=max(4, max_rows - len(body)), eof_notes=eof)
     if not added and not removed and not any(a != b for a, b in pairs):
         return []
-    head = cards.diff_header(shown, added, removed, verb, f"{len(pairs)} edits" if len(pairs) > 1 else "")
+    head = cards.diff_header(shown, added, removed, verb, f"{len(pairs)} edits" if len(pairs) > 1 else "", whole=True)
     lang_chip = cards.lang_badge(path)
     if lang_chip:
         head += f" {SUBTLE}{glyph('dot')}{RST} {lang_chip}"
-    rows = [head] + body
-    return [indent + (truncate(r, width) if display_width(r) > width else r) for r in rows]
+    # what you allow is a change to this very file: its path is never cut
+    return [indent + r for r in wrap_ansi(head, width) + [truncate(r, width) for r in body]]
 
 
 __all__ = ["APPROVAL_DIFF_ROWS", "CREATE_PREVIEW_ROWS", "EOF_NOTE", "approval_rows", "binary_row", "deleted_facts",

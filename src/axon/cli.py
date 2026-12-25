@@ -473,6 +473,13 @@ def _tool_search_denied(settings: Settings, tools_spec: Any, disallowed: Any) ->
 
 # ─── agent construction ────────────────────────────────────────────────────
 
+def _calls_waiting(agent: Any) -> int:
+    """How many calls want an answer now: the one that asks, and those of running subagents behind it."""
+    from axon.runtime import states
+    children = [t.live_agent for t in agent.subagents.all_tasks() if t.live_agent is not None]
+    return sum(a.run_state.state == states.WAITING for a in (agent, *children))
+
+
 def build_agent(
     settings: Settings,
     *,
@@ -2595,7 +2602,7 @@ def main(argv: list[str] | None = None) -> int:
     on_approval = None
     if interactive:
         from axon.ui.approve import ask_approval
-        on_approval = lambda tool, targs, dec: ask_approval(tool, targs, dec.reason)  # noqa: E731
+        on_approval = lambda tool, targs, dec: ask_approval(tool, targs, dec.reason, lambda: _calls_waiting(agent))  # noqa: E731
         if headless and _answer_only(args, settings):
             on_approval = _on_stderr(on_approval)
 

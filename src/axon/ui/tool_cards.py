@@ -49,6 +49,7 @@ renderer, the restored-session views and the transcript viewer all call it, so t
 from __future__ import annotations
 
 import re
+import signal
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -57,7 +58,7 @@ import os
 
 from axon.ui.theme import (
     ACCENT, BOLD, DIM, ERROR, INFO, ITALIC, MUTED, PRIMARY, RST, SUBTLE, SUCCESS, TEXT,
-    display_width, glyph, sanitize, strip_ansi, truncate, wrap_ansi,
+    display_width, glyph, sanitize, shorten_path, strip_ansi, truncate, wrap_ansi,
 )
 
 LABEL_W = 6              # 'choose', 'input ', 'run   ', 'output'
@@ -327,6 +328,14 @@ def bash_exit_code(content: str) -> int:
     return int(m.group(1)) if m else 0
 
 
+def exit_text(code: int) -> str:
+    """'exit 1', or for a command that a signal ended 'killed by SIGKILL'."""
+    try:
+        return f"killed by {signal.Signals(-code).name}" if code < 0 else f"exit {code}"
+    except ValueError:
+        return f"exit {code}"
+
+
 def is_failed(c: CardCall) -> bool:
     if c.state != "done":
         return False
@@ -382,7 +391,7 @@ def run_text(c: CardCall, note: str = "") -> str:
         bits = ["not run" if _plain_decline(c) else "blocked" if blocked else "failed"]
         code = bash_exit_code(c.content) if c.name in _BASH_TOOLS else 0
         if code:
-            bits.append(f"exit {code}")
+            bits.append(exit_text(code))
         if secs and not _plain_decline(c):      # nothing ran: the time was yours, reading the question
             bits.append(secs)
         if note:
@@ -430,7 +439,7 @@ def _names_row(names: list[str], width: int, hint: str) -> str:
             break
         shown.append(name)
     if not shown:
-        shown = [truncate(names[0], max(8, width // 2))]
+        shown = [shorten_path(names[0], max(8, width - (2 + _pointer_width(len(names) - 1, hint) if len(names) > 1 else 0)))]
     styled = "  ".join(f"{PRIMARY}{n}{RST}" if n.endswith("/") else f"{TEXT}{n}{RST}" for n in shown)
     left = len(names) - len(shown)
     return styled + (f"  {_pointer(left, hint)}" if left else "")
@@ -741,7 +750,7 @@ def _compact_tails(c: CardCall, fact: str) -> list[str]:
         blocked = (_decision.short_allowed(c.allowed) or "").startswith(("denied", "declined"))
         word = "declined by you" if _plain_decline(c) else "blocked" if blocked else "failed"
         code = bash_exit_code(c.content) if c.name in _BASH_TOOLS else 0
-        full = [word] + ([f"exit {code}"] if code else []) + ([secs] if secs else [])
+        full = [word] + ([exit_text(code)] if code else []) + ([secs] if secs else [])
         return [f"{ERROR}{dot.join(full)}{RST}", f"{ERROR}{dot.join([word] + ([secs] if secs else []))}{RST}", f"{ERROR}{word}{RST}"]
     timing = f"{MUTED}{secs}{RST}" if secs else ""
     with_fact = f"{MUTED}{fact}{RST}" + (f"{MUTED}{dot}{RST}{timing}" if timing else "") if fact else ""

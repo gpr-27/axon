@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import sys
 import time
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from axon import platform as plat
 from axon.ui import decision_help, live_status
@@ -111,6 +111,44 @@ def narrow_rule_label(tool_name: str, args: dict[str, Any]) -> str:
         return ""
 
 
+def session_label(tool_name: str, args: dict[str, Any]) -> str | None:
+    """What "don't ask again this session" covers for this call, as the permission engine will apply it, or None
+    when it can remember nothing for it. An engine that cannot say allows every call of the tool."""
+    from pathlib import Path
+
+    from axon.permissions.engine import PermissionEngine
+    rule_for = getattr(PermissionEngine, "session_rule_for", None)
+    every = "all edits" if tool_name == "Edit" else f"every {_clean(tool_name)} call"
+    if not callable(rule_for):
+        return every
+    try:
+        rule = rule_for(tool_name, args if isinstance(args, dict) else {}, Path.cwd())
+    except Exception:
+        return None
+    if rule is None:
+        return None
+    if not rule.pattern:
+        return every
+    if getattr(rule, "exact", False):
+        return "this exact command"
+    return f"`{_clean(rule.pattern).removesuffix(':*')}`"
+
+
+_answered = 0          # questions answered since several calls began to wait at once
+
+
+def _queue_mark(waiting: Callable[[], int] | None) -> str:
+    """"2 of 5" when more than one call waits for an answer, else ""."""
+    global _answered
+    try:
+        open_now = max(1, waiting()) if waiting is not None else 1
+    except Exception:
+        open_now = 1
+    total = _answered + open_now
+    _answered = _answered + 1 if open_now > 1 else 0
+    return f"{total - open_now + 1} of {total}" if total > 1 else ""
+
+
 def _diff_preview(tool_name: str, args: dict[str, Any], width: int) -> list[str]:
     """The compact diff of an edit or write (the same rows the result card shows afterwards); [] when none."""
     try:
@@ -161,8 +199,9 @@ def _detail_lines(tool_name: str, args: dict[str, Any], reason: str) -> list[str
 _SETTLE_SECONDS = 0.35
 
 
-def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "") -> ApprovalResult:
-    """Ask the user to allow a tool call. Non-interactive sessions are denied (safe default)."""
+def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "", waiting: Callable[[], int] | None = None) -> ApprovalResult:
+    """Ask the user to allow a tool call. Non-interactive sessions are denied (safe default). *waiting* says how many
+    calls want an answer now, this one included."""
     try:
         interactive_in = sys.stdin.isatty()
     except Exception:
@@ -192,15 +231,17 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "") -> Appr
                   *(f"    {r}" for r in format_markdown("\n".join(map(_clean, str(args.get("plan") or "").splitlines())), max_width=width).splitlines()), "",
                   f"  {GOLD}{BOLD}Approve this plan?{RST}", ""]
     else:
-        header = [f"  {GOLD}{BOLD}⚠ Allow {tool_name_s}?{RST}", *_detail_lines(tool_name, args, reason), ""]
+        mark = _queue_mark(waiting)
+        header = [f"  {GOLD}{BOLD}⚠ Allow {tool_name_s}?{RST}" + (f" {SLATE}{mark}{RST}" if mark else ""), *_detail_lines(tool_name, args, reason), ""]
     rule = narrow_rule_label(tool_name, args)
+    covers = session_label(tool_name, args)
+    session = f"don't ask again for {covers} this session"
     explain = decision_help.approval_lines(tool_name, args, reason, rule)   # what is asked, why, what each answer does
     with pause_spinners(), paused(), live_status.waiting("user", what=f"approve {tool_name_s}"):
         if plat.is_interactive():
             items = [
                 SelectItem("Yes", value="once", hint="this call only · y"),
-                SelectItem("Yes, don't ask again this session", value="always",
-                           hint=f"every {tool_name_s} call until you exit · a"),
+                *([SelectItem(f"Yes, and {session}", value="always", hint="a")] if covers else []),
                 SelectItem("No", value="deny", hint="n · esc"),
             ]
             if is_plan:
@@ -211,9 +252,9 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "") -> Appr
                                         hint="saved for this project (.axon/settings.local.json)"))
 
             comments = None if tool_name in _NO_COMMENT_TOOLS else _CommentField(
-                f"↑↓ move · enter choose · tab comment · 1-{len(items)} quick pick · y yes · {'' if is_plan else 'a session · '}n/esc deny")
+                f"↑↓ move · enter choose · tab comment · 1-{len(items)} quick pick · y yes · {'' if is_plan or not covers else 'a session · '}n/esc deny")
             footer = comments.footer if comments is not None else (
-                f"↑↓ move · enter choose · 1-{len(items)} quick pick · y yes · a session · n/esc deny")
+                f"↑↓ move · enter choose · 1-{len(items)} quick pick · y yes · {'a session · ' if covers else ''}n/esc deny")
 
             def on_key(sel: Selector, key: str) -> bool:
                 if comments is not None and comments.on_key(sel, key):
@@ -244,7 +285,7 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "") -> Appr
         else:
             print("\n" + "\n".join(header))
             decision_help.show(explain)
-            every = "" if is_plan else f"   {GOLD}[a]{RST} every {tool_name_s} call this session"
+            every = "" if is_plan or not covers else f"   {GOLD}[a]{RST} yes, and {session}"
             print(f"  {MINT}[y]{RST} yes ({'start working on it' if is_plan else 'this call'}){every}   {ROSE}[n]{RST} no")
             if tool_name not in _NO_COMMENT_TOOLS:
                 print(f"  {SLATE}to add a note for the model: y: use staging   or   n: not on main{RST}")
@@ -254,11 +295,11 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "") -> Appr
                 typed = "n"
             answer, _, note = typed.partition(":")
             answer = answer.strip().lower()
-            result = "once" if answer in ("y", "yes") else ("always" if answer in ("a", "always") and not is_plan else "deny")
+            result = "once" if answer in ("y", "yes") else ("always" if answer in ("a", "always") and not is_plan and covers else "deny")
             if result != "always" and tool_name not in _NO_COMMENT_TOOLS:    # the same options take a note as in the picker
                 comment = " ".join(note.split())
     label = {"once": f"{MINT}✓ Plan approved" if is_plan else f"{MINT}✓ Allowed once",
-             "always": f"{GOLD}✓ Allowed for this session (all {tool_name_s} calls)",
+             "always": f"{GOLD}✓ Allowed for this session: {covers}",
              "rule": f"{GOLD}✓ Allowed {_clean(rule)} for this project",
              "deny": f"{ROSE}✗ Denied"}[result]
     if result != "deny" or comment:       # a plain No is said by the call's own card

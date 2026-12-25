@@ -1866,7 +1866,7 @@ def _summarize_tool_result(name: str, inp: dict[str, Any], content: str, is_erro
 
 _NO_OUTPUT_RE = re.compile(r"^\(Command completed with exit code 0 and no output(?: in ([\d.]+)s)?\)$")
 _CWD_NOTE_RE = re.compile(r"^\(cwd: (.+)\)$")
-_EXIT_RE = re.compile(r"^Command exited with non-zero code (-?\d+)\.?[ \t]*\n?(?:Output:[ \t]*\n?)?")
+_EXIT_RE = re.compile(r"^Command exited with non-zero code (-?\d+)(?: \(killed by \w+\))?(?: and no output)?\.?[ \t]*\n?(?:Output:[ \t]*\n?)?")
 
 
 def _trim_blank(lines: list[str]) -> list[str]:
@@ -1922,7 +1922,7 @@ def _bash_rows(content: str, width: int, detail: int) -> list[str]:
         elif not _NO_OUTPUT_RE.match(l.strip()):
             kept.append(l)
     lines = _trim_blank(kept)
-    status = (f"{ERROR}{BOLD}{glyph('fail')} exit {code}{RST}" if code else f"{SUCCESS}{glyph('ok')} exit 0{RST}")
+    status = (f"{ERROR}{BOLD}{glyph('fail')} {_tool_cards.exit_text(code)}{RST}" if code else f"{SUCCESS}{glyph('ok')} exit 0{RST}")
     where = f"{dot}{MUTED}in {_short_path(cwd)}{RST}" if cwd else ""
     n = len(lines)
     if not n:
@@ -2243,6 +2243,7 @@ class Spinner:
         self.live: Any = None   # axon.ui.live_status.LiveStatus: the "now" and tip rows (set by the Renderer)
         self.preview_provider: Callable[[], str] | None = None   # the response's unfinished line
         self.board_provider: Callable[[int, int, str], list[str] | None] | None = None   # parallel calls block (parallel_board.py)
+        self.output_provider: Callable[[int, int], list[str]] | None = None   # last rows a running command printed
 
     @staticmethod
     def enabled() -> bool:
@@ -2432,7 +2433,8 @@ class Spinner:
         if board:           # the block's header row is the spinner row: one place for the status, the clock and the hint
             rows = ([preview] if preview else []) + board
         else:
-            rows = ([preview] if preview else []) + [self.render_line(frame)] + self.status_rows()
+            output = self.output_provider(max(10, term_width() - 1), term_height()) if self.output_provider is not None else []
+            rows = ([preview] if preview else []) + [self.render_line(frame), *output] + ([] if output else self.status_rows())
         return "\n\033[2K".join(rows), len(rows)
 
     def _board_rows(self) -> list[str]:
@@ -2560,6 +2562,7 @@ class Renderer:
         self.spinner.preview_provider = self._stream_preview
         self.board = _ParallelBoard()
         self.spinner.board_provider = self.board.frame_rows
+        self.spinner.output_provider = self._output_tail
         _live.set_current(self.live)
         self._tail = "\n\n"
         self._md: MarkdownStream | None = None
@@ -2641,6 +2644,8 @@ class Renderer:
         """Bind to an agent: its tool registry supplies result summaries; trace level from settings."""
         self.registry = getattr(agent, "registry", None) or getattr(agent, "tools", None) or self.registry
         self._agent = agent
+        if hasattr(agent, "on_tool_output"):
+            agent.on_tool_output = self.on_tool_output
         settings = getattr(agent, "settings", None)
         try:
             from axon.ui.theme import set_max_layout_width
@@ -3485,6 +3490,27 @@ class Renderer:
                  else f"Running {len(running)} tools")
         self.spinner.start(label)
         self.spinner.set_label(label)
+
+    OUTPUT_ROWS = 5
+
+    def on_tool_output(self, call_id: str, text: str) -> None:
+        """The next piece of a running command's output (any thread). Its last rows stand under the spinner until the
+        result takes their place."""
+        info = self._active_tools.get(call_id)
+        if info is not None:
+            info["out"] = (info.get("out", "") + text)[-8000:]
+            self.spinner.nudge()
+
+    def _output_tail(self, width: int, height: int) -> list[str]:
+        """The last rows the running command printed; [] when there are none, several calls run, or the window is low."""
+        running = list(self._active_tools.values())
+        out = running[0].get("out", "") if len(running) == 1 else ""
+        if not out or height < 14:
+            return []
+        # a progress bar goes back with \r and writes over itself: only what it wrote last is on the row
+        rows = [r for r in (line.rstrip("\r").rsplit("\r", 1)[-1].rstrip() for line in out.split("\n")) if r]
+        return [truncate(f"{self.spinner.prefix}  {SUBTLE}{glyph('v')}{RST} {MUTED}{sanitize(strip_ansi(r)).expandtabs(4)}{RST}", width)
+                for r in rows[-self.OUTPUT_ROWS:]]
 
     def _exact_call(self, e: ToolExecutionStart, inp: dict[str, Any]) -> list[str]:
         """The 'exact call' rows of a call: its arguments exactly as the model sent them."""
