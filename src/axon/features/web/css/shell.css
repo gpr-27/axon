@@ -36,7 +36,7 @@
 .ax-tabs a.ax-narrow,.top .tbi.ax-back{display:none}
 /* what needs an answer sits above the message box and is always on screen */
 .ax-dock,.ax-queue{width:100%;max-width:var(--measure,720px);margin:0 auto}
-.ax-dock{max-height:34vh;max-height:34dvh;overflow:auto;overscroll-behavior:contain}
+.ax-dock{max-height:44vh;max-height:44dvh;overflow:auto;overscroll-behavior:contain}
 .ax-dock .approve[role=alertdialog]:focus{outline-offset:-2px}      /* the dock cuts off what is drawn outside it */
 .ax-dock .approve .acts>.why{flex-basis:100%;margin:0}
 /* a long command scrolls under its answers: Allow and Deny are always in sight */

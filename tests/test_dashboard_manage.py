@@ -116,7 +116,7 @@ def test_rename_star_tag(c, env):
 
 
 def test_archive_and_undo_keep_the_place_in_the_list(c, env):
-    sid = env.ids["auth"]
+    sid = env.ids["refactor"]
     f = sess_dir(env) / sid / "session.jsonl"
     before = f.stat().st_mtime
 

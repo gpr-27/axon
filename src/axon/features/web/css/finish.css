@@ -273,7 +273,7 @@ html[data-steps-view=hidden] .entry.a:not(.live):not([data-steps=open]) .step.hp
 .feed>.notice.warn{color:var(--warn)}
 .err-box{border:0;background:color-mix(in srgb,var(--bad) 10%,var(--page));color:var(--ink);border-radius:10px;padding:10px 14px;font-size:14px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bad) 28%,transparent)}
 .approve{border:0;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--warn) 45%,transparent);background:color-mix(in srgb,var(--warn) 6%,var(--page));border-radius:14px;padding:14px 16px}
-.approve.question{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--info) 40%,transparent);background:color-mix(in srgb,var(--info) 5%,var(--page))}
+.approve.question{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--link) 45%,transparent);background:var(--raised)}
 .approve h4{font-size:15px;font-weight:600}.approve .why{font-size:13px;line-height:1.5}
 .approve .acts .btn{max-width:100%;white-space:normal;text-align:left}
 .lock-note,.heldbox{border:0;border-radius:10px;background:var(--raised);box-shadow:none}
