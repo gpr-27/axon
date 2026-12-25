@@ -158,7 +158,7 @@ def test_every_command_is_refused_unless_listed():
 
 @pytest.mark.parametrize("line", [
     "/mode bypass", "/permissions add Bash(*)", "/trust", "/hooks add", "/mcp add x", "/plugin install x", "/config set a b", "/provider openai",
-    "/model x", "/login", "/logout", "/sandbox off", "/vault list", "/phone", "/open", "//mode bypass", "/MODE bypass", "/ mode bypass", "\t/mode bypass",
+    "/model x", "/model gpt-4o --force", "/effort high --all", "/effort 5", "/login", "/logout", "/sandbox off", "/vault list", "/phone", "/open", "//mode bypass", "/MODE bypass", "/ mode bypass", "\t/mode bypass",
     "/memory add x", "/init", "/skill x", "/my-own-command", "/loop 1m do it", "/schedule add x", "/export x", "/add-dir /", "/cd /", "/rewind", "/undo",
     "/usage --set 5", "/diff --output=/tmp/x", "/search -x", "/tasks add x", "/status; ls", "/help\n/mode bypass", "/compact\r/mode bypass", "/", "", "mode bypass",
 ])
@@ -166,7 +166,7 @@ def test_commands_that_change_something_are_refused(line):
     assert not allowed(line), line
 
 
-@pytest.mark.parametrize("line", ["/help", "/cost", "/status", "/context", "/diff staged", "/rename New title", "/compact keep the plan", "/stop", "/search word"])
+@pytest.mark.parametrize("line", ["/help", "/cost", "/status", "/context", "/diff staged", "/rename New title", "/compact keep the plan", "/stop", "/search word", "/effort", "/effort high"])
 def test_commands_that_show_something_or_steer_the_chat_work(line):
     assert allowed(line)
 
@@ -192,6 +192,17 @@ def test_commands_are_checked_on_every_road(phone, server, llm):
     st, chip = phone.json("POST", "/api/attach/text", {"session": sid, "text": line})              # hidden in a pasted text
     assert st != 200 or phone.ask("POST", "/api/chat/send", {"session": sid, "text": chip.get("chip", line)})[0] == 403
     assert rt.agent.settings.mode == "default"
+
+
+def test_effort_from_a_phone_changes_the_open_chat_and_nothing_else(phone, server, env):
+    one, two = (phone.json("POST", "/api/chat/new", {})[1]["session"] for _ in range(2))
+    cfg = env.home / "config.toml"
+    before, other = cfg.read_bytes() if cfg.exists() else None, server.runtime(two, create=False).agent.settings.effort
+    new = "balanced" if other != "balanced" else "synapse"
+    assert phone.json("POST", "/api/commands/run", {"session": one, "line": f"/effort {new}"})[0] == 200
+    assert wait_for(lambda: server.runtime(one, create=False).agent.settings.effort == new)
+    assert server.runtime(two, create=False).agent.settings.effort == other and (cfg.read_bytes() if cfg.exists() else None) == before
+    assert phone.ask("POST", "/api/commands/run", {"session": one, "line": "/model gpt-4o-mini"})[0] == 403
 
 
 # ── a message is only a message ──

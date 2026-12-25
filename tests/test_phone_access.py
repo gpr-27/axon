@@ -62,6 +62,13 @@ def cut(s: socket.socket, within: float) -> bool:
         return True
 
 
+def wait_until(what, within: float = 8) -> None:
+    end = time.monotonic() + within
+    while not what():
+        assert time.monotonic() < end, "it did not happen"
+        time.sleep(0.02)
+
+
 # ── the listener ──
 
 def test_phone_is_off_by_default(srv):
@@ -206,6 +213,71 @@ def _network(monkeypatch, v6: str):
 def test_an_ipv6_only_hotspot_uses_the_stable_ipv6_address(monkeypatch):
     _network(monkeypatch, "2001:db8:1:2:aaaa::1")
     assert dash_phone.lan_address() == "2001:db8:1:2:bbbb::1"
+
+
+IFACE = "{0}: flags=8863<UP,{1},RUNNING> mtu 1500\n\tinet {2} netmask 0xffffff00\n{3}"
+LOOP = "lo0: flags=8049<UP,LOOPBACK,RUNNING> mtu 1\n\tinet 127.0.0.1 netmask 0xff000000\n"
+SIX = "\tinet6 2001:db8:1:2:aaaa::1 prefixlen 64 autoconf temporary\n\tinet6 2001:db8:1:2:bbbb::1 prefixlen 64 autoconf secured\n"
+
+
+@pytest.mark.parametrize("listing,used,want,vpn,kind", [
+    ([("en0", "BROADCAST", "192.168.1.20", "")], "192.168.1.20", "192.168.1.20", False, "Wi-Fi"),
+    ([("en0", "BROADCAST", "172.20.10.3", "")], "172.20.10.3", "172.20.10.3", False, "iPhone hotspot"),
+    ([("en0", "BROADCAST", "192.168.43.7", "")], "192.168.43.7", "192.168.43.7", False, "Android hotspot"),
+    # a VPN that takes all traffic: the phone is on the Wi-Fi, not in the VPN
+    ([("utun4", "POINTOPOINT", "10.2.0.2", ""), ("en0", "BROADCAST", "192.168.1.20", "")], "10.2.0.2", "192.168.1.20", True, "Wi-Fi"),
+    # the same on a hotspot without IPv4
+    ([("utun4", "POINTOPOINT", "10.2.0.2", ""), ("en0", "BROADCAST", "192.0.0.2", SIX)], "10.2.0.2", "2001:db8:1:2:bbbb::1", True, "hotspot (or"),
+    # a virtual machine's network does not hide the hotspot, and a cable that is in use beats Wi-Fi
+    ([("bridge100", "BROADCAST", "192.168.64.1", ""), ("en0", "BROADCAST", "192.0.0.2", SIX)], "192.0.0.2", "2001:db8:1:2:bbbb::1", False, "hotspot (or"),
+    ([("en0", "BROADCAST", "192.168.1.20", ""), ("en7", "BROADCAST", "10.0.0.9", "")], "10.0.0.9", "10.0.0.9", False, "Wi-Fi or cable"),
+    ([("en0", "BROADCAST", "192.168.1.20", "\tstatus: inactive\n"), ("bridge100", "BROADCAST", "192.168.2.1", "")], "192.168.2.1", "192.168.2.1", False, "shares"),
+])
+def test_the_address_is_one_the_phone_is_near(monkeypatch, listing, used, want, vpn, kind):
+    monkeypatch.setattr(dash_phone, "_interfaces", lambda: LOOP + "".join(IFACE.format(*x) for x in listing))
+    monkeypatch.setattr(dash_phone, "_outgoing", lambda family, targets: [used] if family == socket.AF_INET else [])
+    monkeypatch.setattr(dash_phone, "firewall_blocks", lambda: "")
+    assert dash_phone.lan_address() == want
+    about = dash_phone.about_network(want)
+    assert kind in about["network"] and any("VPN" in n for n in about["notes"]) == vpn and want not in about["others"]
+
+
+def test_linux_interfaces_are_read_too():
+    listing = ("1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536\n    inet 127.0.0.1/8 scope host lo\n"
+               "3: docker0: <BROADCAST,MULTICAST,UP> mtu 1500\n    inet 172.17.0.1/16 scope global docker0\n"
+               "4: wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1420\n    inet 10.2.0.2/32 scope global wg0\n"
+               "2: wlan0@if5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n    inet 192.168.1.5/24 brd 192.168.1.255 scope global wlan0\n")
+    assert [(n.name, n.tunnel, n.ips) for n in dash_phone.networks(listing)] == [("wg0", True, ["10.2.0.2"]), ("wlan0", False, ["192.168.1.5"])]
+
+
+def test_the_listener_follows_the_computer_to_another_network_and_back(srv, monkeypatch):
+    """Wi-Fi to hotspot and home again: 127.0.0.1 is home, ::1 the hotspot."""
+    mine, now = {"127.0.0.1"}, "127.0.0.1"
+    monkeypatch.setattr(dash_phone, "_is_mine", lambda ip: ip in mine)
+    monkeypatch.setattr(dash_phone, "lan_address", lambda: now)
+    monkeypatch.setattr(dash_phone, "LOOK_S", 0.1)
+    monkeypatch.setattr(dash_phone, "AWAY_S", 0.8)
+    srv.phone.start()
+    phone = Phone(srv).pair()
+    home, code = srv.phone.url, phone.new_code()
+    mine.clear()                                              # a short gap, as when the Mac wakes up: nothing changes
+    wait_until(lambda: not srv.phone.status()["here"])
+    mine.add("127.0.0.1")
+    wait_until(lambda: srv.phone.status()["here"])
+    assert srv.phone.url == home and srv.phone.pairing.code == code and phone.ask("GET", "/api/info")[0] == 200
+    mine, now = {"::1"}, "::1"                                # the hotspot
+    wait_until(lambda: srv.phone.ip == "::1")
+    assert srv.phone.pairing.code == "" and "::1" in srv.phone.cert.names and srv.phone.status()["here"]
+    assert Phone(srv, "::1").pair("Hotspot phone").ask("GET", "/api/info")[0] == 200
+    mine, now = {"127.0.0.1"}, "127.0.0.1"                    # home again: the same link, and the phone is still paired
+    wait_until(lambda: srv.phone.url == home)
+    assert phone.ask("GET", "/api/info")[0] == 200
+
+
+def test_an_address_given_by_hand_can_be_ipv6(srv, capsys):
+    from axon.features import dash_phone_cmd
+    dash_phone_cmd.run(srv, lambda: srv, "::1")
+    assert srv.phone.ip == "::1" and "https://[::1]:" in capsys.readouterr().out
 
 
 def test_without_a_reachable_address_there_is_no_code(srv, monkeypatch, capsys):

@@ -10,6 +10,7 @@ img,svg,video,canvas{max-width:100%}
  .ide{height:100vh;height:100dvh;max-width:100%;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
  html.kb-open .ide{height:var(--vvh,100dvh)}
  html.kb-open .side-nav{display:none}
+ html.kb-open .cbar :is(.cfoot,.steps-all){display:none}      /* the keyboard leaves little room: the answer gets it */
  .pane,.feed,.pbody,.wp-body,.modal,.tabscroll,.wbmenu,.tab-pop,.ctxmenu,.mg-pop,.pop,.vlist,pre,.lpanel,.rpanel,.wpanel{overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
  pre,.md pre,.code{max-width:100%;overflow-x:auto}
  .md,.entry,.pane,.modal,.pbody{overflow-wrap:anywhere}
@@ -100,6 +101,14 @@ img,svg,video,canvas{max-width:100%}
  .feed{padding-left:14px;padding-right:14px}
 }
 .mclose{display:none}
+/* over everything, sheets included: without the computer nothing on the page goes on */
+.ax-down{position:fixed;left:0;right:0;top:0;z-index:95;padding:env(safe-area-inset-top) max(14px,env(safe-area-inset-right)) 0 max(14px,env(safe-area-inset-left));background:var(--raised);color:var(--ink);border-bottom:1px solid var(--line);font-size:14px;line-height:1.35}
+.ax-down>div{display:flex;align-items:center;gap:10px;min-height:44px}.ax-down>div>span:nth-child(2){flex:1}
+.ax-down p{margin:0 0 10px}
+html.ax-lost .chat-head .chat-status{display:none!important}html.ax-lost .cbar .chat-head{flex:0 1 auto;order:0}      /* the bar says it */
+html.ax-lost{--lost:calc(45px + env(safe-area-inset-top))}
+html.ax-lost #app{padding-top:var(--lost)}html.ax-lost .ide{height:calc(100dvh - var(--lost))}html.ax-lost.kb-open .ide{height:calc(var(--vvh,100dvh) - var(--lost))}
+html.ax-lost .ide>.top{padding-top:0}
 @media (max-width:900px){body.drawer-right .mclose{display:grid}}
 @media (max-width:480px){
  .top .brand{display:none}
@@ -108,8 +117,10 @@ img,svg,video,canvas{max-width:100%}
 }
 /* a phone or narrow window has no room for the chips beside +, Collapse steps, mic and Send: they get their own line */
 /* no hover: the actions of a message are always there, so they get their own line instead of lying over the text */
-@media (hover:none){.feed>.entry>.mxa{position:static;transform:none;width:max-content;max-width:100%;margin:4px 0 0 -6px;padding:0 24px 0 0;background:none;box-shadow:none}
- .feed>.entry.u>.mxa{align-self:flex-end;margin-right:-6px;padding:0;-webkit-mask-image:none;mask-image:none}}
+@media (hover:none){.feed>.entry>.mxa{position:static;transform:none;width:max-content;max-width:100%;margin:4px 0 0 -6px;padding:0;background:none;box-shadow:none}
+ .feed>.entry.u>.mxa{align-self:flex-end;margin-right:-6px;padding:0}
+ .feed>.entry>.mxa{flex-wrap:wrap;overflow:visible;-webkit-mask-image:none;mask-image:none}      /* all of them in sight, on two lines if they must */
+ html .ax-tabs a{min-height:44px}}
 @media (max-width:600px){
  .cbar .cfoot{flex:1 0 100%;order:-1}
  .cbar .sp{display:block;flex-basis:0}      /* what comes after + stays at the right edge */
@@ -122,4 +133,12 @@ img,svg,video,canvas{max-width:100%}
 @media (max-width:900px) and (orientation:landscape) and (max-height:500px){
  .side-nav a .lbl{display:none}.side-nav a{min-height:40px}
  .top{height:calc(44px + env(safe-area-inset-top))}
+}
+/* a phone on its side: the card that asks shows the whole command, not only its buttons; the message box gives up its foot meanwhile */
+@media (max-height:500px) and (pointer:coarse){
+ html .composer-wrap .ax-dock:has(.approve){max-height:calc(100dvh - 176px)}
+ html .ax-dock .approve{padding:10px 14px}html .ax-dock .approve .why{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;margin-bottom:4px}
+ html .composer-wrap:has(.ax-dock .approve) .composer{display:flex;align-items:center;gap:8px;padding:4px 8px}html .composer-wrap:has(.ax-dock .approve) .composer>:has(textarea){flex:1;min-width:0}html .composer-wrap:has(.ax-dock .approve) .cbar{flex:none;width:auto;margin:0 0 0 auto}
+ html .composer-wrap:has(.ax-dock .approve) .composer textarea{min-height:44px;height:44px}
+ html .composer-wrap:has(.ax-dock .approve) .composer :is(.cfoot,#cstatus,.cplus,.cmic,.steps-all){display:none}
 }

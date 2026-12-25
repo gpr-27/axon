@@ -235,7 +235,7 @@ PEER_TRIES = 5                           # wrong codes from one address in CODE_
 CODE_TRIES = 20                          # wrong codes from everyone together: then the code is dead
 MAX_WAITING = 3
 
-NO_CODE = "This code was already used or has expired. Make a new one on the computer: type /phone in Axon, or More > Open on your phone in its web page."
+NO_CODE = "This code is not right, was already used or has expired. Check it, or make a new one on the computer: type /phone in Axon, or More > Open on your phone in its web page."
 TOO_MANY = "Too many wrong codes. Wait ten minutes, or make a new code on the computer, then try again."
 
 
