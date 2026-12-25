@@ -1112,6 +1112,8 @@ class Rule:
                 return False
             subs = [bare_simple_command(s) for s in split_shell_commands(cmd)]
             subs = [s for s in subs if s]
+            # "| tail -20" only trims what the allowed command printed, so it needs no rule of its own.
+            subs = [s for s in subs if not output_filter(s)] or subs
             return bool(subs) and all(sub_allowed_by(pat, s) for s in subs)
 
         if tool_name == "Task":      # Agent(Explore): match the subagent type
@@ -1143,6 +1145,14 @@ class Rule:
             if isinstance(v, str) and fnmatch.fnmatchcase(v, pat):
                 return True
         return False
+
+
+# head, tail, wc and grep with options and a pattern but no file: they can only read what is piped to them.
+_OUTPUT_FILTER = re.compile(r"""^(?:(?:head|tail)(?:\s+-n)?(?:\s+[-+]?\d+)?|wc(?:\s+-[lwc]+)?|grep(?:\s+-[ivEcnwo]+)*\s+(?:'[^']*'|"[^"$`]*"|\w[\w.:/-]*))$""")
+
+
+def output_filter(sub: str) -> bool:
+    return bool(_OUTPUT_FILTER.match(QUIET_REDIRECT.sub("", sub).strip()))
 
 
 def sub_allowed_by(pattern: str, sub: str) -> bool:

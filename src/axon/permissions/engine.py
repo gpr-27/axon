@@ -41,7 +41,7 @@ from axon import untrusted
 from axon.storage import axon_home as _axon_home, secret_home_kind
 from axon.config import Mode, Settings
 from axon.permissions.paths import _expand, additional_dirs, critical_removal_targets, is_network_path, is_protected_path, is_within, named, outside_allowlist, protected_write, same_place
-from axon.permissions.rules import (EDIT_TOOLS, QUIET_REDIRECT, READ_TOOLS, Rule, all_subcommands, apply_carve_outs, bare_simple_command, bash_file_targets, git_call, inner_commands, input_redirect_targets, parse_rule, prefix_rule_cannot_approve, primary_param_rule, redirect_targets, split_shell_commands,
+from axon.permissions.rules import (EDIT_TOOLS, QUIET_REDIRECT, READ_TOOLS, Rule, all_subcommands, apply_carve_outs, bare_simple_command, bash_file_targets, git_call, inner_commands, input_redirect_targets, output_filter, parse_rule, prefix_rule_cannot_approve, primary_param_rule, redirect_targets, split_shell_commands,
                                     strip_allow_wrappers, strip_wrappers, tool_paths, validate_rule_spec, web_address)
 
 DecisionOutcome = Literal["allow", "ask", "deny"]
@@ -496,8 +496,12 @@ _EXACT_ONLY = frozenset({"rm", "rmdir", "unlink", "shred", "dd", "chmod", "chown
 def _command_prefix(cmd: str) -> str | None:
     """The part of a command that says what it does (``npm run build``, ``git status``, ``python -m pytest``), for a rule
     that covers it with other arguments. None when only the exact command can be named safely."""
-    if len(split_shell_commands(cmd)) != 1:
-        return None
+    subs = split_shell_commands(cmd)
+    if len(subs) != 1:
+        rest = [s for s in subs if not output_filter(s)]          # "npm test | tail -20" is about npm test
+        if len(rest) != 1:
+            return None
+        cmd = rest[0]
     cmd = strip_allow_wrappers(QUIET_REDIRECT.sub(" ", cmd))
     if any(c in cmd for c in "`$<>\n(){}") or prefix_rule_cannot_approve(cmd):
         return None

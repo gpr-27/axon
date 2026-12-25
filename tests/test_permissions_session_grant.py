@@ -63,3 +63,12 @@ def test_a_deny_or_ask_rule_still_wins_and_other_tools(tmp_path):
     e.grant_session("Write", {"path": "c.txt", "content": ""})
     assert len(e.session_rules) == before
     json.dumps([str(r.rule) for r in e.list_rules()])
+
+
+def test_piping_to_head_or_grep_is_not_a_new_question(tmp_path):
+    e = engine(tmp_path)
+    assert str(e.grant_session("Bash", {"command": "npm test 2>&1 | tail -20"})) == "Bash(npm test:*)"
+    for cmd in ("npm test", "npm test | tail -n 50", "npm test 2>&1 | grep -i 'fail' | head", "npm test | wc -l"):
+        assert not asks(e, cmd), cmd
+    for cmd in ("npm test | tail -20 x", "npm test | grep a b", "npm test | grep -r a", "npm test | tee x", "npm test | sh", "tail -20"):
+        assert asks(e, cmd), cmd
