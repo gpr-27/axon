@@ -302,6 +302,16 @@ _MORE = [(re.compile(rx), label) for rx, label in (
     (r"(?i)\b(?:login|user(?:[ _-]?name)?|account)\s{0,4}[:=]\s{0,4}[^\s,;/|]{1,64}[ \t,;/|]{1,4}(?:and[ \t]{1,4})?(?:pw|pwd|pass|password)\s{0,4}[:=]\s{0,4}(?P<v>[^\s,;\"'`]{4,64})", "password"),
     (r"(?i)\b(?:wi-?fi|wlan|ssid)\b[^.\n]{0,80}?\bkey(?:[ \t]{1,4}is|[ \t]{0,4}[:=])?[ \t]{1,4}(?P<v>(?=[^\s]*[\d-])[^\s,;]{8,64})", "password"),
     (r"(?i)\bsecurity[ \t]{1,4}(?:question[ \t]{1,4})?answer(?:[ \t]{1,4}is\b|[ \t]{0,4}[:=])[ \t]{0,4}(?P<v>[^\n]{3,120})", "security answer"),
+    (r"(?i)\banswer[ \t]{1,4}to[ \t]{1,4}(?:my|the|our)[ \t]{1,4}security[ \t]{1,4}question[ \t]{1,4}is[ \t]{1,4}(?P<v>[^\n]{3,120})", "security answer"),
+    (r"(?i)\bcombination[ \t]{1,4}is[ \t]{1,4}(?P<v>\d[\d -]{2,20}\d)(?!\w|\.\d)", "PIN or code"),
+    (r"(?i)\bwi-?fi[ \t]{0,4}[:=][ \t]{0,4}[^\s/|,;]{1,40}[ \t]{0,4}[/|][ \t]{0,4}(?P<v>(?=[^\s]*\d)[^\s,;]{8,64})", "password"),
+    (r"(?i)\b[\w.@-]{1,64}/(?P<v>(?=[^\s/]*\d)[^\s/]{4,64})[ \t]{1,4}is[ \t]{1,4}(?:the|our|my)[ \t]{1,4}(?:login|credentials|creds)\b", "password"),
+    (r"(?i)\b(?:login|credentials|creds)[ \t]{1,4}(?:is|are)[ \t]{1,4}[a-z][\w.-]{0,40}:(?P<v>[^\s:/,;]{4,64})", "password"),
+    (r"(?i)\b(?:passwords|passcodes)[ \t]{1,4}are[ \t]{1,4}(?:[^\s,;]{1,64}(?:,[ \t]{0,4}|[ \t]{1,4}and[ \t]{1,4})){0,3}?(?P<v>(?=[^\s,;]*\d)[^\s,;]{4,64})", "password"),
+    (r"(?i)\b(?:passwords|passcodes)[ \t]{1,4}are[ \t]{1,4}(?:[^\s,;]{1,64}(?:,[ \t]{0,4}|[ \t]{1,4}and[ \t]{1,4})){1,3}(?P<v>(?=[^\s,;]*\d)[^\s,;]{4,64})", "password"),
+    (r"(?i)\bkey[ \t]{1,4}to[ \t]{1,4}(?:the|our|my)[ \t]{1,4}(?:[\w-]{1,30}[ \t]{1,4}){0,2}is[ \t]{1,4}(?P<v>(?=[^\s]*\d)(?=[^\s]*[a-z])[A-Za-z0-9_+/=-]{10,200})(?![\w.])", "key or token"),
+    (r"(?i)\b(?:ssn|social(?:[ \t]{1,4}security)?(?:[ \t]{1,4}(?:number|no\.?))?)[ \t]{1,4}(?:is[ \t]{1,4})?(?P<v>\d{3}-\d{2}-\d{4})(?!\w)", "account number"),
+    (r"(?i:\bpassport\b[ \t:=]{1,4}(?:is[ \t]{1,4})?)(?P<v>[A-Z]{1,2}\d{6,8})(?!\w)", "account number"),
     (r"(?i:\b(?:secret|token|key|password)\b[ \t:=]{1,4})(?P<v>(?=[^\s]*[a-z])(?=[^\s]*[A-Z])(?=[^\s]*\d)[A-Za-z0-9][A-Za-z0-9+/_=-]{31,200})(?![\w.])", "key or token"),
 )]
 
