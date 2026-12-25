@@ -64,6 +64,12 @@ def _in_use(d: Path) -> bool:
     return any(lease.holder(s) for s in _dirs(d / "sessions"))
 
 
+def open_elsewhere(d: Path) -> bool:
+    """Another process has a chat of this project open."""
+    from axon.session import lease
+    return any((h := lease.holder(s)) and not lease.is_mine(h) for s in _dirs(d / "sessions"))
+
+
 def gone_projects() -> list[dict[str, Any]]:
     """Projects whose folder no longer exists, largest first."""
     found = [d for d in _dirs(storage.axon_home() / "projects")
@@ -112,8 +118,13 @@ def empty_trash() -> int:
             continue
         gone += 1
         if not (storage.axon_home() / "projects" / row["key"]).exists():
-            _memory_scopes(row["key"], None)
+            forget_memory(row["key"])
     return gone
+
+
+def forget_memory(key: str) -> None:
+    """The memory index must not keep the words of a project that was deleted."""
+    _memory_scopes(key, None)
 
 
 def _memory_scopes(key: str, new_key: str | None) -> None:
@@ -122,13 +133,14 @@ def _memory_scopes(key: str, new_key: str | None) -> None:
     if not db_file.is_file():
         return
     from axon.memory.db import Db, StoreUnavailable
+    from axon.memory.importer import backups
     try:
         db = Db(db_file)
     except StoreUnavailable:
         return                                    # the notes themselves are files; the index is made from them
     try:
         with db.writing(), db.tx() as c:
-            rows = [r for r in c.execute("SELECT id, key, root FROM scopes").fetchall() if str(r["key"]).startswith(f"~/projects/{key}/")]
+            rows = [r for r in c.execute("SELECT id, kind, key, root FROM scopes").fetchall() if str(r["key"]).startswith(f"~/projects/{key}/")]
             for r in rows:
                 if new_key is not None:
                     c.execute("DELETE FROM scopes WHERE key=? AND id NOT IN (SELECT scope_id FROM facts)", (r["key"].replace(key, new_key, 1),))
@@ -139,8 +151,12 @@ def _memory_scopes(key: str, new_key: str | None) -> None:
                     if on:
                         c.execute(f"DELETE FROM {name} WHERE rowid IN (SELECT id FROM facts WHERE scope_id=?)", (r["id"],))
                 c.execute("DELETE FROM scopes WHERE id=?", (r["id"],))
+                for copy in backups(r["kind"], r["id"]):          # the notes as they were before the first import
+                    shutil.rmtree(copy, ignore_errors=True)
             if rows:
                 c.execute("UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'")
+        if rows and new_key is None:
+            db.scrub()
     except StoreUnavailable:
         pass
     finally:

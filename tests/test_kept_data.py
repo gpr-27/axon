@@ -258,6 +258,8 @@ def test_a_moved_project_gets_its_chats_and_rewind_points_back(tmp_path: Path) -
     from axon.session.layout import touch_project
     old, new = tmp_path / "x" / "shop", tmp_path / "y" / "shop"
     sid = _project_with_chat(old)
+    gone = _chat(old, "deleted")
+    SessionStore(old).delete_session(gone)
     new.parent.mkdir()
     old.rename(new)
     notices.drain()
@@ -265,5 +267,50 @@ def test_a_moved_project_gets_its_chats_and_rewind_points_back(tmp_path: Path) -
     assert "1 chat of shop belongs to" in notices.drain()[0]
     assert projects_main(["move", str(old), str(new), "--yes"]) == 0
     assert [m.session_id for m in SessionStore(new).list_recent()] == [sid]
+    store = SessionStore(new)
+    assert [store.restore_session(gone), store.session_dir.joinpath(gone).is_dir()] == [gone, True]     # deleted before the move
     assert CheckpointManager(new, sid).rewind(1) == ["Restored a.txt"]
     assert (new / "a.txt").read_text() == "before" and not old.exists()
+
+
+def test_cleaning_up_by_age_uses_the_trash_and_spares_starred_chats(tmp_path: Path) -> None:
+    import json
+
+    from axon import storage
+    day = 86400
+    plain, starred, new = _chat(tmp_path, "old one"), _chat(tmp_path, "keep me"), _chat(tmp_path, "today")
+    store = SessionStore(tmp_path)
+    store.star_session(starred)
+    for sid in (plain, starred):
+        d = storage.session_dir(tmp_path, sid, create=False)
+        for f in (*d.rglob("*"), d):
+            os.utime(f, (time.time() - 40 * day,) * 2)
+    assert storage.prune_old(30) == 1
+    left = {m.session_id for m in SessionStore(tmp_path).list_recent()}
+    assert plain not in left and {starred, new} <= left
+    m = next((storage.trash_dir(tmp_path)).glob("*/manifest.json"))
+    meta = json.loads(m.read_text())
+    m.write_text(json.dumps({**meta, "deleted_at": time.time() - 31 * day}))
+    assert store.restore_session(plain) == plain                                 # still there on day 31, until the next clean-up
+    assert storage.prune_old(30) == 0                                            # and not put away again at once
+    f = storage.session_dir(tmp_path, plain, create=False)
+    for x in (*f.rglob("*"), f):
+        os.utime(x, (time.time() - 40 * day,) * 2)
+    assert storage.prune_old(30) == 1
+    m = next((storage.trash_dir(tmp_path)).glob("*/manifest.json"))
+    m.write_text(json.dumps({**meta, "deleted_at": time.time() - 31 * day}))
+    assert storage.prune_old(30) == 1 and not m.exists()
+
+
+def test_a_purged_project_leaves_no_words_in_the_memory_index(tmp_path: Path) -> None:
+    from axon import storage
+    from axon.commands.workspace_cmds import purge
+    from axon.features import memory_files as mf
+    mf.write_memory(tmp_path, "project", name="door", body="The marmalade door code changes monthly.", description="door", type_="project")
+    db = storage.axon_home() / "memory.db"
+
+    def kept() -> bool:
+        return any(b"marmalade" in f.read_bytes() for f in db.parent.glob("memory.db*"))
+    assert kept()
+    assert purge("project", tmp_path, assume_yes=True)
+    assert not kept()

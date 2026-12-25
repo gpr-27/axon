@@ -791,8 +791,8 @@ def purge_targets(scope: str, workspace: Path | None = None) -> list[Path]:
     if scope == "caches":
         return [home / "cache"]
     if scope == "all":
-        return [home / "projects", home / "cache", home / "sessions", home / "exports", home / "logs",
-                home / "usage.jsonl", home / "history.jsonl"]
+        return [home / name for name in ("projects", "trash", "cache", "sessions", "exports", "logs", "pastes", "paste-cache",
+                                         "usage.jsonl", "history.jsonl")]
     raise ValueError(f"unknown purge scope {scope!r} (use {', '.join(PURGE_SCOPES)})")
 
 
@@ -805,7 +805,13 @@ def purge(scope: str = "project", workspace: Path | None = None, *, assume_yes: 
     targets = [p for p in purge_targets(scope, workspace) if p.exists()]
     if not targets:
         return []
-    question = "Permanently delete " + ", ".join(str(t) for t in targets) + "?"
+    from axon.session import projects as pr
+    datas = [d for t in targets if scope != "caches" for d in ([t] if scope == "project" else pr._dirs(t) if t.name == "projects" else [])]
+    if any(pr.open_elsewhere(d) for d in datas):
+        print("  Another Axon has a chat open there. Close it first; nothing was deleted.")
+        return []
+    question = ("Permanently delete " + ", ".join(str(t) for t in targets)
+                + (", with the chats and the project notes Axon remembers?" if datas else "?"))
     if not assume_yes:
         asker = confirm_fn or (lambda q: confirm(q, default=False))
         if not asker(question):
@@ -820,6 +826,9 @@ def purge(scope: str = "project", workspace: Path | None = None, *, assume_yes: 
             removed.append(t)
         except OSError:
             continue
+    for d in datas:
+        if not d.exists():
+            pr.forget_memory(d.name)                 # the index holds the words of its notes too
     return removed
 
 

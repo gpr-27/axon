@@ -1031,11 +1031,44 @@ def _newest_mtime(d: Path) -> float:
         return time.time()
 
 
+_CLEANED_KEPT_S = 30 * 86400
+
+
+def _clean_away(item: Path, project: Path) -> bool:
+    """An old chat goes to its project's trash, the way :meth:`SessionStore.delete_session` puts one there."""
+    sid = item.name.removesuffix(".jsonl")
+    dest = project / "trash" / f"{time.strftime('%Y%m%d-%H%M%S')}_{sid}"
+    try:
+        make_dirs(dest)
+        os.rename(item, dest / f"00_{item.name}")
+        with open(dest / "manifest.json", "w", encoding="utf-8", opener=private_opener) as f:
+            json.dump({"session_id": sid, "title": "", "deleted_at": time.time(), "by": "cleanup",
+                       "items": [{"from": str(item), "to": f"00_{item.name}"}]}, f, ensure_ascii=False)
+        return True
+    except OSError:
+        return False
+
+
+def _keep_chat(item: Path) -> bool:
+    """Starred, named by you, open somewhere, or not readable now: age is no reason to put it away."""
+    from axon.session import lease
+    from axon.session.store import _scan
+    try:
+        if item.is_dir() and lease.holder(item):
+            return True
+        file = item / SESSION_FILE if item.is_dir() else item
+        s = _scan(file, "") if file.is_file() else None
+    except Exception:
+        return True
+    return s is not None and bool(s.starred or s.custom_title)
+
+
 def prune_old(days: int = 30) -> int:
-    """Delete whole session folders (and leftovers of the older flat layout) older than ``days``
-    (Claude-Code cleanupPeriodDays). ``days <= 0`` keeps everything. Returns the number of files and
-    directories removed. Only runs when the user opted in (cleanup_period_days > 0) or
-    explicitly; the activity journal, memory and trash are never pruned."""
+    """Move chats without a new message for ``days`` to their project's trash (``/restore`` brings one back), and delete
+    those that such a clean-up put there more than 30 days ago. Starred and named chats and open ones stay.
+    ``days <= 0`` keeps everything. Returns the number of files and folders put away or deleted. Only runs when the user
+    opted in (cleanup_period_days > 0) or explicitly; the activity journal, memory and chats you deleted yourself are
+    never pruned."""
     import shutil
     try:
         days = int(days or 0)
@@ -1043,42 +1076,45 @@ def prune_old(days: int = 30) -> int:
         return 0
     if days <= 0:
         return 0
-    cutoff = time.time() - days * 86400
+    now = time.time()
+    cutoff = now - days * 86400
     removed = 0
     root = axon_home() / "projects"
+
+    def old(p: Path) -> bool:
+        try:
+            return (_newest_mtime(p) if p.is_dir() else p.stat().st_mtime) < cutoff
+        except OSError:
+            return False
+
     if root.is_dir():
-        for d in root.glob("*/sessions/*"):
-            try:
-                # a session is as old as its newest file (the transcript is appended on every turn)
-                if d.is_dir() and not d.name.startswith("_") and _newest_mtime(d) < cutoff:
-                    shutil.rmtree(d, ignore_errors=True)
-                    removed += 1
-            except OSError:
-                pass
-        for pattern in ("*/sessions/*.jsonl", "*/traces/*.jsonl", "*/todos/*.json"):  # flat layout
-            for f in root.glob(pattern):
-                try:
-                    if f.is_file() and f.stat().st_mtime < cutoff:
+        for manifest in root.glob("*/trash/*/manifest.json"):
+            meta = _read_object(manifest)
+            if meta.get("by") == "cleanup" and float(meta.get("deleted_at") or now) < now - _CLEANED_KEPT_S:
+                shutil.rmtree(manifest.parent, ignore_errors=True)
+                removed += 1
+        for pattern in ("*/sessions/*", "*/sessions/*.jsonl"):
+            for item in list(root.glob(pattern)):                 # a folder is as old as its newest file
+                if item.is_dir() != (pattern == "*/sessions/*") or item.name.startswith("_") or not old(item) or _keep_chat(item):
+                    continue
+                removed += _clean_away(item, item.parent.parent)
+        for pattern in ("*/traces/*.jsonl", "*/todos/*.json"):    # flat layout: no chat, only what belonged to one
+            for f in list(root.glob(pattern)):
+                if old(f):
+                    with contextlib.suppress(OSError):
                         f.unlink()
                         removed += 1
-                except OSError:
-                    pass
-        for d in root.glob("*/checkpoints/*"):
-            try:
-                if d.is_dir() and _newest_mtime(d) < cutoff:
-                    shutil.rmtree(d, ignore_errors=True)
-                    removed += 1
-            except OSError:
-                pass
+        for d in list(root.glob("*/checkpoints/*")):
+            if d.is_dir() and old(d):
+                shutil.rmtree(d, ignore_errors=True)
+                removed += 1
     paste = axon_home() / "paste-cache"
     if paste.is_dir():
-        for f in paste.iterdir():
-            try:
-                if f.is_file() and f.stat().st_mtime < cutoff:
+        for f in list(paste.iterdir()):
+            if f.is_file() and old(f):
+                with contextlib.suppress(OSError):
                     f.unlink()
                     removed += 1
-            except OSError:
-                pass
     return removed
 
 
@@ -1100,6 +1136,10 @@ def prune_on_startup(days: int = 0, min_interval_s: float = 86400.0) -> int:
     except OSError:
         pass
     removed = prune_old(days)
+    if removed:
+        from axon import notices
+        notices.post(f"Chats without a new message for {days} days were put in the trash, as your setting \"Keep sessions for\" says. "
+                     "Starred and named ones stayed. /restore lists them; after 30 days they are deleted.")
     try:
         stamp.write_text(_now(), encoding="utf-8")
     except OSError:

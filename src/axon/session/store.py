@@ -1295,6 +1295,15 @@ class SessionStore:
         out.sort(key=lambda m: m["deleted_at"], reverse=True)
         return out
 
+    def _its_place(self, recorded: str) -> Path:
+        """Where a trashed file goes back to: below this project's data folder, also when that was moved since."""
+        path = Path(recorded)
+        parts, project = path.parts, self.trash_root().parent
+        for i in range(len(parts) - 2, 0, -1):
+            if parts[i - 1] == "projects" and re.search(r"-[0-9a-f]{10}$", parts[i]):
+                return project.joinpath(*parts[i + 1:])
+        return path
+
     def restore_session(self, query: str) -> str | None:
         """Move a trashed session back (id, unique prefix or trash folder name). Returns its id.
         Files whose original location is occupied are left in the trash folder."""
@@ -1321,7 +1330,7 @@ class SessionStore:
             return None
         left = []
         for it in meta.get("items") or []:
-            src, dst = d / str(it.get("to")), Path(str(it.get("from")))
+            src, dst = d / str(it.get("to")), self._its_place(str(it.get("from")))
             if not src.exists():
                 continue
             try:
@@ -1338,6 +1347,9 @@ class SessionStore:
                     _retry(lambda s=src, t=dst: shutil.move(str(s), str(t)))
             except OSError:
                 left.append(it)
+        if meta.get("by") == "cleanup":             # put away for its age: as old as before, it would go again tomorrow
+            with contextlib.suppress(OSError):
+                os.utime(self._file(str(entry["id"])))
         if not left:
             shutil.rmtree(d, ignore_errors=True)
         else:
