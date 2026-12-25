@@ -59,7 +59,7 @@ def test_pinned_result_is_carried_through_the_summary_split(workspace: Path) -> 
     assert cm._summarize_older_turns(conv, summary_text="did things", keep_turns=1)
     first = conv.messages[0]["content"]
     assert "did things" in first and '<pinned id="a1"' in first and BIG.strip() in first
-    assert "b1" not in first                                    # unpinned results are summarised away
+    assert '<pinned id="b1"' not in first and first.count(BIG.strip()) == 1     # unpinned results are summarised away
 
 
 def test_a_second_summary_keeps_the_pin_and_drops_an_unpinned_one(workspace: Path) -> None:

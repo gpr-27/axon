@@ -557,7 +557,7 @@ class OpenAICompatProvider:
 
     def _open(self, url: str, body: dict[str, Any]) -> Any:
         timeout = request_timeout_for(self.settings)
-        t = httpx.Timeout(timeout, connect=min(10.0, timeout)) if hasattr(httpx, "Timeout") else timeout
+        t = (min(10.0, timeout), timeout, timeout, timeout)    # connect, read, write, pool: any httpx takes a tuple
         client = self._client if self._client is not None else net.shared_client(httpx, url)
         return client.stream("POST", url, headers=self._headers(), json=body, timeout=t)
 

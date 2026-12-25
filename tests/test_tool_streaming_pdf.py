@@ -29,6 +29,9 @@ from tests.test_tools_read_pdf import make_pdf
 
 # ─── 1. live file-write streaming ────────────────────────────────────────────
 
+needs_poppler = pytest.mark.skipif(not all(map(shutil.which, ("pdfinfo", "pdftoppm", "pdftotext"))), reason="needs the poppler tools")
+
+
 def test_snapshot_reads_path_and_lines_out_of_partial_json() -> None:
     raw = '{"path": "src/app.py", "content": "import os\\nprint(1)\\nx = \\"a'
     snap = live_write.snapshot("Write", raw)
@@ -287,6 +290,7 @@ def _ctx(workspace: Path, pdf: bool, model: str = "claude-sonnet-5-5") -> ToolCo
                        agent=_Agent(pdf, model))  # type: ignore[arg-type]
 
 
+@needs_poppler
 def test_read_attaches_pdf_natively_with_one_card_line(workspace: Path) -> None:
     make_pdf(workspace / "d.pdf", [f"page {i}" for i in range(1, 4)])
     ctx = _ctx(workspace, True)
@@ -306,6 +310,7 @@ def test_read_falls_back_to_text_without_pdf_input(workspace: Path) -> None:
         assert "fallback text here" in out and "natively" not in out and not ctx.images
 
 
+@needs_poppler
 def test_read_pdf_page_limit_has_a_clear_message(workspace: Path) -> None:
     make_pdf(workspace / "big.pdf", [f"p{i}" for i in range(1, 121)])
     ctx = _ctx(workspace, True)
@@ -314,6 +319,7 @@ def test_read_pdf_page_limit_has_a_clear_message(workspace: Path) -> None:
     assert not ctx.images
 
 
+@needs_poppler
 def test_read_pdf_size_limit_has_a_clear_message(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from axon.tools import pdf_native
     make_pdf(workspace / "d.pdf", ["a", "b"])

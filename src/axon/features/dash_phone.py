@@ -50,6 +50,14 @@ _PLAIN_ANSWER = (b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset
                  + b"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + _PLAIN)
 
 
+def _hang_up(sock: socket.socket) -> None:
+    """Close a listener. Linux keeps its port while another thread waits in accept(), unless it is shut down first."""
+    with contextlib.suppress(OSError):      # a Mac says a listener is not connected: closing is enough there
+        sock.shutdown(socket.SHUT_RDWR)
+    with contextlib.suppress(OSError):
+        sock.close()
+
+
 @dataclass
 class Network:
     """One network interface as the system lists it, with the addresses a phone could use, best first."""
@@ -309,8 +317,7 @@ class PhoneAccess:
             sock, self._sock = self._sock, None
         self.pairing.clear()
         if sock is not None:
-            with contextlib.suppress(OSError):
-                sock.close()
+            _hang_up(sock)
         self.server.conns.close(phones_only=True)
         return True
 
@@ -364,7 +371,7 @@ class PhoneAccess:
             elif want and want != self.ip and want in self._left:
                 self._move(want)                             # home again: the phones that were paired there just go on
             elif self._away:                                 # it was gone and is back: a fresh socket, the old one may be deaf
-                sock.close()
+                _hang_up(sock)
                 self._listen(self.ip, self.port)
 
     def _move(self, ip: str) -> None:
@@ -374,7 +381,7 @@ class PhoneAccess:
         self.cert, self._ctx = cert, ctx
         self._left.discard(ip)
         if old is not None:
-            old.close()
+            _hang_up(old)
         self.pairing.clear()                                 # the code on the screen belongs to the old link
         self.server.conns.close(phones_only=True)
 

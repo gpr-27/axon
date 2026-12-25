@@ -535,10 +535,10 @@ class AnthropicProvider:
                 # SDK 1.x reads ANTHROPIC_API_KEY when api_key is None; SDK 2.x rejects api_key + auth_token together
                 # and does not read the environment once any credential is passed.
                 kwargs["api_key"] = key or "none"
-        from axon.providers.anthropic_wire import api_version, LEGACY_API_VERSION
+        from axon.providers.anthropic_wire import api_version
         wire_version = api_version(base)
-        if wire_version != LEGACY_API_VERSION:   # the SDK pins its own (older) version header; the official host gets the current one
-            kwargs["default_headers"] = {**kwargs.get("default_headers", {}), "anthropic-version": wire_version}
+        # always set it: a newer SDK sends the newest version by itself, which gateways may refuse
+        kwargs["default_headers"] = {**kwargs.get("default_headers", {}), "anthropic-version": wire_version}
         if is_agentrouter(base):
             kwargs["default_headers"] = {**kwargs.get("default_headers", {}), **{k: v for k, v in default_headers(base).items() if k.startswith(("user-agent", "x-stainless"))}}
         if http_client is not None:

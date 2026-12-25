@@ -224,7 +224,7 @@ class PlainFileBackend(_FileBackend):
 
     def warning(self) -> str:
         return ("No keychain was found, so secrets are kept in a 0600 file that is NOT encrypted at rest. "
-                "Install the `cryptography` package and run `/vault backend encrypted` for an encrypted file.")
+                "With the `cryptography` package installed, Axon can keep them in an encrypted file instead.")
 
 
 def _crypto() -> Any:

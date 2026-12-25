@@ -1,6 +1,7 @@
 """What Axon keeps survives daily use: broken files, two writers, long chats, moved folders, clean-up."""
 from __future__ import annotations
 
+import sys
 import os
 import time
 from pathlib import Path
@@ -248,7 +249,8 @@ def test_projects_whose_folder_is_gone_go_to_the_trash_and_come_back(tmp_path: P
     assert [r["name"] for r in pr.trashed()] == ["gone"] and not pr.gone_projects()
     assert storage.project_dir(tmp_path / "here", create=False).is_dir()
     assert projects_main(["restore", "gone"]) == 0 and data.is_dir()
-    assert pr.is_gone("/Volumes/Disk that is not connected/project") is False
+    if sys.platform == "darwin":          # /Volumes is where a Mac mounts disks
+        assert pr.is_gone("/Volumes/Disk that is not connected/project") is False
 
 
 def test_a_moved_project_gets_its_chats_and_rewind_points_back(tmp_path: Path) -> None:

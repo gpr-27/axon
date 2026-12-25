@@ -1,6 +1,7 @@
 """The provider-independent PDF and image reading chain, with fakes and tiny generated PDFs."""
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,9 @@ class _Agent:
     def __init__(self, prov: _Prov, model: str, mode: str = "auto") -> None:
         self.provider = prov
         self.settings = Settings(model=model, pdf_mode=mode)
+
+
+needs_poppler = pytest.mark.skipif(not all(map(shutil.which, ("pdfinfo", "pdftoppm", "pdftotext"))), reason="needs the poppler tools")
 
 
 def _ctx(ws: Path, prov: _Prov, model: str = "some-model", mode: str = "auto") -> ToolContext:
@@ -80,6 +84,7 @@ def test_openrouter_style_modalities() -> None:
     assert c is not None and c.features["image_input"] is True
 
 
+@needs_poppler
 def test_images_mode_range_limits_cache_and_card(workspace: Path, monkeypatch) -> None:
     make_pdf(workspace / "d.pdf", [f"text of page {i}" for i in range(1, 31)])
     calls: list[tuple[int, int]] = []
@@ -102,6 +107,7 @@ def test_images_mode_range_limits_cache_and_card(workspace: Path, monkeypatch) -
     assert "beyond the end" in read.run({"path": "d.pdf", "pages": "40"}, _ctx(workspace, _Prov(images=True)))
 
 
+@needs_poppler
 def test_whole_short_pdf_card(workspace: Path, monkeypatch) -> None:
     make_pdf(workspace / "s.pdf", ["a", "b", "c"])
     _fake_renderer(monkeypatch, [])
@@ -121,6 +127,7 @@ def test_no_renderer_falls_back_to_text_and_tells_once(workspace: Path, monkeypa
     assert read.summarize({}, second) == "PDF · 1 page · text extracted (images not included)"
 
 
+@needs_poppler
 def test_ocr_for_scanned_pages_of_a_text_only_model(workspace: Path, monkeypatch) -> None:
     make_pdf(workspace / "scan.pdf", ["", "typed page two text"])
     _fake_renderer(monkeypatch, [])
@@ -134,6 +141,7 @@ def test_ocr_for_scanned_pages_of_a_text_only_model(workspace: Path, monkeypatch
     assert read.summarize({}, out) == "PDF · 2 pages · OCR text"
 
 
+@needs_poppler
 def test_text_only_model_with_text_layer_stays_plain_text(workspace: Path, monkeypatch) -> None:
     make_pdf(workspace / "t.pdf", ["plain text page"])
     _fake_renderer(monkeypatch, [])
