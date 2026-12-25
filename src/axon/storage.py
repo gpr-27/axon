@@ -789,6 +789,15 @@ def write_state(name: str, value: Any) -> bool:
         return False
 
 
+@contextlib.contextmanager
+def one_writer() -> Iterator[None]:
+    """Around reading a settings file, changing it and writing it back: the terminal, the page and the Chrome panel share
+    these files, and without this the slower one puts back what the other had just changed. Not to be nested."""
+    from axon.session import lease
+    with lease._exclusive(state_dir()):
+        yield
+
+
 _PRIVATE_MARKER = "private-files-v1.done"
 
 

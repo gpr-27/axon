@@ -77,6 +77,8 @@ def _retry(fn: Any) -> Any:
 def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8") -> None:
     """Write ``text`` atomically: temp file in the same dir, fsync, ``os.replace``."""
     target = Path(path)
+    if target.is_symlink() and storage._in_home(target):       # a settings file kept with your dotfiles stays a link
+        target = Path(os.path.realpath(target))
     storage.make_dirs(target.parent)
     fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
@@ -84,6 +86,9 @@ def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8") -> N
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
+        with contextlib.suppress(OSError):
+            if not storage._in_home(target):
+                os.chmod(tmp, target.stat().st_mode & 0o777)    # a file of yours stays as readable as it was
         _retry(lambda: os.replace(tmp, target))
     except BaseException:
         try:

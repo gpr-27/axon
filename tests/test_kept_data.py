@@ -110,3 +110,50 @@ def test_a_full_disk_leaves_no_half_record_and_says_so(tmp_path: Path, monkeypat
     assert store.active_file.stat().st_size == size
     store.append_user("after")
     assert [m["content"] for m in store.read_conversation(sid).messages] == ["before", "after"]
+
+
+CONFIG = """# My Axon
+model = "a"  # the "good" one
+theme = "dark"
+
+# spending
+session_cost_ceiling = 5.0
+text = \'\'\'
+[not a header]
+\'\'\'
+
+[endpoints.mine]   # at home
+base_url = "http://localhost:1"
+# note about pricing
+[pricing.x."m"]
+input = 1.5
+
+[[custom_models]]
+model = "z"
+provider = "mine"
+"""
+
+
+def test_a_setting_is_saved_without_losing_comments_or_order(tmp_path: Path) -> None:
+    import tomli_w
+
+    from axon.config import tomllib, write_config
+    cfg = tmp_path / "config.toml"
+
+    def after(**changes: object) -> str:
+        cfg.write_text(CONFIG)
+        data = tomllib.loads(CONFIG)
+        data.update(changes)
+        write_config(cfg, data)
+        assert tomllib.loads(cfg.read_text()) == tomllib.loads(tomli_w.dumps({k: v for k, v in data.items() if v is not None}))
+        return cfg.read_text()
+
+    assert after() == CONFIG
+    assert after(model="b") == CONFIG.replace('model = "a"', 'model = "b"')
+    assert after(theme=None) == CONFIG.replace('theme = "dark"\n', "")
+    assert after(provider="p") == CONFIG.replace("\'\'\'\n\n", "\'\'\'\nprovider = \"p\"\n\n", 1)
+    for changes in ({"text": "x"}, {"endpoints": {"mine": {"base_url": "http://localhost:2"}, "b": {"base_url": "u"}}},
+                    {"custom_models": [{"model": "z"}, {"model": "y"}]}, {"custom_models": []}, {"fast_models": {"a": "b"}},
+                    {"pricing": 3}, {"theme": {"a": 1}}):
+        text = after(**changes)
+        assert "# My Axon" in text and '# the "good" one' in text and "# spending" in text and "# note about pricing" in text

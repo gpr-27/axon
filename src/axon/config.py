@@ -949,6 +949,90 @@ def _load_toml(path: Path, fatal: bool) -> dict[str, Any]:
         return {}
 
 
+# ─── Writing config.toml back ───────────────────────────────────────────────
+
+def _toml_pieces(text: str) -> list[tuple[str, int, int, bool]]:
+    """(top-level key, first line, line after the last, under a [header]) of every statement and header, in file order.
+    Comments and blank lines belong to none of them."""
+    lines = text.splitlines(keepends=True)
+    out: list[tuple[str, int, int, bool]] = []
+    section, i = "", 0
+    while i < len(lines):
+        if not lines[i].strip() or lines[i].lstrip().startswith("#"):
+            i += 1
+            continue
+        end = i + 1
+        while True:                                  # a value can go over several lines: take lines until they make sense
+            try:
+                key = next(iter(tomllib.loads("".join(lines[i:end]))))
+                break
+            except tomllib.TOMLDecodeError:
+                end += 1
+                if end > len(lines):
+                    raise
+        if lines[i].lstrip().startswith("["):
+            section = key
+        out.append((section or key, i, end, bool(section)))
+        i = end
+    return out
+
+
+def _tail_comment(line: str, value: dict[str, Any]) -> str:
+    """The ``  # why`` at the end of a one-line statement."""
+    for at, ch in enumerate(line):
+        if ch == "#":
+            try:
+                if tomllib.loads(line[:at]) == value:
+                    return line[len(line[:at].rstrip()):].rstrip("\r\n")
+            except tomllib.TOMLDecodeError:
+                continue
+    return ""
+
+
+def edit_toml(text: str, data: dict[str, Any]) -> str:
+    """``text`` changed so that it says ``data``. What did not change keeps its place, its spelling and its comments; only
+    comments inside a table that did change are lost."""
+    import tomli_w
+    old = tomllib.loads(text)
+    nl = "\r\n" if "\r\n" in text else "\n"
+    for key in [k for k in (*old, *(k for k in data if k not in old)) if k not in data or k not in old or old[k] != data[k]]:
+        lines = text.splitlines(keepends=True)
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += nl
+        pieces = _toml_pieces(text)
+        mine = [p for p in pieces if p[0] == key]
+        new = tomli_w.dumps({key: data[key]}).replace("\n", nl) if key in data else ""
+        table = new.startswith("[")
+        roots = [p for p in pieces if not p[3]]
+        if mine and mine[0][3] == table:
+            at = mine[0][1]
+            if new and len(mine) == 1 and mine[0][2] == at + 1 and new.count(nl) == 1:
+                new = new.rstrip("\r\n") + _tail_comment(lines[at], {key: old[key]}) + nl
+        elif table:
+            at = len(lines)
+            new = (nl if lines else "") + new
+        else:
+            at = roots[-1][2] if roots else 0
+        keep = [ln for n, ln in enumerate(lines) if n < at and not any(a <= n < b for _, a, b, _ in mine)]
+        rest = [ln for n, ln in enumerate(lines) if n >= at and not any(a <= n < b for _, a, b, _ in mine)]
+        text = "".join([*keep, new, *rest])
+    return text
+
+
+def write_config(path: Path, data: dict[str, Any]) -> None:
+    """Make config.toml say ``data``, in one step, with your comments and order kept (see :func:`edit_toml`). Raises OSError."""
+    import tomli_w
+    from axon.session.store import atomic_write_text
+    data = {k: v for k, v in data.items() if v is not None}
+    try:
+        text = edit_toml(decode_config_bytes(path.read_bytes()) if path.is_file() else "", data)
+        if tomllib.loads(text) != tomllib.loads(tomli_w.dumps(data)):
+            raise ValueError("not the same settings")
+    except (ValueError, StopIteration):
+        text = tomli_w.dumps(data)                   # a spelling edit_toml does not know: right, but without the comments
+    atomic_write_text(path, text)
+
+
 def _parse_dotenv(path: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     try:
