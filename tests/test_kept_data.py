@@ -265,12 +265,17 @@ def test_a_moved_project_gets_its_chats_and_rewind_points_back(tmp_path: Path) -
     notices.drain()
     touch_project(new)                                                         # the first start in the new place
     assert "1 chat of shop belongs to" in notices.drain()[0]
+    from axon import storage
+    index = storage.project_dir(new) / "memory" / "MEMORY.md"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text("written by hand", encoding="utf-8")
     assert projects_main(["move", str(old), str(new), "--yes"]) == 0
     assert [m.session_id for m in SessionStore(new).list_recent()] == [sid]
     store = SessionStore(new)
     assert [store.restore_session(gone), store.session_dir.joinpath(gone).is_dir()] == [gone, True]     # deleted before the move
     assert CheckpointManager(new, sid).rewind(1) == ["Restored a.txt"]
     assert (new / "a.txt").read_text() == "before" and not old.exists()
+    assert [f.read_text() for f in storage.project_dir(new).glob("legacy/**/MEMORY.md")] == ["written by hand"]
 
 
 def test_cleaning_up_by_age_uses_the_trash_and_spares_starred_chats(tmp_path: Path) -> None:

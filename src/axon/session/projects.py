@@ -176,7 +176,7 @@ def attach(row: dict[str, Any], workspace: Path) -> Path:
     """Give the data of a project that moved to the folder it is in now. What both have (a note of the same name) is kept:
     the old one goes to ``legacy/``."""
     from axon.session.layout import project_root
-    from axon.session.relayout import _move
+    from axon.session.relayout import _move, _unique
     src, new_root = Path(row["dir"]), project_root(workspace)
     if _in_use(src):
         raise AxonError(f"A chat of {row['name']} is open in another Axon. Close it first.")
@@ -186,8 +186,8 @@ def attach(row: dict[str, Any], workspace: Path) -> Path:
     notes = any(p.name != "MEMORY.md" for p in (dest / "memory").glob("*.md"))
     for name in ("project.json", "README.md"):
         (src / name).unlink(missing_ok=True)      # both are written anew for the new place
-    if not notes:
-        shutil.rmtree(dest / "memory", ignore_errors=True)
+    if not notes and (dest / "memory").is_dir():   # the old notes take its place; an index you wrote here is kept
+        _move(dest / "memory", _unique(dest / "legacy" / "memory-new-folder"), dest)
     for child in sorted(src.iterdir()):
         _move(child, dest / child.name, dest)
     if (src / "memory").exists() or any(src.iterdir()):
