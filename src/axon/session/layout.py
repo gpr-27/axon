@@ -219,6 +219,8 @@ def touch_project(workspace: Path) -> dict[str, Any]:
     path = pdir / "project.json"
     meta = _read_json(path)
     git = git_info(ws)
+    if not meta.get("last_opened") and not session_count(pdir):
+        _say_moved(ws)
     meta.update({
         "name": project_name(ws),
         "workspace": str(project_root(ws)),
@@ -230,6 +232,16 @@ def touch_project(workspace: Path) -> dict[str, Any]:
     })
     write_if_changed(path, json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
     return meta
+
+
+def _say_moved(ws: Path) -> None:
+    """A new project that was probably another one before its folder was moved: say how to get the chats back."""
+    from axon import notices
+    from axon.session.projects import moved_here
+    for r in moved_here(ws)[:1]:
+        n = r["sessions"]
+        notices.post(f"{n} chat{'s' if n != 1 else ''} of {r['name']} belong{'s' if n == 1 else ''} to {r['workspace']}, which is gone. "
+                     f'If that is this project, bring them here with: axon projects move "{r["workspace"]}"')
 
 
 def index_path() -> Path:

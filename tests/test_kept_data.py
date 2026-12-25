@@ -215,3 +215,55 @@ def test_a_branch_keeps_the_rewind_points(tmp_path: Path) -> None:
     assert cp.rewind(1) == ["Restored a.txt"] and f.read_text() == "before"
     assert not CheckpointManager(tmp_path, "s1_branch_x").list_snapshots()
     assert len(CheckpointManager(tmp_path, "s1").list_snapshots()) == 1
+
+
+def _project_with_chat(folder: Path) -> str:
+    from axon.session.checkpoint import CheckpointManager
+    from axon.session.layout import touch_project
+    folder.mkdir(parents=True)
+    touch_project(folder)
+    store = SessionStore(folder)
+    store.append_user("hello")
+    (folder / "a.txt").write_text("before")
+    cp = CheckpointManager(folder, store.active_session_id)
+    cp.capture_before_edit(folder / "a.txt")
+    (folder / "a.txt").write_text("after")
+    cp.commit_turn_snapshot()
+    store.release()
+    return store.active_session_id
+
+
+def test_projects_whose_folder_is_gone_go_to_the_trash_and_come_back(tmp_path: Path, capsys) -> None:
+    import shutil
+
+    from axon import storage
+    from axon.features.journal import projects_main
+    from axon.session import projects as pr
+    _project_with_chat(tmp_path / "gone")
+    _project_with_chat(tmp_path / "here")
+    data = storage.project_dir(tmp_path / "gone", create=False)
+    shutil.rmtree(tmp_path / "gone")
+    assert projects_main(["clean"]) == 1 and data.is_dir()                      # nobody to ask: nothing changes
+    assert projects_main(["clean", "--yes"]) == 0 and not data.exists()
+    assert [r["name"] for r in pr.trashed()] == ["gone"] and not pr.gone_projects()
+    assert storage.project_dir(tmp_path / "here", create=False).is_dir()
+    assert projects_main(["restore", "gone"]) == 0 and data.is_dir()
+    assert pr.is_gone("/Volumes/Disk that is not connected/project") is False
+
+
+def test_a_moved_project_gets_its_chats_and_rewind_points_back(tmp_path: Path) -> None:
+    from axon import notices
+    from axon.features.journal import projects_main
+    from axon.session.checkpoint import CheckpointManager
+    from axon.session.layout import touch_project
+    old, new = tmp_path / "x" / "shop", tmp_path / "y" / "shop"
+    sid = _project_with_chat(old)
+    new.parent.mkdir()
+    old.rename(new)
+    notices.drain()
+    touch_project(new)                                                         # the first start in the new place
+    assert "1 chat of shop belongs to" in notices.drain()[0]
+    assert projects_main(["move", str(old), str(new), "--yes"]) == 0
+    assert [m.session_id for m in SessionStore(new).list_recent()] == [sid]
+    assert CheckpointManager(new, sid).rewind(1) == ["Restored a.txt"]
+    assert (new / "a.txt").read_text() == "before" and not old.exists()

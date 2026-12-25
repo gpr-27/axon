@@ -637,12 +637,18 @@ HOME_ENTRIES: dict[str, str] = {
     "memory.db": "index of what Axon remembers", "memory.db-shm": "part of memory.db while Axon runs",
     "memory.db-wal": "part of memory.db while Axon runs", "memory.lock": "lets one Axon at a time change the memory (empty)",
     "files": "list of files uploaded to a provider",
+    "trash": "data of projects you cleaned up (axon projects trash)",
+    "encryption.salt": "part of the key for encrypted chats: without it they cannot be read",
+    "memory-trash": "earlier versions of global memories (/memory restore)",
+    "memory-backup": "memory notes as they were before the first import", "memory-history": "every change to the global memory",
+    "exports": "/memory export files", "vault.json": "saved keys (owner-only)", "vault.enc": "saved keys, encrypted (owner-only)",
+    "vault-backup": "earlier copies of the saved keys (owner-only)",
 }
 LEGACY_HOME_ENTRIES: dict[str, str] = {
     "sessions": "legacy flat transcripts (moved into projects/ at startup)",
     "history": "legacy plain-text prompt history",
     "images": "legacy pasted images", "paste-cache": "legacy large pastes",
-    "exports": "legacy /export files", "debug": "legacy debug logs", "research": "legacy research notes",
+    "debug": "legacy debug logs", "research": "legacy research notes",
     "traces": "legacy traces", "outputs": "legacy tool outputs", "checkpoints": "legacy checkpoints",
 }
 PROJECT_ENTRIES: dict[str, str] = {

@@ -6,6 +6,8 @@ Slash commands: ``/activity`` (alias ``/journal``), ``/restore`` (alias ``/trash
 """
 from __future__ import annotations
 
+import os
+
 from axon import platform
 import sys
 import time
@@ -283,10 +285,113 @@ def handle_project(agent: Any, arg: str) -> bool:
     return True
 
 
+PROJECTS_USAGE = """axon projects                    every project, its chats, size and data folder (--json)
+axon projects clean [--yes]      move the data of projects whose folder is gone to the trash
+axon projects trash              what is in the trash
+axon projects restore <name>     put a project back
+axon projects empty-trash        delete the trash for good
+axon projects move <old> [new]   a project was moved or renamed: give its chats and memory to the new folder (default: this one)"""
+
+
+def _size(n: int) -> str:
+    return f"{n / 1_048_576:.1f} MB" if n >= 1_048_576 else f"{n / 1024:.0f} KB"
+
+
+def _project_lines(rows: list[dict[str, Any]], most: int = 40) -> None:
+    for r in rows[:most]:
+        print(f"  {r['name'][:28]:<28} {plural(r['sessions'], 'chat'):>10} {_size(r['size']):>9}  {r['last_opened'][:10]:<10}  {r['workspace'] or '?'}")
+    if len(rows) > most:
+        print(f"  and {len(rows) - most} more")
+
+
+def _sure(question: str, argv: list[str]) -> bool:
+    from axon.commands.common import confirm, is_tty
+    if "--yes" in argv or "-y" in argv:
+        return True
+    if not is_tty():
+        print("Nothing was changed. Add --yes to do it without being asked.")
+        return False
+    return confirm(question)
+
+
+def _one_of(rows: list[dict[str, Any]], said: str) -> dict[str, Any] | None:
+    """The project with this path, name or data folder name. Says so when there is none or more than one."""
+    path = os.path.abspath(os.path.expanduser(said))
+    hits = [r for r in rows if said in (r["key"], Path(r["dir"]).name) or path == r["workspace"]] or [r for r in rows if said == r["name"]]
+    if len(hits) == 1:
+        return hits[0]
+    print(f"There is no project {said!r} to choose from:" if not hits else f"{len(hits)} projects are called {said!r}. Use the path:")
+    _project_lines(hits or rows)
+    return None
+
+
+def _projects_do(what: str, words: list[str], argv: list[str]) -> int:
+    from axon.session import projects as pr
+    if what == "clean":
+        rows = pr.gone_projects()
+        if not rows:
+            print("Nothing to clean up: every project folder is there.")
+            return 0
+        print(f"The folders of {plural(len(rows), 'project')} are gone. Axon still keeps {_size(sum(r['size'] for r in rows))} for them:")
+        _project_lines(rows)
+        print("Moved a project? Keep its chats with: axon projects move <old path> <new path>")
+        if not _sure(f"Move these {len(rows)} to the trash?", argv):
+            return 1
+        done = [r for r in rows if pr.to_trash(r)]
+        print(f"Moved {plural(len(done), 'project')} to {pr.trash_root()}. Undo: axon projects restore <name>. Free the space: axon projects empty-trash")
+        for r in rows:
+            if r not in done:
+                print(f"  not moved: {r['workspace']}")
+        return 0 if len(done) == len(rows) else 1
+    if what in ("trash", "restore", "empty-trash"):
+        rows = pr.trashed()
+        if not rows:
+            print("The trash is empty.")
+            return 0 if what != "restore" else 1
+        if what == "trash" or (what == "restore" and not words):
+            _project_lines(rows, len(rows))
+            return 0
+        if what == "restore":
+            row = _one_of(rows, words[0])
+            if row is None:
+                return 1
+            print(f"Put back {row['name']}: {pr.put_back(row)}")
+            return 0
+        if not _sure(f"Delete {plural(len(rows), 'project')} ({_size(sum(r['size'] for r in rows))}) for good? This cannot be undone.", argv):
+            return 1
+        print(f"Deleted {plural(pr.empty_trash(), 'project')}.")
+        return 0
+    new = Path(words[1] if len(words) > 1 else ".").expanduser().absolute()
+    if not words or not new.is_dir():
+        print(f"There is no folder {new}" if words else PROJECTS_USAGE)
+        return 2
+    row = _one_of(pr.gone_projects(), words[0])
+    if row is None:
+        return 1
+    print(f"{row['name']}: {plural(row['sessions'], 'chat')}, {_size(row['size'])}\n  from {row['workspace']}\n  to   {new}")
+    if not _sure("Move its chats and memory?", argv):
+        return 1
+    pr.attach(row, new)
+    print("Done. See them with /resume in that folder.")
+    return 0
+
+
 def projects_main(argv: list[str]) -> int:
-    """`axon projects`: every project in ~/.axon/projects/index.json."""
+    """`axon projects`: every project in ~/.axon/projects/index.json, and the clean-up of those whose folder is gone."""
     import json as _json
+    from axon.errors import AxonError
     from axon.session.layout import update_index
+    from axon.session.projects import is_gone
+    words = [a for a in argv if not a.startswith("-")]
+    if "-h" in argv or "--help" in argv or (words and words[0] not in ("clean", "trash", "restore", "empty-trash", "move")):
+        print(PROJECTS_USAGE)
+        return 0 if "-h" in argv or "--help" in argv else 2
+    if words:
+        try:
+            return _projects_do(words[0], words[1:], argv)
+        except (AxonError, OSError) as e:
+            print(f"axon projects: {e}")
+            return 1
     data = update_index(None, full=True)
     projects = data.get("projects", {})
     if "--json" in argv:
@@ -297,13 +402,16 @@ def projects_main(argv: list[str]) -> int:
         return 0
     rows = sorted(projects.items(), key=lambda kv: kv[1].get("last_opened") or "", reverse=True)
     print(f"{'PROJECT':<24} {'LAST OPENED':<20} {'SESSIONS':>8} {'SIZE':>9}  PATH")
+    gone = 0
     for key, p in rows:
-        size = int(p.get("size_bytes") or 0)
-        human = f"{size / 1_048_576:.1f} MB" if size >= 1_048_576 else f"{size / 1024:.0f} KB"
         when = str(p.get("last_opened") or "")[:16].replace("T", " ")
-        print(f"{str(p.get('name') or key)[:24]:<24} {when:<20} {int(p.get('sessions') or 0):>8} {human:>9}  "
-              f"{p.get('workspace') or '?'}")
+        lost = is_gone(str(p.get("workspace") or ""))
+        gone += lost
+        print(f"{str(p.get('name') or key)[:24]:<24} {when:<20} {int(p.get('sessions') or 0):>8} {_size(int(p.get('size_bytes') or 0)):>9}  "
+              f"{p.get('workspace') or '?'}{'  (folder is gone)' if lost else ''}")
         print(f"{'':<24} data: {p.get('data_dir')}")
+    if gone:
+        print(f"\nThe folders of {plural(gone, 'project')} are gone. Clean up: axon projects clean. Moved one? axon projects move <old path>")
     return 0
 
 
