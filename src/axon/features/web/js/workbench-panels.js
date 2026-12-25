@@ -67,7 +67,13 @@ function wbFiles(P) {
   return P.refresh();
 }
 // ---------- panel: changes (working tree) ----------
-const CH = { mode: 'working', base: '', files: [], open: new Set(), diffs: {}, q: '', data: null, err: '', loading: false, fixed: null };
+const CH = { mode: 'working', base: '', files: [], open: new Set(), diffs: {}, q: '', data: null, err: '', loading: false, fixed: null, notes: new Map(), at: null };
+const chKey = (path, r) => path + ':' + r.t + ':' + r.n;
+// Every comment on the diff goes in one message, each with the line it is about.
+function chMessage(notes) {
+  return 'Please address these comments on the changes:\n' + [...notes].map(c =>
+    '\n' + c.path + ':' + c.n + (c.t === 'add' ? ' (added line' : c.t === 'del' ? ' (removed line' : ' (line') + ': `' + c.line.trim().slice(0, 200) + '`)\n' + c.text).join('\n');
+}
 const CH_FILE_H = 30, CH_LINE_H = 19;
 function wbLang(path) { const e = (path.split('.').pop() || '').toLowerCase(); return ({ py: 'python', js: 'js', mjs: 'js', ts: 'js', tsx: 'js', jsx: 'js', json: 'json', md: 'md', sh: 'sh', zsh: 'sh', yml: 'yaml', yaml: 'yaml', toml: 'toml', go: 'go', rs: 'rust', c: 'c', h: 'c', cpp: 'c', java: 'java', rb: 'ruby', sql: 'sql' })[e] || 'text'; }
 function wbRows(d) {
@@ -80,7 +86,33 @@ function wbChanges(P) {
   const scroller = h('div', { class: 'ch-scroll' }); const inner = h('div', { class: 'ch-inner' }); scroller.append(inner);
   const sticky = h('div', { class: 'ch-sticky', hidden: true });
   const note = h('div', { class: 'ch-note', hidden: true });
-  P.body.append(search, note, axCheckpoints(P), h('div', { class: 'ch-wrap' }, sticky, scroller));
+  const bar = h('div', { class: 'ch-notes', hidden: true });
+  P.body.append(search, note, axCheckpoints(P), h('div', { class: 'ch-wrap' }, sticky, scroller), bar);
+  const drawNotes = () => {
+    const at = CH.at, n = CH.notes.size; bar.hidden = !at && !n; bar.replaceChildren();
+    if (at) {
+      const had = CH.notes.get(chKey(at.path, at));
+      const inp = h('input', { type: 'text', class: 'search', value: had ? had.text : '', placeholder: 'Comment on ' + at.path.split('/').pop() + ' line ' + at.n, 'aria-label': 'Comment on ' + at.path + ' line ' + at.n });
+      const done = () => { CH.at = null; drawNotes(); paint(); };
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(); } });
+      bar.append(h('form', { onsubmit: (e) => { e.preventDefault(); const text = inp.value.trim(); if (text) CH.notes.set(chKey(at.path, at), Object.assign({ text }, at)); else CH.notes.delete(chKey(at.path, at)); done(); } },
+        inp, h('button', { class: 'mini', type: 'submit' }, had ? 'Save' : 'Add'), h('button', { class: 'mini', type: 'button', onclick: done }, 'Cancel')));
+      setTimeout(() => inp.focus(), 0);
+    }
+    if (n) bar.append(h('div', { class: 'ch-send' }, h('span', { title: [...CH.notes.values()].map(c => c.path + ':' + c.n + '  ' + c.text).join('\n') }, axPlural(n, 'comment')),
+      h('button', { class: 'mini', type: 'button', onclick: () => { CH.notes.clear(); CH.at = null; drawNotes(); paint(); } }, 'Clear'),
+      h('button', { class: 'btn primary', type: 'button', onclick: send }, 'Send to chat')));
+  };
+  const send = () => {
+    const text = chMessage(CH.notes.values()), t = axChatTab();
+    if (!t || !t.C.sendBtn) { lsSet('axon-prefill', text); location.hash = '#/chat'; }
+    else {
+      if (UI.active !== t) location.hash = t.hash || '#/chat';
+      const draft = t.C.ta.value.trim(); t.C.prefill((draft ? '\n\n' : '') + text);      // a half written message is not sent for you
+      if (draft) toast('The comments are under what you had typed. Send it when ready.'); else t.C.sendBtn.click();
+    }
+    CH.notes.clear(); CH.at = null; drawNotes(); paint();
+  };
   let flat = [], offs = [0], total = 0;
   const visible = () => { const q = CH.q.toLowerCase().trim(); return q ? CH.files.filter(f => f.path.toLowerCase().includes(q)) : CH.files; };
   const rebuild = () => {
@@ -113,7 +145,9 @@ function wbChanges(P) {
   const lineRow = (x, top) => {
     const r = x.r; const el = h('div', { class: 'ch-line ' + r.t, style: 'top:' + top + 'px;height:' + CH_LINE_H + 'px' });
     if (r.t === 'hunk' || r.t === 'note') { el.append(h('span', { class: 'ln' }), h('span', { class: 'lt' }, r.text)); return el; }
-    el.append(h('span', { class: 'ln' }, String(r.n)), h('span', { class: 'lm' }, r.t === 'add' ? '+' : r.t === 'del' ? '−' : ' '), h('span', { class: 'lt' }, hlLine(r.text, (CH.diffs[x.f.path] || {}).lang || 'text')));
+    const key = chKey(x.f.path, r);
+    if (CH.notes.has(key)) { el.classList.add('noted'); el.title = CH.notes.get(key).text; }
+    el.append(h('button', { class: 'ln', type: 'button', title: 'Comment on this line', 'aria-label': 'Comment on line ' + r.n, onclick: () => { CH.at = { path: x.f.path, t: r.t, n: r.n, line: r.text }; drawNotes(); } }, String(r.n)), h('span', { class: 'lm' }, r.t === 'add' ? '+' : r.t === 'del' ? '−' : ' '), h('span', { class: 'lt' }, hlLine(r.text, (CH.diffs[x.f.path] || {}).lang || 'text')));
     return el;
   };
   const paint = () => {
@@ -163,7 +197,7 @@ function wbChanges(P) {
     CH.loading = false;
   };
   P.onShow = () => { P.refresh(true); };
-  head();
+  head(); drawNotes();
   return P.refresh(true);
 }
 let WB_CHG = null;
