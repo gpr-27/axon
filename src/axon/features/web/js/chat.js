@@ -1059,7 +1059,7 @@ function buildApproval(C, ev, row) {
   else if (a.old_string != null || a.new_string != null) body.push(h('div', { class: 'lbl' }, relPath(a.file_path)), diffEl(lineDiff(String(a.old_string || ''), String(a.new_string || ''))));
   else body.push(pagedPre(askWhat(ev.tool, a) || ev.input, 'out'));
   const card = h('div', { class: 'approve', id: 'ap-' + ev.id, role: 'alertdialog', 'aria-label': 'Permission needed' },
-    h('h4', null, 'Axon wants to use ', h('code', null, ev.tool)), h('div', { class: 'why' }, (EXPLAIN[ev.tool] || 'This tool is not covered by your current permission rules.') + (ev.reason ? ' ' + ev.reason : '')), ...body);
+    ev.tool === 'ExitPlanMode' ? h('h4', null, 'Axon\u2019s plan is ready') : h('h4', null, 'Axon wants to use ', h('code', null, ev.tool)), h('div', { class: 'why' }, (EXPLAIN[ev.tool] || 'This tool is not covered by your current permission rules.') + (ev.reason ? ' ' + ev.reason : '')), ...body);
   const decide = (choice) => answerAsk(C, card, '/api/chat/approval', { id: ev.id, choice, args_hash: ev.args_hash });
   const covers = ev.hard || ev.tool === 'ExitPlanMode' || onPhone() ? '' : ruleCovers(ev.rule), chat = covers && ruleCovers(ev.chat_rule);
   const about = covers && h('div', { class: 'why' }, chat === covers ? '\u201cAllow in this chat\u201d and \u201cAlways allow\u201d cover ' + covers + '.' : '\u201cAllow in this chat\u201d covers ' + chat + '. \u201cAlways allow\u201d covers ' + covers + '.');

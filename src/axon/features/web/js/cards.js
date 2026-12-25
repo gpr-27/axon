@@ -296,7 +296,7 @@ function axOnEvent(C, ev) {
   if (C.replaying) return;
   if (ev.type === 'turn_start') C.turnT0 = Date.now();
   if (ev.type === 'turn_end') axnTurnEnd(C, ev);
-  else if (ev.type === 'approval_request') axNotify('Axon needs permission', 'It wants to use ' + ev.tool, 'axon-approval-' + ev.id);
+  else if (ev.type === 'approval_request') axNotify('Axon needs permission', ev.tool === 'ExitPlanMode' ? 'Its plan is ready for you' : 'It wants to use ' + ev.tool, 'axon-approval-' + ev.id);
   else if (ev.type === 'question_request') axNotify('Axon has a question', 'It is waiting for your answer.', 'axon-q-' + ev.id);
   else if (ev.type === 'error') axNotify('Axon hit an error', 'A turn stopped with an error. Open Axon to read it.', 'axon-turn');
   if (ev.type === 'user' || ev.type === 'turn_start') { C.ghostGone = true; }
