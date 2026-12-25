@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.35.2
+
 - Terminal: code, file names and quoted paths use the Turn and Step colour instead of orange.
 
 ## 0.35.1
