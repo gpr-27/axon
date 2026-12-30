@@ -56,12 +56,12 @@ def test_cp1252_output_is_consistently_cp1252(axon_env: AxonEnv) -> None:
 
 
 def test_cp1252_pipe_uses_ascii_glyph_fallback(axon_env: AxonEnv) -> None:
-    """When stdout is cp1252, the trace uses the ASCII glyph fallback (output decodes as cp1252 without mojibake)."""
+    """When stdout is cp1252, the blocks use the ASCII glyph fallback (output decodes as cp1252 without mojibake)."""
     axon_env.llm.enqueue(*_turn_scripts())
     r = run_raw(axon_env, ["-p", "--verbose", "--mode", "bypass", "hi"], extra_env={"PYTHONIOENCODING": "cp1252"},
                 drop=("PYTHONUTF8",))
     text = r.stdout.decode("cp1252", "replace")
-    assert "| # Step 1" in text and "⎿" not in r.stdout.decode("utf-8", "replace")
+    assert "* Bash  x" in text and "  L  $ echo hi" in text and "⎿" not in r.stdout.decode("utf-8", "replace")
 
 
 def test_ascii_pythonioencoding_no_crash(axon_env: AxonEnv) -> None:
@@ -94,7 +94,9 @@ def test_legacy_cp1252_console_uses_ascii_glyphs(axon_env: AxonEnv, tmp_path: Pa
     assert r.returncode == 0, err
     assert "UnicodeEncodeError" not in err and TRACEBACK not in err, err
     assert "+ Done" in out and "✓" not in out and "⎿" not in out
-    if level != "compact":
+    if level == "normal":
+        assert "* Bash  x" in out and "  L  $ echo hi" in out   # the block: ASCII dot and result mark
+    elif level != "compact":
         assert "| # Step 1" in out and "| | " in out          # response rows: rail + ASCII accent bar
 
 
