@@ -35,6 +35,7 @@ With no arguments, a terminal gets an interactive browser and anything else gets
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import getpass
 import json
@@ -557,15 +558,23 @@ class Marketplace:
         values = entry.setup.values if entry.setup else []
         if not values or not all(installer.known_value(v, given, self.workspace) for v in values):
             self.say(setup_lines(entry.setup))
+            if values and self.can_ask() and entry.setup.page() and self.confirm("Open the page of step 1 in your browser now?"):
+                self.open_page(entry.setup.page())
 
-    def install_set(self, entry: Connector, args: Args, chosen: list[str]) -> Outcome:
+    def open_page(self, url: str) -> None:
+        import webbrowser
+        with contextlib.suppress(Exception):          # the address stands in the text above
+            webbrowser.open(url)
+
+    def install_set(self, entry: Connector, args: Args, chosen: list[str], told: bool = False) -> Outcome:
         """Several connectors of one provider: the client is entered once and one sign-in serves all of them."""
         members = [m for i in entry.includes if (m := catalog.find_entry(self.entries("connectors"), i))]
         unknown = [w for w in chosen if w not in entry.includes]
         if unknown:
             return self.fail(f"'{unknown[0]}' is not part of {entry.id}. Choose from: {', '.join(entry.includes)}")
         given = parse_env_options(args.option_list("env"))
-        self.say_setup(entry, given)
+        if not told:
+            self.say_setup(entry, given)
         picked = [m for m in members if m.id in chosen] if chosen else self.pick(entry, members)
         if not picked:
             return self.fail("nothing was chosen, so nothing was installed.")

@@ -338,3 +338,12 @@ for line in sys.stdin:
     text = "\n".join(lines)
     assert "Tools: forecast" in text and typed not in text and "\x07" not in text
     assert installer.installed_names(workspace)["weather"].args[-1] == "${MCP_WEATHER__DB}"
+
+
+def test_a_filter_shows_what_is_called_that_before_what_only_mentions_it() -> None:
+    from axon.ui.picker import SelectItem, Selector
+    rows = [SelectItem("Chrome DevTools", 1, hint="Google Chrome"), SelectItem("Google Drive", 2), SelectItem("Search Google", 3, group="Actions")]
+    s = Selector(rows, title="x")
+    s.query = "google"
+    s.refresh_items()
+    assert [it.value for it in s.items] == [2, 1, 3]

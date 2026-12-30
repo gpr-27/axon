@@ -115,7 +115,7 @@ class Browser:
         entries = catalog.filter_entries(self.shop.entries(tab), "", self.state.category, self.state.free)
         items = []
         for row, entry in zip(self.shop.rows_for(tab, entries), entries):
-            facts = [row.publisher, row.category, "free" if row.free else "paid"]
+            facts = [row.publisher, row.category, "free" if row.free else "account or paid plan"]
             items.append(SelectItem(label=row.name, value=Choice("entry", tab, entry), badge=mark(row.installed),
                                     hint=" · ".join(f for f in facts if f),
                                     search=f"{row.id} {row.description}"))
@@ -206,7 +206,13 @@ class Browser:
         actions = [Action("Install", lambda: self.install(tab, entry), "guided"), Action("Back", lambda: None)]
         if not getattr(entry, "usable", True):
             actions = actions[1:]
-        run_action(choose_action(entry.name, actions, subtitle="installed" if installed else "not installed"))
+        setup = getattr(entry, "setup", None)
+        page = Action("Open the setup page", lambda: self.shop.open_page(setup.page()), "step 1, in your browser")
+        if setup is not None and setup.page():
+            actions.insert(0, page)
+        while (chosen := choose_action(entry.name, actions, subtitle="installed" if installed else "not installed")) is page:
+            run_action(page)                # and back to the menu: the next step is here
+        run_action(chosen)
 
     def installed_panel(self, tab: str, row: Any) -> None:
         self.shop.run(["info", row.id, "--tab", tab])
@@ -266,7 +272,7 @@ class Browser:
         if scope is None:
             return
         if entry.includes:                  # asks which ones, takes the client once and signs in once
-            self.shop.install_set(entry, make_args(scope=scope), [])
+            self.shop.install_set(entry, make_args(scope=scope), [], told=True)       # the setup stands above the menu
             return
         env = self.ask_keys(entry)
         if env is None:

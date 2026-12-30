@@ -59,6 +59,10 @@ class Setup:
     reason: str = ""          # why it cannot be used from Axon yet
     try_tool: str = ""        # a read-only tool without inputs, called once after a sign-in to see that it works
 
+    def page(self) -> str:
+        """Where the setup starts: the first address in its steps."""
+        return next((found[0].rstrip(".,)") for step in self.steps if (found := re.search(r"https://\S+", step))), "")
+
     def note(self) -> str:
         """The same in one line, for lists that show a note (dashboard, side panel)."""
         if not self.usable:

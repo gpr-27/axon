@@ -177,7 +177,7 @@ def person(google, workspace: Path, monkeypatch, tmp_path: Path):
     def run(*words: str, picks: str = "", answers: str | None = str(client)) -> str:
         said: list[str] = []
         typed = iter([picks, answers])
-        ask = {} if answers is None else {"ask_line": lambda q: next(typed), "ask_secret": lambda q: pytest.fail("the file has the secret")}
+        ask = {} if answers is None else {"ask_line": lambda q: "n" if "in your browser" in q else next(typed), "ask_secret": lambda q: pytest.fail("the file has the secret")}
         Marketplace(workspace, out=lambda line: said.append(line) or print(line), **ask).run(list(words))
         return "\n".join(said)
     run.client = client
@@ -214,6 +214,15 @@ def test_one_client_and_one_sign_in_connect_every_google_connector(google, works
     assert SECRET not in text and SECRET not in specs(workspace)["gmail"].source.read_text() and "access-1" not in text
     assert os.name == "nt" or auth_store_path().stat().st_mode & 0o077 == 0
     assert json.loads(person.client.read_text())["installed"]["client_id"] == ID        # the file is only read
+
+
+def test_the_setup_page_is_opened_for_you(workspace: Path, monkeypatch) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr(oauth.webbrowser, "open", opened.append)
+    answers = iter(["y", "", "/no/such/file.json"])
+    shop = Marketplace(workspace, out=lambda line: None, ask_line=lambda q: next(answers), ask_secret=lambda q: "")
+    assert shop.run(["install", "google-workspace"]).code == 1
+    assert len(opened) == 1 and opened[0].startswith("https://console.cloud.google.com/auth/") and opened[0].endswith("isAgent=true")
 
 
 def test_each_connector_renews_the_sign_in_by_itself(google, workspace: Path, person) -> None:
@@ -332,7 +341,7 @@ def test_the_keyboard_browser_takes_the_file_and_installs_the_set(google, worksp
     monkeypatch.setattr(browser, "choose_action", lambda title, actions, **k: said.append([a.label for a in actions]))
     said: list = []
     guided.entry_panel("connectors", whole)                                 # a set is no server: nothing to test or to switch
-    assert said == [["Install", "Back"]]
+    assert said == [["Open the setup page", "Install", "Back"]]
 
 
 def test_a_client_file_dragged_into_the_terminal_is_found(tmp_path: Path, monkeypatch) -> None:

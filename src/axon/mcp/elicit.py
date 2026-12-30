@@ -173,6 +173,9 @@ def terminal_elicitation(server: str, params: dict[str, Any], *, ask: Callable[[
             return {"action": "accept", "content": content}
         except (EOFError, KeyboardInterrupt):
             return {"action": "cancel"}
+        finally:
+            if live:
+                say("")                                       # what happens next is a block of its own
 
 
 def _choices(field: dict[str, Any]) -> dict[str, Any]:

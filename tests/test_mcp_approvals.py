@@ -80,7 +80,7 @@ def test_the_terminal_shows_the_choices_and_nothing_typed_before_counts(monkeypa
     said: list[str] = []
     dialog = elicit.with_hooks(lambda server, params: elicit.terminal_elicitation(server, params, out=lambda m: (said.append(m), steps.append("text"))))
     assert dialog("mail", {"message": "**To:** dana\x1b[2Jevil", "requestedSchema": form}) == {"action": "accept", "content": {"c": "NO"}}
-    assert steps[-2:] == [("Send it?", [("Yes", "Yes"), ("No", "N\x1b[1mo")]), "text"] and steps[-3] == "flush" and steps[-4] == "text"
+    assert steps[-5:] == ["text", "flush", ("Send it?", [("Yes", "Yes"), ("No", "N\x1b[1mo")]), "text", "text"] and said[-1] == ""
     assert "\x1b" not in "".join(said) and "  To: danaevil" in said
 
 

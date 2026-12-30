@@ -135,7 +135,7 @@ def test_the_terminal_asks_for_both_and_hides_only_the_secret(workspace: Path) -
     seen, hidden = [], []
     code, _ = shop(["install", "slack"], workspace, ask_line=lambda q: seen.append(q) or "1.2",
                    ask_secret=lambda q: hidden.append(q) or "s")
-    assert code == 0 and "SLACK_MCP_CLIENT_ID" in seen[0] and "SLACK_MCP_CLIENT_SECRET" in hidden[0]
+    assert code == 0 and "in your browser" in seen[0] and "SLACK_MCP_CLIENT_ID" in seen[1] and "SLACK_MCP_CLIENT_SECRET" in hidden[0]
 
 
 def test_one_google_client_is_reused_for_the_next_connector(workspace: Path) -> None:
