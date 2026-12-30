@@ -309,10 +309,20 @@ here (or under `AXON_HOME`). Nothing is deleted automatically.
 | `files/` | list of files uploaded to a provider |
 | `bug-reports/` | saved bug reports |
 | `memory-history` | every change to the global memory |
+| `vault-index.json` | names of the saved keys, no values |
 | `vault.json` | saved keys (owner-only) |
 | `vault.enc` | saved keys, encrypted (owner-only) |
 | `vault-backup` | earlier copies of the saved keys (owner-only) |
 | `memory-backup/<timestamp>/` | memory notes as they were before a change in how they are stored (never deleted) |
+| `loop.md` | your default prompt for `/loop` |
+| `schedule/`, `batches/`, `evals/` | scheduled tasks, `/batch` requests and `axon eval` results |
+| `wt/` | separate copies of your repository that subagents work in |
+| `usage-backups/`, `agents-history/` | copies of `usage.jsonl` from before you cleared it; earlier versions of your subagents |
+| `trusted-folders.json`, `mode-notice-shown` | folders you said you trust; that a note was shown |
+| `dashboard-secret.json`, `browser_token` | sign-ins of the app in the browser and of the Chrome extension (owner-only) |
+| `browser_profile.json` | your details for filling in web forms (owner-only) |
+| `browser_workspace/`, `browser_shots/`, `browser_chats/`, `browser_recipes/` | what browser tasks work on and save |
+| `browser_daemon.json`, `browser_stopped`, `browser_native_host.sh` | the running browser bridge, that you stopped it, and what Chrome starts |
 | `backup/<timestamp>/` | originals kept by migrations (never deleted); `migrations/` holds the done-markers |
 | `projects/index.json` | all projects: name, path, last opened, sessions, size (`axon projects`) |
 
@@ -340,6 +350,8 @@ character replaced by `-`. Each project folder has its own `README.md`.
 | `library/<type>/<name>/` | a copy of every version of every skill, agent, command, memory, rule, prompt and AXON.md, kept even after the original is edited or deleted (`/library`, `axon library`) |
 | `memory/` | project memory (private): `<slug>.md` files + `MEMORY.md` index, saved by you or the model (`/memory`) |
 | `memory-trash/<scope>/` | overwritten or deleted project/repo memories (`/memory restore`); never pruned |
+| `semindex/`, `archived.json` | search index of your code; chats you archived in the app |
+| `traces/`, `outputs/`, `checkpoints/`, `todos/`, `screen/`, `exports/`, `debug/`, `worktrees/` | folders of older versions |
 | `plans/` | plan-mode files |
 | `trash/` | deleted sessions: the whole session folder (`/restore` lists and restores them) |
 | `tips.json` | cached usage tips |

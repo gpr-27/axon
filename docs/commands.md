@@ -1111,7 +1111,7 @@ Tasks run only while Axon is open (this terminal or the app).
 | `/status` |  | Version, model, mode, trace, session, cost, storage |
 | `/statusbar` |  | Show the live status bar, or toggle it |
 | `/statusline` |  | Custom status line command under the prompt |
-| `/storage` |  | Show everything Axon stores in ~/.axon, with sizes and leftovers |
+| `/storage` |  | Show everything Axon stores in ~/.axon under the headings of its README, with sizes, chat titles and leftovers |
 | `/suggestions` |  | Show a guess of your next message as ghost text in the empty prompt (Tab accepts it) |
 | `/terminal-setup` |  | Set up Shift+Enter for newlines in your terminal |
 | `/theme` |  | Colour theme: auto \| axon \| axon-light \| dark \| light \| high-contrast \| mono |

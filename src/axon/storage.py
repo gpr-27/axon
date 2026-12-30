@@ -682,6 +682,23 @@ HOME_ENTRIES: dict[str, str] = {
     "memory-backup": "memory notes as they were before the first import", "memory-history": "every change to the global memory",
     "exports": "/memory export files", "vault.json": "saved keys (owner-only)", "vault.enc": "saved keys, encrypted (owner-only)",
     "vault-backup": "earlier copies of the saved keys (owner-only)",
+    "vault-index.json": "names of the saved keys, no values",
+    "loop.md": "your default prompt for /loop",
+    "schedule": "scheduled tasks and their runs",
+    "batches": "batches of requests sent with /batch",
+    "evals": "results of axon eval",
+    "wt": "separate copies of your repository that subagents work in",
+    "usage-backups": "copies of usage.jsonl from before you cleared it",
+    "agents-history": "earlier versions of your subagents",
+    "trusted-folders.json": "folders you said you trust",
+    "mode-notice-shown": "that the note about permission modes was shown",
+    "dashboard-secret.json": "sign-in of the app in the browser (owner-only)",
+    "browser_token": "sign-in between Axon and its Chrome extension (owner-only)",
+    "browser_profile.json": "your name and details for filling in web forms (owner-only)",
+    "browser_workspace": "the folder browser tasks work in", "browser_shots": "screenshots from browser tasks",
+    "browser_chats": "chats of the Chrome side panel", "browser_recipes": "saved browser tasks",
+    "browser_daemon.json": "where the running browser bridge listens", "browser_stopped": "that you stopped the browser bridge",
+    "browser_native_host.sh": "what Chrome starts to reach Axon (Chrome knows it by this path)",
 }
 LEGACY_HOME_ENTRIES: dict[str, str] = {
     "sessions": "legacy flat transcripts (moved into projects/ at startup)",
@@ -695,6 +712,10 @@ PROJECT_ENTRIES: dict[str, str] = {
     "activity.jsonl": "append-only journal", "sessions": "one folder per chat session",
     "memory": "auto memory", "plans": "plan-mode files", "trash": "deleted sessions (restorable)",
     "library": "every version of skills, agents, commands, memory",
+    "semindex": "search index of your code", "archived.json": "chats you archived in the app",
+    "traces": "legacy traces", "outputs": "legacy tool outputs", "checkpoints": "legacy checkpoints", "todos": "legacy todo lists",
+    "screen": "legacy terminal copies", "exports": "legacy /export files", "debug": "legacy debug logs",
+    "worktrees": "legacy copies of the repository that subagents worked in",
 }
 SESSION_ENTRIES: dict[str, str] = {
     "session.jsonl": "full transcript", "subagents": "subagent transcripts and traces",
@@ -705,7 +726,24 @@ SESSION_ENTRIES: dict[str, str] = {
     "writer.lease.lock": "lets one process at a time take the writer lease (empty)",
     "todos.json": "todo list", "exports": "/export files", "debug.log": "--debug log",
     "legacy": "files kept by relayout when names clashed",
+    "README.md": "generated guide to this chat",
+    "children": "commands of this chat that are still running, so they can be stopped after a crash",
+    "web-events.jsonl": "what the app showed, to show it again", "web-events-blobs": "large parts of web-events.jsonl",
+    "agent_pins.json": "which version of a subagent this chat uses",
+    "dropped": "tool results you took out of the conversation with /context",
 }
+# Headings of /storage, in the order of the home README. A name in none of them is listed under "Everything else".
+HOME_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Your settings", ("README.md", "settings.json", "settings.local.json", "config.toml", "keybindings.json", "statusline.py",
+                       "AXON.md", "rules", "agents", "commands", "skills", "plugins", "output-styles", "prompts", "mcp.json", "loop.md")),
+    ("Your chats", ("projects", "history.jsonl", "pastes", "trash", "usage.jsonl", "usage-backups", "files", "sessions")),
+    ("What ran in the background", ("logs", "run", "schedule", "batches", "wt", "evals")),
+    ("Keys and sign-ins", (".env", "mcp-auth.json", "vault.json", "vault.enc", "vault-index.json", "vault-backup", "encryption.salt",
+                           "browser_token", "dashboard-secret.json", "phone-devices.json", "phone-devices.json.lock", "phone-tls.pem",
+                           "browser_profile.json")),
+    ("Memory", ("memory", "memory.db", "memory.db-shm", "memory.db-wal", "memory.lock", "memory-trash", "memory-backup",
+                "memory-history", "agent-memory", "exports")),
+)
 # Every file Axon keeps a key, token or sign-in in, relative to the home folder. This is the only such list: the path
 # checks, the search tools, the sandbox and the file modes all read it, so add a new secret file here and nowhere else.
 SECRET_HOME_FILES = (".env", "mcp-auth.json", "settings.local.json", "browser_token", "dashboard-secret.json",
@@ -976,11 +1014,33 @@ def _session_orphans(sessions_root: Path) -> list[dict[str, Any]]:
     return orphans
 
 
+def chat_title(folder: Path) -> str:
+    """The title of the chat in a session folder, else its first prompt, as one printable line; "" when unreadable."""
+    from axon.session.activity import redact_text
+    from axon.session.store import _scan
+    try:
+        s = _scan(folder / SESSION_FILE, "")
+    except Exception:
+        return ""
+    line = " ".join(redact_text(s.custom_title or s.first_prompt).split())
+    return "".join(c for c in line if c.isprintable())[:60]
+
+
+_CHATS_SHOWN = 20
+
+
 def _project_row(project: Path) -> dict[str, Any]:
     size, files = _tree_size(project)
+    chats: list[tuple[float, Path]] = []
+    with contextlib.suppress(OSError):
+        for f in (project / "sessions").glob(f"[!_.]*/{SESSION_FILE}"):
+            chats.append((f.stat().st_mtime, f.parent))
+    chats.sort(reverse=True)
+    orphans = [dict(o, title=chat_title(project / "sessions" / o["session"])) for o in _session_orphans(project / "sessions")]
     return {"key": project.name, "path": str(project), "bytes": size, "files": files,
-            "entries": _entries(project, PROJECT_ENTRIES),
-            "session_orphans": _session_orphans(project / "sessions")}
+            "entries": _entries(project, PROJECT_ENTRIES), "session_orphans": orphans,
+            "chats": [{"id": d.name, "title": chat_title(d), "bytes": _tree_size(d)[0]} for _, d in chats[:_CHATS_SHOWN]],
+            "older_chats": max(0, len(chats) - _CHATS_SHOWN)}
 
 
 def _exposed_secrets(home: Path) -> list[str]:
@@ -1029,19 +1089,31 @@ def _entry_line(row: dict[str, Any], indent: str, width: int) -> str:
     return f"{indent}{name:<{width}} {_fmt_bytes(row['bytes']):>9}  {row['note']}{flag}"
 
 
+def _project_lines(project: dict[str, Any]) -> list[str]:
+    lines = [f"  projects/{project['key']}  ({_fmt_bytes(project['bytes'])}, {project['files']} files)"]
+    lines += [_entry_line(row, "    ", 20) for row in project["entries"]]
+    lines += [f"    sessions/{c['id']}  {_fmt_bytes(c['bytes'])}  {c['title']}".rstrip() for c in project["chats"]]
+    if project["older_chats"]:
+        lines.append(f"    and {project['older_chats']} older chats")
+    for row in project["session_orphans"]:
+        flag = _STATUS_FLAGS.get(row["status"], "")
+        title = f"  ({row['title']})" if row["title"] else ""
+        lines.append(f"    sessions/{row['session']}/{row['name']}  {_fmt_bytes(row['bytes'])}{flag}{title}")
+    return lines
+
+
 def render_storage_tree(tree: dict[str, Any] | None = None) -> str:
-    """Plain-text tree for ``/storage`` and ``/doctor``: sizes, notes and flags for orphans."""
+    """Plain text for ``/storage`` and ``/doctor``: what is in the Axon home, under the headings of its README."""
     t = tree if tree is not None else storage_tree()
     lines = [f"{t['home']}  ({_fmt_bytes(t['bytes'])})"]
-    for row in t["entries"]:
-        lines.append(_entry_line(row, "  ", 22))
-    for project in t["projects"]:
-        lines.append(f"  projects/{project['key']}  ({_fmt_bytes(project['bytes'])}, {project['files']} files)")
-        for row in project["entries"]:
-            lines.append(_entry_line(row, "    ", 20))
-        for row in project["session_orphans"]:
-            flag = _STATUS_FLAGS.get(row["status"], "")
-            lines.append(f"    sessions/{row['session']}/{row['name']}  {_fmt_bytes(row['bytes'])}{flag}")
+    group_of = {name: heading for heading, names in HOME_GROUPS for name in names}
+    for heading in (*(h for h, _ in HOME_GROUPS), "Everything else"):
+        body = [_entry_line(row, "  ", 22) for row in t["entries"] if group_of.get(row["name"], "Everything else") == heading]
+        if heading == "Your chats":
+            for project in t["projects"]:
+                body += _project_lines(project)
+        if body:
+            lines += ["", heading, *body]
     for path in t["exposed_secrets"]:
         lines.append(f"! {path} is readable by other users - run: chmod 600 {path}")
     return "\n".join(lines)
