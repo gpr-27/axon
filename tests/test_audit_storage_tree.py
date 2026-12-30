@@ -130,6 +130,6 @@ def test_tree_groups_and_names_the_chats(home):
     for name in (".env", "settings.json", "stray.txt"):
         (home / name).write_text("{}")
     text = storage.render_storage_tree()
-    assert text.index("Your settings") < text.index("Your chats") < text.index("Keys and sign-ins") < text.index("Everything else")
+    assert text.index("Your chats") < text.index("Your settings") < text.index("Keys and sign-ins") < text.index("Everything else")
     assert "sessions/session_1" in text and "Fix the build".lower() in text.lower() and "\x1b" not in text
     assert storage.storage_tree()["projects"][0]["session_orphans"] == []

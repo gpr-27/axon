@@ -286,57 +286,70 @@ CHATS_SHOWN = PROJECTS_SHOWN = 50
 SCAN_NOW = 20                   # chats a start lists at once
 
 _HOME_INTRO = {
-    "Your settings": "You may edit these. Axon reads them when it starts.",
-    "Your chats": "",
+    "Your chats": "A project's page lists its chats. Every chat has a folder with a `README.md`: what you asked, what you "
+        "uploaded, what ran beside it, what was remembered and which files it changed. `chat.json` says the same for programs.",
     "What ran in the background": "Every start and end of a subagent, a background command or a watch is one line in "
         "`logs/background.log`. Each chat's `README.md` has its own list, and `/tasks` shows what is running now.",
+    "Memory": "What Axon remembers about you, for all projects. A project's own memory is in its project folder. `/memory` "
+        "shows and changes both.",
+    "Your settings": "You may edit these. Axon reads them when it starts.",
     "Keys and sign-ins": "Secrets, readable only by you. Never share or commit them. The sign-ins of the app in the browser "
         "and of the Chrome extension, the paired phones and the folders you trust are in `state/`.",
-    "Memory": "What Axon remembers. `/memory` shows and changes it. A project's own memory is in its project folder.",
     "Everything else": "Axon's own files. You can leave them alone.",
 }
 
 
 def _names(entries: dict[str, str], names: list[str]) -> list[str]:
-    return ["| Name | What it is |", "|---|---|", *(f"| `{n}` | {entries[n]} |" for n in names)]
+    return ["| Name | What it is |", "|---|---|", *(f"| `{n}` | {entries[n]} |" for n in names)] if names else []
 
 
-def render_home_readme(projects: dict[str, Any] | None = None) -> str:
-    """The guide to the whole ~/.axon folder, for a person who has never seen it. No counts of sizes or times of
-    writing: it changes only when the projects do."""
+def _day(iso: Any) -> str:
+    """The day of a stored time (UTC), as the person's calendar has it."""
+    try:
+        t = datetime.fromisoformat(str(iso)).astimezone()
+    except ValueError:
+        return ""
+    return f"{t.day} {t:%b %Y}"
+
+
+def render_home_readme(projects: dict[str, Any] | None = None, present: set[str] | None = None) -> str:
+    """The guide to the whole ~/.axon folder, for a person who has never seen it. *present*: what is in there now (None:
+    everything Axon ever makes). No sizes and no times of writing: it changes only when the folder or the projects do."""
     from axon.session.guide import code, md
     groups = dict(storage.HOME_GROUPS)
-    grouped = {n for names in groups.values() for n in names}
+    grouped = {n for names in groups.values() for n in names} | {"README.md"}
     groups["Everything else"] = tuple(n for n in storage.HOME_ENTRIES if n not in grouped)
     out = ["# Your Axon folder", "",
            "Axon keeps everything it records here (or in the folder `AXON_HOME` names). Nothing leaves your computer from "
            "here, and nothing is deleted on its own. `/storage` shows the same folder with sizes."]
     for heading, names in groups.items():
-        out += ["", f"## {heading}", ""]
-        if _HOME_INTRO.get(heading):
-            out += [_HOME_INTRO[heading], ""]
+        known = [n for n in names if n in storage.HOME_ENTRIES]
+        here = [n for n in known if present is None or n in present]
+        if not here and heading != "Your settings":
+            continue
+        out += ["", f"## {heading}", "", _HOME_INTRO[heading], ""]
         if heading == "Your chats":
             rows = sorted((projects or {}).items(), key=lambda kv: str(kv[1].get("last_opened") or ""), reverse=True)
             if rows:
                 out += ["| Project | Folder on your computer | Last opened | Chats |", "|---|---|---|---|"]
                 out += [f"| [{md(p.get('name') or key)}](projects/{quote(key)}/README.md) | {code(str(p.get('workspace') or '?'))} "
-                        f"| {str(p.get('last_opened') or '')[:10]} | {int(p.get('sessions') or 0)} |" for key, p in rows[:PROJECTS_SHOWN]]
+                        f"| {_day(p.get('last_opened'))} | {int(p.get('sessions') or 0)} |" for key, p in rows[:PROJECTS_SHOWN]]
                 if len(rows) > PROJECTS_SHOWN:
                     out += ["", f"{len(rows) - PROJECTS_SHOWN} older projects: `axon projects`."]
-                out += [""]
-            out += ["`projects/index.json` is the same list for programs."]
-            out += ["", "### Per project: `projects/<key>/`", "",
-                    "`<key>` is the project's folder path with other characters turned into `-`. Its `README.md` lists its chats.", ""]
-            current = [n for n, note in storage.PROJECT_ENTRIES.items() if not note.startswith("legacy")]
-            out += _names(storage.PROJECT_ENTRIES, current)
-            out += ["", "Folders of older versions: " + ", ".join(f"`{n}/`" for n in storage.PROJECT_ENTRIES if n not in current) + ".",
-                    "", "### One chat: `projects/<key>/sessions/<id>/`", "",
-                    "Everything of one chat is in its own folder. Start with its `README.md`. "
-                    "`/resume <id>` opens it again; `/delete` moves it to `trash/`.", ""]
-            out += _names(storage.SESSION_ENTRIES, list(storage.SESSION_ENTRIES))
-            out += ["", "Saved tool output is in `outputs/`, the whole chat in `session.jsonl`.", ""]
-        out += _names(storage.HOME_ENTRIES, [n for n in names if n in storage.HOME_ENTRIES])
-    out += ["", "## Keeping, backing up, deleting", "",
+                out += ["", "`projects/index.json` is the same list for programs.", ""]
+        out += _names(storage.HOME_ENTRIES, here)
+        missing = [n for n in known if n not in here]
+        if heading == "Your settings" and missing:
+            out += [*([""] if here else []), "Not there yet: " + ", ".join(f"`{n}` ({storage.HOME_ENTRIES[n]})" for n in missing) + "."]
+    current = [n for n, note in storage.PROJECT_ENTRIES.items() if not note.startswith("legacy")]
+    out += ["", "## In a project's folder", "",
+            "`projects/<key>/`, where `<key>` is the path of your folder with other characters turned into `-`.", "",
+            *_names(storage.PROJECT_ENTRIES, current), "",
+            "Folders of older versions: " + ", ".join(f"`{n}/`" for n in storage.PROJECT_ENTRIES if n not in current) + ".",
+            "", "## In a chat's folder", "",
+            "`projects/<key>/sessions/<id>/`. A chat has only what it needed. `/resume <id>` opens it again; `/delete` moves it to `trash/`.", "",
+            *_names(storage.SESSION_ENTRIES, list(storage.SESSION_ENTRIES)),
+            "", "## Keeping, backing up, deleting", "",
             "- Kept: everything, for good. Set `cleanup_period_days` above 0 to remove chats older than that many days "
             "when Axon starts. The journal, memory and trash are never removed.",
             "- Deleted chats go to `projects/<key>/trash/`; `/restore` brings one back.",
@@ -347,7 +360,7 @@ def render_home_readme(projects: dict[str, Any] | None = None) -> str:
 
 
 def recent_chats(project: Path, limit: int = CHATS_SHOWN) -> list[dict[str, Any]]:
-    """The newest chats of the project folder, read the way /resume reads them: {id, title, when, messages}."""
+    """The newest chats of the project folder, read the way /resume reads them: {id, title, when, messages, guide}."""
     from axon.session.guide import encrypted, one_line
     from axon.session.store import _scan
     found = []
@@ -359,7 +372,8 @@ def recent_chats(project: Path, limit: int = CHATS_SHOWN) -> list[dict[str, Any]
         try:
             s = _scan(f, "")
             title = "Encrypted chat" if encrypted() else one_line(s.custom_title or s.first_prompt or "New chat", 80)
-            out.append({"id": f.parent.name, "title": title, "when": stamp, "messages": s.count})
+            out.append({"id": f.parent.name, "title": title, "when": stamp, "messages": s.count,
+                        "guide": (f.parent / "README.md").is_file()})
         except Exception:
             continue
     return out
@@ -374,14 +388,14 @@ def render_project_readme(info: dict[str, Any]) -> str:
     chats = ""
     if info.get("chats"):
         rows = "\n".join(f"| {time.strftime('%d %b %Y, %H:%M', time.localtime(c['when']))} | "
-                         f"[{md(c['title'])}](sessions/{quote(c['id'])}/) | {c['messages']} |" for c in info["chats"])
+                         f"[{md(c['title'])}](sessions/{quote(c['id'])}/{'README.md' if c.get('guide') else ''}) | {c['messages']} |"
+                         for c in info["chats"])
         chats = f"## Newest chats\n\n| Last used | Chat | Messages |\n|---|---|---|\n{rows}\n\n## Files\n\n"
     return f"""# {info.get('name', 'project')}
 
-Axon data for `{info.get('workspace', '')}` (generated; updated when these facts change).
+What Axon keeps about `{info.get('workspace', '')}`. Axon writes this page and updates it when something changes.
 
-- Project key: `{info.get('key', '')}`
-{git}- Sessions: {info.get('sessions', 0)} · memory files: {info.get('memory_files', 0)} · screen logs: {info.get('screen_logs', 0)} · trashed sessions: {info.get('trash', 0)}
+{git}- Chats: {info.get('sessions', 0)} · memories: {info.get('memory_files', 0)} · deleted chats: {info.get('trash', 0)}
 
 {chats}| Path | What it is |
 |---|---|
@@ -410,20 +424,30 @@ def refresh_project_readme(workspace: Path) -> bool:
         return False
 
 
+def refresh_guides(workspace: Path) -> None:
+    """A chat started, ended, was renamed, deleted or restored: its project's guide, the list of projects and the guide of the
+    whole folder say so."""
+    refresh_project_readme(workspace)
+    with contextlib.suppress(Exception):
+        update_index()
+        write_readmes()
+
+
 def write_readmes(workspace: Path | None = None) -> list[Path]:
-    """Regenerate ~/.axon/README.md and the project README when their content changed."""
+    """Regenerate the project README and ~/.axon/README.md when their content changed."""
     written: list[Path] = []
     home = storage.ensure_dir(storage.axon_home())
+    if workspace is not None:
+        pdir = storage.project_dir(Path(workspace))
+        if session_count(pdir) > SCAN_NOW:
+            # Reading 50 transcripts takes over 50 ms: not before the first prompt.
+            threading.Thread(target=refresh_project_readme, args=(Path(workspace),), name="axon-chat-list", daemon=True).start()
+        elif refresh_project_readme(Path(workspace)):
+            written.append(pdir / "README.md")
     projects = _read_json(index_path()).get("projects")
-    if write_if_changed(home / "README.md", render_home_readme(projects if isinstance(projects, dict) else None)):
+    here = {p.name for p in home.iterdir()}
+    if write_if_changed(home / "README.md", render_home_readme(projects if isinstance(projects, dict) else None, here)):
         written.append(home / "README.md")
-    if workspace is None:
-        return written
-    if session_count(storage.project_dir(Path(workspace))) > SCAN_NOW:
-        # Reading 50 transcripts takes over 50 ms: not before the first prompt.
-        threading.Thread(target=refresh_project_readme, args=(Path(workspace),), name="axon-chat-list", daemon=True).start()
-    elif refresh_project_readme(Path(workspace)):
-        written.append(storage.project_dir(Path(workspace)) / "README.md")
     return written
 
 
@@ -732,6 +756,6 @@ def startup(workspace: Path) -> dict[str, Any]:
 
 __all__ = [
     "UNSORTED", "project_name", "project_root", "git_info", "project_info", "touch_project", "update_index",
-    "index_path", "render_home_readme", "render_project_readme", "write_readmes", "refresh_project_readme", "write_if_changed",
+    "index_path", "render_home_readme", "render_project_readme", "write_readmes", "refresh_project_readme", "refresh_guides", "write_if_changed",
     "migrate_legacy_sessions", "migrate_legacy_root_dirs", "claim_old_chats", "startup", "session_count", "dir_size",
 ]

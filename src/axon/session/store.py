@@ -373,9 +373,17 @@ class _Summary:
     cost: float = 0.0
 
 
+_CHIPS_RE = re.compile(r"\[(?:Image #\d+|File #\d+: ([^\],]*)[^\]]*|Pasted text #\d+[^\]]*)\][ \t]*")
+
+
+def without_chips(text: str) -> str:
+    """The words of a message without the marks of what was attached; the names of the files when there are no words."""
+    return _CHIPS_RE.sub("", text).strip() or ", ".join(dict.fromkeys(m.group(1) or "Picture" for m in _CHIPS_RE.finditer(text)))
+
+
 def clean_session_topic(text: str) -> str:
     """Extract a clean, human-friendly topic string from prompt text."""
-    t = re.sub(r"```[\s\S]*?```", "", text)
+    t = re.sub(r"```[\s\S]*?```", "", without_chips(text))
     t = re.sub(r"`[^`]*`", "", t)
     t = re.sub(r"[*_#~>]", "", t)
     t = re.sub(r"^[!\/@\-\*\d\.\s]+", "", t).strip()
@@ -454,7 +462,7 @@ def _scan(path: Path, default_model: str | None) -> _Summary:
                 texts = [str(b["text"]).strip() for b in txt if isinstance(b, dict) and b.get("text")]
             for tx in filter(None, map(without_notices, texts)):
                 if not s.first_prompt:
-                    s.first_prompt = tx.splitlines()[0].strip()[:48]
+                    s.first_prompt = (without_chips(tx) or tx).splitlines()[0].strip()[:48]
                 if len(s.user_prompts) < 8:
                     s.user_prompts.append(tx)
                 s.last_msg = tx.splitlines()[-1].strip()[:65]
@@ -825,10 +833,10 @@ class SessionStore:
         return clean_tag
 
     def _list_chats(self) -> None:
-        """The project's README lists the chats by name: a rename, delete or restore changes it."""
+        """The guides in ~/.axon list the chats by name: a rename, delete or restore changes them."""
         if not self._explicit_dir:
-            from axon.session.layout import refresh_project_readme
-            refresh_project_readme(self.workspace)
+            from axon.session.layout import refresh_guides
+            refresh_guides(self.workspace)
 
     def is_starred(self, session_id: str | None = None) -> bool:
         sid = session_id or self.active_session_id

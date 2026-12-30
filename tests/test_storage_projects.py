@@ -72,12 +72,12 @@ def test_readmes_are_pure_and_written_only_on_change(tmp_path: Path, isolate_use
     home_text = layout.render_home_readme()
     assert home_text == layout.render_home_readme()
     for needle in ("activity.jsonl", "screen.log", "trash/", "outputs/", "session.jsonl", "cleanup_period_days", "axon purge",
-                   "/restore", "projects/index.json", "Your settings", "Per project"):
+                   "/restore", "Your settings", "In a project's folder"):
         assert needle in home_text, needle
     info = {"name": "shop", "key": "k", "workspace": "/w/shop", "sessions": 3, "memory_files": 1,
             "screen_logs": 2, "trash": 0, "git_remote": "r", "git_branch": "main"}
     proj = layout.render_project_readme(info)
-    assert proj.startswith("# shop") and "Sessions: 3" in proj and "/w/shop" in proj
+    assert proj.startswith("# shop") and "Chats: 3" in proj and "/w/shop" in proj
     assert layout.render_project_readme(info) == proj
     repo = _repo(tmp_path)
     written = layout.write_readmes(repo)

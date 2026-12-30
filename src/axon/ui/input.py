@@ -96,7 +96,7 @@ def highlight_prompt_syntax(text: str, allow_prefix: bool = True) -> str:
         name, sep, rest = text.partition(" ")
         return f"{MINT}{BOLD}{name}{RST}{WHITE}{sep}{rest}{RST}"
     base = f"{RST}{WHITE}"
-    styled = re.sub(r"(\[Image\s*#\d+\])", f"{CYAN}{BOLD}\\1{base}", text)
+    styled = CHIP_RE.sub(f"{CYAN}{BOLD}\\g<0>{base}", text)
     styled = re.sub(r"((?<![\w])@[\w\-./\\:]+)", f"{CYAN}{UNDER}\\1{base}", styled)
     styled = re.sub(r"(`[^`]+`)", f"{TEAL}\\1{base}", styled)
     styled = re.sub(r"(\"[^\"\n]*\"|'[^'\n]*')", f"{PRIMARY}\\1{base}", styled)
@@ -413,7 +413,8 @@ def add_history(text: str, session_id: str = "", pastes: dict[int, str] | None =
         pass
     if text in _CLEARED_DRAFTS:
         _CLEARED_DRAFTS.remove(text)                 # sent after all: an ordinary history entry from now on
-        _SESSION_HISTORY.remove(text)
+        if text in _SESSION_HISTORY:
+            _SESSION_HISTORY.remove(text)
     if not _SESSION_HISTORY or _SESSION_HISTORY[-1] != text:
         _SESSION_HISTORY.append(text)
     try:
@@ -647,6 +648,7 @@ _SLASH_RE = re.compile(r"(?:^|\s)/([\w:.-]*)$")
 _AT_RE = re.compile(r"(?:^|\s)@([^\s]*)$")
 PASTE_MERGE_SECONDS = 1.0  # pieces of one paste arrive back to back
 PASTE_CHIP_RE = re.compile(r"\[Pasted text #(\d+)(?: \+\d+ lines)?\]")
+CHIP_RE = re.compile(r"\[(?:Image #\d+|File #\d+: [^\]\n]*|Pasted text #\d+(?: \+\d+ lines)?)\]")      # one thing: coloured and deleted whole
 LARGE_PASTE_CHARS = 1200
 LARGE_PASTE_LINES = 12
 
@@ -760,6 +762,8 @@ class EditorState:
             return
         if self._insert_drop(text):
             return
+        if CHIP_RE.fullmatch(text):              # a picture's path that became its chip: a space like after any dropped file
+            text += " "
         lines = text.count("\n") + 1
         if len(text) >= LARGE_PASTE_CHARS or lines > LARGE_PASTE_LINES:
             n = max(self.pastes, default=0) + 1
@@ -833,9 +837,9 @@ class EditorState:
     def backspace(self) -> None:
         if self.pos > 0:
             self._snapshot()
-            # Delete a whole paste chip at once.
+            # Delete a whole chip at once.
             m = None
-            for m in PASTE_CHIP_RE.finditer(self.buf):
+            for m in CHIP_RE.finditer(self.buf):
                 if m.end() == self.pos:
                     break
             else:
@@ -848,8 +852,8 @@ class EditorState:
     def delete(self) -> None:
         if self.pos < len(self.buf):
             self._snapshot()
-            # A paste chip starting at the cursor goes as a whole (like backspace at its end).
-            m = PASTE_CHIP_RE.match(self.buf, self.pos)
+            # A chip starting at the cursor goes as a whole (like backspace at its end).
+            m = CHIP_RE.match(self.buf, self.pos)
             self.buf = self.buf[:self.pos] + self.buf[(m.end() if m else self.pos + 1):]
             self._changed()
 

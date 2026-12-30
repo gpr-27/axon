@@ -249,6 +249,17 @@ def test_a_chat_opened_again_keeps_its_messages_and_says_what_was_cut_off(home, 
     assert text.count(f"| {guide.CLOSED} |") == 2 and "long job" in text and "other job" in text
 
 
+def test_the_name_of_a_chat_is_its_words_not_what_was_attached(home, tmp_path):
+    from axon.agent.loop import heuristic_title
+    given = "[Image #1] [File #1: march.csv, 0.1 KB, saved at /x/001-march.csv] why are three rows late?"
+    agent, sid = chat(tmp_path, given)
+    say(agent, given)
+    guide.note(agent)
+    assert readme(agent, sid).startswith("# why are three rows late?\n") and data(agent, sid)["title"] == "why are three rows late?"
+    assert agent.session.list_recent()[0].first_prompt == "why are three rows late?"
+    assert heuristic_title(given) == "Why are three rows late" and heuristic_title("[Image #1]") == "Picture"
+
+
 def test_only_the_newest_fifty_messages_are_shown(home, tmp_path):
     agent, sid = chat(tmp_path)
     for n in range(60):
@@ -332,17 +343,18 @@ def test_chat_json_holds_the_same_facts_in_a_set_order(home, tmp_path):
     guide.note(agent)
     view = data(agent, sid)
     assert list(view) == ["title", "project", "folder", "started", "last_message", "open_again", "model", "messages",
-                          "uploads", "background", "memories", "files_changed", "tokens", "cost"]
+                          "uploads", "background", "memories", "files_changed", "tokens", "cost_usd"]
     assert list(view["messages"][0]) == ["number", "at", "text"]
     assert list(view["uploads"][0])[:5] == ["number", "kind", "name", "file", "sent_with"]
     assert list(view["background"][0]) == ["id", "kind", "what", "started", "ended", "state", "took", "output"]
     assert {(f["path"], f["how"]) for f in view["files_changed"]} == {("a.py", "edited"), ("gone.py", "deleted"), ("new.py", "created")}
     assert [(m["action"], m["text"], m["file"]) for m in view["memories"]] == [
         ("saved", "uses make", "project-notes/build.md"), ("saved", "tests need a key", "project memory")]
-    assert view["model"] == "m-1" and view["tokens"] == {"input": 10, "output": 5} and view["cost"] == 0.25
+    assert view["model"] == "m-1" and view["tokens"] == {"input": 10, "output": 5} and view["cost_usd"] == 0.25
     text = readme(agent, sid)
     assert "## What you uploaded" in text and "| @file: a.py | not sent |" in text
     assert "## Memories from this chat" in text and "saved in project-notes/build.md: uses make" in text
+    assert re.search(r"## Files this chat changed\n\n- `a.py` edited, \d\d:\d\d\n- `gone.py` deleted, ", text) and "same.py" not in text
     with memory_history.writing_as("auto-capture", sid):
         memory_history.record(ws, "project-notes/build.md", "- uses make\n", "", "forget")
     guide.note(agent)
@@ -372,12 +384,20 @@ def test_the_project_and_home_guides_list_chats_and_projects(home, tmp_path):
     assert f"[why does the \\| build \\`\\`\\` fail?](sessions/{sid}/) | 1 |" in project
     text = (home / "README.md").read_text(encoding="utf-8")
     assert text.startswith("# Your Axon folder") and f"(projects/{storage.project_key(ws)}/README.md)" in text
-    assert [ln for ln in text.splitlines() if ln.startswith("## ")][:6] == [
-        "## Your settings", "## Your chats", "## What ran in the background", "## Keys and sign-ins", "## Memory", "## Everything else"]
+    assert [ln for ln in text.splitlines() if ln.startswith("## ")] == [          # only what is there: no key, no memory yet
+        "## Your chats", "## What ran in the background", "## Your settings", "## Everything else", "## In a project's folder",
+        "## In a chat's folder", "## Keeping, backing up, deleting"]
+    assert "Not there yet: `settings.json` (user settings)" in text and "| `logs` |" in text and "`bug-reports`" not in text
     agent.session.rename_session("Build fix")
     assert "[Build fix](sessions/" in (storage.project_dir(ws) / "README.md").read_text(encoding="utf-8")
+    assert re.search(r"\| \d+ \w{3} \d{4} \| 1 \|", (home / "README.md").read_text(encoding="utf-8"))
+    say(agent, "why does it fail?")
+    guide.note(agent)
+    layout.refresh_guides(ws)
+    assert f"(sessions/{sid}/README.md)" in (storage.project_dir(ws) / "README.md").read_text(encoding="utf-8")
     agent.session.delete_session(sid)
     assert sid not in (storage.project_dir(ws) / "README.md").read_text(encoding="utf-8")
+    assert re.search(r"\| \d+ \w{3} \d{4} \| 0 \|", (home / "README.md").read_text(encoding="utf-8"))
 
 
 def test_the_project_guide_has_no_titles_when_encrypted(home, tmp_path, monkeypatch):

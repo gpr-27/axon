@@ -45,7 +45,7 @@ def test_a_picture_is_kept_under_a_readable_name_and_marked_when_it_goes_out(hom
     send(agent, "why does the build fail?")
     send(agent, f"look at {att.label}")
     row = index(agent, sid)[0]
-    assert (row["number"], row["kind"], row["sent_with"], row["message"]) == (1, "image", 2, "look at [Image #1]")
+    assert (row["number"], row["kind"], row["sent_with"], row["message"]) == (1, "image", 2, f"look at {att.label}")
     images.ingest_image_file(str(att.cached_path))          # Axon's own copy named again
     assert len(index(agent, sid)) == 1
     images._INGESTED_IMAGES.clear()

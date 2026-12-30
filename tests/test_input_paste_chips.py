@@ -6,7 +6,7 @@ from pathlib import Path
 from axon import platform as plat
 from axon.agent import large_input
 from axon.ui import input as inp
-from axon.ui.input import EditorState, PromptEditor
+from axon.ui.input import CHIP_RE, EditorState, PromptEditor
 
 
 def _lines(n: int, tag: str = "row") -> str:
@@ -69,6 +69,26 @@ def test_backspace_next_to_chip_removes_whole_chip():
     ed.handle(plat.PASTE_PREFIX + _lines(40))
     ed.handle("backspace")
     assert ed.st.buf == "look: "
+
+
+def test_every_chip_is_one_thing_in_its_own_colour(tmp_path, monkeypatch):
+    monkeypatch.setenv("AXON_HOME", str(tmp_path / "home"))
+    shot, table = tmp_path / "shot.png", tmp_path / "deliveries march.csv"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (4).to_bytes(4, "big") * 2 + b"\x08\x02\x00\x00\x00")
+    table.write_text("a,b\n")
+    ed = PromptEditor(EditorState())
+    for path in (shot, table):
+        ed.handle(plat.PASTE_PREFIX + str(path).replace(" ", "\\ "))
+    picture, file = CHIP_RE.findall(ed.st.buf)
+    assert ed.st.buf == f"{picture} {file} " and picture.startswith("[Image #") and file.endswith(": deliveries march.csv]")
+    shown = inp.highlight_prompt_syntax(ed.st.buf)
+    assert all(f"{inp.CYAN}{inp.BOLD}{chip}" in shown for chip in (picture, file))
+    ed.handle("backspace")                       # the space, then the whole file
+    ed.handle("backspace")
+    assert ed.st.buf == f"{picture} "
+    ed.handle("home")
+    ed.handle("delete")
+    assert ed.st.buf == " "
 
 
 def test_slash_command_at_start_of_collapsed_paste_still_dispatches():

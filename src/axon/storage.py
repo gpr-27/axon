@@ -685,7 +685,7 @@ HOME_ENTRIES: dict[str, str] = {
     "vault-index.json": "names of the saved keys, no values",
     "loop.md": "your default prompt for /loop",
     "schedule": "scheduled tasks and their runs",
-    "batches": "batches of requests sent with /batch",
+    "batches": "requests sent together as one batch, and their answers",
     "evals": "results of axon eval",
     "wt": "separate copies of your repository that subagents work in",
     "usage-backups": "copies of usage.jsonl from before you cleared it",
@@ -735,15 +735,15 @@ SESSION_ENTRIES: dict[str, str] = {
 }
 # Headings of /storage, in the order of the home README. A name in none of them is listed under "Everything else".
 HOME_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Your settings", ("README.md", "settings.json", "settings.local.json", "config.toml", "keybindings.json", "statusline.py",
-                       "AXON.md", "rules", "agents", "commands", "skills", "plugins", "output-styles", "prompts", "mcp.json", "loop.md")),
     ("Your chats", ("projects", "history.jsonl", "pastes", "trash", "usage.jsonl", "usage-backups", "files", "sessions")),
     ("What ran in the background", ("logs", "run", "schedule", "batches", "wt", "evals")),
+    ("Memory", ("memory", "memory.db", "memory.db-shm", "memory.db-wal", "memory.lock", "memory-trash", "memory-backup",
+                "memory-history", "agent-memory", "exports")),
+    ("Your settings", ("settings.json", "settings.local.json", "config.toml", "keybindings.json", "statusline.py",
+                       "AXON.md", "rules", "agents", "commands", "skills", "plugins", "output-styles", "prompts", "mcp.json", "loop.md")),
     ("Keys and sign-ins", (".env", "mcp-auth.json", "vault.json", "vault.enc", "vault-index.json", "vault-backup", "encryption.salt",
                            "browser_token", "dashboard-secret.json", "phone-devices.json", "phone-devices.json.lock", "phone-tls.pem",
                            "browser_profile.json")),
-    ("Memory", ("memory", "memory.db", "memory.db-shm", "memory.db-wal", "memory.lock", "memory-trash", "memory-backup",
-                "memory-history", "agent-memory", "exports")),
 )
 # Every file Axon keeps a key, token or sign-in in, relative to the home folder. This is the only such list: the path
 # checks, the search tools, the sandbox and the file modes all read it, so add a new secret file here and nowhere else.

@@ -456,7 +456,8 @@ def _view(chat: _Chat, main: Any) -> dict[str, Any]:
     if not prompts:
         return {}
     hidden = encrypted()
-    title = "" if hidden else one_line(getattr(main, "session_title", "") or chat.title or prompts[0][1], 80)
+    from axon.session.store import without_chips
+    title = "" if hidden else one_line(getattr(main, "session_title", "") or chat.title or without_chips(prompts[0][1]), 80)
     view = {"title": title, **({"note": ENCRYPTED} if hidden else {}), "project": chat.name, "folder": str(chat.workspace),
             "started": _iso(chat.started or prompts[0][0]), "last_message": _iso(prompts[-1][0]),
             "open_again": f"axon --resume {chat.sid}", "model": chat.model or str(getattr(main.settings, "model", "") or ""),
@@ -464,13 +465,22 @@ def _view(chat: _Chat, main: Any) -> dict[str, Any]:
             "uploads": _uploads(chat, hidden), "background": _background(chat, hidden), "tasks": _tasks(chat, hidden),
             "memories": _memories(chat, hidden), "files_changed": _files_changed(chat, hidden), "outputs": _outputs(chat, hidden),
             "tokens": {"input": chat.tokens[0], "output": chat.tokens[1]} if any(chat.tokens) else {},
-            "cost": round(chat.cost, 6)}
+            "cost_usd": round(chat.cost, 6)}
     return {k: v for k, v in view.items() if v not in ([], {})}
 
 
+_MARKS = re.compile(r"""\\(?=[!-/:-@\[-`{-~])     # a backslash that would hide the character after it
+    | [`*|]                                         # code, emphasis, a table cell
+    | (?<![^\W_])_ | _(?![^\W_])                    # emphasis; not the _ inside a_name
+    | (?<=\S)~                                      # the end of struck-out words; not ~/folder
+    | (?<=\])[(\[:]                                 # what makes [words] a link or a picture
+    | ^[#>+=-]                                      # a heading, a quote, a list""", re.X)
+
+
 def md(text: Any) -> str:
-    """Somebody's words inside Markdown: they cannot make a link, a heading, a table cell or HTML."""
-    return re.sub(r"([\\`*_\[\]|#~])", r"\\\1", str(text)).replace("<", "&lt;").replace(">", "&gt;")
+    """Somebody's words inside Markdown: they cannot make a link, a picture, a heading, a table cell or HTML. Harmless
+    characters stay as they are, for whoever reads the page as plain text."""
+    return re.sub(r"<(?=[A-Za-z/!?])", "&lt;", _MARKS.sub(r"\\\g<0>", str(text)))
 
 
 def code(text: str) -> str:
@@ -532,6 +542,9 @@ def _render(view: dict[str, Any], chat: _Chat) -> str:
             notes = (["in progress"] if t["state"] == "in_progress" else []) + ([f"waits for {', '.join(t['waits_for'])}"] if t["waits_for"] else [])
             text = md(t["text"]) or f"task {md(t['id'])}"
             out.append(f"- [{'x' if t['state'] == 'completed' else ' '}] {text}" + (f" ({md('; '.join(notes))})" if notes else ""))
+    if view.get("files_changed"):
+        out += ["", "## Files this chat changed", ""]
+        out += [f"- {code(f['path'])} {f['how']}, {_clock(f['when'], started)}" for f in view["files_changed"]]
     if view.get("memories"):
         out += ["", "## Memories from this chat", ""]
         out += [f"- {_clock(m['at'], started)} · {m['action']} in {md(m['file'])}" + (f": {md(m['text'])}" if m["text"] else "")
@@ -539,7 +552,7 @@ def _render(view: dict[str, Any], chat: _Chat) -> str:
     rows = []
     with contextlib.suppress(OSError):
         for p in sorted(chat.folder.iterdir()):
-            if p.name == "README.md" or p.name.startswith(".") or (p.is_dir() and not any(p.iterdir())):
+            if p.name in ("README.md", "writer.lease") or p.name.startswith(".") or p.name.endswith(".lock") or (p.is_dir() and not any(p.iterdir())):
                 continue
             if p.name == "outputs" and p.is_dir():
                 if hidden:
@@ -587,11 +600,6 @@ def _chat_of(main: Any, sid: str) -> _Chat | None:
     return chat
 
 
-def _list_chats(workspace: Path) -> None:
-    from axon.session.layout import refresh_project_readme
-    refresh_project_readme(workspace)
-
-
 def note(agent: Any, rows: list[Any] | None = None, mid_turn: bool = False) -> None:
     """Something may have happened. Without *rows* (the end of a batch or a turn) the chat's guide is brought up to
     date too; with them (the idle prompt, once a second) only when something started or ended. *mid_turn*: more tool
@@ -616,7 +624,8 @@ def note(agent: Any, rows: list[Any] | None = None, mid_turn: bool = False) -> N
             if current is not None and changed and not (mid_turn and current.took > SLOW):
                 _write(current, main)
         if current is not None and opened:                 # a chat started (or went on): the one before it has ended
-            _list_chats(current.workspace)
+            from axon.session.layout import refresh_guides
+            refresh_guides(current.workspace)
     except Exception:  # noqa: BLE001 - a view for a person must never disturb a turn
         pass
 
@@ -655,7 +664,8 @@ def close() -> None:
                         _say(chat, key, rec, "finish")
                 if agent is not None and _current(agent)[1] == chat.sid:
                     _write(chat, agent)
+            from axon.session.layout import refresh_guides
             for workspace in {chat.workspace for chat in _CHATS.values() if chat.project.is_dir()}:
-                _list_chats(workspace)
+                refresh_guides(workspace)
     except Exception:  # noqa: BLE001
         pass
