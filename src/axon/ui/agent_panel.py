@@ -271,8 +271,11 @@ def task_rows(agent: Any, shells: list[Any] | None = None) -> list[Any]:
 
 def running_rows(agent: Any) -> list[Any]:
     """What works in the background now: subagents, then commands, turns, watches and MCP calls. A scheduled job waits:
-    it has its own row under the prompt."""
-    return sorted((r for r in task_rows(agent) if r.status == "running"), key=lambda r: getattr(r, "kind", "agent") != "agent")
+    it has its own row under the prompt. The idle prompt asks once a second while something runs, so what ended is noted."""
+    from axon.session import guide
+    rows = task_rows(agent)
+    guide.note(agent, rows)
+    return sorted((r for r in rows if r.status == "running"), key=lambda r: getattr(r, "kind", "agent") != "agent")
 
 
 def available() -> bool:

@@ -62,7 +62,7 @@ KINDS: dict[str, str] = {
     "delete": "a session was moved to the trash",
     "restore": "a session was restored from the trash",
     "tips": "usage tips were regenerated",
-    "background": "a turn was moved to / finished in the background",
+    "background": "something started or ended beside the conversation: subagent, command, watch, MCP call, job",
     "session_start": "Axon started",
     "session_end": "Axon exited (with unsent queued messages / draft)",
     "migration": "a legacy file was moved into its project folder",
@@ -475,6 +475,8 @@ def summary_line(e: dict[str, Any], width: int = 110) -> str:
         s = f"/{g('name')} {g('args')}".strip() + f"  ({g('kind')})"
     elif k == "plan":
         s = f"{g('action')} {g('task', 'path')}"
+    elif k == "background":
+        s = f"{g('action')} {g('id')} {g('title', 'prompt')} {g('status')} {g('error')}".strip()
     elif k == "saved":
         s = f"{g('action')} {g('type')}/{g('name')} ({g('scope')}, {g('source')}) {g('path')}"
     else:

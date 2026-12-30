@@ -1277,6 +1277,8 @@ class BackgroundShells:
         """Quitting: stop the commands Axon started, and say which."""
         live = [s for s in self.all() if s.proc.poll() is None]
         self.kill_all()
+        from axon.session import guide
+        guide.close()                  # after the commands were stopped, so that the log says so
         if live:
             names = ", ".join(shell_notices.name_of(s, 60) for s in live)
             try:

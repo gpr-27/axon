@@ -65,6 +65,7 @@ from axon.providers.base import (
 )
 from axon.skills.manager import SkillManager
 from axon.hooks.manager import user_interrupted
+from axon.session import guide        # early: it notes when this process started
 from axon.session.checkpoint import CheckpointManager
 # The parts of Agent that live in their own modules. Names other modules and tests take from here are imported back.
 from axon.agent.run_state import RunState
@@ -721,7 +722,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             pass
         self._hook("TaskCreated", {"task_id": rec.id, "task_type": "background_turn", "task_subject": rec.prompt.strip().splitlines()[0][:200] if rec.prompt.strip() else "",
                                     "task_description": rec.prompt[:2000], "prompt": rec.prompt[:2000]})
-        self.journal("background", {"action": "start", "id": rec.id, "prompt": rec.prompt[:500]})
+        guide.note(self)
         self._bg_request.set()
         return rec
 
@@ -761,8 +762,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self._hook("TaskCompleted", {"task_id": rec.id, "task_type": "background_turn", "status": rec.status,
                                      "task_subject": rec.prompt.strip().splitlines()[0][:200] if rec.prompt.strip() else "",
                                      "last_assistant_message": str(getattr(result, "final_text", "") or "")[:4000]})
-        self.journal("background", {"action": "finish", "id": rec.id, "status": rec.status, "error": rec.error or "",
-                                    "elapsed_s": round(rec.ended_at - rec.started_at, 3)}, sync=True)
+        guide.note(self)
         self.notify(f"Background turn {rec.id} {rec.status}", "background_task")
 
     def run_turn_threaded(self, user_input: str, poll_s: float = 0.1, *, typed_text: str | None = None,
@@ -1318,6 +1318,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                     turn_record.save(self, end, user_input, result)
             except Exception:
                 pass
+            guide.note(self)
             if boost is not None:
                 try:
                     self.settings = self.settings.model_copy(update={"effort": boost[0], "thinking": boost[1]})
@@ -2069,6 +2070,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                         for tu in tool_uses
                     ]
 
+            guide.note(self)
             batch_stop = self._hook_stop
             if not cut_by:          # nothing ran, so there is no batch to report
                 calls = []

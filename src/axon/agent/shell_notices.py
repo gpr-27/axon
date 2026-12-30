@@ -124,6 +124,9 @@ def end_text(shell: Any) -> str:
 
 def command_ended(shell: Any) -> None:
     """Called once, from the shell's own thread. Says nothing when the lead already saw the end, or left that session."""
+    if shell.lead is not None:
+        from axon.session import guide
+        guide.note(shell.lead)            # without a terminal nothing else looks until the next turn
     with shell.notice_lock:
         if shell.told:
             return
