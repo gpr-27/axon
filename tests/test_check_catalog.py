@@ -44,6 +44,7 @@ def broken(tmp_path: Path, tab: str, change) -> list[str]:
     ("connectors", lambda by, items: by["github"].update(headers={}), "never uses it"),
     ("connectors", lambda by, items: by["gmail"]["setup"].update(steps=[]), "steps is empty"),
     ("connectors", lambda by, items: by["vercel"].update(url="http://mcp.vercel.com"), "https"),
+    ("connectors", lambda by, items: by["google-workspace"]["includes"].append("nope"), "includes 'nope'"),
     ("plugins", lambda by, items: items[1]["source"].pop("sha"), "not pinned"),
     ("plugins", lambda by, items: items[1].update(id="github"), "a connector has the same id"),
     ("skills", lambda by, items: next(i for i in items if i["kind"] == "github").pop("sha"), "not pinned"),

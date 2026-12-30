@@ -71,7 +71,8 @@ def structure_problems(data_dir: Path = catalog.DATA_DIR) -> list[str]:
             continue
         if tab == "connectors":
             loaded = [catalog._connector_from_dict(raw) for raw in items]
-            problems += [f"connectors {c.id}: {p}" for c in loaded for p in connector_extra_problems(c)]
+            problems += [f"connectors {c.id}: {p}" for c in loaded if not c.includes for p in connector_extra_problems(c)]
+            problems += [f"connectors {c.id}: includes '{i}', which is not in the catalog" for c in loaded for i in c.includes if i not in seen]
         else:
             problems += download_problems(tab, items)
     return problems
