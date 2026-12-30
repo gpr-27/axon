@@ -867,7 +867,9 @@ def extensions_data(workspace: Path, agent: Any = None) -> dict[str, Any]:
             out.setdefault("problems", []).append(f"{name}: {type(e).__name__}")
 
     def mcp() -> list[dict[str, Any]]:
+        from axon.marketplace import shared_sign_in
         from axon.mcp.config import MCPConfig
+        from axon.mcp.oauth import sign_in_missing
         specs = MCPConfig(workspace).load_specs()
         live: dict[str, dict[str, Any]] = {}
         try:
@@ -879,10 +881,12 @@ def extensions_data(workspace: Path, agent: Any = None) -> dict[str, Any]:
         rows = []
         for name, s in sorted(specs.items()):
             lv = live.get(name, {})
-            status = lv.get("status") or ("disabled" if s.disabled else "not started")
+            status = lv.get("status") or ("disabled" if s.disabled else "needs-auth" if sign_in_missing(s.resolved(workspace))
+                                          else "not started")
             rows.append({"name": name, "type": s.type, "target": redact_text(s.describe_target()), "scope": s.scope,
                          "status": status, "tools": lv.get("tools"), "error": redact_text(lv.get("error") or ""),
-                         "disabled": bool(s.disabled), "approval": getattr(s, "approval", "") or ""})
+                         "disabled": bool(s.disabled), "approval": getattr(s, "approval", "") or "",
+                         "needs_auth": status == "needs-auth", "sign_in_group": shared_sign_in.group(s.resolved(workspace))})
         return rows
 
     def skills() -> list[dict[str, Any]]:

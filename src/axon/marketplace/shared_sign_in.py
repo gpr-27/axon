@@ -7,9 +7,10 @@ a server from your files or from a project whose address merely looks like one o
 """
 from __future__ import annotations
 
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from axon.errors import ToolError
 from axon.mcp.config import MCPConfig, ServerSpec
@@ -105,3 +106,67 @@ def test_call(conn: Any) -> str:
     except ToolError as e:
         return str(e)
     return ""
+
+
+# ─── from the web page and the Chrome panel ─────────────────────────────────
+
+PAGE_TIMEOUT = 600.0                                # somebody has to choose an account and read what is asked for
+_from_pages: dict[str, dict[str, Any]] = {}         # endpoint -> the last sign-in that was started from a page
+_from_pages_lock = threading.Lock()
+
+
+def group(spec: ServerSpec) -> str:
+    """The same text for connectors that one sign-in can cover, '' for one that has its own."""
+    provider = _provider(spec)
+    return f"{provider} {spec.oauth['clientId']}" if provider else ""
+
+
+def from_page(name: str, workspace: Path, connect: Callable[[ServerSpec], Any], together: bool = False) -> dict[str, str]:
+    """Start a sign-in and return the address of the provider's page, which the calling page opens itself. The rest happens
+    here when the person comes back from there, and *connect* is called for each connector. *together*: also for the
+    provider's other connectors that need one. ``problem`` says how it ended."""
+    spec = MCPConfig(workspace).load_specs().get(name)
+    if spec is None or spec.disabled or spec.approval != "approved" or not spec.remote:
+        return {"url": "", "error": f"'{name}' is not a connector that is switched on and needs a sign-in."}
+    spec = spec.resolved(workspace)
+    with _from_pages_lock:
+        run = _from_pages.get(endpoint_key(spec))
+        if run is None or run["done"].is_set() or run["together"] != together:      # else its page still waits: open it again
+            run = _from_pages[endpoint_key(spec)] = {"url": "", "opened": "", "error": "", "together": together,
+                                                     "ready": threading.Event(), "done": threading.Event()}
+            threading.Thread(target=_finish_for_page, args=(run, spec, workspace, connect), name="mcp-page-sign-in", daemon=True).start()
+    run["ready"].wait(30)
+    run["opened"] = run["url"]
+    return {"url": run["url"], "error": run["error"] or ("" if run["url"] else "The provider did not answer. Try again.")}
+
+
+def _finish_for_page(run: dict[str, Any], spec: ServerSpec, workspace: Path, connect: Callable[[ServerSpec], Any]) -> None:
+    def show(url: str) -> bool:
+        run["url"] = url
+        run["ready"].set()
+        return True
+    try:
+        others = signed_out(partners(spec, workspace)) if run["together"] else []
+        if others:
+            lacking = sign_in([spec, *others], opener=show, timeout=PAGE_TIMEOUT)
+            run["error"] = " ".join(f"Not allowed for {name}: {', '.join(p.rsplit('/', 1)[-1] for p in some)}."
+                                    for name, some in lacking.items() if some)
+        else:
+            OAuthManager(spec).login(opener=show, timeout=PAGE_TIMEOUT)
+        for one in (spec, *others):
+            connect(one)
+    except Exception as e:  # noqa: BLE001 - the page shows it
+        run["error"] = str(e).replace("authorization failed:", "The sign-in did not work:") or type(e).__name__
+    finally:
+        run["done"].set()
+        run["ready"].set()
+
+
+def problem(spec: ServerSpec) -> str:
+    """What the page has to say about the last sign-in it started: '' while it runs, after a good one and without one."""
+    run = _from_pages.get(endpoint_key(spec))
+    if run is None:
+        return ""
+    if run["done"].is_set():
+        return run["error"]
+    return "The provider refused one of the permissions. Press the same button again to go on without it." if run["url"] != run["opened"] else ""

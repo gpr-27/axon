@@ -150,7 +150,9 @@ def context_breakdown(agent: Any, real_used: int | None = None) -> dict[str, Any
 def connectors(ws: Path | str) -> dict[str, Any]:
     """MCP servers: ``{"servers": [{"name", "status", "tools", "tool_names", "scope", "error", "needs_reconnect",
     "needs_auth"}], "reconnect", "connected"}``. Never connects anything itself."""
+    from axon.marketplace import shared_sign_in
     from axon.mcp.config import MCPConfig
+    from axon.mcp.oauth import sign_in_missing
     from axon.session.activity import redact_text
     ws = Path(ws)
     specs = MCPConfig(ws).load_specs()
@@ -171,10 +173,14 @@ def connectors(ws: Path | str) -> dict[str, Any]:
         status = "disabled" if s.disabled else (lv.get("status") or "not connected")
         if not s.disabled and getattr(s, "approval", "") in ("pending", "rejected"):
             status = "pending-approval" if s.approval == "pending" else "rejected"
+        elif status == "not connected" and sign_in_missing(s.resolved(ws)):
+            status = "needs-auth"
+        problem = shared_sign_in.problem(s.resolved(ws))        # of the last sign-in from a page
         rows.append({"name": name, "status": status, "tools": lv.get("tools"), "tool_names": sorted(names.get(name, [])),
                      "scope": s.scope, "transport": s.type,
                      "target": redact_text((s.url if s.url else " ".join([s.command, *s.args]).strip()))[:160],
-                     "timeout": s.timeout, "managed": bool(s.managed), "error": redact_text(str(lv.get("error") or ""))[:300],
+                     "timeout": s.timeout, "managed": bool(s.managed), "error": redact_text(str((status == "needs-auth" and problem) or lv.get("error") or ""))[:300],
+                     "sign_in_problem": redact_text(problem)[:300], "sign_in_group": shared_sign_in.group(s.resolved(ws)),
                      "needs_reconnect": status in NEEDS_ACTION and status != "pending-approval", "needs_auth": status == "needs-auth",
                      "needs_approval": status == "pending-approval"})
     return {"servers": rows, "reconnect": sum(1 for r in rows if r["needs_reconnect"]),

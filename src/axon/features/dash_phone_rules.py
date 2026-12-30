@@ -70,7 +70,7 @@ POST /api/chatx/rewind  POST /api/library/restore
 _CONTROL = """
 POST /api/ws/set  GET /api/fs/dirs  POST /api/file/reveal
 GET /api/provider/models  POST /api/provider/test  POST /api/provider/apply  POST /api/settings/set  POST /api/i18n/reply
-GET /api/marketplace  POST /api/extensions/trust  POST /api/agentver/act
+GET /api/marketplace  POST /api/marketplace/install  POST /api/extensions/trust  POST /api/agentver/act
 GET /api/workbench/ports  GET /api/workbench/preview_check
 POST /api/workbench/checkout  POST /api/workbench/pr  POST /api/workbench/session_delete
 POST /api/workbench/worktree_create  POST /api/workbench/worktree_remove  POST /api/workbench/connector

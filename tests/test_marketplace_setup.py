@@ -96,9 +96,12 @@ def test_info_and_install_show_the_steps_first(workspace: Path) -> None:
 
 def test_the_dashboard_and_the_chrome_panel_get_it_too(workspace: Path) -> None:
     row = next(r for r in dash_api.marketplace("connectors", "gmail", workspace)["entries"] if r["id"] == "gmail")
-    assert "Set up first" in row["note"] and "developers.google.com" in row["note"]
+    assert "Google Cloud" in row["note"] and row["steps"][0].startswith("Open https://console.cloud.google.com/")
+    assert not any("/mcp" in step or step.startswith("Install ") for step in row["steps"])       # the page has buttons for those
     rows = {r["id"]: r for r in browser_library.listing(workspace, "connectors")["entries"]}
-    assert "Set up first" in rows["slack"]["note"] and "Cannot be used from Axon yet" in rows["figma"]["note"]
+    assert "api.slack.com" in rows["slack"]["steps"][0] and "Cannot be used from Axon yet" in rows["figma"]["note"]
+    assert rows["slack"]["usable"] and not rows["figma"]["usable"]
+    assert {"id": "google-calendar", "name": "Google Calendar"} in rows["google-workspace"]["includes"]
     assert [n["name"] for n in rows["slack"]["needs"]] == ["SLACK_MCP_CLIENT_ID", "SLACK_MCP_CLIENT_SECRET"]
     assert rows["context7"]["note"] == ""
 

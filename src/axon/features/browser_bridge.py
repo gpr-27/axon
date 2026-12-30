@@ -1935,7 +1935,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200 if ok else 404, {"ok": ok})
             elif route == "/browser/chat":
                 self._chat(body)
-            elif route in ("/browser/library/install", "/browser/library/remove", "/browser/library/toggle"):
+            elif route in ("/browser/library/install", "/browser/library/remove", "/browser/library/toggle", "/browser/library/signin"):
                 change = route.rsplit("/", 1)[1]
                 self._library(lambda ws, qs: getattr(__import__("axon.features.browser_library", fromlist=["x"]),
                                                      change)(ws, body))

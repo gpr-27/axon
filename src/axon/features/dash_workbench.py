@@ -183,7 +183,7 @@ def check_preview_url(url: str) -> dict[str, Any]:
 
 # ─── connectors (MCP) ───────────────────────────────────────────────────────
 
-def connector_action(ws: Path, name: str, action: str) -> dict[str, Any]:
+def connector_action(ws: Path, name: str, action: str, together: bool = False) -> dict[str, Any]:
     from axon.mcp.config import MCPConfig
     cfg = MCPConfig(ws)
     spec = cfg.load_specs().get(name)
@@ -206,6 +206,9 @@ def connector_action(ws: Path, name: str, action: str) -> dict[str, Any]:
                                 "Remove that line from the file to turn it on.", 409)
             _reconnect(ws, cfg, name)
         return {"ok": True}
+    if action == "login":
+        from axon.marketplace import shared_sign_in
+        return {"ok": True, **shared_sign_in.from_page(name, ws, lambda s: _reconnect(ws, cfg, s.name), together)}
     if action == "reconnect":
         _reconnect(ws, cfg, name)
         return {"ok": True, **_connector_outcome(ws, name)}
@@ -401,5 +404,5 @@ def handle_post(srv: "DashServer", route: str, body: dict[str, Any]) -> Any | No
     if name == "worktree_remove":
         return worktree_remove(ws, str(body.get("path") or ""))
     if name == "connector":
-        return connector_action(ws, str(body.get("name") or ""), str(body.get("action") or ""))
+        return connector_action(ws, str(body.get("name") or ""), str(body.get("action") or ""), body.get("together") is True)
     raise DashError("unknown workbench action", 404)

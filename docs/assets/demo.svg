@@ -12,7 +12,7 @@
 <text y="195" xml:space="preserve"><tspan x="18.0" fill="#86de8c">●</tspan><tspan x="34.8" fill="#e4e6ec" class="b">Bash</tspan><tspan x="85.2" fill="#e4e6ec">Run the cart tests</tspan><tspan x="253.2" fill="#8c92a0">1.8s</tspan></text>
 <text y="214" xml:space="preserve"><tspan x="34.8" fill="#787e8e">⎿</tspan><tspan x="60.0" fill="#8c92a0">$</tspan><tspan x="76.8" fill="#e4e6ec">pytest -q tests/test_cart.py</tspan></text>
 <text y="233" xml:space="preserve"><tspan x="60.0" fill="#8c92a0">F....</tspan></text>
-<text y="252" xml:space="preserve"><tspan x="60.0" fill="#8c92a0">FAILED tests/test_cart.py::test_discount_rounding - assert Decimal('9.99') == Decimal('10…</tspan></text>
+<text y="252" xml:space="preserve"><tspan x="60.0" fill="#8c92a0">FAILED tests/test_cart.py::test_discount_rounding - assert Decimal('9.99') == De…</tspan></text>
 <text y="271" xml:space="preserve"><tspan x="60.0" fill="#8c92a0">1 failed, 4 passed in 0.21s</tspan></text>
 <rect x="480.0" y="295" width="58.8" height="19" fill="#262932"/>
 <text y="309" xml:space="preserve"><tspan x="18.0" fill="#ff6fb5">●</tspan><tspan x="26.4" fill="#e4e6ec"> The discount is truncated instead of rounded. Fixing </tspan><tspan x="480.0" fill="#5ed2c8">total()</tspan><tspan x="538.8" fill="#e4e6ec">.</tspan></text>
@@ -31,7 +31,7 @@
 <rect x="505.2" y="352" width="16.8" height="19" fill="#461c20"/>
 <rect x="522.0" y="352" width="84.0" height="19" fill="#802c34"/>
 <rect x="606.0" y="352" width="8.4" height="19" fill="#461c20"/>
-<rect x="614.4" y="352" width="201.6" height="19" fill="#461c20"/>
+<rect x="614.4" y="352" width="126.0" height="19" fill="#461c20"/>
 <text y="366" xml:space="preserve"><tspan x="34.8" fill="#787e8e">⎿</tspan><tspan x="60.0" fill="#ff7878">    - </tspan><tspan x="177.6" fill="#ced1d8">return</tspan><tspan x="228.0" fill="#ff7878"> (</tspan><tspan x="244.8" fill="#e4e6ec">subtotal</tspan><tspan x="312.0" fill="#ff7878"> * </tspan><tspan x="337.2" fill="#e4e6ec">rate</tspan><tspan x="370.8" fill="#ff7878">).</tspan><tspan x="387.6" fill="#7ab6ff">quantize</tspan><tspan x="454.8" fill="#ff7878">(</tspan><tspan x="463.2" fill="#e4e6ec">CENTS</tspan><tspan x="505.2" fill="#ff7878">, </tspan><tspan x="522.0" fill="#e4e6ec" class="b">ROUND_DOWN</tspan><tspan x="606.0" fill="#ff7878">)</tspan></text>
 <rect x="60.0" y="371" width="50.4" height="19" fill="#183a24"/>
 <rect x="110.4" y="371" width="67.2" height="19" fill="#183a24"/>
@@ -47,7 +47,7 @@
 <rect x="505.2" y="371" width="16.8" height="19" fill="#183a24"/>
 <rect x="522.0" y="371" width="109.2" height="19" fill="#2c6e3e"/>
 <rect x="631.2" y="371" width="8.4" height="19" fill="#183a24"/>
-<rect x="639.6" y="371" width="176.4" height="19" fill="#183a24"/>
+<rect x="639.6" y="371" width="100.8" height="19" fill="#183a24"/>
 <text y="385" xml:space="preserve"><tspan x="60.0" fill="#86de8c">    + </tspan><tspan x="177.6" fill="#ced1d8">return</tspan><tspan x="228.0" fill="#86de8c"> (</tspan><tspan x="244.8" fill="#e4e6ec">subtotal</tspan><tspan x="312.0" fill="#86de8c"> * </tspan><tspan x="337.2" fill="#e4e6ec">rate</tspan><tspan x="370.8" fill="#86de8c">).</tspan><tspan x="387.6" fill="#7ab6ff">quantize</tspan><tspan x="454.8" fill="#86de8c">(</tspan><tspan x="463.2" fill="#e4e6ec">CENTS</tspan><tspan x="505.2" fill="#86de8c">, </tspan><tspan x="522.0" fill="#e4e6ec" class="b">ROUND_HALF_UP</tspan><tspan x="631.2" fill="#86de8c">)</tspan></text>
 <text y="423" xml:space="preserve"><tspan x="18.0" fill="#86de8c">●</tspan><tspan x="34.8" fill="#e4e6ec" class="b">Bash</tspan><tspan x="85.2" fill="#e4e6ec">Re-run the cart tests</tspan><tspan x="278.4" fill="#8c92a0">1.7s</tspan></text>
 <text y="442" xml:space="preserve"><tspan x="34.8" fill="#787e8e">⎿</tspan><tspan x="60.0" fill="#8c92a0">$</tspan><tspan x="76.8" fill="#e4e6ec">pytest -q tests/test_cart.py</tspan></text>

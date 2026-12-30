@@ -177,6 +177,7 @@ async function viewExtensions() {
       await reload();
     };
     const btn = (label, line, ask, cls) => h('button', { class: 'mini' + (cls ? ' ' + cls : ''), style: 'border-color:var(--ink2);padding:2px 9px', type: 'button', onclick: () => run(line, ask) }, label);
+    const signInBtn = (name) => h('button', { class: 'mini primary', style: 'border-color:var(--ink2);padding:2px 9px', type: 'button', onclick: async () => { await wbSignIn(name); if (main.isConnected) reload(); } }, 'Sign in');
     const acts = (...b) => h('div', { class: 'formrow', style: 'gap:4px;flex-wrap:wrap;margin:0' }, ...b.filter(Boolean));
     const field = (ph, w) => h('input', { type: 'text', placeholder: ph, 'aria-label': ph, style: 'flex:1;min-width:' + (w || 140) + 'px', autocomplete: 'off', spellcheck: 'false' });
     const q = (s) => /^[A-Za-z0-9_.@:\/-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'";
@@ -210,7 +211,7 @@ async function viewExtensions() {
       r.approval === 'pending' ? btn('Reject', '/mcp reject ' + q(r.name)) : null,
       r.approval !== 'pending' ? btn(r.disabled ? 'Enable' : 'Disable', '/mcp ' + (r.disabled ? 'enable ' : 'disable ') + q(r.name)) : null,
       !r.disabled && r.approval !== 'pending' ? btn('Reconnect', '/mcp reconnect ' + q(r.name)) : null,
-      /auth/i.test(r.status) ? btn('Sign in', '/mcp login ' + q(r.name) + ' --no-browser') : null,
+      /auth/i.test(r.status) ? signInBtn(r.name) : null,
       btn('Tools', '/mcp tools ' + q(r.name)), btn('Logs', '/mcp logs ' + q(r.name) + ' 40'),
       r.scope !== 'plugin' ? btn('Remove', '/mcp remove ' + q(r.name), 'Remove the MCP server ' + r.name + '?', 'danger') : null);
 
@@ -231,14 +232,14 @@ async function viewExtensions() {
         h('div', { class: 'xb-t' }, h('b', null, title(r))),
         h('div', { class: 'muted xb-d' }, detail(r)), actions(r))));
     const defs = {
-      mcp: ['MCP servers', [{ label: 'Server', key: 'name' }, { label: 'Status', fmt: r => (r.approval === 'pending' ? 'waiting for your approval' : r.status) + (r.error ? ': ' + r.error : '') }, { label: 'Type', key: 'type' }, { label: 'Target', cls: 't', key: 'target' }, { label: 'Scope', key: 'scope' }, { label: 'Tools', cls: 'r', fmt: r => r.tools == null ? '' : r.tools }, { label: '', fmt: mcpRow }], 'No MCP servers are configured. Add one above, or install a connector from the Marketplace tab.', [addMcp, () => acts(btn('Reconnect all', '/mcp reconnect all'), btn('Show all in terminal form', '/mcp list'))]],
+      mcp: ['MCP servers', [{ label: 'Server', key: 'name' }, { label: 'Status', fmt: r => (r.approval === 'pending' ? 'waiting for your approval' : r.status) + (r.error ? ': ' + r.error : '') }, { label: 'Type', key: 'type' }, { label: 'Target', cls: 't', key: 'target' }, { label: 'Scope', key: 'scope' }, { label: 'Tools', cls: 'r', fmt: r => r.tools == null ? '' : r.tools }, { label: '', fmt: mcpRow }], 'No MCP servers are configured. Add one above, or install a connector from the Marketplace tab.', [addMcp, () => acts(wbSignInAll(d.mcp || [], 'mini primary'), btn('Reconnect all', '/mcp reconnect all'), btn('Show all in terminal form', '/mcp list'))]],
       skills: ['Skills', [{ label: 'Skill', key: 'name' }, { label: 'Scope', key: 'scope' }, { label: 'From', fmt: r => r.plugin || '' }, { label: 'Description', cls: 't', key: 'description' }, { label: '', fmt: r => acts(btn('Show', '/skills show ' + q(r.name)), ['personal', 'project', 'user', 'local'].includes(r.scope) && !r.plugin ? btn('Delete', '/skills delete ' + q(r.name), 'Delete the skill ' + r.name + '?', 'danger') : null) }], 'No skills are installed.', [addSkill, () => acts(btn('Reload skills', '/reload-skills'), btn('Token cost of each skill', '/skill-doctor'))]],
       plugins: ['Plugins', [{ label: 'Plugin', key: 'name' }, { label: 'Version', key: 'version' }, { label: 'State', fmt: r => r.enabled ? 'enabled' : 'disabled' }, { label: 'Provides', fmt: r => Object.entries(r.components).map(([k, v]) => v + ' ' + k).join(', ') }, { label: 'Description', cls: 't', key: 'description' }, { label: '', fmt: r => acts(btn(r.enabled ? 'Disable' : 'Enable', '/plugin ' + (r.enabled ? 'disable ' : 'enable ') + q(r.name)), btn('Update', '/plugin update ' + q(r.name)), btn('Details', '/plugin info ' + q(r.name)), btn('Remove', '/plugin uninstall ' + q(r.name), 'Remove the plugin ' + r.name + '?', 'danger')) }], 'No plugins are installed. Find some in the Marketplace tab.', [() => acts(btn('Reload plugins', '/reload-plugins'))]],
       hooks: ['Hooks', [{ label: 'Event', key: 'event' }, { label: 'Matcher', key: 'matcher' }, { label: 'Type', key: 'type' }, { label: 'Command', cls: 't', key: 'command' }, { label: 'Source', cls: 't', key: 'source' }], 'No hooks are configured. Add a "hooks" section to .axon/settings.json, or install a plugin that has hooks.', [() => acts(btn('Reload hooks', '/hooks reload'), btn('All hook events', '/hooks events'))]],
       agents: ['Agents', [{ label: 'Agent', key: 'name' }, { label: 'Model', key: 'model' }, { label: 'Source', cls: 't', key: 'source' }, { label: 'Description', cls: 't', key: 'description' }, { label: '', fmt: r => acts(btn('Show', '/agents show ' + q(r.name)), r.source !== 'builtin' && !/^plugin/.test(r.source) ? btn('Delete', '/agents delete ' + q(r.name), 'Delete the agent ' + r.name + '?', 'danger') : null, agentVersions(r)) }], 'No agents.', [addAgent, () => acts(btn('Check agent files', '/agents check'))]],
       commands: ['Slash commands', [{ label: 'Command', key: 'name' }, { label: 'Description', cls: 't', key: 'description' }], 'None.', []],
     };
-    const mcpState = (r) => (r.approval === 'pending' ? 'waiting for your approval' : r.status) + (r.tools != null ? ' · ' + axPlural(r.tools, 'tool') : '') + (r.error ? ' · ' + r.error : '');
+    const mcpState = (r) => (r.approval === 'pending' ? 'waiting for your approval' : ({ 'needs-auth': 'sign-in needed', 'needs-config': 'setup needed' })[r.status] || r.status) + (r.tools != null ? ' · ' + axPlural(r.tools, 'tool') : '') + (r.error ? ' · ' + r.error : '');
     defs.mcp.push((rows) => blocks(rows, r => r.name + '  (' + r.scope + ', ' + r.type + ')', r => mcpState(r) + '\n' + r.target, mcpRow, defs.mcp[2]));
     defs.skills.push((rows) => blocks(rows, r => '/' + r.name + '  (' + r.scope + (r.plugin ? ', from ' + r.plugin : '') + ')', r => r.description || '', r => defs.skills[1][4].fmt(r), defs.skills[2]));
     defs.plugins.push((rows) => blocks(rows, r => r.name + '  ' + (r.version || '') + '  (' + (r.enabled ? 'enabled' : 'disabled') + ', ' + r.scope + ')', r => Object.entries(r.components).map(([k, v]) => v + ' ' + k).join(', ') + (r.description ? ' · ' + r.description : ''), r => defs.plugins[1][5].fmt(r), defs.plugins[2]));
@@ -248,16 +249,36 @@ async function viewExtensions() {
       const box = field('Search by name or description', 200); const res = h('div'); const src = h('div');
       const was = state.extMk || {}; kind.value = was.kind || 'connectors'; box.value = was.q || '';
       const add = field('Folder or git address of a marketplace you added yourself', 300);
+      function linked(text) { return text.split(/(https:\/\/[^\s]+[^\s.,)])/).map(p => /^https:/.test(p) ? h('a', { href: p, target: '_blank', rel: 'noopener noreferrer' }, new URL(p).hostname) : p); }
+      function keyForm(e) {       // the steps at the provider and the values a connector needs, typed here instead of in a command
+        const inputs = e.needs.map(n => h('input', { type: 'password', style: 'width:min(460px,100%)', autocomplete: 'off', spellcheck: 'false', required: n.required, 'aria-label': n.help || n.name, placeholder: n.name }));
+        const picks = e.includes.map(m => h('input', { type: 'checkbox', value: m.id, checked: true, 'aria-label': m.name }));
+        const go = h('button', { class: 'btn primary', type: 'submit' }, 'Install');
+        return h('form', { class: 'card', onsubmit: async (ev) => {
+          ev.preventDefault(); const only = picks.filter(p => p.checked).map(p => p.value);
+          if (picks.length && !only.length) { picks[0].focus(); return; }
+          go.disabled = true; go.textContent = 'Installing...';
+          const env = {}; inputs.forEach((i, k) => { env[e.needs[k].name] = i.value.trim(); });
+          try { const r = await api('/api/marketplace/install', { tab: 'connectors', id: e.id, env, only }); out.replaceChildren(h('p', { class: r.ok ? '' : 'bad' }, r.message)); if (r.ok) { await browse(); return; } } catch (er) { out.replaceChildren(errorBox(er.message)); }
+          go.disabled = false; go.textContent = 'Install';
+        } }, e.steps.length ? h('ol', { class: 'muted' }, ...e.steps.map(s => h('li', null, linked(s)))) : null,
+        picks.length ? h('div', { class: 'formrow' }, ...picks.map((p, k) => h('label', null, p, ' ' + e.includes[k].name))) : null,
+        ...inputs.map((i, k) => h('label', { style: 'display:block;margin:6px 0' }, h('div', { class: 'muted' }, e.needs[k].help || e.needs[k].name), i)),
+        h('div', { class: 'formrow' }, go, inputs.length ? h('span', { class: 'muted' }, 'Saved only on this computer, in your Axon settings folder.') : null));
+      }
       async function browse() {
         res.replaceChildren(h('p', { class: 'muted' }, 'Loading...')); state.extMk = { kind: kind.value, q: box.value };
         try {
           const m = await api('/api/marketplace?tab=' + kind.value + '&q=' + encodeURIComponent(box.value));
           const shown = m.entries.slice(0, 60);
           res.replaceChildren(h('p', { class: 'muted' }, m.total + ' found' + (m.total > shown.length ? ', showing ' + shown.length + '. Narrow the search to see others.' : '')),
-            ...shown.map(e => h('div', { class: 'row', style: 'padding:6px 0;display:flex;gap:8px;align-items:baseline;border-bottom:1px solid var(--line)' },
-              h('div', { style: 'flex:1;min-width:0' }, h('b', null, e.name), e.verified ? ' (verified)' : '', e.publisher ? h('span', { class: 'muted' }, '  by ' + e.publisher) : null, h('div', { class: 'muted', style: 'font-size:12px' }, (e.description || '').slice(0, 160) + (e.note ? ' · ' + e.note : ''))),
+            ...shown.map(e => [h('div', { class: 'row', style: 'padding:6px 0;display:flex;gap:8px;align-items:baseline;border-bottom:1px solid var(--line)' },
+              h('div', { style: 'flex:1;min-width:0' }, h('b', null, e.name), e.verified ? ' (verified)' : '', e.publisher ? h('span', { class: 'muted' }, '  by ' + e.publisher) : null, h('div', { class: 'muted', style: 'font-size:12px' }, (e.description || '').slice(0, 160) + (e.note && !e.installed ? ' · ' + e.note : '') + (e.sign_in && e.usable && !e.installed ? ' · You sign in once after installing it.' : ''))),
               e.installed ? h('span', { class: 'muted' }, 'installed') : null,
-              e.installed ? btn('Remove', '/marketplace remove ' + q(e.id), 'Remove ' + e.name + '?', 'danger') : btn('Install', '/marketplace install ' + q(e.id), null, 'primary'))));
+              (m.mine || []).some(x => x.name === e.id && x.signed_out) ? signInBtn(e.id) : null,
+              e.installed ? btn('Remove', '/marketplace remove ' + q(e.id), 'Remove ' + e.name + '?', 'danger') : !e.usable ? null
+                : e.needs.some(n => n.required) || e.steps.length ? h('button', { class: 'mini primary', style: 'border-color:var(--ink2);padding:2px 9px', type: 'button', onclick: (ev) => { const at = ev.target.parentElement.nextElementSibling; at.replaceChildren(...(at.children.length ? [] : [keyForm(e)])); } }, 'Install')
+                  : btn('Install', '/marketplace install ' + q(e.id), null, 'primary')), h('div')]));
           if (!shown.length) res.append(h('p', { class: 'muted' }, 'Nothing found.'));
         } catch (e) { res.replaceChildren(errorBox(e.message)); }
       }

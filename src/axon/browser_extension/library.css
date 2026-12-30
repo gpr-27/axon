@@ -12,7 +12,11 @@
 .lib-form{display:flex;flex-direction:column;gap:8px;margin-top:4px}
 .lib-form label{display:flex;flex-direction:column;gap:4px;font-size:12px}
 .lib-form input{width:100%;background:var(--page,#161616);color:var(--ink,#EDEDED);border:1px solid var(--pl,rgba(255,255,255,.09));border-radius:10px;padding:7px 10px;font:inherit;font-size:13px}
-.lib-row .ax-row button{padding:4px 11px;font-size:12px;height:auto;min-height:0}
+.lib-row .ax-row button{padding:4px 11px;font-size:12px;height:auto;min-height:0;flex:none;white-space:nowrap}
+.lib-steps{margin:0;padding-left:18px;font-size:12px;line-height:1.5;color:var(--ink2,#A8A8A8);display:flex;flex-direction:column;gap:6px}
+.lib-steps a{color:var(--primary,#4FE3C4)}
+.lib-form .lib-pick{flex-direction:row;align-items:center;gap:8px}
+.lib-form .lib-pick input{width:auto}
 .lib-row .ax-row{flex-wrap:nowrap}
 .lib-row .ax-row strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 

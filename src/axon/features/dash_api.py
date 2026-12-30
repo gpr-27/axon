@@ -3,7 +3,7 @@
 Every handler runs after the Host, cookie and (for POST) Origin checks done by the HTTP layer."""
 from __future__ import annotations
 
-import dataclasses
+import contextlib
 import re
 import urllib.parse
 from pathlib import Path
@@ -220,24 +220,26 @@ def memory_list(srv: "DashServer") -> dict[str, Any]:
 
 def marketplace(tab: str, q: str, workspace: Path | None = None) -> dict[str, Any]:
     """The catalog the terminal's /marketplace shows: the built-in one plus the marketplaces you added, with what is installed."""
-    from axon.marketplace.cli import Marketplace
-    if tab not in ("connectors", "skills", "plugins"):
-        raise DashError("tab must be connectors, skills or plugins")
+    from axon.features import browser_library
     try:
-        mk = Marketplace(Path(workspace) if workspace else Path.cwd())
-        installed = mk.installed_ids(tab)
-        from axon.marketplace import catalog
-        entries = catalog.filter_entries(mk.entries(tab), q)
+        return browser_library.listing(Path(workspace) if workspace else Path.cwd(), tab, q)
+    except browser_library.LibraryError as e:
+        raise DashError(str(e)) from None
     except Exception as e:
         raise DashError(f"could not load the catalog: {type(e).__name__}", 500) from None
-    rows = []
-    for e in entries[:400]:
-        d = dataclasses.asdict(e)
-        row = {k: d.get(k) for k in ("id", "name", "publisher", "description", "category", "verified", "free", "docs_url",
-                                     "transport", "kind", "license", "note") if k in d}
-        row["installed"] = e.id in installed
-        rows.append(row)
-    return {"tab": tab, "entries": rows, "total": len(entries)}
+
+
+def install_with_keys(ws: Path, body: dict[str, Any]) -> dict[str, Any]:
+    """Install a connector with the values typed in the page's form, and connect it."""
+    from axon.features import browser_library, dash_workbench
+    try:
+        done = browser_library.install(ws, body)
+    except browser_library.LibraryError as e:
+        raise DashError(str(e)) from None
+    for name in done["installed"]:
+        with contextlib.suppress(DashError):        # installed all the same; its row says what is wrong
+            dash_workbench.connector_action(ws, name, "reconnect")
+    return done
 
 
 def _unsent(srv: "DashServer", sid: str) -> list[dict[str, Any]]:
@@ -290,6 +292,8 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any], client: str = 
     if route == "/api/extensions/trust":
         from axon.features import dash_ext
         return dash_ext.trust_post(srv, body)
+    if route == "/api/marketplace/install":
+        return install_with_keys(ws, body)
     if route == "/api/ws/set":
         return srv.set_workspace(_s(body, "path", 4096))
     if route == "/api/file/save":
@@ -486,7 +490,6 @@ def _settled_before(srv: "DashServer", aid: str) -> DashError:
 
 def _on_behalf(srv: "DashServer", body: dict[str, Any]) -> Any:
     """What is stored for a request belongs to the chat that it names."""
-    import contextlib
 
     from axon import storage
     rt = srv.runtime(str(body.get("session") or ""), create=False)
@@ -694,7 +697,6 @@ def subagents_view(srv: "DashServer", sid: str) -> dict[str, Any]:
 def chat_fork(srv: "DashServer", sid: str, name: str, upto: int = 0) -> dict[str, Any]:
     """Copy a session someone else holds into a new session (the original is never written). ``upto`` keeps the
     conversation only through the reply to that prompt number (Branch from here)."""
-    import contextlib
     import io
     ref = srv.index.lookup(sid)
     ws = Path(ref.workspace) if ref.workspace and Path(ref.workspace).is_dir() else srv.workspace

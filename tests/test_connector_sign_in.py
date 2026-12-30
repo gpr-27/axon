@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ import httpx
 import pytest
 
 from axon.errors import ToolError
+from axon.features import browser_library, workbench_data
 from axon.marketplace import catalog, cli, installer, shared_sign_in, status
 from axon.marketplace.cli import Marketplace
 from axon.mcp import bridge, commands, oauth, state
@@ -423,3 +425,66 @@ def test_from_a_shell_the_tools_are_those_of_the_configured_servers(google, work
     commands.handle_mcp_command(shell(workspace), ["tools", "gone"])
     said = capsys.readouterr().out
     assert "No MCP tools from 'gone'" in said and "gone: " in said and "mail" not in said
+
+
+# ── from the web page and the Chrome panel ──────────────────────────────────
+
+def _until(check) -> None:
+    end = time.monotonic() + 10
+    while not check():
+        assert time.monotonic() < end, "it never happened"
+        time.sleep(0.05)
+
+
+def _in_the_lists(workspace: Path) -> tuple[dict, dict]:
+    """gmail as the Chrome panel and as the web page show it."""
+    return (next(r for r in browser_library.mine(workspace, "connectors") if r["name"] == "gmail"),
+            next(r for r in workbench_data.connectors(workspace)["servers"] if r["name"] == "gmail"))
+
+
+def test_a_page_opens_the_providers_page_and_its_other_connectors_come_along(google, workspace: Path, person) -> None:
+    person("install", "google-workspace", "gmail", "google-drive", "--no-check", picks=str(person.client))
+    panel, page = _in_the_lists(workspace)
+    assert panel["signed_out"] and page["needs_auth"] and not google.asked
+    assert panel["group"] == page["sign_in_group"] != ""
+    connected: list[str] = []
+    start = lambda: shared_sign_in.from_page("gmail", workspace, lambda s: connected.append(s.name), together=True)  # noqa: E731
+    out = start()
+    assert out["url"].startswith(f"{google.base}/authorize?") and out["error"] == ""
+    assert start()["url"] == out["url"]                                 # pressed twice: the page that is open still works
+    google.browser(out["url"])
+    _until(lambda: sorted(connected) == ["gmail", "google-drive"])
+    panel, page = _in_the_lists(workspace)
+    assert not panel["signed_out"] and not page["needs_auth"] and panel["problem"] == "" and len(google.asked) == 1
+
+
+def test_a_permission_the_provider_refuses_needs_a_second_page(google, workspace: Path, person) -> None:
+    person("install", "google-workspace", "gmail", "google-drive", "--no-check", picks=str(person.client))
+    google.invalid = set(scopes("gmail"))
+    start = lambda: shared_sign_in.from_page("google-drive", workspace, lambda s: None, together=True)["url"]  # noqa: E731
+    drive = lambda: next(r for r in browser_library.mine(workspace, "connectors") if r["name"] == "google-drive")  # noqa: E731
+    first = start()
+    google.browser(first)
+    _until(lambda: "again" in drive()["problem"])
+    second = start()
+    assert second != first
+    google.browser(second)
+    _until(lambda: not drive()["signed_out"])
+    _until(lambda: drive()["problem"].startswith("Not allowed for gmail: "))
+    assert _in_the_lists(workspace)[0]["signed_out"]
+
+
+def test_a_sign_in_from_a_page_that_fails_says_why_and_can_be_repeated(google, workspace: Path, person) -> None:
+    person("install", "google-workspace", "gmail", "--no-check", picks=str(person.client))
+    google.invalid = set(scopes("gmail"))
+    first = shared_sign_in.from_page("gmail", workspace, lambda s: None)["url"]
+    google.browser(first)
+    _until(lambda: _in_the_lists(workspace)[0]["problem"])
+    panel, page = _in_the_lists(workspace)
+    assert "invalid" in panel["problem"] and panel["signed_out"] and page["error"] == panel["problem"]
+    google.invalid = set()
+    again = shared_sign_in.from_page("gmail", workspace, lambda s: None)["url"]
+    assert again != first and _in_the_lists(workspace)[0]["problem"] == ""
+    google.browser(again)
+    _until(lambda: not _in_the_lists(workspace)[0]["signed_out"])
+    assert "not a connector" in shared_sign_in.from_page("nothere", workspace, lambda s: None)["error"]

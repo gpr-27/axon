@@ -71,9 +71,33 @@
       note = (j.ok === false ? (j.message || j.error) : (j.message || okText || '')) || '';
       asking = null;
       await load();
-      if (j.ok !== false && what === 'install') P.addNote && P.addNote('Added "' + payload.id + '". New chats can use it right away.');
+      const waits = ((data && data.mine) || []).some((m) => m.signed_out && (j.installed || [payload.id]).includes(m.name));
+      if (j.ok !== false && what === 'install') P.addNote && P.addNote('Added "' + payload.id + '". ' + (waits ? 'Sign in once to use it.' : 'New chats can use it right away.'));
+    }
+    async function signIn(m, together) {
+      busy = m.name; note = ''; render();
+      const j = await call('/browser/library/signin', { method: 'POST', body: JSON.stringify({ tab, id: m.name, together: !!together }) });
+      busy = '';
+      if (!j.url) { note = j.message || j.error || 'There is no sign-in page.'; render(); return; }
+      try { chrome.tabs.create({ url: j.url }); } catch (e) { note = 'The sign-in page could not be opened.'; render(); return; }
+      note = 'Sign in in the new tab.'; render();
+      for (let i = 0; i < 200 && !sheet.hidden && tab === 'connectors'; i++) {        // until the list says it worked, or why not
+        await new Promise((r) => setTimeout(r, 3000));
+        const now = await call('/browser/library?tab=connectors&q=' + encodeURIComponent(query));
+        const row = (now.mine || []).find((x) => x.name === m.name);
+        if (now.error || (row && row.signed_out && !row.problem)) continue;
+        data = now; note = row && row.problem ? row.problem : 'Signed in.'; render();
+        return;
+      }
     }
 
+    function linked(tag, text) {        // a step with its addresses as links
+      const el = h(tag);
+      for (const part of text.split(/(https:\/\/[^\s]+[^\s.,)])/)) {
+        el.append(part.startsWith('https://') ? h('a', null, new URL(part).hostname, { href: part, target: '_blank', rel: 'noopener noreferrer' }) : part);
+      }
+      return el;
+    }
     function entryRow(e) {
       const row = h('div', 'lib-row');
       const top = h('div', 'ax-row');
@@ -82,21 +106,26 @@
       if (e.transport) top.append(h('span', 'lib-tag', e.transport === 'stdio' ? 'runs on this computer' : 'web'));
       top.append(h('span', 'spacer'));
       if (e.installed) top.append(h('span', 'lib-tag on', 'added'));
-      else {
+      else if (e.usable) {
         const needs = (e.needs || []).filter((n) => n.required);
         const b = h('button', 'ax-primary', busy === e.id ? 'Adding…' : 'Add', { type: 'button', disabled: busy ? 'disabled' : null });
         if (!busy) b.removeAttribute('disabled');
-        b.addEventListener('click', () => { if (needs.length) { asking = asking === e.id ? null : e.id; render(); } else act('install', { id: e.id }, 'Added.'); });
+        b.addEventListener('click', () => { if (needs.length || (e.steps || []).length) { asking = asking === e.id ? null : e.id; render(); } else act('install', { id: e.id }, 'Added.'); });
         top.append(b);
       }
       row.append(top, h('div', 'lib-desc', e.description || ''));
       if (e.note && !e.installed) row.append(h('div', 'lib-help', e.note));
-      if (e.sign_in && !e.installed) row.append(h('div', 'lib-help', 'You will be asked to sign in the first time Axon uses it.'));
+      if (e.sign_in && e.usable && !e.installed) row.append(h('div', 'lib-help', 'You sign in once after adding it.'));
       if (asking === e.id) row.append(keyForm(e));
       return row;
     }
     function keyForm(e) {
       const f = h('form', 'lib-form');
+      if ((e.steps || []).length) { const ol = h('ol', 'lib-steps'); for (const s of e.steps) ol.append(linked('li', s)); f.append(ol); }
+      const picks = (e.includes || []).map((m) => {
+        const box = h('input', null, null, { type: 'checkbox', value: m.id }), lab = h('label', 'lib-pick');
+        box.checked = true; lab.append(box, m.name); f.append(lab); return box;
+      });
       const inputs = {};
       for (const n of e.needs || []) {
         const lab = h('label', null, n.help || n.name);
@@ -104,13 +133,15 @@
         if (n.required) i.required = true;
         inputs[n.name] = i; lab.appendChild(i); f.appendChild(lab);
       }
-      f.appendChild(h('div', 'lib-help', 'Saved only on this computer, in your Axon settings folder.'));
+      if (Object.keys(inputs).length) f.appendChild(h('div', 'lib-help', 'Saved only on this computer, in your Axon settings folder.'));
       f.appendChild(h('button', 'ax-primary', 'Add', { type: 'submit' }));
       f.addEventListener('submit', (ev) => {
         ev.preventDefault();
         const env = {};
         for (const k of Object.keys(inputs)) env[k] = inputs[k].value.trim();
-        act('install', { id: e.id, env }, 'Added.');
+        const only = picks.filter((b) => b.checked).map((b) => b.value);
+        if (picks.length && !only.length) { picks[0].focus(); return; }
+        act('install', { id: e.id, env, only }, 'Added.');
       });
       return f;
     }
@@ -118,7 +149,8 @@
       const row = h('div', 'lib-row');
       const top = h('div', 'ax-row');
       top.append(h('strong', null, m.name));
-      top.append(h('span', 'lib-tag', m.scope === 'plugin' ? 'from a plugin' : m.scope === 'bundled' ? 'built in' : m.scope));
+      const from = { plugin: 'from a plugin', bundled: 'built in', project: 'this project', local: 'this project' }[m.scope];       // 'user': everywhere, not worth a word
+      if (from) top.append(h('span', 'lib-tag', from));
       top.append(h('span', 'spacer'));
       if (!m.managed) {
         top.append(h('button', 'ghost', m.enabled ? 'Turn off' : 'Turn on', { type: 'button', on: { click: () => act('toggle', { id: m.name, enabled: !m.enabled }) } }));
@@ -128,6 +160,11 @@
       row.append(top);
       if (m.description) row.append(h('div', 'lib-desc', m.description));
       if (!m.enabled) row.append(h('div', 'lib-help', 'Off: Axon will not use it.'));
+      if (m.signed_out) {
+        const line = h('div', 'ax-row');
+        line.append(h('span', 'lib-help', 'Axon can use it after you sign in.'), h('span', 'spacer'), h('button', 'ax-primary', 'Sign in', { type: 'button', on: { click: () => signIn(m) } }));
+        row.append(line);
+      }
       return row;
     }
 
@@ -141,6 +178,8 @@
       const mine = data.mine || [];
       if (mine.length && !query) {
         body.append(h('div', 'lib-h', 'Yours'));
+        const out = mine.filter((m) => m.signed_out && m.group), first = out.find((m) => out.some((o) => o !== m && o.group === m.group));
+        if (first) body.append(h('button', 'ax-primary', 'Sign in to all ' + out.filter((o) => o.group === first.group).length + ' at once', { type: 'button', on: { click: () => signIn(first, true) } }));
         for (const m of mine) body.append(mineRow(m));
       }
       body.append(h('div', 'lib-h', query ? 'Results' : 'Browse'));

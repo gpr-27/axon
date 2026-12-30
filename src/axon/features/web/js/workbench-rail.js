@@ -120,8 +120,30 @@ function wbUsageSection(C, sec) {
 function wbReconnectWord(name, r) {
   if (r.status === 'connected') return name + ' connected' + (r.tools != null ? ', ' + axPlural(r.tools, 'tool') : '');
   if (r.status === 'failed') return name + ' did not connect: ' + (r.error || 'no reason given').slice(0, 160);
-  if (r.status === 'needs-auth') return name + ' needs you to sign in. Use Authenticate.';
+  if (r.status === 'needs-auth') return name + ' needs you to sign in';
   return 'Reconnecting ' + name;
+}
+// Several connectors of one provider can share one sign-in: a button for that, null when there is nothing to share.
+function wbSignInAll(servers, cls) {
+  const out = servers.filter(s => s.needs_auth && s.sign_in_group), first = out.find(s => out.some(o => o !== s && o.sign_in_group === s.sign_in_group));
+  return first ? h('button', { class: cls, type: 'button', onclick: () => wbSignIn(first.name, true) }, 'Sign in to all ' + out.filter(o => o.sign_in_group === first.sign_in_group).length + ' at once') : null;
+}
+async function wbSignIn(name, together) {
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) { toast('Sign in on the computer that runs Axon: the provider answers there.'); return; }
+  const tab = window.open('', '_blank');       // opened by the click itself: a browser blocks it once the address is known
+  if (!tab) { toast('Your browser blocked the new tab. Allow pop-ups for this page and try again.'); return; }
+  try {
+    const r = await api('/api/workbench/connector', { name, action: 'login', together: !!together });
+    if (!r.url) throw new Error(r.error || 'There is no sign-in page.');
+    tab.opener = null; tab.location = r.url;
+    toast('Sign in in the new tab');
+  } catch (er) { tab.close(); toast(er.message); return; }
+  for (let i = 0; i < 300; i++) {              // until the list says it worked, or why not
+    await new Promise(r => setTimeout(r, 2000));
+    const d = await api('/api/workbench/connectors').catch(() => null); const s = d && d.servers.find(x => x.name === name);
+    if (!d || (s && s.needs_auth && !s.sign_in_problem)) continue;
+    WB.conn = d; renderRightSoon(); if (s) toast(s.sign_in_problem || 'Signed in'); return;
+  }
 }
 function wbConnectorsSection(C, sec) {
   const d = WB.conn; if (!d || !d.servers.length) return d ? sec('Connectors', h('div', { class: 'rnote' }, 'No MCP servers are set up. ', h('a', { href: '#/extensions' }, 'Add one'))) : null;
@@ -131,7 +153,7 @@ function wbConnectorsSection(C, sec) {
   const rows = list.map(s => {
     const open = WB_EXP.has('conn:' + s.name); const needsAuth = s.status === 'needs-auth';
     const act = s.needs_approval ? h('a', { class: 'cn-act warn', href: '#/extensions', title: 'This project server waits for your approval before it starts. Approve it on the Extensions page.', onclick: (e) => e.stopPropagation() }, 'Needs approval')
-      : needsAuth ? h('button', { class: 'cn-act warn', type: 'button', onclick: (e) => { e.stopPropagation(); openInTerminal('/mcp'); } }, 'Authenticate')
+      : needsAuth ? h('button', { class: 'cn-act warn', type: 'button', onclick: (e) => { e.stopPropagation(); wbSignIn(s.name); } }, 'Sign in')
       : s.status === 'disabled' ? h('span', { class: 'rr muted' }, 'Off') : s.needs_reconnect ? h('button', { class: 'cn-act warn', type: 'button', onclick: async (e) => { e.stopPropagation(); try { toast(wbReconnectWord(s.name, await api('/api/workbench/connector', { name: s.name, action: 'reconnect' }))); WB_BUSY.conn.t = 0; renderRightSoon(); } catch (er) { toast(er.message); } } }, 'Reconnect')
         : h('span', { class: 'rr muted' }, s.status === 'connecting' || s.status === 'reconnecting' ? 'connecting' : (s.tools != null ? axPlural(s.tools, 'tool') : 'on'));
     const r = h('div', { class: 'cn' + (open ? ' open' : '') }, h('div', { class: 'cn-row', role: 'button', tabindex: '0', 'aria-expanded': String(open), title: s.error || s.status, onclick: () => { open ? WB_EXP.delete('conn:' + s.name) : WB_EXP.add('conn:' + s.name); wbRail(C); }, onkeydown: (e) => { if (e.key === 'Enter') e.currentTarget.click(); } },
@@ -147,8 +169,9 @@ function wbConnectorsSection(C, sec) {
     }
     return r;
   });
-  const right = d.approval && !d.reconnect ? h('span', { class: 'rh-note warn' }, d.approval + ' to approve') : d.reconnect ? h('span', { class: 'rh-note warn' }, d.reconnect + ' to reconnect') : h('span', { class: 'rh-note' }, d.connected + ' connected');
-  return sec('Connectors', [...rows, all.length > 3 ? h('button', { class: 'cn-more', type: 'button', onclick: () => { showAll ? WB_EXP.delete('conn:all') : WB_EXP.add('conn:all'); wbRail(C); } }, showAll ? 'Show less' : 'Show more (' + (all.length - 3) + ')') : null], right);
+  const waits = all.filter(s => s.needs_auth).length;
+  const right = waits && waits === d.reconnect ? h('span', { class: 'rh-note warn' }, waits + ' to sign in') : d.approval && !d.reconnect ? h('span', { class: 'rh-note warn' }, d.approval + ' to approve') : d.reconnect ? h('span', { class: 'rh-note warn' }, d.reconnect + ' to reconnect') : h('span', { class: 'rh-note' }, d.connected + ' connected');
+  return sec('Connectors', [...rows, wbSignInAll(all, 'cn-more'), all.length > 3 ? h('button', { class: 'cn-more', type: 'button', onclick: () => { showAll ? WB_EXP.delete('conn:all') : WB_EXP.add('conn:all'); wbRail(C); } }, showAll ? 'Show less' : 'Show more (' + (all.length - 3) + ')') : null], right);
 }
 function wbChangesSection(C, sec) {
   const d = WB_CHG; const touched = C.touched || {}; const gitFiles = (d && d.files) || []; const inGit = new Set(gitFiles.map(f => f.path));

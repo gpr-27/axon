@@ -6,6 +6,7 @@ data files is caught by the tests instead of by a user. Nothing here touches the
 """
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from dataclasses import dataclass, field
@@ -63,12 +64,13 @@ class Setup:
         """Where the setup starts: the first address in its steps."""
         return next((found[0].rstrip(".,)") for step in self.steps if (found := re.search(r"https://\S+", step))), "")
 
+    def outside(self) -> list[str]:
+        """The steps at the provider: those before the one that installs the connector."""
+        return list(itertools.takewhile(lambda step: not step.startswith("Install "), self.steps))
+
     def note(self) -> str:
-        """The same in one line, for lists that show a note (dashboard, side panel)."""
-        if not self.usable:
-            return f"Cannot be used from Axon yet: {self.reason} More: {self.docs_url}"
-        steps = " ".join(f"{i}. {step}" for i, step in enumerate(self.steps, 1))
-        return f"Set up first: {self.summary} {steps} Guide: {self.docs_url}"
+        """In one line, for lists that show a note (web page, side panel)."""
+        return self.summary if self.usable else f"Cannot be used from Axon yet: {self.reason}"
 
 
 @dataclass

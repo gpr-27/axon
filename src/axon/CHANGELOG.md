@@ -14,6 +14,8 @@
 - Google: `/marketplace install google-workspace` sets up Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Chat and Contacts (or the ones you pick) with one OAuth client of your own, typed or as the path of its JSON file, and one sign-in. Each connector renews it by itself.
 - Connectors: `/marketplace search` also looks in the public MCP registry. Those servers are marked as not checked by Axon; an install shows who published one, what it runs and which keys it wants, and asks first (`--yes` in a script).
 - MCP: a server that needs your answer in the middle of a call, such as Google's before it sends a mail, asks on the screen and the call goes on. With `-p` the call stops and says why. A server that lists its tools for anyone but needs a sign-in to run them now says "Sign-in needed" and the command for it.
+- Connectors in the web page and the Chrome panel: installing one shows the provider's steps and a form for its keys, `Sign in` opens the provider's page in a new tab, and connectors that can share a sign-in have one button for all of them.
+- `axon mcp tools`, `resources` and `prompts` connect to the server first when you run them in a shell. Removing a connector names the saved keys that stay.
 - Chats are named after what you typed, not after an attached file.
 - Fixed: a paste too large to send could not be opened by the model, a dot inside a name cut the title of a `#` note, the memories of a chat were listed with their file header, and `/library` showed no saved outputs, file history or task lists.
 - Fixed: connectors that renewed their sign-in at the same moment could lose one, and a project's own files could name another address for a sign-in you made.
