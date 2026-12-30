@@ -256,7 +256,7 @@ def test_memory_purge_finds_erased_words_in_the_guide_and_the_log(home, tmp_path
     agent.subagents.register("Zebrafinch Quartz job")
     guide.note(agent)
     found = {p.name for p in purge._others(home, [])}
-    assert {"README.md", "background.log"} <= found
+    assert {"README.md", "background.log", "chat.json"} <= found
     assert "Zebrafinch" in readme(agent, sid)
 
 
