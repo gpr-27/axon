@@ -686,7 +686,7 @@ def _list_change(c: CardCall, inp: dict[str, Any]) -> tuple[str, str]:
     if c.name == "TaskList":
         return "", _render()._plural(len([line for line in lines if line.startswith("#")]), "task") if lines else ""
     known = re.search(r"#(\S+?):? (?:\[\w+\] )?(.+)", lines[0]) if lines else None
-    task = " ".join(sanitize(str(inp.get("subject") or "")).split()) or (known[2] if known else f"#{sanitize(str(inp.get('taskId') or ''))}")
+    task = " ".join(sanitize(str(inp.get("subject") or "")).split()) or (known[2] if known else f"#{sanitize(str(inp['taskId']))}" if inp.get("taskId") else "")
     if not lines or c.name == "TaskGet":
         return task, ""
     done = {"in_progress": "started", "completed": "done", "deleted": "deleted", "pending": "put back"}
@@ -765,7 +765,7 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
     *preview* adds the command and the first rows of the result (without it only a failure says more than its
     header row); *full* is the opened block, with all of the input and the output."""
     width = max(20, width)
-    body_w = max(12, width - GUTTER)
+    body_w = max(12, width - GUTTER - 1)                # tinted rows end where the rules around the prompt do
     c = _as_it_stands(c, full)
     if c.background and not full:
         live_rows = 1                  # it runs beside the conversation: its last line is enough

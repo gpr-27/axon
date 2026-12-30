@@ -687,9 +687,13 @@ class Screen:
         kind = getattr(e, "kind", "")
         return kind in ("tool", "thinking", "output") or kind == "prompt" and bool(e.keep)
 
+    def _block_width(self) -> int:
+        """As printed: never the last column, and within the max_width setting."""
+        return max(20, min(self.cols - 1, T.layout_width(1)))
+
     def _open_rows(self, e: Any, opened: bool) -> list[str]:
         node = Node(e, 0, ())
-        return self.layout.entry_rows(node, max(20, self.cols - 1), expanded=opened, folded=False, selected=False,
+        return self.layout.entry_rows(node, self._block_width(), expanded=opened, folded=False, selected=False,
                                       now=time.time())
 
     def _segment(self, e: Any, tag: int, lines: list[Line]) -> list[str] | None:
@@ -703,7 +707,7 @@ class Screen:
                 return None
             # opened, or printed for another window width: drawn again
             if plain(lines[0].text())[:1] != T.glyph("v"):
-                return self.layout.call_rows(e, max(20, self.cols - 1), time.time(), flipped,
+                return self.layout.call_rows(e, self._block_width(), time.time(), flipped,
                                              preview=sum(not ln.cont for ln in lines) > 1)
             return [f"{T.BORDER}{T.glyph('v')}{T.RST}{r[1:]}" if r[:1] == " " else r for r in self._open_rows(e, flipped)]
         if kind not in ("thinking", "output") or running:
@@ -741,7 +745,7 @@ class Screen:
         """Every row of what is on screen, with an empty one between the text and the prompt."""
         with self.lock:
             if self._placed and self.task_view is not None:
-                rows = self.task_view.rows(max(20, self.cols - 1), self.toggled)
+                rows = self.task_view.rows(self._block_width(), self.toggled)
             else:
                 rows = self._page_rows()
             return [*rows, Row("", None, rows[-1].line)] if rows and self.height >= 16 else rows

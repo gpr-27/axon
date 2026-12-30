@@ -2239,9 +2239,9 @@ def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
         try:
             plan_summary = None
             if agent.todos.items:
-                comp, tot, pct = agent.todos.progress()
-                if tot:
-                    plan_summary = f"Plan: {comp}/{tot} ({pct}%)"
+                comp, tot, _pct = agent.todos.progress()
+                if comp < tot:
+                    plan_summary = f"Tasks: {comp}/{tot} done"
             queue_summary = f"Queue: {len(agent.message_queue)} pending" if len(agent.message_queue) else None
             curr_id = agent.session.active_session_id
             subagent_label = f"Subagent #{curr_id.split('_sub_')[-1]}" if "_sub_" in curr_id else None

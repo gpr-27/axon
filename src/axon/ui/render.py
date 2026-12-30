@@ -1232,12 +1232,10 @@ def _tool_target(name: str, inp: dict[str, Any]) -> str:
         return path
     if name in LS_TOOLS or name == "FileTree":
         return path or "."
-    if name == "Glob":
-        base = _first(inp, "path")
-        return f"{_first(inp, 'pattern', default='*')}" + (f" in {base}" if base else "")
-    if name in GREP_TOOLS:
+    if name == "Glob" or name in GREP_TOOLS:
         base = _first(inp, "path", "SearchPath")
-        return f"\"{_first(inp, 'pattern', 'Query')}\"" + (f" in {base}" if base else "")
+        what = f"{_first(inp, 'pattern', default='*')}" if name == "Glob" else f"\"{_first(inp, 'pattern', 'Query')}\""
+        return what + (f" in {base}" if base not in ("", ".", "./") else "")
     if name == "Git":
         return f"{_first(inp, 'subcommand', default='status')} {_first(inp, 'args')}".strip()
     if name in ("WebSearch", "DeepResearch", "TableSearch"):
@@ -3558,6 +3556,7 @@ class Renderer:
         printing thread takes the two the other way round."""
         if self.level > 1:
             return []
+        width = min(width, layout_width(1))
         order = self._batch_order[self._batch_next:]
         busy = list(self._active_tools)
         blocks: list[tuple[list[str], int | None]] = []
@@ -3736,7 +3735,7 @@ class Renderer:
     # A call's block (ui/tool_cards.py) is in the live area while it runs and printed for good when its result is in.
     # Parallel calls finish in any order but are printed in the order the model asked.
     def _call_rows(self, call: "_tool_cards.CardCall") -> list[str]:
-        return _tool_cards.call_rows(call, max(20, term_width() - 1), preview=self.level == 1)   # never the last column
+        return _tool_cards.call_rows(call, layout_width(1), preview=self.level == 1)   # never the last column
 
     def _set_phase(self, phase: str, tool: str = "", args: str = "") -> None:
         self.tool_phase = {"phase": phase, "tool": tool, "args": args, "since": time.time()}
