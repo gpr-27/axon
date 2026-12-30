@@ -173,8 +173,9 @@ def test_the_guide_says_what_the_chat_was_about_and_what_ran(home, tmp_path):
     task.report_path = str(folder / "subagents" / "1.report.md")
     Path(task.report_path).write_text("report")
     agent.subagents.complete(task.id, "done", None)
-    (folder / "todos.json").write_text(json.dumps([{"id": "1", "content": "Read the log", "status": "completed"},
-                                                   {"id": "2", "content": "Fix the import", "status": "pending", "blockedBy": ["3"]}]))
+    (folder / "todos.json").write_text(json.dumps({"next": 3, "todos": [
+        {"id": "1", "content": "Read the log", "status": "completed"},
+        {"id": "2", "content": "Fix the import", "status": "pending", "blockedBy": ["3"]}]}))
     out = storage.save_full_output(agent.settings.workspace, sid, "bash npm test", "x")
     activity.record("tool", {"name": "Bash", "target": "npm test", "full_output": str(out)}, agent=agent)
     guide.note(agent)
@@ -214,6 +215,7 @@ def test_a_chat_opened_again_keeps_its_messages_and_says_what_was_cut_off(home, 
     activity.record("prompt", {"text": "first question", "source": "typed"}, agent=agent)     # as an older version did
     say(agent, "second question")
     agent.subagents.register("long job")
+    agent.subagents.register("other job")
     guide.note(agent)
     assert "| running |" in readme(agent, sid)
     monkeypatch.setattr(guide, "_CHATS", {})                 # kill -9, then the chat is opened again
@@ -222,6 +224,7 @@ def test_a_chat_opened_again_keeps_its_messages_and_says_what_was_cut_off(home, 
     guide.note(agent, [])                                    # what the first prompt does
     text = readme(agent, sid)
     assert "first question" in text and "second question" in text and f"| {guide.CLOSED} |" in text
+    assert text.count(f"| {guide.CLOSED} |") == 2 and "long job" in text and "other job" in text
 
 
 def test_only_the_newest_fifty_messages_are_shown(home, tmp_path):

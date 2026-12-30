@@ -176,7 +176,7 @@ def _load(chat: _Chat) -> None:
     open_by: dict[str, Any] = {}
     for entry in _read(chat):
         data = entry.get("data") or {}
-        key = str(data.get("key") or "")
+        key = str(data.get("row") or "")
         if entry.get("kind") != "background" or not key:
             continue
         rec = chat.rows.setdefault(key, {"id": data.get("id"), "kind": data.get("kind"), "title": data.get("title") or "",
@@ -247,7 +247,7 @@ def _say(chat: _Chat, key: str, rec: dict[str, Any], action: str) -> None:
     """One start or end: a line in the log and an entry in the journal."""
     from axon.session import activity
     took = max(0.0, rec["ended"] - rec["started"]) if rec["ended"] else 0.0
-    data = {"action": action, "key": key, "id": rec["id"], "kind": rec["kind"], "title": rec["title"],
+    data = {"action": action, "row": key, "id": rec["id"], "kind": rec["kind"], "title": rec["title"],
             "command": rec["command"], "where": rec["where"], "started": round(rec["started"], 3)}
     if action == "finish":
         data.update(status=rec["state"], error=rec["error"], elapsed_s=round(took, 3))
@@ -322,6 +322,7 @@ def _background(chat: _Chat, hidden: bool) -> list[dict[str, Any]]:
 def _tasks(chat: _Chat, hidden: bool) -> list[dict[str, Any]]:
     try:
         raw = json.loads((chat.folder / "todos.json").read_text(encoding="utf-8"))
+        raw = raw.get("todos") or [] if isinstance(raw, dict) else raw
         rows = [r for r in raw if isinstance(r, dict) and r.get("content")]
     except (OSError, ValueError, TypeError):
         return []
@@ -538,7 +539,7 @@ def _render(view: dict[str, Any], chat: _Chat) -> str:
     rows = []
     with contextlib.suppress(OSError):
         for p in sorted(chat.folder.iterdir()):
-            if p.name == "README.md" or p.name.startswith("."):
+            if p.name == "README.md" or p.name.startswith(".") or (p.is_dir() and not any(p.iterdir())):
                 continue
             if p.name == "outputs" and p.is_dir():
                 if hidden:
