@@ -268,14 +268,18 @@ def test_state_lines_and_terminal_text_sequence(workspace: Path) -> None:
     import io
     import re
     from contextlib import redirect_stdout
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        r = Renderer(trace_level="normal")
-        r.on_event(SteerEvent(count=1, texts=("use b.py instead",), iteration=2, mode="interrupt", shown=False))
-        r.on_event(SteerEvent(count=1, texts=("x",), iteration=3, mode="next_step", shown=True))
-    plain = re.sub(r"\x1b\[[0-9;]*m", "", buf.getvalue())
-    lines = [ln.strip() for ln in plain.splitlines() if ln.strip()]
-    assert lines[0].endswith("you: use b.py instead")
+
+    def shown(level: str) -> list[str]:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            r = Renderer(trace_level=level)
+            r.on_event(SteerEvent(count=1, texts=("use b.py instead\nand run it",), iteration=2, mode="interrupt", shown=False))
+            r.on_event(SteerEvent(count=1, texts=("x",), iteration=3, mode="next_step", shown=True))
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", buf.getvalue())
+        return [ln.strip("│ ›>") for ln in plain.splitlines() if ln.strip("│ ›>")]
+    assert shown("normal")[:2] == ["use b.py instead", "and run it"]         # the way a message sent between two turns looks
+    lines = shown("detailed")
+    assert lines[0].endswith("you: use b.py instead and run it")
     assert lines[1] == STEER_STATE_TEXT["interrupt"]
     assert lines[2] == STEER_STATE_TEXT["next_step"]
     assert "x" not in lines[2].split()                           # a message already shown is not printed twice

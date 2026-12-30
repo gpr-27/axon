@@ -34,7 +34,7 @@ from typing import Any
 from axon.agent import decision as _decision
 
 from axon.ui.theme import (
-    BOLD, DIM, ERROR, INFO, ITALIC, MUTED, PRIMARY, RST, SUBTLE, SUCCESS, SYNAPSE, TEXT,
+    BOLD, DIM, ERROR, INFO, ITALIC, MUTED, PRIMARY, RST, SUBTLE, SUCCESS, SYNAPSE, TEXT, WARNING,
     display_width, glyph, hard_wrap_ansi, sanitize, shorten_path, strip_ansi, truncate, wrap_ansi,
 )
 
@@ -43,7 +43,7 @@ OUTPUT_ROWS = 3          # rows of result preview, the '+N more' pointer include
 SHELL_ROWS = 4           # ... of a shell command's output: its start, the pointer and its last row
 LIVE_ROWS = 4            # the last rows a running command printed
 COMMAND_ROWS = 4         # rows of a shell command before '+N more lines' (the opened block has them all)
-ANSWER_ROWS = 2
+ANSWER_ROWS = 4          # of a question with its answer
 SHOW_OPTIONS_FROM = 80   # narrower windows drop the extra options of the header row first ...
 SHOW_PREVIEW_FROM = 46   # ... then the result preview shrinks to one row
 CHANGED_FILE_ROWS = 4    # files a shell command changed that are listed under its output
@@ -52,6 +52,7 @@ LIVE_BLOCK_ROWS = 200    # newest rows an opened block shows while its command s
 SHOW_SECS_FROM = 1.0     # a shorter call does not say how long it took
 BLINK_S = 0.6
 STOPPED = "stopped before it finished"
+AT_LIMIT = "stopped at its step limit"
 
 # Arguments that carry no choice of the model (defaults, limits, plumbing): not worth a place on the input line.
 _NOISY_OPTIONS = {
@@ -622,7 +623,8 @@ def _as_it_stands(c: CardCall, full: bool) -> CardCall:
     code = re.search(r"code (-?\d+)$", str(getattr(c.work, "state", "") or ""))
     if status == "error" and code:        # in the words of a command that was waited for: read by bash_exit_code, taken out by _shell_text
         return replace(c, content=f"Command exited with non-zero code {code.group(1)}.\nOutput:\n{text}")
-    return replace(c, is_error=status == "error", background="finished", content=text or str(getattr(c.work, "error_msg", "") or ""))
+    return replace(c, is_error=status == "error", background=AT_LIMIT if status == "exhausted" else "finished",
+                   content=text or str(getattr(c.work, "error_msg", "") or ""))
 
 
 def _call_dot(c: CardCall) -> str:
@@ -632,12 +634,12 @@ def _call_dot(c: CardCall) -> str:
         return f"{MUTED}{glyph('tool')}{RST}"
     if c.state == "running":
         return " " if int((c.duration or 0) / BLINK_S) % 2 else f"{PRIMARY}{glyph('tool')}{RST}"
-    return f"{ERROR if c.state == 'stopped' or is_failed(c) else SUCCESS}{glyph('tool')}{RST}"
+    return f"{ERROR if c.state == 'stopped' or is_failed(c) else WARNING if c.background == AT_LIMIT else SUCCESS}{glyph('tool')}{RST}"
 
 
 def _header(c: CardCall, width: int, what: str, options: list[str], fact: str) -> str:
     """'● Bash  Run the tests  failed · exit 1 · 3.4s' on one row of *width* columns."""
-    label = _render().tool_label(c.name)
+    label = "Agent" if c.name in _SUBAGENT_TOOLS else _render().tool_label(c.name)      # "Task" is also an item of the task list
     if display_width(label) > max(10, width // 3):
         label = truncate(label, max(10, width // 3))
     head = f"{_call_dot(c)} {BOLD}{TEXT}{label}{RST}"
@@ -776,7 +778,7 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
                 fact, out = strip_ansi(out[0]).strip().strip("()"), []
             fact = _agent_facts(c.agent) if c.agent is not None else result_summary(c).split(f" {glyph('dot')} ")[0] or fact
             out = [] if c.name in _READ_TOOLS else [_quiet(r) for r in out]      # the header says how much was read
-        if width < SHOW_PREVIEW_FROM and not diff:
+        if width < SHOW_PREVIEW_FROM and not diff and not _answers(c):
             out = _one_row(out, body_w, c.hint)
     body = _full_body(c, body_w, command) if full else command + (out if preview or failed else [])
     body += [r for line in (c.notes if full else c.notes[:2]) if full or "blocked" in line or glyph("warn") in line

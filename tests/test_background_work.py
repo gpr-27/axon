@@ -485,17 +485,17 @@ def test_the_block_of_a_background_command_follows_it(agent) -> None:
 
 
 def test_every_kind_of_running_work_has_a_row_under_the_prompt(agent) -> None:
-    from axon.ui import input as input_mod
-    from axon.ui.statusline import agent_panel_rows
     from axon.ui.theme import strip_ansi
-    assert agent_panel_rows(agent, 100) == [] and not input_mod._work_running(agent)
+    from axon.ui.work_list import WorkList
+    work = WorkList(agent)
+    assert work.rows(100) == []
     shell = shell_of(tool(agent, "Bash", command="sleep 30", description="Watch the files", run_in_background=True))
-    hits: list[tuple[int, str]] = []
-    rows = [strip_ansi(r) for r in agent_panel_rows(agent, 100, row_ids=hits)]
-    assert "1 command running in the background" in rows[0] and "tools" not in rows[1], "a command has no tool calls to count"
-    assert input_mod._work_running(agent) and "Watch the files" in rows[dict((i, r) for r, i in hits)[shell.id]]
+    rows = [strip_ansi(r) for r in work.rows(100)]
+    assert work.running == 1 and rows[0].startswith("  ● main") and work.hits == {0: "", 1: shell.id}
+    assert rows[1].startswith("  ○ shell  Watch the files · no output yet") and "tokens" not in rows[1]
     BG.kill(shell.id)
-    until(lambda: agent_panel_rows(agent, 100) == [])
+    until(lambda: strip_ansi(work.rows(100)[1]).split(" · ")[-2].endswith("stopped"))      # it stays for a moment, then it goes
+    assert work.running == 0 and work.nav("down", True) and work.nav("x", True) and work.rows(100) == []
 
 
 def test_the_end_of_background_work_is_one_plain_row(agent) -> None:

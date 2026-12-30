@@ -112,7 +112,7 @@ def test_live_timeline_structure(out):
     rows = plain.splitlines()
     assert all(display_width(r) <= WIDTH for r in rows)
     # what happened, in order: the thought, what the model says, one block per call, the answer, the end
-    marks = ["✻ Thinking", "● Let me look at the code first.", "● Read  src/app.py  200 lines", '● Grep  "def handle" in src/', "● Task  run the test suite",
+    marks = ["✻ Thinking", "● Let me look at the code first.", "● Read  src/app.py  200 lines", '● Grep  "def handle" in src/', "● Agent  run the test suite",
              "● Edit  src/app.py  +2", "● Fixed: `handle()` now returns None", "  ✓ Done in 9.3s", "context █░░░░░░░ 8% of 200k"]
     found = [plain.index(m) for m in marks]
     assert found == sorted(found)
@@ -120,7 +120,7 @@ def test_live_timeline_structure(out):
     for word in ("Turn 1", "Step 1", "TOOLS", "ANSWER", "chosen by", "allowed", "replied in", "75% of 200k", "hook PreToolUse"):
         assert word not in plain, word                # all of it is in /transcript and at the detailed level
     assert "usage by step" in plain
-    assert "you: also check the edge case with None" in plain and "interrupting the current answer" not in plain
+    assert "\n   › also check the edge case with None" in plain and "interrupting the current answer" not in plain
 
 
 def test_detailed_timeline_structure(out):

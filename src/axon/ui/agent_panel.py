@@ -269,12 +269,6 @@ def task_rows(agent: Any, shells: list[Any] | None = None) -> list[Any]:
     return live + sorted((r for r in rows if r.status not in LIVE), key=ended_at, reverse=True)
 
 
-def running_rows(agent: Any) -> list[Any]:
-    """What works in the background now: subagents, then commands, turns, watches and MCP calls. A scheduled job waits:
-    it has its own row under the prompt."""
-    return sorted((r for r in task_rows(agent) if r.status == "running"), key=lambda r: getattr(r, "kind", "agent") != "agent")
-
-
 def available() -> bool:
     """The console needs the whole terminal: not without one, not inside itself, not beside a running turn."""
     from axon.agent.subagent import SCREEN_GATE

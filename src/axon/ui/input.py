@@ -140,6 +140,8 @@ def invisible_notice(n: int) -> str:
 
 ECHO_PASTE_HEAD = 3     # lines of a pasted text shown at the start in the echoed prompt
 ECHO_PASTE_TAIL = 3     # ... and at the end; everything between is hidden
+NOTICE_S = 4.0                # a notice hides the row with the permission mode for this long
+RESTORED_PROMPT_ROWS = 40     # of one message in a restored chat: the text pasted into it is part of it there
 
 
 def paste_preview(content: str, head: int = ECHO_PASTE_HEAD, tail: int = ECHO_PASTE_TAIL) -> list[str]:
@@ -159,16 +161,19 @@ def echo_text(shown: str, pastes: dict[int, str]) -> str:
         content = pastes.get(int(match.group(1)))
         if content is None:
             return match.group(0)
-        return match.group(0) + "\n" + "\n".join(f"  {line}" for line in paste_preview(content)) + "\n"
+        from axon.ui.theme import layout_width
+        room, dots = max(8, layout_width(0) - 10), glyph("ellipsis")      # a pasted line keeps to one row
+        return match.group(0) + "\n" + "\n".join(f"  {plat.truncate_ansi(line, room, dots)}" for line in paste_preview(content)) + "\n"
     return PASTE_CHIP_RE.sub(with_preview, shown)
 
 
 def format_user_prompt_banner(text: str, subagent_label: str | None = "", is_bash: bool = False,
-                              max_w: int | None = None) -> str:
-    """Render a submitted prompt as a full-width tinted block (echoed into the transcript)."""
+                              max_w: int | None = None, max_rows: int = 0) -> str:
+    """Render a submitted prompt as a full-width tinted block (echoed into the transcript), wrapped like it was while it
+    was typed. *max_rows*: a longer one ends with how much more there is (a restored message has its pasted text in it)."""
     from axon.ui.theme import layout_width
     tw = max_w or layout_width(0)            # same measure as the turn timeline
-    chevron, dots = glyph("chevron"), glyph("ellipsis")      # ASCII under AXON_ASCII / on a legacy console
+    chevron = glyph("chevron")               # ASCII under AXON_ASCII / on a legacy console
     width = max(20, tw - 4)
     lines = text.strip().splitlines() or [""]
     if is_bash:
@@ -178,15 +183,16 @@ def format_user_prompt_banner(text: str, subagent_label: str | None = "", is_bas
         first = f"[{subagent_label}] {chevron} "
     else:
         first = f"{chevron} "
+    avail = max(8, width - 2 - plat.str_width(first))
+    rows = [row for line in lines for row in layout_rows(line, avail, 0)[0]]
+    if max_rows and len(rows) > max_rows:
+        rows = rows[:max_rows - 1] + [f"{glyph('ellipsis')} +{len(rows) - max_rows + 1} more rows"]
     out = []
-    for i, line in enumerate(lines):
-        pref = first if i == 0 else "  "
-        body = highlight_prompt_syntax(line, allow_prefix=(i == 0 and not is_bash)).replace(RST, f"{RST}{GRAY_BG}")
-        avail = width - 2 - plat.str_width(pref)
-        if plat.str_width(body) > avail:
-            body = plat.truncate_ansi(body, avail, dots) + GRAY_BG
+    for i, row in enumerate(rows):
+        body = highlight_prompt_syntax(row, allow_prefix=(i == 0 and not is_bash)).replace(RST, f"{RST}{GRAY_BG}")
         pad = max(0, avail - plat.str_width(body))
-        out.append(f"  {GRAY_BG}{BOLD}{WHITE} {pref}{RST}{GRAY_BG}{body}{' ' * pad} {RST}")
+        lead = first if i == 0 else " " * plat.str_width(first)
+        out.append(f"  {GRAY_BG}{BOLD}{WHITE} {lead}{RST}{GRAY_BG}{body}{' ' * pad} {RST}")
     return "\n".join(out)
 
 
@@ -1306,6 +1312,12 @@ class PromptChrome:
     queue_summary: str | None = None
     subagent_label: str | None = None
     hide_vim: bool = False     # statusLine.hideVimModeIndicator: the user's script shows vim.mode itself
+    hint: str = ""             # what the empty prompt says, when it is not waiting for the next question
+    title: str = ""            # on the rule above the prompt: who reads what is typed, when it is not the main conversation
+    notice: str = ""           # said for a moment in place of the mode (what the editor itself says: EditorState.notice)
+    background: int = 0        # how many tasks run in the background
+    work_rows: list[str] = field(default_factory=list)      # the conversations and tasks (work_list.py) ...
+    work_at: int = -1          # ... and the row of the prompt where they were drawn (-1: not drawn)
 
 
 def status_line(mode: str, chrome: PromptChrome, width: int, vim_label: str = "") -> str:
@@ -1314,6 +1326,8 @@ def status_line(mode: str, chrome: PromptChrome, width: int, vim_label: str = ""
     if vim_label:
         vim_color = MINT if "INSERT" in vim_label else GOLD
         left = f"{vim_color}{BOLD}{vim_label}{RST}  " + left
+    if chrome.background:
+        left += f" {DARK_SLATE}{glyph('dot')}{RST} {TEAL}{chrome.background} background task{'s' if chrome.background != 1 else ''}{RST}"
     badges = []
     if chrome.plan_summary:
         badges.append(f"{MINT}{chrome.plan_summary}{RST}")
@@ -1411,14 +1425,14 @@ def render_popup(pop: Popup, cols: int, max_rows: int) -> list[str]:
     return lines
 
 
-def _top_rule(position: tuple[int, int] | None, width: int, color: str) -> str:
-    """The line above the prompt. While browsing history it carries a counter: ── History 90/100 ────."""
-    if position is None:
+def _top_rule(position: tuple[int, int] | None, width: int, color: str, title: str = "") -> str:
+    """The line above the prompt. While browsing history it carries a counter: ── History 90/100 ────, and before a
+    subagent's conversation the name of that subagent."""
+    label = f"History {position[0]}/{position[1]}" if position is not None else safe_ansi_truncate(title, max(8, width - 8))
+    if not label:
         return f"  {color}{'─' * width}{RST}"
-    label = f" History {position[0]}/{position[1]} "
-    lead = "──"
-    tail = max(2, width - len(lead) - len(label))
-    return f"  {color}{lead}{DARK_SLATE}{label}{color}{'─' * tail}{RST}"
+    tail = max(2, width - 4 - plat.str_width(label))
+    return f"  {color}──{RST} {DARK_SLATE if position is not None else CYAN}{label}{RST} {color}{'─' * tail}{RST}"
 
 
 GHOST_KEY_HINT = "tab to accept"
@@ -1450,8 +1464,26 @@ def _selected_row(row: str, row_no: int, body: str, width: int, span: tuple[int,
     return f"{WHITE}{''.join(out)}{RST}"
 
 
-def build_frame(st: EditorState, chrome: PromptChrome) -> tuple[list[str], tuple[int, int]]:
-    cols, rows_total = plat.term_size()
+def _menu_rows(st: EditorState, cols: int, room: int, at: int) -> list[str]:
+    """What is chosen from while typing: the matches of Ctrl+R, of a /command or of an @file. *at*: their first row."""
+    st.popup_at = (0, 0, 0)
+    if st.search is not None:
+        return _search_rows(st, cols, max(1, min(6, room - 2)))
+    pop = st.popup()
+    if pop is not None:
+        rows = render_popup(pop, cols, max(1, room))
+        listed = len(rows) - 1                                            # the last row says the keys
+        st.popup_at = (at, listed, max(0, min(pop.index - listed // 2, len(pop.items) - listed)))
+        return rows
+    if not st.dismissed and re.fullmatch(r"/[\w:.-]+", st.buf):
+        return [f"  {DARK_SLATE}No commands match \"{st.buf}\"{RST}"]
+    return []
+
+
+def build_frame(st: EditorState, chrome: PromptChrome, size: tuple[int, int] | None = None) -> tuple[list[str], tuple[int, int]]:
+    """The prompt as rows, and where the cursor is: the text between two rules, and under it either the menu of what is
+    being typed or the mode, the status line and the list of what works. *size*: columns and rows it may take."""
+    cols, rows_total = size or plat.term_size()
     width = max(20, cols - 4)
     bash = st.buf.startswith("!")
     if bash:
@@ -1470,13 +1502,13 @@ def build_frame(st: EditorState, chrome: PromptChrome) -> tuple[list[str], tuple
     first = max(0, min(crow - max_rows // 2, len(rows) - max_rows)) if len(rows) > max_rows else 0
     shown = rows[first:first + max_rows]
     st.text_at = (len(shown), first, 2 + pw, int(bash))
-    lines = [_top_rule(st.history_position(), width, rule_color)]
-    if not body and st.ghost and st.search is None:
+    lines = [_top_rule(st.history_position(), width, rule_color, chrome.title)]
+    if not body and st.ghost and st.search is None and not chrome.title:
         lines.append(f"  {prefix}{ghost_text(st.ghost, text_w)}")
     elif not body:
         hint = ("shell mode · run a command, then Axon responds to its output (esc to leave)" if bash
-                else "Ask anything · / commands · @ files · ! shell · # memory · ? shortcuts")
-        lines.append(f"  {prefix}{DARK_SLATE}{hint}{RST}")
+                else chrome.hint or "Ask anything · / commands · @ files · ! shell · # memory · ? shortcuts")
+        lines.append(f"  {prefix}{DARK_SLATE}{plat.truncate_ansi(hint, text_w)}{RST}")
     else:
         for i, row in enumerate(shown):
             lead = prefix if (first + i) == 0 else " " * pw
@@ -1494,23 +1526,19 @@ def build_frame(st: EditorState, chrome: PromptChrome) -> tuple[list[str], tuple
             lines.append(f"  {lead}{styled}")
     cursor = (1 + crow - first, 2 + pw + ccol)
     lines.append(f"  {rule_color}{'─' * width}{RST}")
+    menu = _menu_rows(st, cols, rows_total - len(lines) - 2, len(lines))
+    said = chrome.notice or (st.notice if st.search is None else "")
+    notice = f"  {DARK_SLATE}{safe_ansi_truncate(said, width)}{RST}" if said else ""
+    chrome.work_at = -1
+    if menu:                                   # right under the text it belongs to; the rest comes back when it closes
+        return lines + menu + ([notice] if notice else []), cursor
     chrome.effort = st.effort or chrome.effort
-    lines.append(status_line(st.mode, chrome, width, st.vim.label if st.vim is not None and not chrome.hide_vim else ""))
-    for row in st.status_rows:
-        lines.append(safe_ansi_truncate(row, cols - 1))
-    if st.search is not None:
-        lines += _search_rows(st, cols, max(1, min(6, rows_total - len(lines) - 4)))
-    elif st.notice:
-        lines.append(f"  {DARK_SLATE}{st.notice}{RST}")
-    pop = st.popup()
-    st.popup_at = (0, 0, 0)
-    if pop is not None:
-        at = len(lines)
-        lines.extend(render_popup(pop, cols, max(1, rows_total - len(lines) - 2)))
-        listed = len(lines) - at - 1                                      # the last row says the keys
-        st.popup_at = (at, listed, max(0, min(pop.index - listed // 2, len(pop.items) - listed)))
-    elif st.search is None and not st.dismissed and re.fullmatch(r"/[\w:.-]+", st.buf):
-        lines.append(f"  {DARK_SLATE}No commands match \"{st.buf}\"{RST}")
+    lines.append(notice or status_line(st.mode, chrome, width, st.vim.label if st.vim is not None and not chrome.hide_vim else ""))
+    lines += [safe_ansi_truncate(row, cols - 1) for row in st.status_rows]
+    if chrome.work_rows:
+        lines.append("")
+        chrome.work_at = len(lines)
+        lines += chrome.work_rows
     return lines, cursor
 
 
@@ -2036,19 +2064,10 @@ def _status_rows(agent: Any, idle: bool = False) -> list[str]:
         return []
     try:
         from axon.commands.workspace_cmds import loop_status_rows
-        from axon.ui.statusline import agent_panel_rows, prompt_status_rows
-        return prompt_status_rows(agent, idle=idle) + loop_status_rows(agent) + agent_panel_rows(agent, arrow_keys=True)
+        from axon.ui.statusline import prompt_status_rows
+        return prompt_status_rows(agent, idle=idle) + loop_status_rows(agent)
     except Exception:
         return []
-
-
-def _agent_at(agent: Any, row: int) -> Any:
-    """The running subagent, command or call on that row of :func:`_status_rows`, or None."""
-    from axon.ui.statusline import agent_panel_rows, running_tasks
-    hits: list[tuple[int, str]] = []
-    panel = agent_panel_rows(agent, row_ids=hits, arrow_keys=True)
-    tid = dict(hits).get(row - (len(_status_rows(agent, idle=True)) - len(panel)))
-    return next((t for t in running_tasks(agent) if t.id == tid), None)
 
 
 def _cancel_loop_wakeup(agent: Any) -> bool:
@@ -2060,12 +2079,6 @@ def _cancel_loop_wakeup(agent: Any) -> bool:
         return cancel_wakeup(agent)
     except Exception:
         return False
-
-
-def _work_running(agent: Any) -> bool:
-    """Something works in the background: its row under the prompt has a clock, and the down arrow opens the list."""
-    from axon.ui.statusline import running_tasks
-    return bool(running_tasks(agent))
 
 
 def _agents_running(agent: Any) -> bool:
@@ -2118,6 +2131,59 @@ def _dismiss_ghost(st: EditorState, box: Any) -> None:
     box.clear()
 
 
+def new_editor(agent: Any, cwd: Path, mode: str = "default") -> EditorState:
+    """An empty prompt with the settings that both the waiting prompt and the one under a running turn follow."""
+    settings = getattr(agent, "settings", None)
+    st = EditorState(mode=mode, cwd=cwd, emoji_enabled=getattr(settings, "emoji_completion_enabled", True) is not False)
+    try:
+        st.window_tokens = int(agent.context.context_window(settings.model))
+        st.large_input_setting = int(getattr(settings, "large_input_tokens", 0) or 0)
+    except Exception:
+        pass
+    return st
+
+
+def clean_invisible(st: EditorState) -> bool:
+    """Removes what a terminal draws as nothing, from the prompt and its pasted chips. That Enter sends nothing."""
+    cleaned, removed = strip_invisible(st.buf)
+    clean_pastes = {n: strip_invisible(text) for n, text in st.pastes.items()
+                    if re.search(rf"\[Pasted text #{n}(?: \+\d+ lines)?\]", st.buf)}
+    removed += sum(r for _t, r in clean_pastes.values())
+    if not removed:
+        return False
+    for n, (text, _r) in clean_pastes.items():
+        st.pastes[n] = text
+    st._snapshot()
+    st.set_text(cleaned)
+    st.notice = invisible_notice(removed)
+    return True
+
+
+def take_text(st: EditorState, agent: Any, session_id: str = "") -> tuple[str, str]:
+    """(what Enter sends, with the pasted texts in it; how the timeline shows it). It joins the prompt history and the
+    prompt is empty again."""
+    shown = st.buf.strip()
+    text = expand_for_send(st.buf, st.pastes, _prompt_limit(agent)).strip()
+    if text:
+        try:
+            from axon.providers.keystore import redact_command_line
+            shown = redact_command_line(shown)
+        except Exception:
+            pass
+        chips = {int(m.group(1)): st.pastes[int(m.group(1))] for m in PASTE_CHIP_RE.finditer(shown) if int(m.group(1)) in st.pastes}
+        add_history(shown if chips else text, session_id, chips)
+        shown = echo_text(shown, st.pastes)
+    st.set_text("")
+    st.pastes = {}
+    st._changed()
+    return text, shown
+
+
+def for_axon(line: str) -> bool:
+    """A command, a shell command or a memory note: never a message for the subagent on screen, or for the model."""
+    return line.startswith(("/", "!")) or line.startswith("#") and "\n" not in line and not line.startswith("#!")
+
+
 def read_input(
     mode: str = "default",
     effort: str = "high",
@@ -2160,7 +2226,8 @@ def read_input(
     except ImportError:
         pass
     history, history_pastes = history_entries(cwd=str(cwd))
-    st = EditorState(mode=mode, history=history, history_pastes=history_pastes, cwd=cwd)
+    st = new_editor(agent, cwd, mode)
+    st.history, st.history_pastes = history, history_pastes
     vim_on = kwargs.get("vim_mode")
     global _RESTORE_VIM
     if vim_on if vim_on is not None else _VIM_ENABLED:
@@ -2168,7 +2235,6 @@ def read_input(
         st.vim = _RESTORE_VIM if _RESTORE_VIM is not None else VimState()
     _RESTORE_VIM = None
     prompt_settings = getattr(agent, "settings", None)
-    st.emoji_enabled = getattr(prompt_settings, "emoji_completion_enabled", True) is not False
     try:
         from axon.ui.spellcheck import checker_for
         st.spell = checker_for(prompt_settings)
@@ -2178,11 +2244,6 @@ def read_input(
         from axon.ui.statusline import status_line_config
         cfg = status_line_config(prompt_settings) or {}
         chrome.hide_vim = cfg.get("hideVimModeIndicator") is True or cfg.get("hide_vim_mode_indicator") is True
-    except Exception:
-        pass
-    try:
-        st.window_tokens = int(agent.context.context_window(agent.settings.model))
-        st.large_input_setting = int(getattr(agent.settings, "large_input_tokens", 0) or 0)
     except Exception:
         pass
     st.status_rows = _status_rows(agent)
@@ -2215,39 +2276,38 @@ def read_input(
     def changed_mode() -> str | None:
         return st.mode if st.mode != mode else None
 
+    def open_row(task: Any) -> None:
+        from axon.ui.agent_panel import open_console
+        frame.clear()                      # the console takes these rows; the prompt comes back after Esc
+        open_console(agent, everything=True, target=task)
+        st.status_rows = _status_rows(agent)
+
+    from axon.ui.work_list import WorkList
+    work = WorkList(agent, console=open_row)
+
+    said = ("", 0.0)                       # the notice on screen, and until when it hides the row it stands in
+
+    def draw(measure: bool = False) -> None:
+        nonlocal said
+        if st.notice != said[0]:
+            said = (st.notice, time.monotonic() + NOTICE_S)
+        work.describe(chrome, plat.term_size())
+        frame.render(*build_frame(st, chrome))
+        if clicks is not None:
+            (clicks.measure if measure else clicks.update)(frame)
+
     def finish(value: str) -> tuple[str, str | None, int]:
         frame.clear()
+        if value:
+            work.back()                    # what a command prints belongs to the main conversation
         return (value, changed_mode(), 0)
 
-    def clean_invisible() -> bool:
-        """Removes what a terminal draws as nothing, from the prompt and its pasted chips. That Enter sends nothing."""
-        cleaned, removed = strip_invisible(st.buf)
-        clean_pastes = {n: strip_invisible(text) for n, text in st.pastes.items()
-                        if re.search(rf"\[Pasted text #{n}(?: \+\d+ lines)?\]", st.buf)}
-        removed += sum(r for _t, r in clean_pastes.values())
-        if not removed:
-            return False
-        for n, (text, _r) in clean_pastes.items():
-            st.pastes[n] = text
-        st._snapshot()
-        st.set_text(cleaned)
-        st.notice = invisible_notice(removed)
-        return True
-
     def submit() -> tuple[str, str | None, int]:
-        shown = st.buf.strip()
-        text = expand_for_send(st.buf, st.pastes, _prompt_limit(agent)).strip()
         frame.clear()
+        text, shown = take_text(st, agent, session_id)
         if text:
-            try:
-                from axon.providers.keystore import redact_command_line
-                shown = redact_command_line(shown)
-            except Exception:
-                pass
-            _echo_submitted(echo_text(shown, st.pastes), chrome)
-            chips = {int(m.group(1)): st.pastes[int(m.group(1))] for m in PASTE_CHIP_RE.finditer(shown)
-                     if int(m.group(1)) in st.pastes}
-            add_history(shown if chips else text, session_id, chips)
+            work.back()
+            _echo_submitted(shown, chrome)
         return (text, changed_mode(), 0)
 
     width0 = term_width()          # the real window (shutil's size prefers a stale $COLUMNS)
@@ -2257,23 +2317,20 @@ def read_input(
     clicks = None if fullscreen_active() else ClickMap.for_prompt(agent)   # click a block above the prompt -> expand it in the transcript
     try:
         with plat.raw_terminal(isig=False, bracketed_paste=True):
-            frame.render(*build_frame(st, chrome))
-            if clicks is not None:
-                clicks.measure(frame)
-
+            draw(measure=True)
             while True:
                 try:
                     waiting_for_suggestion = box is not None and bool(getattr(box, "pending", False))
                     if st.spell is not None or editor.resolver.pending:    # checker answers and chord timeouts come by themselves
                         waiting_for_suggestion = True
                     key = plat.read_key(timeout=0.25 if (wake is not None or resized_at or waiting_for_suggestion)
-                                        else (1.0 if _work_running(agent) else None))
+                                        else (1.0 if chrome.work_rows or st.notice else None))
                 except EOFError:
                     frame.clear()
                     raise
                 if st.spell is not None and st.spell.version != spell_seen:   # answers arrived: underline them
                     spell_seen = st.spell.version
-                    frame.render(*build_frame(st, chrome))
+                    draw()
                 if key == "resize":
                     resized_at = time.monotonic()      # wait until the user stops dragging the window
                     continue
@@ -2284,9 +2341,7 @@ def read_input(
                         # the conversation at the new width (the draft is kept).
                         _RESIZE_DRAFT = _resize_draft(st)
                         return (RESIZE_REDRAW, changed_mode(), 0)
-                    frame.render(*build_frame(st, chrome))
-                    if clicks is not None:
-                        clicks.measure(frame)
+                    draw(measure=True)
                     continue
                 if key and key.startswith((plat.MOUSE_PREFIX, plat.CPR_PREFIX)):
                     target = clicks.target(key) if clicks is not None else None
@@ -2295,27 +2350,25 @@ def read_input(
                         if term_width() != width0:
                             _RESIZE_DRAFT = _resize_draft(st)
                             return (RESIZE_REDRAW, changed_mode(), 0)
-                        frame.render(*build_frame(st, chrome))
-                        if clicks is not None:
-                            clicks.update(frame)
+                        draw()
                     continue
                 if key is None:
+                    if st.notice and time.monotonic() > said[1]:
+                        st.notice = ""
+                        draw()
                     if editor.resolver.expire():
                         st.notice = "chord cancelled: the next key did not come within 3 seconds"
-                        frame.render(*build_frame(st, chrome))
+                        draw()
                     if box is not None and not resized_at:
                         shown_before = st.ghost
                         seen = _sync_ghost(st, box, seen)       # a suggestion that arrived while we wait
                         if st.ghost != shown_before:
-                            frame.render(*build_frame(st, chrome))
-                            if clicks is not None:
-                                clicks.update(frame)
-                    rows_now = _status_rows(agent, idle=True)    # the bar is live: agents progress while you type
-                    if rows_now != st.status_rows and not resized_at:
-                        st.status_rows = rows_now
-                        frame.render(*build_frame(st, chrome))
-                        if clicks is not None:
-                            clicks.update(frame)
+                            draw()
+                    before = (st.status_rows, chrome.work_rows, chrome.title)
+                    st.status_rows = _status_rows(agent, idle=True)    # the bar is live: agents progress while you type
+                    work.describe(chrome, plat.term_size())
+                    if before != (st.status_rows, chrome.work_rows, chrome.title) and not resized_at:
+                        draw()
                     if wake is not None and wake.is_set() and not st.buf:
                         wake.clear()
                         return finish("")
@@ -2323,38 +2376,27 @@ def read_input(
                         _RESIZE_DRAFT = _resize_draft(st)
                         return finish("")
                     continue
+                if key.startswith(plat.CLICK_PREFIX):
+                    row, col = map(int, key.split(":")[1:])
+                    key = "" if chrome.work_at >= 0 and work.click(row - chrome.work_at) else st.click(row, col)
+                    if not key:
+                        draw()
+                        continue
+                if st.search is None and not editor.resolver.pending and work.nav(key, not st.buf):
+                    st.notice, work.said = work.said, ""
+                    draw()
+                    continue
                 if (key == "esc" or (key == "ctrl-c" and not st.buf)) and st.search is None and st.popup() is None \
                         and _cancel_loop_wakeup(agent):
                     st.notice = "Pending wakeup cancelled"
                     st.status_rows = _status_rows(agent)
-                    frame.render(*build_frame(st, chrome))
-                    if clicks is not None:
-                        clicks.update(frame)
+                    draw()
                     continue
-                chosen = None
-                if key.startswith(plat.CLICK_PREFIX):
-                    row, col = map(int, key.split(":")[1:])
-                    chosen = _agent_at(agent, row - st.text_at[0] - 3)      # under the two rules and the mode row
-                    key = "" if chosen is not None else st.click(row, col)
-                    if not key and chosen is None:
-                        frame.render(*build_frame(st, chrome))
-                        continue
-                if chosen is not None or key == "down" and not st.buf and st.search is None and _work_running(agent):
-                    from axon.ui.agent_panel import open_console
-                    frame.clear()                      # the list takes these rows; the prompt comes back after Esc
-                    open_console(agent, everything=True, target=chosen)
-                    st.status_rows = _status_rows(agent)
-                    frame.render(*build_frame(st, chrome))
-                    if clicks is not None:
-                        clicks.update(frame)
-                    continue
-                if st.ghost and box is not None and st.search is None:
+                if st.ghost and box is not None and st.search is None and not chrome.title:
                     if key in _GHOST_ACCEPT_KEYS:
                         _accept_ghost(st, box)
                         seen = box.snapshot()[1]
-                        frame.render(*build_frame(st, chrome))
-                        if clicks is not None:
-                            clicks.update(frame)
+                        draw()
                         continue
                     if key in _GHOST_DISMISS_KEYS or _is_typing(key):
                         _dismiss_ghost(st, box)
@@ -2366,8 +2408,14 @@ def read_input(
                 if outcome is not None:
                     kind, value = outcome
                     if kind == "submit":
-                        if clean_invisible():
-                            frame.render(*build_frame(st, chrome))
+                        reader = work.reader()
+                        if clean_invisible(st) or reader is not None and not st.buf.strip():
+                            draw()
+                            continue
+                        if reader is not None and not for_axon(st.buf.strip()):
+                            from axon.ui.subagent_monitor import send_to_agent
+                            st.notice = send_to_agent(agent, reader, take_text(st, agent, session_id)[0])
+                            draw()
                             continue
                         return submit()
                     if kind == "keep":
@@ -2387,13 +2435,9 @@ def read_input(
                         raise value
                     plat.set_mouse_reporting(False)    # editor / finder / suspend own the terminal
                     frame = _run_ui_action(value, st, frame)
-                    frame.render(*build_frame(st, chrome))
-                    if clicks is not None:
-                        clicks.measure(frame)
+                    draw(measure=True)
                     continue
-                frame.render(*build_frame(st, chrome))
-                if clicks is not None:
-                    clicks.update(frame)
+                draw()
     finally:
         plat.set_mouse_reporting(False)                # never leave mouse reporting on for a turn / shell / exit
         _ACTIVE_EDITOR = None

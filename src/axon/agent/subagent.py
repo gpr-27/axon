@@ -652,6 +652,9 @@ class SubagentTask:
     reporting: bool = False   # its background thread has not handed over the report yet
     starting: bool = False    # its thread is running but it cannot be interrupted or messaged yet
     inbox: list[tuple[str, str, str]] = field(default_factory=list)   # (text, origin, sender) sent before it could read
+    received: list[tuple[str, str]] = field(default_factory=list)     # (who, text) of every message sent to it, for its view
+    calls: dict[str, tuple[float, float | None]] = field(default_factory=dict)      # call id -> (when it began, seconds it took)
+    fresh: dict[str, tuple[str, bool]] = field(default_factory=dict)  # results of this step: they join the conversation together
 
     def add_log(self, msg: str) -> None:
         self.live_logs.append(msg)
@@ -816,6 +819,7 @@ class SubagentManager:
             if origin == "user":
                 task.user_request = f"{task.user_request}\n{text}".strip()
             from axon.agent.loop import STEER_STATE_TEXT
+            task.received.append(("main" if who == "lead" else who, text))
             task.add_entry("note", f"{who}: {text}")
             task.add_entry("note", STEER_STATE_TEXT.get(state, STEER_STATE_TEXT["next_step"]))
             return task
@@ -1947,7 +1951,13 @@ def run_subagent(
                    input_tokens=int(getattr(u, "input", 0) or 0), output_tokens=int(getattr(u, "output", 0) or 0))
         elif isinstance(event, ToolExecutionStart):
             pending_args[event.id] = _short_args(event.input)
+            task.calls[event.id] = (time.time(), None)
+        elif isinstance(event, ToolExecutionResult):
+            task.fresh[event.id] = (str(event.content or ""), bool(event.is_error))
+        elif isinstance(event, LLMCallStart):
+            task.fresh.clear()
         elif isinstance(event, ToolTiming):
+            task.calls[event.id] = (event.started_at, event.duration_s)
             args_txt = pending_args.pop(event.id, "")
             nested("tool", name=event.name,
                    summary=(f"{args_txt} -> " if args_txt else "") + f"{event.lines} lines · ~{event.est_tokens} tok",
@@ -2537,8 +2547,9 @@ def _deliver_report(parent: Any, task: SubagentTask, report: str) -> None:
     task.report_to = None
     reader = getattr(to, "subagent_task", None)
     main = _main_agent(parent)
-    word = {"failed": "failed", "stopped": "stopped"}.get(outcome_of(task.status), "finished")
-    text = f"[Background subagent {task.id} ({task.title}) {word}]\n{report}"
+    word = {"failed": "failed", "stopped": "was stopped", "step limit": "stopped at its step limit"}.get(outcome_of(task.status), "finished")
+    name = shell_notices.defused(shell_notices.one_line(task.title, 80))
+    text = f'[Background subagent "{name}" ({task.id}) {word} after {shell_notices.age(task.elapsed_s)}]\n{report}'
     if reader is not None and parent.subagents.send(reader.id, text, origin="agent", sender=task.id) is not None:
         return
     if task.stopped and task.stopped_by == "lead":

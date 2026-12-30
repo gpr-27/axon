@@ -4010,8 +4010,8 @@ class Renderer:
             phase = str(_get(e, "phase", default=""))
             task = self._sub_task(_get(e, "task_id", default=""))
             behind = bool(getattr(task, "background", False))
-            if self.level <= 1 and getattr(task, "call_id", "") in self._batch_calls and not (behind and phase == "end"):
-                return                            # the block of the call that started it says all of this
+            if self.level <= 1 and (behind and phase == "end" or getattr(task, "call_id", "") in self._batch_calls):
+                return                            # the block of the call that started it, and the message with its report, say it
             if self._md is not None and behind:
                 self._late_subs.append(e)         # an answer is streaming: this line waits for its end, never cuts it
                 return
@@ -4063,14 +4063,25 @@ class Renderer:
             told = [t for t in texts if t.startswith(("[Background ", "[Message from subagent"))]
             texts = [t for t in texts if t not in told]
             for t in told:                           # not typed by the person: never shown as "you"
-                self._lines(_tool_cards.notice_rows(t.splitlines()[0], self._summary_width()), "")
+                rows = _tool_cards.notice_rows(t.splitlines()[0], self._summary_width())
+                if self.level <= 1:
+                    self._gap()
+                    self._out("\n".join(rows) + "\n")
+                else:
+                    self._lines(rows, "")
             if told and not texts:
+                return
+            if self.level <= 1 and not _get(e, "shown", default=False):
+                from axon.ui.input import RESTORED_PROMPT_ROWS, format_user_prompt_banner
+                for t in texts:
+                    self._gap()
+                    self._out(format_user_prompt_banner(t, max_rows=RESTORED_PROMPT_ROWS) + "\n")
                 return
             if _get(e, "shown", default=False):      # already printed where it was typed: only say it was read
                 self._line(f"{MUTED}{STEER_STATE_TEXT['next_step']}{RST}", "  ")
             else:
-                for t in texts[:3]:
-                    self._line(f"{CYAN}{glyph('chevron')} you:{RST} {_one_line(t, 120)}", "  ")
+                for t in texts:
+                    self._line(f"{CYAN}{glyph('chevron')} you:{RST} {_one_line(t, 2000)}", "  ")
                 self._line(f"{MUTED}{STEER_STATE_TEXT.get(mode, STEER_STATE_TEXT['next_step'])}{RST}", "    ")
         elif kind == "ContextEditEvent":      # the API cleared old tool results from what the model saw (history is unchanged)
             self._finish_stream()
@@ -4162,7 +4173,7 @@ class Renderer:
             facts.append(f"{_fmt_tokens(tokens)} tokens")
             if USAGE_SUMMARY:
                 facts.append(f"${float(_get(e, 'cost', default=0) or 0):.4f}")
-        if getattr(task, "report_path", ""):
+        if self.level >= 2 and getattr(task, "report_path", ""):
             facts.append(_tilde(task.report_path))
         dot = f" {glyph('dot')} "
         self._line(f"{color}{mark} subagent {word}{RST} {TEXT}{label}{RST}{MUTED}{dot}{dot.join(facts)}{RST}", "  ")
@@ -4615,7 +4626,7 @@ def format_conversation_replay(messages: list[Any], registry: Any = None, width:
         else:
             out.append(f"{rail}    {SUBTLE}{glyph('result')}  (no result recorded){RST}")
 
-    from axon.ui.input import format_user_prompt_banner
+    from axon.ui.input import RESTORED_PROMPT_ROWS, format_user_prompt_banner
     for m in messages:
         if not isinstance(m, dict):
             continue
@@ -4626,7 +4637,7 @@ def format_conversation_replay(messages: list[Any], registry: Any = None, width:
                 continue
             close()
             turn += 1
-            out += format_user_prompt_banner(text, max_w=width + 2).splitlines() + [""]
+            out += format_user_prompt_banner(text, max_w=width + 2, max_rows=RESTORED_PROMPT_ROWS).splitlines() + [""]
             if not clean:
                 out.append(f"{BORDER}{glyph('sq_tl')}{RST} {PRIMARY}{BOLD}Turn {turn}{RST}" + (f" {MUTED}{tag}{RST}" if tag else ""))
             turn_open = True

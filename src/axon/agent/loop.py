@@ -85,6 +85,13 @@ from axon.agent.turn_hooks import TurnHooks, _stop_hook_cap, classify_stop_failu
 MAX_THRASH_COMPACTIONS = 2      # compactions in a row that freed too little before the turn stops
 STEER_PREFIX = "[User added while you were working]:"
 # The one state line the user sees under a message typed while the agent works (terminal, web and subagent views).
+SHOWN_CHARS = 8000        # of a message in the event that shows it
+
+
+def _as_shown(items: list[Any]) -> tuple[str, ...]:
+    return tuple((getattr(it, "echo", "") or it.text)[:SHOWN_CHARS] for it in items)
+
+
 STEER_STATE_TEXT = {
     "interrupt": "interrupting the current answer to include it",
     "tool": "queued \u2014 read when the current tool finishes",
@@ -1485,7 +1492,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             self._merge_user_note(msg)
         self.session.append_user(msg)
         self.message_queue.commit()
-        self._emit(SteerEvent(count=len(texts), texts=tuple(t[:500] for t in texts), iteration=iteration,
+        self._emit(SteerEvent(count=len(texts), texts=_as_shown(items), iteration=iteration,
                               mode="interrupt", shown=self._steer_shown))
         self.journal("steer", {"action": "interrupted", "texts": texts, "iteration": iteration, "kept_text": kept})
         try:
@@ -1506,7 +1513,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             return results
         texts = [it.text for it in items]
         results = self._with_note(results, self._steer_note(items))
-        self._emit(SteerEvent(count=len(texts), texts=tuple(t[:500] for t in texts), iteration=iteration,
+        self._emit(SteerEvent(count=len(texts), texts=_as_shown(items), iteration=iteration,
                               mode="next_step", shown=self._steer_shown))
         self.journal("steer", {"action": "delivered", "texts": texts, "iteration": iteration})
         try:

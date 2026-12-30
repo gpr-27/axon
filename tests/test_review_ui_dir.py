@@ -146,11 +146,11 @@ def _task(**kw: Any) -> SimpleNamespace:
     return SimpleNamespace(**base)
 
 
-def test_agent_panel_rows_strip_escapes_from_activity() -> None:
-    from axon.ui.statusline import agent_panel_rows
+def test_the_list_under_the_prompt_strips_escapes_from_activity() -> None:
+    from axon.ui.work_list import WorkList
     task = _task(activity=f"Read {ESC}]52;c;QUJD\x07{ESC}[2J secrets\nnext")
     agent = SimpleNamespace(subagents=SimpleNamespace(all_tasks=lambda: [task]))
-    text = "\n".join(agent_panel_rows(agent, 80))
+    text = "\n".join(WorkList(agent).rows(80))
     assert "\x07" not in text and f"{ESC}]52" not in text and f"{ESC}[2J" not in text
     assert "Read" in text and "secrets next" in text
 
@@ -160,7 +160,7 @@ def test_pinned_footer_peek_rows_strip_escapes() -> None:
     task = _task(timeline=[{"kind": "result", "text": f"ok {ESC}[2J{ESC}]52;c;QUJD\x07 done", "is_error": False}],
                  status="completed", result_text=f"{ESC}[H report")
     footer = PinnedFooter(SimpleNamespace(), lambda: "")
-    text = "\n".join(footer._peek_rows(task, 80))
+    text = "\n".join(footer._peek_rows(task, 80, 8))
     assert "\x07" not in text and f"{ESC}]52" not in text and f"{ESC}[2J" not in text and f"{ESC}[H" not in text
 
 

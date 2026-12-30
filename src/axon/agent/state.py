@@ -729,6 +729,7 @@ class QueuedMessage:
     held: bool = False    # left over from before a restart: shown, and sent only when the person says so
     stored: bool = False  # kept by the runtime's own input store, so the queue file does not keep it too
     remote: bool = False  # written or changed by a web or phone client: a message, never a terminal command or shell line
+    echo: str = ""        # how the terminal shows it when that is not the text: a pasted block as its chip
 
 
 _CLIENT = threading.local()
@@ -972,7 +973,7 @@ class MessageQueue:
             item = self._mine(item_id)
             if item is None or not text.strip():
                 return False
-            item.text = text.strip()
+            item.text, item.echo = text.strip(), ""
             item.remote = item.remote or serving_client()
             if getattr(item, "typed_text", None) is not None:
                 item.typed_text = item.text

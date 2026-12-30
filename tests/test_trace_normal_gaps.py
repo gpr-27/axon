@@ -118,7 +118,7 @@ def test_a_subagents_steps_stay_with_the_call_that_started_it(capsys, level) -> 
         r.on_event(_sub("end", i, status="completed", iterations=2))
         r.on_event(ToolExecutionResult(id=f"t{i}", name="Task", input={}, content=f"[Subagent #{i} Result (job {i}) | 900 tokens]:\nreport {i}"))
     out = _out(capsys)
-    assert out.count("● Task  job 1") == out.count("● Task  job 2") == 1
+    assert out.count("● Agent  job 1") == out.count("● Agent  job 2") == 1
     assert "subagent started" not in out and "subagent completed" not in out and "file_1.py" not in out
     entry = _entry("t2")
     opened = strip_ansi("\n".join(Layout().call_rows(entry, 100, 0.0, opened=True)))

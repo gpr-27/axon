@@ -63,7 +63,7 @@ def test_footer_lists_the_persons_messages_with_clickable_actions():
     footer.clickable = True
     rows = footer._queue_rows(80)
     text = "\n".join(rows)
-    assert "first thing" in text and "SECRET REPORT" not in text and "1 message from subagents" in text
+    assert "› first thing" in text and "SECRET REPORT" not in text and "runs after this answer" in text
     row, (item_id, spots) = next(iter(footer.queue_hits.items()))
     assert item_id == a.id
     lo = next(lo for lo, _hi, op in spots if op == "drop")

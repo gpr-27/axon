@@ -834,6 +834,27 @@ def drive(keys: "MonitorKeys", rows: Any, agent: Any, keep_going: Any) -> None:
         frame.clear()
 
 
+def stop_or_clear(agent: Any, task: Any, clear: bool = True) -> str:
+    """x on a row: stop what runs, or (with *clear*) take what has ended off the list. Returns what to say."""
+    who = _label(task)
+    if getattr(task, "status", "") in ("running", "pending", "queued"):
+        stop = getattr(task, "stop", None)
+        if callable(stop):
+            done = bool(stop())
+        else:
+            mgr = getattr(agent, "subagents", None)
+            done = bool(mgr is not None and mgr.cancel(task.id))
+        return f"✓ Stopping {who}" if done else f"✗ {who} cannot be stopped right now"
+    if not clear:
+        return ""
+    forget = getattr(task, "clear", None)
+    if callable(forget):
+        forget()
+        return f"✓ Cleared {who} from the list"
+    task.dismissed = True
+    return f"✓ Cleared {who} from the list · /subagents {who} still opens it"
+
+
 def _visible(tasks: list[Any]) -> list[Any]:
     return [t for t in tasks if not getattr(t, "dismissed", False)]
 
@@ -1023,23 +1044,7 @@ class MonitorKeys:
         self.notice = f"✓ Stopping {len(live)} {noun}{'s' if len(live) != 1 else ''} · the main agent continues"
 
     def _stop_or_clear(self, task: Any, clear: bool = True) -> None:
-        who = _label(task)
-        if getattr(task, "status", "") in ("running", "pending", "queued"):
-            stop = getattr(task, "stop", None)
-            if callable(stop):
-                done = bool(stop())
-            else:
-                mgr = getattr(self.agent, "subagents", None)
-                done = bool(mgr is not None and mgr.cancel(task.id))
-            self.notice = f"✓ Stopping {who}" if done else f"✗ {who} cannot be stopped right now"
-        elif clear:
-            forget = getattr(task, "clear", None)
-            if callable(forget):
-                forget()
-                self.notice = f"✓ Cleared {who} from the list"
-            else:
-                task.dismissed = True
-                self.notice = f"✓ Cleared {who} from the list · /subagents {who} still opens it"
+        self.notice = stop_or_clear(self.agent, task, clear) or self.notice
 
     def _enter(self, tasks: list[Any]) -> str | None:
         line = self.buf.strip()

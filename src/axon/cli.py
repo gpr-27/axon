@@ -1973,8 +1973,8 @@ def drain_queue(agent: Any, renderer: Any) -> bool:
         remaining = len(agent.message_queue)
         rem_str = f" · {remaining} remaining" if remaining else ""
         try:
-            from axon.ui.input import format_user_prompt_banner
-            banner = format_user_prompt_banner(nxt.text)
+            from axon.ui.input import RESTORED_PROMPT_ROWS, format_user_prompt_banner
+            banner = format_user_prompt_banner(nxt.echo or nxt.text, max_rows=RESTORED_PROMPT_ROWS)
         except Exception:
             banner = nxt.text
         print(f"\n  {CYAN}[Queued #{nxt.id}{rem_str}]{RST}\n{banner}\n")

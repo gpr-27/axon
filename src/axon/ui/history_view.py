@@ -127,7 +127,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
     from axon.agent.loop import INTERRUPTED_NOTE
     from axon.ui import tool_cards
     from axon.ui.theme import strip_ansi
-    from axon.ui.input import format_user_prompt_banner
+    from axon.ui.input import RESTORED_PROMPT_ROWS, format_user_prompt_banner
     from axon.ui.render import (
         TRACE_LEVELS, Renderer, _clean, _fmt_bytes, _fmt_tokens, _one_line, _plural, _restored_hint, compact_footer_parts,
         exact_call_rows, footer_error, footer_parts, footer_rows, normalize_trace_level, step_usage,
@@ -233,7 +233,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
         close_turn()
         state["turn"] += 1
         if prompt:
-            add_many(format_user_prompt_banner(prompt, max_w=width + 2).splitlines())
+            add_many(format_user_prompt_banner(prompt, max_w=width + 2, max_rows=RESTORED_PROMPT_ROWS).splitlines())
             add("")
         state["open"] = True
         if clean:

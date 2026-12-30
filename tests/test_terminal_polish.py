@@ -210,17 +210,21 @@ def test_interrupting_is_said_in_the_footer_not_in_the_answer(monkeypatch, capsy
     assert "Interrupting" not in capsys.readouterr().out
 
 
-def test_the_queue_note_says_queued_once_and_goes_when_the_message_is_taken_back(monkeypatch):
+def test_a_waiting_message_is_listed_in_full_and_goes_when_it_is_taken_back(monkeypatch):
     f, _ = _footer(monkeypatch)
     f.refresh()
     listener = _listener(f)
     listener.agent.steer_state = lambda: "tool"
     f.agent = listener.agent
-    listener._submit_line("also run the tests")
-    assert f._notice.count("queued") == 1 and "#1" in f._notice
+    words = "also run the tests, " * 7 + "and say which of them fail"
+    listener._submit_line(words)
+    rows = [strip_ansi(r) for r in f.build(80)]
+    at = next(i for i, r in enumerate(rows) if r.startswith("  › also run the tests"))
+    end = next(i for i, r in enumerate(rows) if "read when the current tool finishes" in r)
+    assert " ".join(" ".join(rows[at:end]).replace("›", "").split()) == words and not f._notice
     listener._pull_back_queued()
-    assert listener._ed.buf == "also run the tests"
-    assert "#1" not in strip_ansi("\n".join(f.build(80)))
+    assert listener._ed.buf == words
+    assert "current tool finishes" not in strip_ansi("\n".join(f.build(80)))
 
 
 # ─── tool cards ─────────────────────────────────────────────────────────────

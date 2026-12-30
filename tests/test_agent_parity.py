@@ -312,7 +312,7 @@ def test_background_subagent_returns_at_once_and_reports_by_message(workspace: P
     assert "in the background" in out and "scanner" in out and "SendMessage" in out
     _wait(lambda: len(parent.message_queue) == 1)
     note = parent.message_queue.items[0].text
-    assert note.startswith("[Background subagent sub-1 (scan) finished]") and "bg finding" in note
+    assert note.startswith('[Background subagent "scan" (sub-1) finished after ') and "bg finding" in note
     t = parent.subagents.all_tasks()[0]
     assert t.background and t.name == "scanner" and t.status == "completed"
 
