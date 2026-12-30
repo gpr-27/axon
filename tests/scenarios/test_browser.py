@@ -207,7 +207,7 @@ def test_s28_c_write_run_look_fix_and_look_again(world, axon_env, fake_llm):
         world.panel(world.tab(), connected=False)             # the side panel, open as the person has it
         time.sleep(3)
         term.sendline("build the WEB page and check it")
-        term.expect("n/esc deny", 60)                      # after text a command printed, a new address is asked about
+        term.expect("No +n · esc", 60)                        # after text a command printed, a new address is asked about
         time.sleep(1.5)                                    # keys typed as the question appears are not taken as its answer
         term.send("a")
         term.expect("Done WEB", 90)

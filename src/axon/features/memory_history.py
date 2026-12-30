@@ -94,13 +94,17 @@ def note_key(mf_scope: str, file: str) -> str:
 
 def _store_dir(ws: Path, key: str) -> Path:
     from axon import storage
-    if key == "file-global" or key.startswith("global-notes/"):
+    if key == "file-global" or key.startswith(("global-notes/", "global-notes__")):        # as written, or as all_keys() names it
         return storage.axon_home() / "memory-history"
     return storage.project_dir(Path(ws)) / "memory-history"
 
 
+def log_name(key: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "__", key) + ".jsonl"
+
+
 def _log_path(ws: Path, key: str) -> Path:
-    return _store_dir(ws, key) / (re.sub(r"[^A-Za-z0-9._-]", "__", key) + ".jsonl")
+    return _store_dir(ws, key) / log_name(key)
 
 
 @dataclass
@@ -124,9 +128,13 @@ class Entry:
 
 
 def _load(ws: Path, key: str) -> list[Entry]:
+    return read_log(_log_path(ws, key))
+
+
+def read_log(path: Path) -> list[Entry]:
     out: list[Entry] = []
     try:
-        for ln in _log_path(ws, key).read_text(encoding="utf-8").splitlines():
+        for ln in path.read_text(encoding="utf-8").splitlines():
             try:
                 d = json.loads(ln)
                 out.append(Entry(v=int(d["v"]), ts=float(d["ts"]), actor=str(d.get("actor", "")), session=str(d.get("session", "")),

@@ -610,7 +610,7 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 | `/security-review` |  | Security review of the branch's changes vs its base |
 | `/simplify` |  | Simplify the changed code (reuse, dead code, efficiency) and apply fixes |
 | `/test` | `/tests` | Detect and run the project's test suite |
-| `/todos` | `/todo` | Show the agent's task checklist |
+| `/todos` | `/todo` | Show the agent's task list (/todos clear empties it) |
 | `/transcript` | `/tr` `/scrollback` | Full-screen transcript: click or Enter expands a tool call's full output (Ctrl+O) |
 | `/worktree` | `/wt` `/worktrees` | Git worktrees: list with changes, switch, create, remove |
 
@@ -754,7 +754,7 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 | `/stop` |  | Stop running subagents (their transcripts are kept) |
 | `/subagents` | `/sub` `/subagent` | List subagents, open their live transcripts, message and stop them |
 | `/subtask` |  | Fork the conversation into a background subagent; the result comes back here |
-| `/tasks` | `/bashes` `/jobs` | Background shells, background turns and subagent tasks |
+| `/tasks` | `/bashes` `/jobs` | Everything that runs, and what ran earlier |
 | `/tell` | `/msg` | Send a message to a subagent: a running one reads it before its next step, a finished one resumes |
 | `/tools` | `/tool` | Tools the model can use and their permission |
 | `/trust` |  | Trust this folder: its hooks, servers, allow rules and settings |
@@ -914,10 +914,10 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 <details><summary><code>/tasks</code> usage</summary>
 
 ```text
-/tasks                   background shells, background turns (Ctrl+B) and subagents together:
-                         ↑↓ select, ⏎ open, x stop, esc back
-/tasks log <id|name|n>   last output lines of a shell (bash_1), a background turn or a subagent's transcript
-/tasks kill <id|name|n>  stop a background shell or a subagent
+/tasks                   everything that runs: background shells and turns (Ctrl+B), monitors, MCP calls,
+                         scheduled jobs and subagents, then what ended earlier. ↑↓ select, ⏎ open, x stop, esc back
+/tasks log <id|name|n>   last output lines of a row (bash_1, watch_1, mcp_1 ...) or a subagent's transcript
+/tasks kill <id|name|n>  stop whatever that row is
 /tasks send <name|n> <text>   message a subagent
 ```
 
@@ -1023,7 +1023,8 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 <details><summary><code>/memory</code> usage</summary>
 
 ```text
-/memory                       every scope at a glance: global, project, local, repo notes, auto memory
+/memory                       what Axon remembers here, the instructions you wrote, and what you can do with them
+/memory all                   every memory of every project (also as a page: ~/.axon/MEMORIES.md)
 /memory show <scope>          read one (scope = global|project|local|repo|auto)
 /memory add <scope> <text>    append a line (global=~/.axon/AXON.md, project=AXON.md, local=AXON.local.md, auto, repo)
 /memory edit <scope> [text]   open it in $EDITOR (or replace its text inline); local is added to .gitignore
@@ -1102,7 +1103,7 @@ Tasks run only while Axon is open (this terminal or the app).
 | `/doctor` |  | Diagnose installation, keys, tools and environment |
 | `/env` | `/environment` | OS, Python, shell, paths and toolchains |
 | `/focus` |  | Focus view: only prompts, one-line tool summaries and answers |
-| `/fullscreen` |  | Full-screen mode with a clickable timeline, or the normal inline mode |
+| `/fullscreen` |  | Full screen with blocks you can click (the default), or plain scrolling |
 | `/help` |  | Browse every command with the arrow keys (or list them as text) |
 | `/keybindings` | `/shortcuts` `/kb` | Keyboard shortcuts in effect (remap in ~/.axon/keybindings.json) |
 | `/notify` |  | Desktop notifications: when they fire (important/all/off), or send a test |
@@ -1113,7 +1114,7 @@ Tasks run only while Axon is open (this terminal or the app).
 | `/status` |  | Version, model, mode, trace, session, cost, storage |
 | `/statusbar` |  | Show the live status bar, or toggle it |
 | `/statusline` |  | Custom status line command under the prompt |
-| `/storage` |  | Show everything Axon stores in ~/.axon, with sizes and leftovers |
+| `/storage` |  | Show what Axon keeps in ~/.axon, grouped, with sizes and chat titles |
 | `/suggestions` |  | Show a guess of your next message as ghost text in the empty prompt (Tab accepts it) |
 | `/terminal-setup` |  | Set up Shift+Enter for newlines in your terminal |
 | `/theme` |  | Colour theme: auto \| axon \| axon-light \| dark \| light \| high-contrast \| mono |
@@ -1673,7 +1674,7 @@ The reference above is generated from the code. These notes cover behaviour it d
   `ExitPlanMode`, and nothing is edited or run until you approve.
 
 **Files.** Files dropped into the prompt are copied into the session at drop time; `/files` (alias `/attachments`)
-lists them with the saved paths. See [architecture](architecture.md#large-input-and-attachments).
+lists them, pictures, large pastes and `@file` mentions too, with the saved paths. See [architecture](architecture.md#large-input-and-attachments).
 
 **Safety.** `/sandbox [on|off|status]` runs Bash under an OS sandbox. The always-on shell guard reads command text
 only and cannot see what a script does, so the sandbox is the stronger control; see
@@ -1683,6 +1684,8 @@ and the SDK, see [folder trust](extending.md#folder-trust).
 
 **Memory.** `/memory` works on three scopes: `global` (all projects), `project` (this project, private, under
 `~/.axon/projects/<key>/memory`) and `repo` (`<workspace>/.axon/memory`, shared if you commit it; the default for `add`).
+Without arguments it is a menu that shows the text of the selected memory below the list. `/memory all` prints every memory
+of every project; `~/.axon/MEMORIES.md` is the same as a page, with the day, the author and a link to the chat of each.
 A replaced or deleted memory goes to a trash folder first, which is what `restore` reads. Subcommands: `add`, `view`,
 `edit`, `remove`, `move <n|id> <scope>`, `search`, `clear [scope]`, `restore` (list or bring back deleted or
 overwritten versions), `reindex` (rebuild `MEMORY.md` from the files), `doctor` (health and stale entries),
@@ -1704,12 +1707,14 @@ background, and `dark` and `light` are the older palettes.
 | `# note` / `#~ note` | Save a project memory, or a memory for all projects |
 | `Shift+Tab` | Cycle permission mode |
 | `Ctrl+O` | Open the full transcript (also `Ctrl+F`) |
+| Click a block | Open or close it (`Ctrl+O` with the keys); the wheel scrolls, dragging copies, `F2` turns the mouse off |
+| `↓`, `Enter` or a click under the prompt | Go to a running subagent, command or other background task, read it and write to it; `Esc` or `main` goes back |
 | `Alt+L` | Cycle trace level |
 | `Ctrl+B` | Move the running turn to the background (`/tasks`) |
 | `Ctrl+G` | Edit the prompt in `$EDITOR` |
 | `Ctrl+R` | Reverse-search prompt history |
 | `Esc Esc` | Clear the draft, or open `/rewind` |
-| Typing during a turn | Steers the running turn: the message is delivered with the next tool results |
+| Typing during a turn | Steers the running turn: the message is delivered with the next tool results. `/`, `!` and `#` lines run when the turn ends; menus and completion work meanwhile |
 
 ## Command line
 

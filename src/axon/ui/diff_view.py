@@ -62,17 +62,19 @@ def eof_difference(old: str, new: str) -> str:
 
 
 def short_path(path: str, root: Path | None = None) -> str:
-    """The path relative to the workspace (or home as '~'), forward slashes, for display."""
+    """The path relative to the workspace (or home as '~'), forward slashes, for display. In Axon's own folder the long name
+    of a project is left out."""
     if not path:
         return ""
-    p = Path(path)
+    p, shown = Path(path), path.replace("\\", "/") if "\\" in path and "/" not in path else path
     if p.is_absolute():
         for base, prefix in ((root or Path.cwd(), ""), (Path.home(), "~/")):
             try:
-                return prefix + p.relative_to(base).as_posix()
+                shown = prefix + p.relative_to(base).as_posix()
+                break
             except (ValueError, OSError):
                 continue
-    return path.replace("\\", "/") if "\\" in path and "/" not in path else path
+    return re.sub(r"(\.axon/projects/)[^/]+(?=/)", r"\1…", shown)
 
 
 # ─── changed-files summary pieces ──────────────────────────────────────────

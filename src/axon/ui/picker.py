@@ -182,6 +182,9 @@ class Selector:
         self.footer = footer
         self.on_key = on_key
         self.key_context = "Select"     # the keybindings context this list answers to
+        self.click_key = "enter"        # what a click on a row does, as a key
+        self.whole_hints = False        # hints that do not fit beside their options stand under them instead of being cut
+        self._row_at: dict[int, int] = {}      # drawn row -> its item
         self.extra_lines = extra_lines
         self.query = ""
         self.message = ""
@@ -244,14 +247,16 @@ class Selector:
         cols, rows = plat.term_size()
         width = max(20, cols - 4)
         lines: list[str] = []
-        count = f"{self.index + 1}/{len(self.items)}" if self.items else "0/0"
+        # a short list says by itself how long it is
+        count = f"{self.index + 1}/{len(self.items)}" if len(self.items) > self.max_visible or self.filterable or self.tabs else ""
         head = f"{BOLD}{WHITE}{self.title}{RST}"
         if self.subtitle:
             head += f"  {SLATE}{self.subtitle}{RST}"
-        first, *rest = wrap_ansi(head, max(10, width - 4 - len(count)))      # a long question is shown whole
-        pad = width - 4 - plat.str_width(first) - len(count)
-        lines.append(f"  {GOLD}◆{RST} {first}" + " " * max(2, pad) + f"{DARK_SLATE}{count}{RST}")
-        lines += [f"    {r}" for r in rest]
+        if self.title:
+            first, *rest = wrap_ansi(head, max(10, width - 4 - len(count)))      # a long question is shown whole
+            pad = width - 4 - plat.str_width(first) - len(count)
+            lines.append(f"  {GOLD}◆{RST} {first}" + (" " * max(2, pad) + f"{DARK_SLATE}{count}{RST}" if count else ""))
+            lines += [f"    {r}" for r in rest]
         if self.tabs:
             chips = []
             for i, name in enumerate(self.tabs):
@@ -279,6 +284,10 @@ class Selector:
         reserved = len(lines) + 3 + len(hints) + (len(self.extra_lines(self)) if self.extra_lines else 0)
         visible = max(3, min(self.max_visible, rows - reserved - 2)) if not self.fullscreen else max(3, rows - reserved - 2)
         n = len(self.items)
+        column = self._hint_column(width)
+        below = self.whole_hints and any(it.hint and column + 4 + plat.str_width(it.hint) > width for it in self.items)
+        if below:
+            visible = max(2, visible // max(1 + len(self._below(it, width)) for it in self.items))
         start = max(0, min(self.index - visible // 2, n - visible))
         end = min(n, start + visible)
         if not self.items:
@@ -286,12 +295,15 @@ class Selector:
         last_group = None
         if start > 0:
             lines.append(f"    {DARK_SLATE}↑ {start} more{RST}")
+        self._row_at = {}
         for i in range(start, end):
             it = self.items[i]
             if it.group and it.group != last_group:
                 lines.append(f"  {GOLD}{BOLD}{it.group}{RST}")
             last_group = it.group
-            lines.append(self._row(it, i == self.index, width))
+            for row in [self._row(it, i == self.index, width, hint=not below), *(self._below(it, width) if below else [])]:
+                self._row_at[len(lines)] = i
+                lines.append(row)
         if end < n:
             lines.append(f"    {DARK_SLATE}↓ {n - end} more{RST}")
         if self.extra_lines:
@@ -313,14 +325,18 @@ class Selector:
                           for it in self._base or self.items if it.hint and it.render is None), default=0)
         return (widest if widest <= width - 10 else width - 20) if widest > 34 or width < 60 else 34
 
-    def _row(self, it: SelectItem, selected: bool, width: int) -> str:
+    @staticmethod
+    def _below(it: SelectItem, width: int) -> list[str]:
+        return [f"      {DARK_SLATE}{row}{RST}" for row in wrap_ansi(it.hint, max(10, width - 4))] if it.hint else []
+
+    def _row(self, it: SelectItem, selected: bool, width: int, hint: bool = True) -> str:
         if it.render is not None:
             body = it.render(selected, width - 4)
         else:
             label = f"{BOLD}{WHITE}{it.label}{RST}" if selected else f"{SLATE}{it.label}{RST}"
             badge = f"{it.badge} " if it.badge else ""
             body = badge + label
-            if it.hint:
+            if it.hint and hint:
                 gap = max(2, self._hint_column(width) - plat.str_width(badge + it.label))
                 body += " " * gap + f"{DARK_SLATE if not selected else SLATE}{it.hint}{RST}"
         mark = f"{MINT}{BOLD}{POINTER}{RST}" if selected else " "
@@ -389,6 +405,11 @@ class Selector:
                     key = plat.read_key()
                     if key is None:
                         continue
+                    if key.startswith(plat.CLICK_PREFIX):
+                        at = self._row_at.get(int(key.split(":")[1]))
+                        if at is None or self._prompt is not None:
+                            continue
+                        self.index, key = at, self.click_key
                     from axon.ui.keybindings import translate
                     key = translate(self.key_context, key)
                     if not key:

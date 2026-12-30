@@ -829,7 +829,7 @@ def test_secret_is_kept_across_restarts_and_private(env):
         c2 = Client(s2)
         c2.cookie = c1.cookie                              # the tab opened before the restart
         assert c2.get("/api/info")[0] == 200
-        f = env.home / "dashboard-secret.json"
+        f = env.home / "state" / "dashboard-secret.json"
         assert f.exists()
         if os.name != "nt":                                # Windows has no mode bits; the profile folder's ACL is private
             assert (f.stat().st_mode & 0o777) == 0o600

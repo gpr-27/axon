@@ -82,13 +82,14 @@ def _data(step: Any) -> dict[str, Any]:
 
 
 def edited_files(trace: Any) -> list[str]:
+    """The files the turn changed. A memory or another file in an ``.axon`` folder is nothing to test or commit."""
     out: list[str] = []
     for s in _steps(trace, "tool"):
         d = _data(s)
         if d.get("name") in EDIT_TOOLS and not d.get("is_error"):
             inp = d.get("input") if isinstance(d.get("input"), dict) else {}
             path = str(inp.get("path") or inp.get("file_path") or inp.get("notebook_path") or "")
-            if path and path not in out:
+            if path and path not in out and ".axon" not in Path(path).parts:
                 out.append(path)
             elif not path:
                 out.append("?")
@@ -117,8 +118,12 @@ def tests_outcome(trace: Any) -> str:
 def tool_errors(trace: Any) -> list[str]:
     """Names of failed tool calls, but only when the turn's LAST tool call failed (errors the
     model already recovered from are not worth a /fix)."""
+    from axon.context.checkpoint import _DENIED, _NOT_RUN
+
     def failed(step: Any) -> bool:    # a shell command that exited non-zero failed too, as the tool rows show it
         d = _data(step)
+        if str(d.get("result_preview", "")).startswith(_DENIED + _NOT_RUN):
+            return False              # it was refused, which leaves nothing to fix
         return bool(d.get("is_error")) or (d.get("name") in ("Bash", "bash", "run_command")
                                            and str(d.get("result_preview", "")).lstrip().startswith("Command exited with non-zero code"))
 
@@ -290,6 +295,8 @@ def next_step_tip(agent: Any, result: Any = None) -> str:
         sugs = suggest_next(agent, result)
     except Exception:
         return ""
+    if getattr(result, "verification", None):       # the turn's last line has just said what checked its changes
+        sugs = [s for s in sugs if s.command != "/verify"]
     if not sugs:
         return ""
     s = sugs[0]

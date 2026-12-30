@@ -138,7 +138,8 @@ def _stats(t: Any, now: float) -> str:
         step_txt = f"{MUTED}step{RST} {TEXT}{steps}{RST} {MUTED}· limit {max_steps}{RST}"
     else:
         step_txt = f"{TEXT}{steps}{RST} {MUTED}step{'s' if steps != 1 else ''}{RST}"
-    parts = [step_txt, f"{TEXT}{_clock(_elapsed(t, now))}{RST}"]
+    parts = [step_txt] if getattr(t, "kind", "agent") == "agent" else []
+    parts.append(f"{TEXT}{_clock(_elapsed(t, now))}{RST}")
     retries, resumes = int(getattr(t, "retries", 0) or 0), int(getattr(t, "resumes", 0) or 0)
     runs = int(getattr(t, "runs", 1) or 1)
     if runs > 1:
@@ -228,9 +229,11 @@ def _cost_text(t: Any) -> str:
     return "-" if cost <= 0 else (f"${cost:.3f}" if cost < 10 else f"${cost:.1f}")
 
 
-def _numbers(t: Any, now: float, cost: bool = False) -> str:
+def _numbers(t: Any, now: float, cost: bool = False, counts: bool = True) -> str:
     calls = getattr(t, "tool_calls", 0)
     toks = getattr(t, "tokens_consumed", 0)
+    if not counts:
+        return f"{TEXT}{_clock(_elapsed(t, now)):>{_NUM_T}}{RST}"
     c = "-" if calls is None else str(int(calls or 0))
     k = "-" if not toks else _tok(int(toks))
     text = f"{TEXT}{_clock(_elapsed(t, now)):>{_NUM_T}}{RST} {MUTED}{c:>{_NUM_C}} {k:>{_NUM_K}}"
@@ -271,10 +274,11 @@ def _table_layout(tasks: list[Any], width: int, bars: bool = False) -> dict[str,
     bar_w = 0
     if bars and width >= _BAR_MIN_WIDTH:
         bar_w = max(8, min(24, (width - _BAR_MIN_WIDTH) // 3 + 8))
-    right = _NUM_T + _NUM_C + _NUM_K + 2 + cost_w + (bar_w + 1 if bar_w else 0)
+    counts = any(getattr(t, "tool_calls", 0) is not None or getattr(t, "tokens_consumed", 0) for t in tasks)    # commands have neither
+    right = _NUM_T + (_NUM_C + _NUM_K + 2 if counts else 0) + cost_w + (bar_w + 1 if bar_w else 0)
     rest = width - 6 - id_w - 1 - right - 1       # "  ❯ ▶ " + id + " " ... " " + numbers
     if width < _WIDE:
-        return {"id": id_w, "name": max(6, rest), "type": 0, "doing": 0, "right": right, "bar": 0, "cost": 0}
+        return {"id": id_w, "name": max(6, rest), "type": 0, "doing": 0, "right": right, "bar": 0, "cost": 0, "counts": counts}
     names = max([plat.str_width(_display_name(t)) for t in tasks] or [8])
     type_w = 0
     if width >= 110:
@@ -282,7 +286,7 @@ def _table_layout(tasks: list[Any], width: int, bars: bool = False) -> dict[str,
     avail = rest - (type_w + 2 if type_w else 0)
     name_w = max(14, min(names, int(avail * 0.5)))
     return {"id": id_w, "name": name_w, "type": type_w, "doing": max(8, avail - name_w - 2), "right": right,
-            "bar": bar_w, "cost": cost_w}
+            "bar": bar_w, "cost": cost_w, "counts": counts}
 
 
 def _table_head(lay: dict[str, int], width: int, noun: str = "agent", axis: tuple[float, float] | None = None) -> str:
@@ -296,7 +300,8 @@ def _table_head(lay: dict[str, int], width: int, noun: str = "agent", axis: tupl
         end = _clock(axis[1] - axis[0]) if axis else ""
         bar = " " + "0s" + " " * max(1, lay["bar"] - 2 - plat.str_width(end)) + end
         bar = bar[: lay["bar"] + 1]
-    row = f"{left}{bar} {'time':>{_NUM_T}} {'tools':>{_NUM_C}} {'tok':>{_NUM_K}}" + (f" {'cost':>{_NUM_D}}" if lay.get("cost") else "")
+    row = (f"{left}{bar} {'time':>{_NUM_T}}" + (f" {'tools':>{_NUM_C}} {'tok':>{_NUM_K}}" if lay.get("counts", True) else "")
+           + (f" {'cost':>{_NUM_D}}" if lay.get("cost") else ""))
     return _fit(f"{SUBTLE}{row}{RST}", width)
 
 
@@ -314,7 +319,7 @@ def _table_row(t: Any, lay: dict[str, int], width: int, selected: bool, now: flo
         line += f"  {tone}{_pad(doing, lay['doing'])}{RST}"
     if lay.get("bar") and axis is not None:
         line += " " + _bar_cells(t, lay["bar"], axis, now)
-    rows = [_fit(f"{line} {_numbers(t, now, bool(lay.get('cost')))}", width)]
+    rows = [_fit(f"{line} {_numbers(t, now, bool(lay.get('cost')), bool(lay.get('counts', True)))}", width)]
     if not lay["doing"]:                          # narrow: the activity gets its own line, under the name
         indent = " " * (6 + lay["id"] + 1)
         rows.append(_fit(f"{indent}{tone}{_shorten(doing, width - len(indent) - 1)}{RST}", width))
@@ -335,7 +340,10 @@ def agent_table(tasks: list[Any], width: int, selected: int | None = None, now: 
         fit = max(1, ((max_rows or 2) - 2) // per)      # one line says how many are hidden
         first = min(max(0, (selected or 0) - fit // 2), len(tasks) - fit)
     lines = [_table_head(lay, width, noun, axis)]
+    split = next((i for i, t in enumerate(tasks) if getattr(t, "status", "") not in ("running", "pending", "queued")), None)
     for i, t in enumerate(tasks[first:first + fit], start=first):
+        if noun == "task" and i == split:      # /tasks: what ended is listed apart, newest first
+            lines.append(_fit(f"    {SUBTLE}Earlier in this session{RST}", width))
         lines += _table_row(t, lay, width, i == selected, now, axis)
     hidden = len(tasks) - fit
     if hidden > 0:
@@ -585,7 +593,7 @@ def _detail_footer(t: Any, width: int, expanded: bool) -> list[str]:
     items: list[tuple[str, str]] = []
     if can_message(t):
         items.append(("⏎", "send"))
-    items += [("esc", "back"), ("↑↓", "scroll"), ("←→", "next agent"), ("ctrl+o", "collapse" if expanded else "expand")]
+    items += [("esc", "back"), ("↑↓", "scroll"), ("←→", "next"), ("ctrl+o", "collapse" if expanded else "expand")]
     if getattr(t, "status", "") in ("running", "pending", "queued"):
         items.append(("ctrl+x", "stop"))
     return _footer(items, width)
@@ -708,7 +716,8 @@ def build_monitor_frame(view: Any, tasks: list[Any], agent: Any, buf: str, width
             why = _one_line(getattr(sel, "error_msg", "")) if getattr(sel, "status", "") == "error" else ""
             reason = _wrap(why, width - 8) if plat.str_width(why) > shown else []
             reason = reason[:max(0, min(4, room - 6))]
-            lines += agent_table(tasks, width, selected, now, max_rows=max(2, room - len(lines) - len(reason)),
+            lines += agent_table(tasks, width, selected, now,
+                                 max_rows=max(2, room - len(lines) - len(reason) - (title == "Tasks")),
                                  noun="task" if title == "Tasks" else "agent", bars=True)
             lines += [_fit(f"      {ERROR}{'✗' if i == 0 else ' '} {r}{RST}", width) for i, r in enumerate(reason)]
     elif view == "Q":
@@ -825,6 +834,27 @@ def drive(keys: "MonitorKeys", rows: Any, agent: Any, keep_going: Any) -> None:
         frame.clear()
 
 
+def stop_or_clear(agent: Any, task: Any, clear: bool = True) -> str:
+    """x on a row: stop what runs, or (with *clear*) take what has ended off the list. Returns what to say."""
+    who = _label(task)
+    if getattr(task, "status", "") in ("running", "pending", "queued"):
+        stop = getattr(task, "stop", None)
+        if callable(stop):
+            done = bool(stop())
+        else:
+            mgr = getattr(agent, "subagents", None)
+            done = bool(mgr is not None and mgr.cancel(task.id))
+        return f"✓ Stopping {who}" if done else f"✗ {who} cannot be stopped right now"
+    if not clear:
+        return ""
+    forget = getattr(task, "clear", None)
+    if callable(forget):
+        forget()
+        return f"✓ Cleared {who} from the list"
+    task.dismissed = True
+    return f"✓ Cleared {who} from the list · /subagents {who} still opens it"
+
+
 def _visible(tasks: list[Any]) -> list[Any]:
     return [t for t in tasks if not getattr(t, "dismissed", False)]
 
@@ -876,10 +906,17 @@ class MonitorKeys:
         self._total = 0
         self._max_scroll = 0
         self._page = 10
+        self._at: tuple[int, int] | None = None     # (cursor, row under it) as last drawn
+
+    def _follow(self, tasks: list[Any]) -> None:
+        """Keep the cursor on the row it was on when rows move (one that ended goes below the running ones)."""
+        if self._at and self._at[0] == self.selected:
+            self.selected = next((i for i, t in enumerate(tasks) if t.index == self._at[1]), self.selected)
 
     def frame(self, tasks: list[Any], agent: Any, width: int, height: int) -> list[str]:
         """Draw, and keep the scroll position on the same lines while new ones arrive at the end."""
         info: dict[str, Any] = {}
+        self._follow(tasks)
         if self.selected >= len(tasks):
             self.selected = max(0, len(tasks) - 1)
         lines = build_monitor_frame(self.view, tasks, agent, self.buf, width, self.notice, selected=self.selected, height=height,
@@ -892,6 +929,7 @@ class MonitorKeys:
                 lines = build_monitor_frame(self.view, tasks, agent, self.buf, width, self.notice, selected=self.selected, height=height,
                                             scroll=self.scroll, expanded=self.expanded, console=self.console, title=self.title)
             self.scroll = min(self.scroll, self._max_scroll)
+        self._at = (self.selected, tasks[self.selected].index) if self.selected < len(tasks) else None
         return lines
 
     def _open(self, view: Any) -> None:
@@ -900,6 +938,7 @@ class MonitorKeys:
     def handle(self, key: str, tasks: list[Any]) -> str | None:
         if key == "resize":
             return None
+        self._follow(tasks)
         if self.notice and (len(key) == 1 or key in ("backspace", "enter", "ctrl-j", "ctrl-u")
                             or key.startswith(plat.PASTE_PREFIX)):
             self.notice = ""                 # a status message lasts until the next edit
@@ -1001,26 +1040,11 @@ class MonitorKeys:
             return
         for t in live:
             self._stop_or_clear(t, clear=False)
-        self.notice = f"✓ Stopping {len(live)} subagent{'s' if len(live) != 1 else ''} · the main agent continues"
+        noun = "task" if self.title == "Tasks" else "subagent"
+        self.notice = f"✓ Stopping {len(live)} {noun}{'s' if len(live) != 1 else ''} · the main agent continues"
 
     def _stop_or_clear(self, task: Any, clear: bool = True) -> None:
-        who = _label(task)
-        if getattr(task, "status", "") in ("running", "pending", "queued"):
-            stop = getattr(task, "stop", None)
-            if callable(stop):
-                done = bool(stop())
-            else:
-                mgr = getattr(self.agent, "subagents", None)
-                done = bool(mgr is not None and mgr.cancel(task.id))
-            self.notice = f"✓ Stopping {who}" if done else f"✗ {who} cannot be stopped right now"
-        elif clear:
-            forget = getattr(task, "clear", None)
-            if callable(forget):
-                forget()
-                self.notice = f"✓ Cleared {who} from the list"
-            else:
-                task.dismissed = True
-                self.notice = f"✓ Cleared {who} from the list · /subagents {who} still opens it"
+        self.notice = stop_or_clear(self.agent, task, clear) or self.notice
 
     def _enter(self, tasks: list[Any]) -> str | None:
         line = self.buf.strip()

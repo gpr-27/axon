@@ -181,7 +181,7 @@ def test_the_notice_says_what_ended_and_marks_the_output_untrusted(agent) -> Non
                           run_in_background=True))
     until(lambda: notices(agent))
     text = queued_turn_text(agent, agent.message_queue.pop_turn())
-    assert text.startswith(SYSTEM_NOTE) and f"{shell.id} ended: exit code 3 after" in text and str(shell.log_path) in text
+    assert text.startswith(SYSTEM_NOTE) and f"({shell.id}) failed with exit code 3 after" in text and str(shell.log_path) in text
     assert text.count("</command-output>") == 1
     assert not is_prompt({"role": "user", "content": text}), "nobody typed it"
     assert is_prompt({"role": "user", "content": text + "\n\nplease go on"})
@@ -226,7 +226,7 @@ def test_a_busy_lead_reads_it_between_steps_and_it_is_not_recorded_as_typed(agen
     agent.provider = provider
     agent.run_turn("build it", typed_text="build it", origin="user")
     last = json.dumps(provider.requests[-1]["messages"])
-    assert last.count("bash_") and last.count("ended: exit code 0") == 1 and "Automatic notice from Axon" in last
+    assert last.count("bash_") and last.count(") finished after") == 1 and "Automatic notice from Axon" in last
     records = Path(agent.session.active_file).read_text()
     assert '"steer_message"' not in records
     assert not agent.message_queue.has_agent_items()
@@ -266,15 +266,15 @@ def test_print_mode_answers_a_command_that_ended_and_shows_it_once(agent, capsys
         cli._answer_subagents(agent, result)
     finally:
         shell_notices.command_ended = real
-    assert capsys.readouterr().err.count("ended: exit code 0") == 1
-    assert "ended: exit code 0" in json.dumps(agent.provider.requests[-1]["messages"])
+    assert capsys.readouterr().err.count(") finished after") == 1
+    assert ") finished after" in json.dumps(agent.provider.requests[-1]["messages"])
 
 
 def test_quitting_stops_the_commands_and_says_so(tmp_path) -> None:
     code = ("import os, sys\nfrom axon.tools.shell import BACKGROUND\nfrom axon import platform as plat\n"
             "s = BACKGROUND.start('sleep 30', os.getcwd(), dict(os.environ), plat.shell_info())\nprint(s.proc.pid, flush=True)\n")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30, cwd=tmp_path)
-    assert "Axon stopped 1 background command it had started: bash_1 (sleep 30)" in done.stderr
+    assert "Axon stopped 1 background command it had started: \"sleep 30\" (bash_1)" in done.stderr
     until(lambda: not alive(int(done.stdout)))
 
 
@@ -346,7 +346,7 @@ def test_the_web_app_reads_a_finished_command_in_one_turn_nobody_typed(workspace
         rt.send("start the build")
         until(lambda: len(events("turn_end")) == 2 and not rt.busy, 20)
         assert [e["text"] for e in events("user")] == ["start the build"]
-        assert sum("ended: exit code 0" in e["message"] for e in events("note")) == 1
+        assert sum(") finished after" in e["message"] for e in events("note")) == 1
         assert threading.active_count() < 50
     finally:
         rt.close()
@@ -361,7 +361,7 @@ def test_a_saved_notice_is_never_shown_back_as_the_persons_words(agent) -> None:
     agent.session.append_user(text + "\n\nmy own words")
     entries = parse_transcript(Path(agent.session.active_file)).entries
     assert [e["text"] for e in entries if e["kind"] == "user"] == ["my own words"]
-    assert sum(e["text"].startswith(f"Background command {shell.id} ended") for e in entries if e["kind"] == "note") == 2
+    assert sum(f"({shell.id}) finished after" in e["text"] for e in entries if e["kind"] == "note") == 2
 
 
 # ── review fixes ──
@@ -460,3 +460,50 @@ def test_a_command_that_keeps_restarting_stops_waking_the_lead(agent, monkeypatc
     agent.provider = FakeProvider(scripted("ok"))
     agent.run_turn("go on", typed_text="go on", origin="user")
     assert agent._auto_turns == 0
+
+
+# ── what a person sees of it ──
+def test_the_block_of_a_background_command_follows_it(agent) -> None:
+    """The result of the call is text for the model. The block shows what the command prints, and how it ended."""
+    from axon.ui.render import TranscriptEntry
+    from axon.ui.theme import strip_ansi
+    from axon.ui.transcript_view import Layout
+    args = {"command": py("import time; print('up', flush=True); time.sleep(1.5); print('bye'); raise SystemExit(3)"), "description": "Serve"}
+    res = tool(agent, "Bash", **args, run_in_background=True)
+    shell, layout = shell_of(res), Layout()
+    entry = TranscriptEntry("tool", 1, title="Bash  Serve", detail=json.dumps(args), body=res, started_at=time.time())
+
+    def shown(e: Any = entry, opened: bool = False) -> str:
+        return "\n".join(strip_ansi(r) for r in layout.call_rows(e, 100, time.time(), opened))
+    until(lambda: "up" in shown().splitlines()[-1])
+    assert "Bash  Serve  in the background · " in shown() and "BashOutput" not in shown()
+    until(lambda: "failed · exit 3 · " in shown() and "bye" in shown())
+    assert "up" in shown(opened=True) and "bye" in shown(opened=True)
+    again = TranscriptEntry("tool", 1, title="Bash  Serve", detail=json.dumps(args), body=res)     # from a saved chat
+    assert "Bash  Serve  in the background" in shown(again) and not shown(again).endswith("bye"), "another process's bash_1 is not ours"
+    assert shell.id in shown(again, True)
+
+
+def test_every_kind_of_running_work_has_a_row_under_the_prompt(agent) -> None:
+    from axon.ui.theme import strip_ansi
+    from axon.ui.work_list import WorkList
+    work = WorkList(agent)
+    assert work.rows(100) == []
+    shell = shell_of(tool(agent, "Bash", command="sleep 30", description="Watch the files", run_in_background=True))
+    rows = [strip_ansi(r) for r in work.rows(100)]
+    assert work.running == 1 and rows[0].startswith("  ● main") and work.hits == {0: "", 1: shell.id}
+    assert rows[1].startswith("  ○ shell  Watch the files · no output yet") and "tokens" not in rows[1]
+    BG.kill(shell.id)
+    until(lambda: strip_ansi(work.rows(100)[1]).split(" · ")[-2].endswith("stopped"))      # it stays for a moment, then it goes
+    assert work.running == 0 and work.nav("down", True) and work.nav("x", True) and work.rows(100) == []
+
+
+def test_the_end_of_background_work_is_one_plain_row(agent) -> None:
+    from axon.ui.theme import strip_ansi
+    from axon.ui.tool_cards import notice_rows
+    shell = shell_of(tool(agent, "Bash", command=py("print('gone | <b>'); raise SystemExit(2)"), description="Check the links",
+                          run_in_background=True))
+    until(lambda: notices(agent))
+    rows = [strip_ansi(r) for r in notice_rows(notices(agent)[0], 100)]
+    assert rows[0].startswith(f'● Background command "Check the links" ({shell.id}) failed with exit code 2 after ')
+    assert any("gone | <b>" in r for r in rows) and not any("command-output" in r or "Exit code" in r for r in rows)

@@ -41,17 +41,19 @@ class MiniTerm:
         self.r = self.c = 0
         self.saved: tuple | None = None
         self.alt = False
+        self.kept = (0, 0)                  # ESC 7 / ESC 8: the pinned prompt is drawn between the two ...
+        self.top, self.bottom = 0, rows - 1  # ... under a scroll region that ends above it
         self._buf = ""
 
     def _blank(self) -> list[str]:
         return [" "] * self.w
 
     def _lf(self) -> None:
-        if self.r == self.h - 1:
-            self.grid.pop(0)
-            self.grid.append(self._blank())
+        if self.r == self.bottom:
+            self.grid.pop(self.top)
+            self.grid.insert(self.bottom, self._blank())
         else:
-            self.r += 1
+            self.r = min(self.h - 1, self.r + 1)
 
     def _put(self, ch: str) -> None:
         wide = unicodedata.east_asian_width(ch) in ("W", "F")
@@ -92,6 +94,10 @@ class MiniTerm:
                         return
                     i = end.end()
                     continue
+                if nxt == "7":
+                    self.kept = (self.r, self.c)
+                elif nxt == "8":
+                    self.r, self.c = self.kept
                 i += 2
                 continue
             if ch == "\n":
@@ -119,7 +125,11 @@ class MiniTerm:
                     self.grid, self.r, self.c = self.saved
                     self.alt = False
             return
-        if final == "A":
+        if final == "r":
+            self.top = max(1, nums[0] if nums else 1) - 1
+            self.bottom = (nums[1] if len(nums) > 1 and nums[1] else self.h) - 1
+            self.r = self.c = 0
+        elif final == "A":
             self.r = max(0, self.r - n)
         elif final == "B":
             self.r = min(self.h - 1, self.r + n)
@@ -196,7 +206,7 @@ def test_click_on_tool_row_expands_it_in_the_transcript_and_q_returns_with_draft
         _wait(s, lambda: MOUSE_ON in s.raw_since(0)[s.raw_since(0).rfind("CLICK-DONE"):], what="mouse reporting at the prompt")
         s.type("my draft")
         main_before = s.term.rows()
-        y = s.term.find(r"Bash\s+input\s+for i in .*line-\$i")     # the tool card's input row
+        y = s.term.find(r"\$ for i in .*line-\$i")                  # the command row of the block
         assert y is not None, "\n".join(main_before)
         assert not any("line-15" in r for r in main_before)  # the scrollback shows only a preview
 

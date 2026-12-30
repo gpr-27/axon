@@ -54,7 +54,7 @@ def test_ctrl_f_opens_transcript_click_expands_tool_output_q_restores_prompt(axo
         raw = s.raw_since(raw0)
         assert "\x1b[?1049h" in raw and all(seq in raw for seq in MOUSE_ON)
         assert any("click/enter expand" in v for v in frame.values())
-        tool_y = next(y for y, v in sorted(frame.items()) if "Bash" in v and "row-$i" in v)
+        tool_y = next(y for y, v in sorted(frame.items()) if "● Bash" in v)
         assert not any("row-12" in v for v in frame.values())
 
         # left click on the tool row -> expanded: input JSON + full numbered output

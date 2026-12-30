@@ -376,6 +376,14 @@ def _tokens(s: str):
         yield False, ch
 
 
+def whole_parts(text: str, width: int, dot: str = "·") -> str:
+    """As many of the parts of *text* ('one · two · three') as fit *width* columns: a hint cut in half says nothing."""
+    parts = text.split(f" {dot} ")
+    while len(parts) > 1 and display_width(f" {dot} ".join(parts)) > width:
+        parts.pop()
+    return truncate(f" {dot} ".join(parts), width)
+
+
 def truncate(s: str, width: int, ellipsis: str | None = None) -> str:
     """Truncate *s* to at most *width* columns, keeping escape codes intact and closing styles."""
     if width <= 0:

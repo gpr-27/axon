@@ -113,9 +113,10 @@ def test_every_view_has_blue_turns_and_steps_and_pink_work(tmp_path, monkeypatch
     bar = theme.glyph("quote")
     for name, rows in views.items():
         barred = [r for r in "\n".join(rows).split("\n") if bar in r]
-        assert barred or name == "compact", name          # the compact view draws no bar
+        assert bool(barred) == (name in ("detailed", "live")), name          # the clean views mark an answer with a dot
         for r in barred:
             assert tool_cards.answer_bar() in r, (name, r)          # no row draws its own, in another colour
+        assert barred or tool_cards.answer_dot() in "\n".join(rows), name
     # where you are is sky blue, what Axon is doing is pink
     for name, rows in views.items():
         for r in "\n".join(rows).split("\n"):
@@ -123,8 +124,7 @@ def test_every_view_has_blue_turns_and_steps_and_pink_work(tmp_path, monkeypatch
                 if word in theme.strip_ansi(r) and name != "live":
                     before = r[:r.index(word)]
                     assert colour in before and before.rfind(colour) >= before.rfind("\x1b[38"), (name, word, r)
-    assert theme.SYNAPSE in tool_cards.answer_bar() and tool_cards.answer_label().startswith(theme.SYNAPSE)
-    assert tool_cards.tools_label(1).startswith(theme.SYNAPSE)
+    assert all(mark.startswith(theme.SYNAPSE) for mark in (tool_cards.answer_bar(), tool_cards.answer_dot(), tool_cards.thinking_label()))
     assert markdown.latex_to_unicode(r"\le 2, \ge 3, \ne 4") == "≤ 2, ≥ 3, ≠ 4"
     monkeypatch.undo()
     theme.set_theme("mono")
@@ -144,3 +144,11 @@ def test_code_and_typed_paths_use_the_turn_colour_not_orange(monkeypatch):
         monkeypatch.undo()
         theme.set_theme("mono")
         theme.set_theme("axon")
+
+
+def test_a_hint_that_does_not_fit_loses_whole_parts():
+    from axon.ui.theme import whole_parts
+    hint = "click opens a block · drag copies · f2 mouse off"
+    assert whole_parts(hint, 60) == hint
+    assert whole_parts(hint, 40) == "click opens a block · drag copies"
+    assert whole_parts(hint, 10) == "click ope…"

@@ -67,11 +67,11 @@ def test_listing_shows_scopes_types_and_every_path(agent, workspace, _home, caps
 def test_view_edit_remove_move_search_and_restore(agent, workspace, capsys) -> None:
     mf.write_memory(workspace, "project", name="Linter", body="Run ruff before commit.", type_="feedback")
     out = run(agent, "/memory view project:linter", capsys)
-    assert "Run ruff before commit." in out and "feedback" in out and "linter.md" in out
+    assert "Run ruff before commit." in out and "how you want it" in out and "linter.md" in out
     run(agent, "/memory edit project:linter run mypy too", capsys)
     m = mf.find_memory(workspace, "project:linter")
     assert m.body == "run mypy too" and m.created and m.type == "feedback"
-    assert "linter.md" in run(agent, "/memory search mypy", capsys)
+    assert "Linter (this project, private)\n       run mypy too" in run(agent, "/memory search mypy", capsys)
     assert "moved" in run(agent, "/memory move project:linter global", capsys).lower() or mf.find_memory(workspace, "global:linter")
     assert mf.find_memory(workspace, "global:linter") and not mf.find_memory(workspace, "project:linter")
     out = run(agent, "/memory remove global:linter", capsys)       # non-interactive: deletes, but keeps a copy
@@ -148,11 +148,33 @@ def test_browser_entries_group_by_scope_and_offer_actions(agent, workspace) -> N
     from axon.commands.memory_cmds import browser_entries
     mf.write_memory(workspace, "global", name="Tabs", body="Use tabs.", type_="user")
     entries = browser_entries(agent, mf.list_memories(workspace))
-    groups = [e.group for e in entries]
-    assert any(g.startswith("Global memory") for g in groups) and any(g.startswith("Project memory") for g in groups)
+    assert list(dict.fromkeys(e.group for e in entries)) == ["Every project", "Instructions you wrote", "More"]
     mem_rows = [e for e in entries if e.value[0] == "mem"]
-    assert len(mem_rows) == 1 and "user" in mem_rows[0].label and "tabs.md" in mem_rows[0].hint
-    assert {e.value[1] for e in entries if e.value[0] == "cmd"} >= {"why", "doctor", "reindex", "restore"}
+    assert [(e.label, e.hint) for e in mem_rows] == [("Tabs", "about you · today")] and mem_rows[0].matches("tabs.md")
+    assert [(e.label, e.hint) for e in entries if e.value[0] == "scope"][1] == ("AXON.md", "this project, shared through git · not written yet")
+    assert {e.value[1] for e in entries if e.value[0] == "cmd"} >= {"all", "why", "doctor", "reindex", "restore"}
+
+
+def test_the_menu_shows_the_text_of_the_selected_row(workspace, monkeypatch) -> None:
+    from axon import platform as plat
+    from axon.commands.memory_cmds import _preview
+    from axon.ui.theme import strip_ansi
+    mf.write_memory(workspace, "project", name="Db", body="line 1\n\n" + "\n".join(f"- {i}" for i in range(20)))
+    row = ("mem", mf.list_memories(workspace)[0])
+    monkeypatch.setattr(plat, "term_size", lambda: (80, 40))
+    shown = [strip_ansi(ln).strip() for ln in _preview(workspace, row)]
+    assert shown[:3] == ["", "line 1", "- 0"] and shown[-2:] == ["…", "~/.axon/projects/…/memory/db.md"]
+    assert len(shown) == len(_preview(workspace, ("cmd", "add"))) == len(_preview(workspace, None))      # the list stays where it is
+    monkeypatch.setattr(plat, "term_size", lambda: (80, 24))
+    assert _preview(workspace, row) == []
+
+
+def test_search_shows_the_lines_that_match_and_all_lists_every_project(agent, workspace, capsys) -> None:
+    mf.write_memory(workspace, "project", name="Conventions", body="- Use tabs\n- Never push to main", type_="feedback")
+    out = run(agent, "/memory search PUSH", capsys)
+    assert "1 match for 'PUSH'" in out and "- Never push to main" in out and "Use tabs" not in out
+    out = run(agent, "/memory all", capsys)
+    assert "2 memories" in out and "How you want things done" in out and "• Never push to main" in out and "~/.axon/MEMORIES.md" in out
 
 
 def test_picker_move_and_delete_actions(agent, workspace, monkeypatch) -> None:

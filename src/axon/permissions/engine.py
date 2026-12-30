@@ -49,10 +49,12 @@ RuleKind = Literal["allow", "deny", "ask"]
 RULE_KINDS: tuple[str, ...] = ("allow", "ask", "deny")
 
 # Task: subagents get read-only tools in plan mode. ScheduleWakeup only times a /loop the user started.
-PLAN_MODE_ALLOWED = frozenset({"TodoWrite", "Task", "ScheduleWakeup"})
+PLAN_MODE_ALLOWED = frozenset({"TodoWrite", "TaskCreate", "TaskUpdate", "Task", "ScheduleWakeup"})
 PLAN_MODE_ASK = frozenset({"WebFetch", "WebSearch"})  # network reads: allowed to ask in plan mode
 READONLY_GIT = frozenset({"status", "diff", "log", "show", "branch", "blame", "remote", "describe", "rev-parse", "ls-files", "shortlog", "tag"})
 LOCAL_SETTINGS = Path(".axon") / "settings.local.json"
+MODE_ASKS = "This mode asks before it runs commands or changes files."
+_SCRATCH_REF = re.compile(r"\$\{AXON_SCRATCH_DIR\}|\$AXON_SCRATCH_DIR(?![A-Za-z0-9_])")
 # git branch flags that change something even without a branch name (they act on the current branch).
 _BRANCH_WRITE_FLAGS = frozenset({"-u", "--set-upstream-to", "--unset-upstream", "--edit-description", "-c", "-C", "--copy",
                                  "--move", "-f", "--force", "-t", "--track", "--no-track", "--create-reflog"})
@@ -534,11 +536,30 @@ def _command_prefix(cmd: str) -> str | None:
 
 
 class PermissionEngine:
+    scratch: Any = None       # () -> the session's folder for temporary files, set by the agent
+
     def __init__(self, settings: Settings) -> None:
         self.seen = untrusted.Seen()      # outside text read in this conversation (SEC-17)
         self.settings = settings
         self.session_rules: list[RuleEntry] = []
         self.reload()
+
+    # ── the session's scratch folder ──
+    def in_scratch(self, raw: str) -> bool:
+        """Is *raw* inside the session's scratch folder, with ``..`` and links followed?"""
+        root = self.scratch() if callable(self.scratch) else None
+        if root is None or root.is_symlink():
+            return False
+        p = _expand(raw)
+        return is_within(root, p if p.is_absolute() else self.workspace / p)
+
+    def with_scratch(self, text: str, command: str) -> str:
+        """*text* with ``$AXON_SCRATCH_DIR`` filled in, unless *command* does anything else with that name (sets it, also
+        with quotes inside the name)."""
+        root = self.scratch() if callable(self.scratch) else None
+        if root is None or "AXON_SCRATCH_DIR" in re.sub(r"""["'\\]""", "", _SCRATCH_REF.sub("", command)):
+            return text
+        return _SCRATCH_REF.sub(lambda _m: str(root), text)
 
     # ── rule sources ──
     @property
@@ -704,7 +725,9 @@ class PermissionEngine:
         args = args if isinstance(args, dict) else {}
         if hasattr(tool, "canonical_args"):
             args = tool.canonical_args(args)
-        hit = untrusted.guard(self.seen, getattr(tool, "target", tool), args, self.workspace)
+        command = str(args.get("command", ""))
+        hit = untrusted.guard(self.seen, getattr(tool, "target", tool), args, self.workspace,
+                              skip=lambda t: self.in_scratch(self.with_scratch(t, command)))
         if hit is None:
             return decision
         why, rule_may_answer = hit
@@ -737,6 +760,8 @@ class PermissionEngine:
         found: list[str] = []
         for t in dict.fromkeys(targets):
             found.append(t)
+            if (there := self.with_scratch(t, command)) != t:
+                found.append(t := there)
             here = re.sub(r"^(?:\$PWD|\$\{PWD\}|~\+)(?=/|$)", ".", t)
             if here != t:
                 found.append(t := here)
@@ -832,6 +857,7 @@ class PermissionEngine:
             if cred:
                 return Decision("deny", f"Access to protected credential location '{cred}' is blocked.")
         paths = tool_paths(name, args, keep_prefixed=True)
+        scratch_only = bool(paths) and (name in EDIT_TOOLS or name in READ_TOOLS) and all(self.in_scratch(p) for p in paths)
         for p in paths:
             if "\x00" in str(p):
                 return Decision("deny", "The path contains a NUL character (a zero byte), which a file name cannot hold. "
@@ -859,7 +885,7 @@ class PermissionEngine:
             return Decision("deny", f"Blocked by deny rule: {hit}", str(hit))
 
         # 3. Plan mode denies every mutating tool, shell commands included.
-        if mode == "plan" and not readonly and name not in PLAN_MODE_ALLOWED and name not in PLAN_MODE_ASK and name != "ExitPlanMode" \
+        if mode == "plan" and not readonly and not scratch_only and name not in PLAN_MODE_ALLOWED and name not in PLAN_MODE_ASK and name != "ExitPlanMode" \
                 and not self._readonly_git(name, args):
             return Decision("deny", f"Plan mode prevents mutating action '{name}'.")
 
@@ -887,6 +913,10 @@ class PermissionEngine:
         # 3c. Looking up a network path can contact the host it names.
         if mode != "bypass" and name in READ_TOOLS and any(is_network_path(p) for p in paths):
             return Decision("ask", f"'{name}' reads from a network path, which always needs your approval.", hard=True)
+
+        # Temporary files need no question: deny and ask rules (above) still have the last word.
+        if scratch_only:
+            return Decision("allow", "The session's scratch folder.")
 
         # 3d. Protected paths: allow rules don't pre-approve these writes; only bypass mode runs them unprompted.
         if mode != "bypass" and name in EDIT_TOOLS:
@@ -943,7 +973,7 @@ class PermissionEngine:
             return Decision("allow", f"'{name}' is allowed by default.")
         if mode == "acceptEdits":
             return Decision("ask", "acceptEdits requires confirmation for shell/network commands.")
-        return Decision("ask", "This mode asks before it runs commands or changes files.")
+        return Decision("ask", MODE_ASKS)
 
     def _redirects_outside(self, rule: Rule, args: dict[str, Any]) -> bool:
         """True when a prefix/glob allow rule matched a command that redirects its output to a file outside the
@@ -956,6 +986,9 @@ class PermissionEngine:
         for target in redirect_targets(cmd) + [t for t in tees if t in tee_and_writes]:
             if target in ("/dev/null", "/dev/stdout", "/dev/stderr"):
                 continue
+            target = self.with_scratch(target, cmd)
+            if not any(c in target for c in "*?[$`") and self.in_scratch(target):
+                continue
             if target.startswith("~") or any(c in target for c in "*?["):
                 return True         # a ~ or glob target needs your approval: the shell decides what it becomes
             target = os.path.expandvars(target)
@@ -965,6 +998,7 @@ class PermissionEngine:
         for target in input_redirect_targets(cmd):
             if target == "/dev/null":
                 continue
+            target = self.with_scratch(target, cmd)
             if any(c in target for c in "*?[$") or not self._inside_or_allowlisted(target, "Bash"):
                 return True
         return False

@@ -134,6 +134,30 @@ def _line_pattern(var: str) -> re.Pattern[str]:
     return re.compile(rf"^(\s*(?:export\s+)?){re.escape(var)}\s*=")
 
 
+# What Axon writes into your own ~/.axon/.env so that a person can read it. Never into a project's .env.
+ENV_HEADER = ("# Axon: your API keys, one per line. Only you can read this file.\n"
+              "# /keys changes them; you can also edit them here.\n")
+
+
+def _comment_for(path: Path, var: str) -> str:
+    """The line above a key in your own file: whose key it is. "" for a project's file and for unknown names."""
+    if path != user_env_path() or var == "AXON_API_KEY":        # that name serves any endpoint
+        return ""
+    from axon.providers.catalog import PROVIDER_PRESETS
+    name = next((p.name for p in PROVIDER_PRESETS if var in p.env_vars), "")
+    return f"# {name} (added by Axon)" if name else ""
+
+
+def _env_lines(path: Path) -> list[str]:
+    """The lines of a dotenv file, [] when there is none. A file that cannot be read raises: writing it anew
+    would lose what is in it."""
+    from axon.config import decode_config_bytes
+    try:
+        return decode_config_bytes(path.read_bytes()).splitlines()
+    except FileNotFoundError:
+        return []
+
+
 def set_env_value(path: Path, var: str, value: str) -> Path:
     """Write ``var=value`` into a dotenv file atomically (owner-only). The first existing line for
     ``var`` is replaced in place (an ``export`` prefix is kept), duplicates are dropped, every other
@@ -143,12 +167,10 @@ def set_env_value(path: Path, var: str, value: str) -> Path:
     clean = clean_key(value)
     if not clean or "\n" in clean or "\r" in clean:
         raise ValueError("the value must be a non-empty single line")
-    try:
-        existing = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        existing = []
+    existing = _env_lines(path)
+    comment = _comment_for(path, var)
     pat = _line_pattern(var)
-    out: list[str] = []
+    out: list[str] = [] if existing or path != user_env_path() else ENV_HEADER.splitlines()
     replaced = False
     for line in existing:
         m = pat.match(line)
@@ -156,25 +178,38 @@ def set_env_value(path: Path, var: str, value: str) -> Path:
             if not replaced:
                 out.append(f"{m.group(1)}{var}={_quote(clean)}")
                 replaced = True
+            elif comment and out and out[-1] == comment:       # a duplicate goes with its comment
+                out.pop()
             continue
         out.append(line)
     if not replaced:
         while out and not out[-1].strip():
             out.pop()
+        out += [comment] if comment else []
         out.append(f"{var}={_quote(clean)}")
     _atomic_write(path, "\n".join(out).rstrip("\n") + "\n")
     return path
 
 
 def remove_env_value(path: Path, var: str) -> bool:
-    """Delete every line defining ``var``; other lines are preserved. False when it wasn't there."""
+    """Delete every line defining ``var`` (and the comment Axon put above it); other lines are preserved.
+    False when it wasn't there."""
     try:
-        existing = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        existing = _env_lines(path)
     except OSError:
         return False
+    comment = _comment_for(path, var)
     pat = _line_pattern(var)
-    kept = [ln for ln in existing if not pat.match(ln)]
-    if len(kept) == len(existing):
+    kept: list[str] = []
+    found = False
+    for line in existing:
+        if pat.match(line):
+            found = True
+            if comment and kept and kept[-1] == comment:
+                kept.pop()
+            continue
+        kept.append(line)
+    if not found:
         return False
     _atomic_write(path, ("\n".join(kept).rstrip("\n") + "\n") if any(k.strip() for k in kept) else "")
     return True
@@ -182,7 +217,8 @@ def remove_env_value(path: Path, var: str) -> bool:
 
 def ensure_env_file(path: Path) -> Path:
     if not path.exists():
-        _atomic_write(path, "# API keys for Axon (NAME=\"value\"). Keep this file private; never commit it.\n")
+        _atomic_write(path, ENV_HEADER if path == user_env_path()
+                      else "# API keys for Axon (NAME=\"value\"). Keep this file private; never commit it.\n")
     return path
 
 

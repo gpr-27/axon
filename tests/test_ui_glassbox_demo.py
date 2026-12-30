@@ -108,51 +108,47 @@ def out(monkeypatch):
 
 
 def test_live_timeline_structure(out):
-    text, _ = out("normal")
-    plain = strip_ansi(text)
+    plain = strip_ansi(out("normal")[0])
     rows = plain.splitlines()
-    assert rows[0].startswith("┌ Turn 1") and rows[0].rstrip().endswith("claude-opus-5 · default mode")
     assert all(display_width(r) <= WIDTH for r in rows)
-    for n in (1, 2, 3, 4):
-        assert f"◆ Step {n} · claude-opus-5 · " in plain
-    # no per-step cost / context line mid-turn: the gauge of the last call is shown once, after the turn
-    assert "replied in" not in plain and "75% of 200k" not in plain
-    assert plain.count("context █░░░░░░░ 8% of 200k") == 1
+    # what happened, in order: the thought, what the model says, one block per call, the answer, the end
+    marks = ["✻ Thinking", "● Let me look at the code first.", "● Read  src/app.py  200 lines", '● Grep  "def handle" in src/', "● Agent  run the test suite",
+             "● Edit  src/app.py  +2", "● Fixed: `handle()` now returns None", "  ✓ Done in 9.3s", "context █░░░░░░░ 8% of 200k"]
+    found = [plain.index(m) for m in marks]
+    assert found == sorted(found)
+    assert all(plain.count(m) == 1 for m in marks), "each fact once"
+    for word in ("Turn 1", "Step 1", "TOOLS", "ANSWER", "chosen by", "allowed", "replied in", "75% of 200k", "hook PreToolUse"):
+        assert word not in plain, word                # all of it is in /transcript and at the detailed level
     assert "usage by step" in plain
+    assert "\n   › also check the edge case with None" in plain and "interrupting the current answer" not in plain
+
+
+def test_detailed_timeline_structure(out):
+    detailed = strip_ansi(out("detailed")[0])
+    rows = detailed.splitlines()
+    assert rows[0].startswith("┌ Turn 1") and rows[0].rstrip().endswith("claude-opus-5 · default mode")
+    for n in (1, 2, 3, 4):
+        assert f"◆ Step {n}  LLM call · claude-opus-5" in detailed
     # timeline rows keep the rail; only response bodies (markdown) and the footer leave it
     body_rows = [r for r in rows[1:] if r.strip() and not r.startswith("  ") and not r.startswith("└")]
     assert all(r.startswith("│") for r in body_rows), body_rows
-    # a lone subagent's own steps are listed under its start line as they happen (no label needed: nothing runs beside it) ...
+    assert "replied in" in detailed and "75%" in detailed      # the per-step line
+    # a subagent's own steps appear, labelled with the subagent, between its start and end lines
     start = next(i for i, r in enumerate(rows) if "subagent started" in r)
     end = next(i for i, r in enumerate(rows) if "subagent completed" in r)
     nested = [r for r in rows[start + 1:end] if "┊" in r]
-    assert len(nested) == 2 and "LLM claude-haiku-4" in nested[0] and "Bash" in nested[1] and "subagent #" not in "".join(nested)
-    # ... and appear, labelled with the subagent, between its start and end lines at the detailed level
-    detailed = strip_ansi(out("detailed")[0])
-    assert "replied in" in detailed and "75%" in detailed      # detailed keeps the per-step line
-    drows = detailed.splitlines()
-    start = next(i for i, r in enumerate(drows) if "subagent started" in r)
-    end = next(i for i, r in enumerate(drows) if "subagent completed" in r)
-    nested = [r for r in drows[start + 1:end] if "┊" in r]
     assert len(nested) == 2 and "LLM claude-haiku-4" in nested[0] and "Bash" in nested[1]
-    assert "you: also check the edge case with None" in plain and "interrupting the current answer" not in plain
     assert "took " in detailed                        # timing under the subagent card, not glued to it
-    assert "auto-allowed" not in plain and "approved by you" in plain       # the Task card's run line
-    assert "approved by you (once)" in detailed
-    # normal level: one TOOLS section per step, cards numbered in call order, the results line under the last card
-    assert plain.count("▣ TOOLS") == 3 and "▣ TOOLS · 2 calls · in parallel" in plain
-    assert plain.index(" 1 Read") < plain.index(" 2 Grep") < plain.index("→ 2 results")
-    assert plain.count("claude-opus-5 (") == 0 and "chosen by" not in plain
-    assert "hook PreToolUse ran" in plain
-    assert plain.count("▎ ") == 2                    # both responses carry the accent bar
-    assert rows[-3].startswith("└ ✓ Done") or any(r.startswith("└ ✓ Done") for r in rows)
+    assert "approved by you (once)" in detailed and "hook PreToolUse ran" in detailed
+    assert detailed.count("▎ ") == 2                  # both responses carry the accent bar
+    assert any(r.startswith("└ ✓ Done") for r in rows)
 
 
 def test_compact_level_is_one_line_per_tool(out):
     text, _ = out("compact")
     plain = strip_ansi(text)
     assert "◆ Step" not in plain and "┊" not in plain
-    assert "✓ Read  src/app.py  200 lines" in plain and "✓ Done" in plain
+    assert "● Read  src/app.py  200 lines\n● Grep  " in plain and "✓ Done" in plain
 
 
 def test_stored_trace_replay_has_nested_steps_and_gauges(out, monkeypatch):

@@ -455,10 +455,9 @@ def b_theme(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] |
 def b_trace(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] | None:
     if arg.strip():
         return None
+    from axon.config import TRACE_LEVEL_SAYS
     from axon.commands.model_cmds import current_trace_level
-    levels = (("compact", "one line per tool plus a footer"), ("normal", "step timeline with arguments, results, permissions"),
-              ("detailed", "adds full tool input, result heads, prompt breakdown"), ("debug", "adds the raw request and usage"))
-    return card("Trace level", pick("How much each turn shows", current_trace_level(c.agent), [(a, a, b) for a, b in levels], "/trace "),
+    return card("Trace level", pick("How much each turn shows in the terminal", current_trace_level(c.agent), [(a, a, b) for a, b in TRACE_LEVEL_SAYS.items()], "/trace "),
                 actions=[act("Inspect the last turn", "/trace last")])
 
 
@@ -581,7 +580,10 @@ def b_todos(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] |
     done, total, p = todos.progress()
     mark = {"completed": "ok", "in_progress": "run"}
     return card("Task list", bars([{"label": "Progress", "frac": done / total, "value": f"{done} of {total}", "tone": "ok" if done == total else "info", "note": ""}]),
-                items([{"mark": mark.get(t.status, "off"), "text": t.content, "detail": t.status.replace("_", " ")} for t in its]), sub=f"{p}% done")
+                items([{"mark": mark.get(t.status, "off"), "text": t.content, "detail": "  ·  ".join(filter(None, (
+                    t.status.replace("_", " "), t.owner,
+                    t.status != "completed" and todos.open_blockers(t) and "waits for " + ", ".join("#" + b for b in todos.open_blockers(t)))))}
+                       for t in its]), sub=f"{p}% done")
 
 
 def b_tasks(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] | None:
@@ -601,6 +603,12 @@ def b_tasks(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] |
     if turns:
         blocks += [h("Background turns"), items([{"mark": "run" if str(getattr(r, "status", "")) == "running" else "ok", "text": str(getattr(r, "prompt", ""))[:90],
                                                  "detail": f"{tid}  ·  {getattr(r, 'status', '?')}"} for tid, r in turns.items()])]
+    from axon.ui.agent_panel import LIVE, ended_at, other_rows
+    others = sorted(other_rows(c.agent), key=lambda r: (r.status not in LIVE, -ended_at(r)))
+    if others:
+        blocks += [h("Monitors, MCP calls and scheduled jobs"), items([
+            {"mark": "run" if r.status in LIVE else ("ok" if r.status == "completed" else "bad"), "text": r.title[:90],
+             "detail": f"{r.id}  ·  {r.state}"} for r in others])]
     if subs:
         blocks += [h("Subagent tasks"), items([{"mark": {"running": "run", "completed": "ok"}.get(str(getattr(t, "status", "")), "bad"),
                                                "text": str(getattr(t, "description", "") or getattr(t, "prompt", "") or getattr(t, "id", ""))[:90],

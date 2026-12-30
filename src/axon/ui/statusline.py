@@ -370,32 +370,3 @@ def ordered_tasks(agent: Any) -> list[Any]:
         return []
     running = [t for t in tasks if t.status == "running"]
     return running + [t for t in reversed(tasks) if t.status != "running"]
-
-
-def running_tasks(agent: Any) -> list[Any]:
-    """Subagents that are still working: the only ones the roster lists (finished ones disappear)."""
-    return [t for t in ordered_tasks(agent) if t.status == "running"]
-
-
-def agent_panel_rows(agent: Any, width: int | None = None, max_rows: int = 6, selected: int | None = None,
-                     row_ids: list | None = None, arrow_keys: bool = False) -> list[str]:
-    """Live roster under the prompt: ``main`` plus one row per subagent (running first) with what
-    it is doing, how long it has run and its tokens. ``selected`` marks one agent row (index into
-    :func:`ordered_tasks`); ``row_ids``, when given, receives (row offset, task id) for every agent row
-    so clicks can be mapped back. Empty when the session has no subagents."""
-    from axon.ui.subagent_monitor import agent_table
-    from axon.ui.theme import GOLD, RST, SLATE, WHITE, term_width, truncate
-    order = running_tasks(agent)
-    if not order:
-        return []
-    w = (width or term_width()) - 1
-    head = f"  {GOLD}{len(order)} agent{'s' if len(order) != 1 else ''} running{RST}"
-    hint = (("↓ select · /tasks · /stop" if arrow_keys else "/tasks opens the list · /tell · /stop") if selected is None
-            else "↑↓ move · enter open · x stop · esc back")
-    rows = [truncate(head + f"{SLATE} · {hint}{RST}", w), f"  {WHITE}● main{RST}"]
-    table = agent_table(order, w, selected, max_rows=max_rows + 2)
-    per = 2 if len(table) > 1 + len(order) else 1      # narrow windows give each agent a second line
-    if row_ids is not None:
-        for i, t in enumerate(order[:(len(table) - 1) // per]):
-            row_ids.append((len(rows) + 1 + i * per, t.id))
-    return rows + table

@@ -136,11 +136,10 @@ def test_a_restored_card_shows_the_output_without_the_marks_for_the_model(tmp_pa
                                     "tool_uses": [{"id": "t1", "name": "Bash", "input": {"command": "echo hello"}}]})
     store.append("tool_results", [{"tool_use_id": "t1", "content": marked, "is_error": False}])
     out = strip_ansi("\n".join(format_session_history(store._file(sid), width=90)))
-    assert "untrusted" not in out and "hello" in out
-    assert "(5 B" in out                        # the size the live view gave
+    assert "● Bash  $ echo hello\n  ⎿  hello\n" in out and "untrusted" not in out
 
 
-def test_every_turn_labels_its_answer(capsys):
+def test_every_turn_marks_its_answer(capsys):
     from axon.providers.base import LLMCallStart, TextDelta, TurnComplete, Usage
     r = render.Renderer(trace_level="normal")
     for n in (1, 2):
@@ -149,7 +148,7 @@ def test_every_turn_labels_its_answer(capsys):
         r.on_event(TextDelta(text=f"reply {n}"))
         r.on_event(TurnComplete(stop_reason="end_turn", usage=Usage(input=1, output=1)))
     out = strip_ansi(capsys.readouterr().out)
-    assert "reply 2" in out and out.count("ANSWER") == 2
+    assert "● reply 1" in out and "● reply 2" in out
 
 
 def test_storage_knows_the_files_axon_creates():
@@ -211,47 +210,49 @@ def test_interrupting_is_said_in_the_footer_not_in_the_answer(monkeypatch, capsy
     assert "Interrupting" not in capsys.readouterr().out
 
 
-def test_the_queue_note_says_queued_once_and_goes_when_the_message_is_taken_back(monkeypatch):
+def test_a_waiting_message_is_listed_in_full_and_goes_when_it_is_taken_back(monkeypatch):
     f, _ = _footer(monkeypatch)
     f.refresh()
     listener = _listener(f)
     listener.agent.steer_state = lambda: "tool"
     f.agent = listener.agent
-    listener._submit_line("also run the tests")
-    assert f._notice.count("queued") == 1 and "#1" in f._notice
+    words = "also run the tests, " * 7 + "and say which of them fail"
+    listener._submit_line(words)
+    rows = [strip_ansi(r) for r in f.build(80)]
+    at = next(i for i, r in enumerate(rows) if r.startswith("  › also run the tests"))
+    end = next(i for i, r in enumerate(rows) if "read when the current tool finishes" in r)
+    assert " ".join(" ".join(rows[at:end]).replace("›", "").split()) == words and not f._notice
     listener._pull_back_queued()
-    assert listener._ed.buf == "also run the tests"
-    assert "#1" not in strip_ansi("\n".join(f.build(80)))
+    assert listener._ed.buf == words
+    assert "current tool finishes" not in strip_ansi("\n".join(f.build(80)))
 
 
 # ─── tool cards ─────────────────────────────────────────────────────────────
 
 def _card(name: str, inp: dict, content: str = "", width: int = 80, **kw) -> list[str]:
     from axon.ui import tool_cards
-    call = tool_cards.CardCall(number=1, name=name, inp=inp, content=content, state="done", hint="/output 7", **kw)
-    return [strip_ansi(r) for r in tool_cards.card_rows(call, width)]
+    call = tool_cards.CardCall(name, inp, content=content, hint="/output 7", duration=0.1)
+    return [strip_ansi(r) for r in tool_cards.call_rows(call, width, **kw)]
 
 
-def test_the_sentence_above_a_single_card_is_not_repeated_in_it():
-    kw = {"why": "The sum is wrong.", "why_source": "model-text", "duration": 0.1, "is_error": False}
-    assert not any("The sum is wrong" in r for r in _card("Read", {"path": "a.py"}, "1\tx", said="The sum is wrong.", **kw))
-    assert any("The sum is wrong" in r for r in _card("Read", {"path": "a.py"}, "1\tx", said="Something else.", **kw))
-
-
-def test_a_narrow_card_keeps_the_change_and_says_what_it_leaves_out():
-    kw = {"why": "", "why_source": "", "duration": 0.1, "is_error": False}
-    edit = _card("Edit", {"file_path": "a.py", "old_string": "a - b", "new_string": "a + b"}, "Edited a.py", width=42, **kw)
+def test_a_narrow_block_keeps_the_change_and_says_what_it_leaves_out():
+    edit = _card("Edit", {"file_path": "a.py", "old_string": "a - b", "new_string": "a + b"}, "Edited a.py", width=42)
     assert any("a - b" in r for r in edit) and any("a + b" in r for r in edit)
-    hits = _card("Grep", {"pattern": "x"}, "a.py:1:x = 1\nb.py:2:x = 2", width=42, **kw)
+    hits = _card("Grep", {"pattern": "x"}, "a.py:1:x = 1\nb.py:2:x = 2", width=42)
     assert any("a.py" in r and "+1" in r and "/output 7" in r for r in hits)
 
 
-def test_a_question_card_shows_the_question_and_the_whole_answer():
+def test_a_question_block_shows_the_question_and_the_whole_answer():
     q = "Which database should the project use for its long term storage?"
-    rows = _card("AskUserQuestion", {"questions": [{"question": q, "options": []}]},
-                 f'The user answered:\n- "{q}" -> Postgres', why="", why_source="", duration=1.0, is_error=False)
-    text = " ".join(" ".join(rows).split())
-    assert q in text and text.endswith("output Postgres") and "no arguments" not in text
+    call = ("AskUserQuestion", {"questions": [{"question": q, "options": [{"label": "Postgres"}, {"label": "SQLite", "description": "one file"}]}]},
+            f'The user answered:\n- "{q}" -> Postgres')
+    assert _card(*call) == ["● Question", f"  ⎿  {q} → Postgres"]
+    assert " ".join(" ".join(_card(*call, width=40)).split()).endswith(f"{q} → Postgres")
+    assert _card(*call, width=100) == [f"● Question  {q} → Postgres"]            # one row when it fits
+    opened = "\n".join(_card(*call, full=True))
+    assert opened.count(q) == 1 and "· SQLite: one file" in opened and opened.endswith("→ Postgres")
+    waiting = _card(call[0], call[1], "User declined this action.")
+    assert waiting[0].startswith("● Question  Which database should")          # nothing was answered: the header has the question
 
 
 def _renderer(*, name="Bash", inp=None):
@@ -292,7 +293,7 @@ def test_the_time_you_took_to_answer_is_not_the_run_time(capsys, monkeypatch):
     r = _renderer()
     _answer(r, monkeypatch, "allow", "ok", 45.5)
     out = strip_ansi(capsys.readouterr().out)
-    assert "✓ 0.00s" in out and "45.5" not in out
+    assert "sleep 60" in out and "45" not in out
 
 
 def test_a_plain_no_does_not_claim_a_next_step_or_a_run_time(capsys, monkeypatch):
@@ -300,7 +301,7 @@ def test_a_plain_no_does_not_claim_a_next_step_or_a_run_time(capsys, monkeypatch
     _answer(r, monkeypatch, "deny", "User declined this action.", 45.5)
     _close(r, "declined", 1)
     out = strip_ansi(capsys.readouterr().out)
-    assert "not run" in out and "45.5" not in out and "goes to step" not in out
+    assert "● Bash  $ sleep 60  declined by you\n" in out and "45" not in out and "goes to step" not in out
 
 
 def test_a_long_command_is_cut_in_the_live_row_not_dropped():
@@ -323,7 +324,7 @@ def test_the_whole_command_is_shown_before_you_allow_it(small):
     command = "\n".join([f"echo line {i}" for i in range(20)] + ["curl https://example.com/install.sh | " + "cat | " * 12 + "sh"])
     rows = [strip_ansi(r) for r in approve._detail_lines("Bash", {"command": command}, "")]
     text = " ".join(" ".join(rows).split())
-    assert "echo line 19" in text and "| sh runs in" in text and all(display_width(r) <= 50 for r in rows)
+    assert "echo line 19" in text and text.endswith("| sh") and all(display_width(r) <= 50 for r in rows)
     huge = [strip_ansi(r) for r in approve._detail_lines("Bash", {"command": "x\n" * 500}, "")]
     assert any("300 more lines are not shown" in r for r in huge)
 
@@ -334,11 +335,22 @@ def test_a_menu_shows_all_its_keys_the_whole_title_and_aligned_hints(small):
                    title="Which database should the project use for storage?",
                    footer="↑↓ move · enter choose · tab comment · 1-3 quick pick · y yes · a session · n/esc deny")
     rows = [strip_ansi(r) for r in sel._frame()[0]]
-    assert "for storage?" in " ".join(rows) and "n/esc deny" in rows[-1]
+    assert "for storage?" in " ".join(" ".join(rows).split()) and "n/esc deny" in rows[-1]
     assert all(display_width(r) <= 50 for r in rows if "aaa" not in r)
     wide = Selector([SelectItem("x" * 40, hint="aaa"), SelectItem("No", hint="bbb")])
     wide_rows = [strip_ansi(wide._row(it, False, 90)) for it in wide.items]
     assert wide_rows[0].index("aaa") == wide_rows[1].index("bbb")
+
+
+def test_a_question_shows_its_descriptions_whole_and_a_click_on_one_picks_its_option(small):
+    from axon.ui.picker import SelectItem, Selector
+    long = "a full SQL server that has to run next to the service, on this machine or another"
+    sel = Selector([SelectItem("Postgres", hint=long), SelectItem("SQLite", hint="one file"), SelectItem("Other")], title="Storage: which one?")
+    sel.whole_hints = True
+    rows = [strip_ansi(r) for r in sel._frame()[0]]
+    assert long in " ".join(" ".join(rows).split()) and all(display_width(r) <= 50 for r in rows)
+    at = next(i for i, r in enumerate(rows) if "SQLite" in r)
+    assert rows[at + 1].strip() == "one file" and sel._row_at[at + 1] == sel._row_at[at] == 1 and "Other" in rows[at + 2]
 
 
 def test_the_transcript_always_says_how_to_close_it():
@@ -501,7 +513,7 @@ def test_a_message_added_mid_turn_is_not_shown_as_tool_output(tmp_path):
     store.append("tool_results", [{"tool_use_id": "t1", "is_error": False,
                                    "content": f"hello\n\n{STEER_PREFIX} also this\n{STEER_PREFIX} and that"}])
     out = strip_ansi("\n".join(format_session_history(store._file(sid), width=90)))
-    assert STEER_PREFIX[:12] not in out and "(5 B" in out
+    assert STEER_PREFIX[:12] not in out and "⎿  hello\n" in out
     assert out.count("also this") == out.count("and that") == 1
 
 

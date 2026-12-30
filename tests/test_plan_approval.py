@@ -91,6 +91,6 @@ def test_an_approved_plan_is_not_shown_a_second_time() -> None:
     from axon.ui.render import tool_result_rows
     from axon.ui.tool_cards import CardCall, output_rows
     said = f"The user approved the plan. Plan mode is off (permission mode: default); go.\n\n{PLAN}"
-    assert output_rows(CardCall(1, "ExitPlanMode", {"plan": PLAN}, content=said), 100) == ["Plan approved"]
+    assert output_rows(CardCall("ExitPlanMode", {"plan": PLAN}, content=said), 100) == ["Plan approved"]
     shown = "\n".join(tool_result_rows("ExitPlanMode", {"plan": PLAN}, said, False, 100))
     assert "Plan approved" in shown and "new.txt" not in shown

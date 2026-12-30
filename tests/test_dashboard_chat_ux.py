@@ -197,8 +197,9 @@ def test_text_colours_reach_4_5_to_1_on_every_surface(theme):
     css = APP_LAYOUT_CSS
     assert ":root{--muted:var(--ink2)}" in css, "muted text must reuse the readable secondary colour"
     t["--muted"] = t["--ink2"]
-    if theme == 1:                      # light theme: the primary is darkened where it is used as text
-        t["--primary"] = re.search(r':root\[data-theme="light"\]\{[^}]*--primary:(#[0-9A-Fa-f]{6})', css).group(1)
+    if theme == 1:                      # light theme: the primary is darkened where it is used as text, and so is code
+        for name in ("--primary", "--code-fg"):
+            t[name] = re.search(r':root\[data-theme="light"\]\{[^}]*' + name + r':(#[0-9A-Fa-f]{6})', css).group(1)
     surfaces = [t[k] for k in ("--page", "--surface", "--raised", "--code-bg")]
     bad = [(fg, bg, round(_ratio(t[fg], bg), 2)) for fg in ("--ink", "--ink2", "--muted", "--primary", "--accent", "--ok", "--warn", "--bad", "--info", "--code-fg") for bg in surfaces if _ratio(t[fg], bg) < 4.5]
     assert not bad, bad

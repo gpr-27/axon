@@ -60,15 +60,14 @@ def test_normal_timeline_with_stats_and_answer(capsys):
     r.on_event(TurnComplete(stop_reason="end_turn", usage=Usage(input=12_400, output=412, cache_read=9_800)))
     r.turn_footer(0, Usage(input=12_400, output=412), 0.0031, 1.9, 1)
     out = strip_ansi(capsys.readouterr().out)
-    assert '┌ Turn 1 · "fix the failing test"' in out
-    assert "◆ Step 1 · claude-opus-5" in out and "LLM call" not in out.split("Done")[0]
-    assert "✻ THINKING" in out and "I need to read the file." in out      # normal: one line, the full text is for detailed
-    assert "▎ All good." in out                 # response rows carry the accent bar
+    assert "Turn 1" not in out and "Step 1" not in out      # what was said and done, no headers between it
+    assert "✻ Thinking\n  I need to read the file. Then edit." in out
+    assert "\n● All good." in out                # what the model says starts with its dot
     assert "replied in" not in out              # no cost line mid-turn at the normal level ...
-    table = [" ".join(r.strip("│ ").split()) for r in out.splitlines()]
+    table = [" ".join(r.split()) for r in out.splitlines()]
     assert "usage by step" in table             # ... the end-of-turn table has the figures
     assert any(r.startswith("1 claude-opus-5") and "12.4k 79% - 412" in r for r in table), table
-    assert "└ ✓ Done" in out
+    assert "  ✓ Done" in out
 
 
 def test_glass_box_events(capsys):
@@ -93,7 +92,7 @@ def test_glass_box_events(capsys):
     summary = [" ".join(row.strip("│ ").split()) for row in strip_ansi(capsys.readouterr().out).splitlines()]
     assert "1 claude-opus-5 1.2s 100 - - 10 $0.5000" in summary      # LLMCallEnd figures, one table row
     assert "runs 1 tool" not in out           # single-tool plan line only at detailed
-    assert "denied (rule)" in out and "✗ blocked" in out        # the card's run line (detailed: 'denied by rule: Bash(rm:*)')
+    assert "● Bash  $ rm -rf x  blocked" in out        # (detailed: 'denied by rule: Bash(rm:*)')
     assert "hook PreToolUse blocked" in out
     assert "529 overloaded · retrying in 0.8s (retry 1 of 3)" in out
     assert "context compacted (auto) 150k → 20.0k tokens" in out
@@ -107,17 +106,17 @@ def test_edit_deletion_and_multiedit_diffs(capsys, tmp_path, monkeypatch):
     r.on_event(ToolExecutionStart(id="e1", name="Edit", input={"path": "f.py", "old_string": "gone\n", "new_string": ""}))
     r.on_event(ToolExecutionResult(id="e1", name="Edit", input={}, content="ok"))
     out = strip_ansi(capsys.readouterr().out)
-    assert "Edit  f.py  −1" in out and "- gone" in out                # compact: the stat on the row, then the diff
+    assert out == "● Edit  f.py  −1\n"                                 # compact: one row per call, the stat on it
     r = Renderer(trace_level="normal")
     r.on_event(ToolExecutionStart(id="e1", name="Edit", input={"path": "f.py", "old_string": "gone\n", "new_string": ""}))
     r.on_event(ToolExecutionResult(id="e1", name="Edit", input={}, content="ok"))
     out = strip_ansi(capsys.readouterr().out)
-    assert "Edited f.py · +0 −1" in out and "- gone" in out
+    assert "● Edit  f.py  −1" in out and "- gone" in out
     r.on_event(ToolExecutionStart(id="e2", name="MultiEdit", input={"path": "f.py", "edits": [
         {"old_string": "x", "new_string": "three"}, {"old_string": "y\nz", "new_string": "four"}]}))
     r.on_event(ToolExecutionResult(id="e2", name="MultiEdit", input={}, content="ok"))
     out = strip_ansi(capsys.readouterr().out)
-    assert "Edited f.py · +2 −3 · 2 edits" in out
+    assert "● MultiEdit  f.py  +2 −3" in out
     assert "3 + three" in out          # line number located in the edited file
     assert "4 + four" in out
 
@@ -164,7 +163,7 @@ def test_footer_narrow_and_tip_once(capsys, monkeypatch):
     monkeypatch.setattr("axon.ui.render.term_width", lambda: 30)
     monkeypatch.setattr("axon.ui.theme.term_width", lambda: 30)
     Renderer._tip_shown = False
-    r = Renderer(trace_level="normal")
+    r = Renderer(trace_level="detailed")       # the clean levels show usage tips under the spinner only
     r.turn_footer(1, Usage(input=6835, output=52), 0.0166, 2.8, 1)
     first = strip_ansi(capsys.readouterr().out)
     assert "6.8k in" in first and "52 out" in first and "Tip:" in first
@@ -250,7 +249,7 @@ def test_turn_numbers_restart_after_clear(capsys):
     """Turn labels follow the agent's own turn history, so /clear (traces reset) starts at Turn 1 again."""
     from types import SimpleNamespace
     agent = SimpleNamespace(traces=[object()] * 21, registry=None, settings=None)
-    r = Renderer(trace_level="normal")
+    r = Renderer(trace_level="detailed")
     r.attach(agent)
     agent.traces.append(object())
     _turn(r)
@@ -272,15 +271,14 @@ def test_restored_conversation_replay_shows_tools_results_and_answers():
         {"role": "assistant", "content": [{"type": "text", "text": "There are **two** files."}]},
     ]
     out = strip_ansi("\n".join(format_conversation_replay(msgs, width=80)))
-    assert "› list files" in out and "Turn 1 (restored)" in out
-    assert "input   ls" in out and "output  a.py" in out     # the phased card
-    assert "a.py" in out and "b.py" in out                 # the result is shown, not just the call
-    assert "THINKING" in out and "I should run ls." in out
+    assert "› list files" in out and "Turn 1" not in out
+    assert "● Bash  $ ls\n  ⎿  a.py\n     b.py" in out     # the result is shown, not just the call
+    assert "✻ Thinking\n  I should run ls." in out
     detailed = strip_ansi("\n".join(format_conversation_replay(msgs, width=80, detail=2)))
     assert "● Bash  $ ls" in detailed and "runs a shell command" in detailed
     assert "thought › I should run ls." in detailed
-    assert "▎ There are two files." in out
-    assert out.count("Turn 1") == 1                      # the tool_result message does not open a new turn
+    assert "● There are two files." in out
+    assert detailed.count("Turn 1") == 1                 # the tool_result message does not open a new turn
 
 
 def test_tool_rows_say_what_the_tool_does_and_why(capsys):
@@ -290,8 +288,8 @@ def test_tool_rows_say_what_the_tool_does_and_why(capsys):
     r.on_event(ToolExecutionStart(id="g", name="Grep", input={"pattern": "x"}, rationale="find the handler"))
     r.on_event(ToolExecutionResult(id="g", name="Grep", input={"pattern": "x"}, content="a.py:1:x\nb.py:2:x"))
     out = strip_ansi(capsys.readouterr().out)
-    assert "choose  find the handler" in out and 'input   "x"' in out          # normal: the phased card
-    assert "output  a.py:1  x" in out and "b.py:2  x" in out
+    assert '● Grep  "x"  2 matches in 2 files' in out and "find the handler" not in out    # normal: the block; why is in /transcript
+    assert "⎿  a.py:1  x" in out and "b.py:2  x" in out
     assert "exact result sent to the model" not in out and "chosen by" not in out
     r = Renderer(trace_level="detailed")
     _turn(r)

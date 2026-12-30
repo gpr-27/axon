@@ -373,9 +373,17 @@ class _Summary:
     cost: float = 0.0
 
 
+_CHIPS_RE = re.compile(r"\[(?:Image #\d+|File #\d+: ([^\],]*)[^\]]*|Pasted text #\d+[^\]]*)\][ \t]*")
+
+
+def without_chips(text: str) -> str:
+    """The words of a message without the marks of what was attached; the names of the files when there are no words."""
+    return _CHIPS_RE.sub("", text).strip() or ", ".join(dict.fromkeys(m.group(1) or "Picture" for m in _CHIPS_RE.finditer(text)))
+
+
 def clean_session_topic(text: str) -> str:
     """Extract a clean, human-friendly topic string from prompt text."""
-    t = re.sub(r"```[\s\S]*?```", "", text)
+    t = re.sub(r"```[\s\S]*?```", "", without_chips(text))
     t = re.sub(r"`[^`]*`", "", t)
     t = re.sub(r"[*_#~>]", "", t)
     t = re.sub(r"^[!\/@\-\*\d\.\s]+", "", t).strip()
@@ -454,7 +462,7 @@ def _scan(path: Path, default_model: str | None) -> _Summary:
                 texts = [str(b["text"]).strip() for b in txt if isinstance(b, dict) and b.get("text")]
             for tx in filter(None, map(without_notices, texts)):
                 if not s.first_prompt:
-                    s.first_prompt = tx.splitlines()[0].strip()[:48]
+                    s.first_prompt = (without_chips(tx) or tx).splitlines()[0].strip()[:48]
                 if len(s.user_prompts) < 8:
                     s.user_prompts.append(tx)
                 s.last_msg = tx.splitlines()[-1].strip()[:65]
@@ -813,6 +821,7 @@ class SessionStore:
         else:
             self._meta_record("session_rename", data, session_id)
         _journal("rename", {"title": clean_title, "session": session_id or self.active_session_id}, self)
+        self._list_chats()
         return clean_title
 
     def tag_session(self, tag_name: str, session_id: str | None = None) -> str:
@@ -822,6 +831,12 @@ class SessionStore:
             clean_tag = ""
         self._meta_record("session_tag", {"tag": clean_tag}, session_id)
         return clean_tag
+
+    def _list_chats(self) -> None:
+        """The guides in ~/.axon list the chats by name: a rename, delete or restore changes them."""
+        if not self._explicit_dir:
+            from axon.session.layout import refresh_guides
+            refresh_guides(self.workspace)
 
     def is_starred(self, session_id: str | None = None) -> bool:
         sid = session_id or self.active_session_id
@@ -1309,6 +1324,7 @@ class SessionStore:
             from axon.runtime.api import forget_session
             forget_session(session_id)
         _journal("delete", {"session": session_id, "title": title, "trash": str(dest), "files": len(moved)}, self)
+        self._list_chats()
         if session_id == self.active_session_id:
             self.open()
         return deleted
@@ -1396,6 +1412,7 @@ class SessionStore:
             except OSError:
                 pass
         _journal("restore", {"session": entry["id"], "from": str(d), "left_in_trash": len(left)}, self)
+        self._list_chats()
         return str(entry["id"])
 
     def delete_all_sessions(self, keep_active: bool = False) -> int:

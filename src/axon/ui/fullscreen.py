@@ -1,5 +1,6 @@
 """
-Full-screen mode: Axon owns the window (setting ``terminal_mode = "fullscreen"``, or ``/fullscreen``).
+Full-screen mode: Axon owns the window (the default where the terminal can do it; ``terminal_mode = "inline"`` or
+``/fullscreen off`` turns it off).
 
 The timeline fills the window, the prompt box and the status line stay at the bottom, and the mouse
 works all the time: a click opens or closes a tool call, a thinking block, a subagent or a long
@@ -15,7 +16,8 @@ How it fits together
   row, and writes only the rows that changed.
 - Keys come through ``platform.read_key``. The screen takes the mouse and scroll keys out before the
   prompt, a menu or the running turn sees them.
-- An opened block is drawn by the transcript viewer's :class:`~axon.ui.transcript_view.Layout`.
+- An opened block is drawn by the transcript viewer's :class:`~axon.ui.transcript_view.Layout`. A call can be
+  opened while it runs: its rows in the spinner's live area carry its uid (``render._row_tag``).
 
 The terminal is put back (mouse off, alternate screen left, cursor shown, cooked mode) on exit, on an
 exception, on SIGTERM and SIGHUP, and around Ctrl+Z; an ``atexit`` hook covers the rest.
@@ -39,6 +41,7 @@ from axon import platform as plat
 from axon.ui import screen_log
 from axon.ui import theme as T
 from axon.ui.footer import PinnedFooter
+from axon.ui.task_view import Row, TaskView, folded
 from axon.ui.transcript_view import Layout, Node
 from axon.ui.vscreen import HOT_ROWS, Line, Page, apply_sgr, parse_cells, plain, render_cells
 
@@ -48,8 +51,7 @@ MOUSE_OFF = "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
 ENTER = "\x1b[?1049h\x1b[0m\x1b[2J\x1b[H\x1b[?25l\x1b[?2004h"
 LEAVE = "\x1b[?2026l\x1b[?2004l" + MOUSE_OFF + "\x1b[r\x1b[0m\x1b[?1049l\x1b[?25h"
 FRAME_S = 0.04               # at most 25 frames a second
-PREVIEW_ROWS = 4             # a long thought or command output shows this many rows until it is opened
-PREVIEW_MIN = 8              # shorter ones are simply shown
+PICKED_S = 1.0               # how long copied text stays marked
 # Threads that print beside the turn: their rows do not belong to the block the renderer is drawing.
 _SIDE_THREADS = frozenset({"axon-spinner", "InFlightInputListener", "InstantCommand"})
 _NO_MOUSE_TERMS = ("dumb", "unknown", "linux", "ansi", "cons25", "vt")
@@ -58,7 +60,7 @@ _SCREEN: "Screen | None" = None
 
 # ─── when it can run ────────────────────────────────────────────────────────
 
-_BATCH_HEAD = re.compile(r"[ │|]*(▣.*|TOOLS\b.*)?$")
+_BATCH_HEAD = re.compile(r"[ │|]*(▣.*)?$")
 
 
 def _env_on(name: str) -> bool:
@@ -84,9 +86,21 @@ def unsupported() -> str:
     return ""
 
 
+def _tmux_keeps_the_mouse() -> bool:
+    """Inside tmux clicks and the wheel arrive only when its own ``mouse`` option is on."""
+    if not os.environ.get("TMUX"):
+        return False
+    try:
+        said = subprocess.run(["tmux", "show-options", "-gv", "mouse"], capture_output=True, text=True, timeout=1).stdout
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return said.strip() != "on"
+
+
 def wanted(settings: Any) -> bool:
-    """The setting asks for full screen and this terminal can do it."""
-    return str(getattr(settings, "terminal_mode", "inline")).lower() == "fullscreen" and not unsupported()
+    """Full screen is asked for, or not turned off where its mouse works, and this terminal can do it."""
+    mode = str(getattr(settings, "terminal_mode", "auto")).lower()
+    return mode != "inline" and not unsupported() and (mode == "fullscreen" or not _tmux_keeps_the_mouse())
 
 
 def active() -> "Screen | None":
@@ -120,13 +134,14 @@ def stop(summary: bool = True) -> None:
 
 
 @contextlib.contextmanager
-def output_block(title: str) -> Iterator[None]:
-    """What is printed inside is one block: when it is long, a preview that a click opens."""
+def output_block(title: str, keep: int = 0) -> Iterator[None]:
+    """What is printed inside is one block: when it is long, a preview that a click opens. With *keep* only that many
+    rows show until then, however short it is."""
     if _SCREEN is None:
         yield
         return
     from axon.ui.render import TranscriptEntry
-    entry = TranscriptEntry("output", 0, title=title, status="running")
+    entry = TranscriptEntry("output", 0, title=title, status="running", keep=keep)
     _SCREEN.extra[entry.uid] = entry
     before = screen_log.current_tag
     screen_log.set_tag(entry.uid)
@@ -137,6 +152,27 @@ def output_block(title: str) -> Iterator[None]:
         screen_log.set_tag(before)
 
 
+def passing(text: str) -> Callable[[], None] | None:
+    """Print *text*, a question, and return what takes it out of the conversation again once it is answered.
+    None in the inline mode, which cannot take back what it printed."""
+    screen = _SCREEN
+    if screen is None:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        return None
+    with T.OUTPUT_LOCK, screen.lock:
+        first = screen.page.row + (screen.page.col > 0)          # a row that already has words is not the question's
+        screen.write(text)
+        mine = screen.page.lines[first:screen.page.row]
+
+    def take_back() -> None:
+        with screen.lock:
+            screen.page.remove(mine)
+            screen._epoch += 1
+        screen._dirty.set()
+    return take_back
+
+
 def redraw(agent: Any, note: str = "") -> None:
     """The REPL wants the conversation drawn again: another chat was opened from the web page (*note*), or Ctrl+L.
     A new window width needs nothing, the page refits itself."""
@@ -145,6 +181,7 @@ def redraw(agent: Any, note: str = "") -> None:
         return
     if note.startswith("Chat opened"):
         from axon.cli import _session_file
+        screen.view("")
         sys.stdout.write("\x1b[2J\x1b[H\n")
         screen.show_history(agent.conversation, path=_session_file(agent, agent.session.active_session_id))
         print(f"  {T.MUTED}{note}{T.RST}\n")
@@ -201,7 +238,7 @@ class ScreenFooter(PinnedFooter):
         rows = self.build(plat.term_size()[0])
         self._height = len(rows)
         screen.footer_owner = self
-        screen.set_footer(rows)
+        screen.set_footer(rows, self.cursor)
 
     def _remove(self) -> None:
         self._height = 0
@@ -209,10 +246,21 @@ class ScreenFooter(PinnedFooter):
             _SCREEN.set_footer(None)
 
 
-class Row(NamedTuple):
-    text: str
-    tag: int | None      # uid of the block it belongs to
-    line: Line           # the page row it comes from (all rows of an opened block share one)
+def typed(keys: list[str]) -> str:
+    """The text that keys make which no editor has read yet."""
+    out = ""
+    for key in keys:
+        if key.startswith(plat.PASTE_PREFIX):
+            out += T.sanitize(key[len(plat.PASTE_PREFIX):])
+        elif key in ("enter", "ctrl-j"):
+            out += "\n"
+        elif key == "backspace":
+            out = out[:-1]
+        elif key == "ctrl-u":
+            out = ""
+        elif len(key) == 1 and key >= " ":
+            out += key
+    return out
 
 
 class Panel(NamedTuple):
@@ -235,22 +283,36 @@ class Screen:
         self.layout = Layout(getattr(agent, "tools", None))
         self.extra: dict[int, Any] = {}          # blocks that are not in the renderer's transcript (restored sessions, !cmd)
         self.toggled: set[int] = set()           # blocks shown in their other form
+        self._behind: set[int] = set()           # ... whose work goes on in the background: redrawn as it does
+        self.viewing = ""                        # id of the background work on screen; "" for the main conversation
+        self.task_view: TaskView | None = None
+        self._views: dict[str, TaskView] = {}    # those seen so far: what was opened in one is open when one comes back
+        self._placed = ""                        # what the next four are about: `viewing`, or "" while a question is open
         self.top = 0
         self.follow = True
-        self._anchor: tuple[Line, int] | None = None
+        self._anchor: tuple[Any, int] | None = None
+        self._seen = 0                           # how much there was when the view last was at the end
+        self._places: dict[str, tuple[int, bool, Any, int]] = {}      # ... of what is not on screen now
         self._epoch = 0
         self._cold: tuple[Any, int, list[Row], set[int]] = (None, 0, [], set())
         self._rows: list[Row] = []
         self._body_h = 1
-        self._seen = 0                           # printed rows that existed when the view last was at the end
         self.panel: Panel | None = None
-        self.footer: list[str] | None = None
+        self.footer: tuple[list[str], tuple[int, int] | None] | None = None      # the prompt under a running turn
         self._linger: tuple[list[str], float] = ([], 0.0)
+        self._idle_prompt = PinnedFooter(agent, lambda: typed(list(self._kept)))
+        self._resting: tuple[list[str], tuple[int, int]] | None = None           # the prompt while a command runs
+        self._rest_key: tuple[int, int] = (0, 0)
         self.browsing = False
         self.sel: int | None = None
         self.selecting = False                   # the mouse is the terminal's for a moment
         self._press: tuple[int, int] | None = None     # (row, column) in the page where the button went down
         self._drag: tuple[int, int] | None = None
+        self._cut = 0                                  # rows a small window cut off the top of the bottom panel
+        self._panel_press = 0                          # window row in the panel where the button went down (0: none)
+        self._picked: tuple[Any, float] = (None, 0.0)  # copied text stays marked for a moment: its span, until when
+        self._clicks = (0.0, (-1, -1), 0)              # the last click on text that opens nothing: when, where, how many
+        self._opened = False                           # a click has opened something: the help row is not needed any more
         self._notice, self._notice_until = "", 0.0
         self._on = False
         self._guest: int | None = None           # thread that shows its own full-screen view (transcript, sessions)
@@ -489,10 +551,15 @@ class Screen:
         if (cols, height) == (self.cols, self.height):
             return False
         with self.lock:
-            anchor = self._anchor[0] if self._anchor and not self.follow else None
+            here = not self._placed
+            top, follow, anchor, seen = (self.top, self.follow, self._anchor, self._seen) if here else self._places.get("", (0, True, None, 0))
             self.cols, self.height = cols, height
-            new = self.page.resize(cols, height, anchor)
-            self._anchor = (new, 0) if new is not None else None
+            new = self.page.resize(cols, height, anchor[0] if anchor and not follow else None)
+            anchor = (new, 0) if new is not None else None
+            if here:
+                self._anchor = anchor
+            else:
+                self._places[""] = (top, follow, anchor, seen)
             self._press = self._drag = None
             self._epoch += 1
         with self._tty:
@@ -502,25 +569,72 @@ class Screen:
 
     # ── the panel ──────────────────────────────────────────────────────
     def show_frame(self, owner: Any, rows: list[str], cursor: tuple[int, int] | None) -> None:
-        before, self.panel = self.panel, Panel(owner, rows, cursor)
-        if (before is None or before.owner is not owner) and not self._is_prompt(self.panel):
-            self.follow = True           # a new question: what it is about is printed right above it
+        with self.lock:
+            self._resting = None
+            before, self.panel = self.panel, Panel(owner, rows, cursor)
+            if (before is None or before.owner is not owner) and not self._is_prompt(self.panel):
+                self._place_view()
+                self.follow = True       # a new question: what it is about is printed right above it
         self._dirty.set()
 
     def drop_frame(self, owner: Any) -> None:
-        panel = self.panel
-        if panel is not None and panel.owner is owner:
+        with self.lock:
+            panel = self.panel
+            if panel is None or panel.owner is not owner:
+                return
             if self._is_prompt(panel):
                 self._linger = (panel.rows, time.monotonic() + 0.3)
             else:
                 self.follow = True       # answered: on to what happens next
             self.panel = None
-            self._dirty.set()
+            self._place_view()
+        self._dirty.set()
 
-    def set_footer(self, rows: list[str] | None) -> None:
+    # ── main and the work beside it ────────────────────────────────────
+    def view(self, ident: str) -> None:
+        """Show that background work in the place of the conversation; "" goes back to the conversation, where it was left."""
+        with self.lock:
+            if ident != self.viewing:
+                self.viewing = ident
+                if ident and ident not in self._views:
+                    self._views[ident] = TaskView(self.agent, ident, self.layout)
+                self.task_view = self._views.get(ident)
+                self._place_view()
+        self._dirty.set()
+
+    def _place_view(self) -> None:
+        """Keep the scroll position of what was on screen and take up that of what is now. A question stands in the main
+        conversation, so that is shown while one is open."""
+        now = "" if self.focus() == "menu" else self.viewing
+        if now == self._placed:
+            return
+        self._places[self._placed] = (self.top, self.follow, self._anchor, self._seen)
+        self._placed = now
+        self.top, self.follow, self._anchor, self._seen = self._places.pop(now, (0, True, None, 0))
+        self.browsing, self.sel = False, None
+        self._press = self._drag = None
+        self._picked = (None, 0.0)
+
+    def set_footer(self, rows: list[str] | None, cursor: tuple[int, int] | None = None) -> None:
         if rows is None and self.footer:
-            self._linger = (self.footer, time.monotonic() + 0.3)
-        self.footer = rows
+            self._linger = (self.footer[0], time.monotonic() + 0.3)
+        self.footer = (rows, cursor) if rows is not None else None
+        self._resting = None
+        self._dirty.set()
+
+    def _rest(self) -> None:
+        """A command runs and nothing reads keys: the prompt stays at the bottom, with what is typed for later in it."""
+        if self.panel is not None or self.footer is not None or not self._linger[0]:
+            return
+        ran = time.monotonic() - self._last_read             # since the prompt or a menu took its last key
+        key = (len(self._kept), int(ran))
+        if self._resting is not None and key == self._rest_key:
+            return
+        prompt = self._idle_prompt
+        if self._resting is None:
+            prompt._read_status()
+        prompt.hint = f"Running{f' for {int(ran)}s' if ran >= 2 else ''} {T.glyph('dot')} what you type now is read when it is done"
+        self._rest_key, self._resting = key, (prompt.build(self.cols), prompt.cursor)
         self._dirty.set()
 
     @staticmethod
@@ -539,22 +653,29 @@ class Screen:
         if panel is not None:
             rows, cursor = panel.rows, panel.cursor
         elif footer is not None:
-            rows = footer
+            rows, cursor = footer
         elif time.monotonic() < self._linger[1]:
             rows = self._linger[0]
+        elif self._resting is not None:
+            rows, cursor = self._resting
         else:
             rows = []
         room = max(1, self.height - 2)
+        self._cut = 0
         if len(rows) > room:                     # keep the end (keys, status) and the row with the cursor
             first = len(rows) - room
             if cursor is not None:
                 first = min(first, max(0, cursor[0] - 1))
                 cursor = (cursor[0] - first, cursor[1])
-            rows = rows[first:first + room]
+            rows, self._cut = rows[first:first + room], first
         return rows, cursor
 
     # ── blocks ─────────────────────────────────────────────────────────
     def entries(self) -> dict[int, Any]:
+        """The blocks of what is on screen."""
+        return self.task_view.entries() if self._placed and self.task_view is not None else self._page_entries()
+
+    def _page_entries(self) -> dict[int, Any]:
         from axon.ui.render import get_transcript
         out = dict(self.extra)
         for e in get_transcript():
@@ -563,7 +684,8 @@ class Screen:
 
     @staticmethod
     def openable(e: Any) -> bool:
-        return getattr(e, "kind", "") in ("tool", "thinking", "output")
+        kind = getattr(e, "kind", "")
+        return kind in ("tool", "thinking", "output") or kind == "prompt" and bool(e.keep)
 
     def _open_rows(self, e: Any, opened: bool) -> list[str]:
         node = Node(e, 0, ())
@@ -575,31 +697,18 @@ class Screen:
         kind, running = e.kind, e.status == "running"
         flipped = tag in self.toggled
         if kind == "tool":
-            if flipped or (not running and any(ln.width != self.cols for ln in lines)):
-                rows = self._open_rows(e, flipped)       # closed: printed for another window width, draw the card again
-                rail = plain(lines[0].text())[:1] == T.glyph("v")
-                return [f"{T.BORDER}{T.glyph('v')}{T.RST}{r[1:]}" if r[:1] == " " else r for r in rows] if rail else rows
-            return None
+            work = self.layout.work_of(e)
+            (self._behind.add if self.layout.goes_on(work, time.time()) else self._behind.discard)(tag)
+            if not flipped and work is None and (running or all(ln.width == self.cols for ln in lines)):
+                return None
+            # opened, or printed for another window width: drawn again
+            if plain(lines[0].text())[:1] != T.glyph("v"):
+                return self.layout.call_rows(e, max(20, self.cols - 1), time.time(), flipped,
+                                             preview=sum(not ln.cont for ln in lines) > 1)
+            return [f"{T.BORDER}{T.glyph('v')}{T.RST}{r[1:]}" if r[:1] == " " else r for r in self._open_rows(e, flipped)]
         if kind not in ("thinking", "output") or running:
             return None
-        texts = [ln.text() for ln in lines]
-        shown = [t for t in texts if plain(t).strip(" │|")]
-        if len(shown) < PREVIEW_MIN:                  # short: shown in full, a click folds it to one row
-            if not flipped:
-                return None
-            if kind == "thinking":
-                return self._open_rows(e, False)
-            return texts[:1] + [self._more_row(texts[0], len(texts) - 1)] if len(texts) > 1 else None
-        if flipped:
-            return None
-        keep = PREVIEW_ROWS
-        return texts[:keep] + [self._more_row(texts[keep - 1], len(texts) - keep)]
-
-    @staticmethod
-    def _more_row(like: str, n: int) -> str:
-        lead = re.match(r"[ │|▎▏]*", plain(like)).group(0) or "  "  # type: ignore[union-attr]
-        return (f"{T.SUBTLE}{lead}{T.RST}{T.MUTED}{T.glyph('ellipsis')} +{n} row{'s' if n != 1 else ''} "
-                f"{T.glyph('dot')} click to open{T.RST}")
+        return folded(e, [ln.text() for ln in lines], flipped)
 
     def _build(self, first: int, last: int, rows: list[Row], seen: set[int], known: dict[int, Any]) -> None:
         lines = self.page.lines
@@ -629,13 +738,23 @@ class Screen:
             i = j
 
     def rows(self) -> list[Row]:
+        """Every row of what is on screen, with an empty one between the text and the prompt."""
+        with self.lock:
+            if self._placed and self.task_view is not None:
+                rows = self.task_view.rows(max(20, self.cols - 1), self.toggled)
+            else:
+                rows = self._page_rows()
+            return [*rows, Row("", None, rows[-1].line)] if rows and self.height >= 16 else rows
+
+    def _page_rows(self) -> list[Row]:
         """Every row of the timeline as it is shown now. Rows far above the end do not change any more, so they are
         kept between frames."""
         with self.lock:
-            page, known = self.page, self.entries()
+            page, known = self.page, self._page_entries()
             lines = page.lines
-            key = (page.cleared, page.dropped, page.cols, self._epoch)
-            ticking = any(known[t].status == "running" for t in self.toggled if t in known)
+            beside = any(t in self._cold[3] for t in self._behind)            # work in the background, scrolled far up:
+            key = (page.cleared, page.dropped, page.cols, self._epoch, beside and int(time.time() // 5))   # now and then
+            ticking = any(t in self._cold[3] and (known[t].status == "running" or t in self._behind) for t in self.toggled if t in known)
             if self._cold[0] != key or ticking or self._cold[1] > len(lines):
                 self._cold = (key, 0, [], set())
             _key, upto, cold, seen = self._cold
@@ -757,9 +876,7 @@ class Screen:
             return {"wheel-up": "up", "wheel-down": "down"}.get(ev.kind) if ev is not None else None
         if key.startswith(plat.MOUSE_PREFIX):
             ev = plat.parse_mouse(key)
-            if ev is not None:
-                self.on_mouse(ev)
-            return None
+            return self.on_mouse(ev) if ev is not None else None
         if key == "resize":
             self._check_size()
             return key
@@ -829,20 +946,34 @@ class Screen:
             self.to_end()
         return None
 
-    def on_mouse(self, ev: Any) -> None:
+    def on_mouse(self, ev: Any) -> str | None:
+        """Scroll, select, open a block. A click in the panel of a menu or the prompt comes back as a key for its reader."""
         if ev.kind == "wheel-up":
             self.scroll(-3)
-            return
+            return None
         if ev.kind == "wheel-down":
             self.scroll(3)
-            return
+            return None
         if ev.button != 0 or ev.kind not in ("press", "drag", "release"):
-            return
-        if ev.kind == "press" and self._body_h < ev.y < self.height and self.panel is None and self.footer:
-            cut = len(self.footer) - len(self._panel_rows()[0])       # rows a small window cut off the top
-            owner = self.footer_owner                     # outside self.lock: the footer repaints under the output lock
-            if owner is not None and owner.click(ev.y - 1 - self._body_h + cut, ev.x - 1):
-                return
+            return None
+        in_panel = self._body_h < ev.y < self.height
+        row = ev.y - 1 - self._body_h + self._cut
+        if ev.kind == "press":
+            self._picked, self._panel_press = (None, 0.0), 0
+            if in_panel and self.panel is not None:
+                self._panel_press = ev.y
+            elif in_panel and self.footer:
+                owner = self.footer_owner                 # outside self.lock: the footer repaints under the output lock
+                if owner is not None and owner.click(row, ev.x - 1):
+                    return None
+        elif ev.kind == "release" and self._panel_press:
+            same, self._panel_press = ev.y == self._panel_press, 0
+            return f"{plat.CLICK_PREFIX}{row}:{ev.x - 1}" if same and self.panel is not None else None
+        self._on_text(ev)
+        return None
+
+    def _on_text(self, ev: Any) -> None:
+        """The mouse on the conversation: drag copies, a click opens a block or (twice, three times) takes a word, a row."""
         with self.lock:
             rows, body_h = self._rows, self._body_h
             spot = (self.top + ev.y - 1, ev.x - 1) if ev.y <= body_h else None
@@ -865,6 +996,8 @@ class Screen:
                 return
             text = self._dragged_text(rows) if self._drag is not None else ""
             pressed, dragged = self._press, self._drag is not None
+            if dragged:
+                self._picked = (self._span(), time.monotonic() + PICKED_S)
             self._press = self._drag = None
         self._dirty.set()
         if dragged:
@@ -872,11 +1005,30 @@ class Screen:
                 self.copy(text)
         elif spot is not None and spot[0] == pressed[0] and 0 <= pressed[0] < len(rows):
             self.sel = rows[pressed[0]].tag if self.browsing else None
-            self.toggle(rows[pressed[0]].tag)
+            if self.toggle(rows[pressed[0]].tag):
+                self._opened = True
+            else:
+                self._again(rows, spot)
+
+    def _again(self, rows: list[Row], spot: tuple[int, int]) -> None:
+        """A click on text that opens nothing. The second one in a row copies the word, the third the whole row."""
+        when, where, count = self._clicks
+        now = time.monotonic()
+        count = count + 1 if now - when < 0.4 and where[0] == spot[0] and abs(where[1] - spot[1]) <= 1 else 1
+        self._clicks = (now, spot, count)
+        cells = [ch for ch, _st in parse_cells(rows[spot[0]].text)]
+        row = "".join(ch or cells[n - 1] for n, ch in enumerate(cells))      # one character a column, a wide one twice
+        if count < 2 or not row[spot[1]:spot[1] + 1].strip():
+            return
+        words = [m.span() for m in (re.finditer(r"\S.*\S|\S", row) if count > 2 else re.finditer(r"[\w./~@:+-]+|[^\w\s]", row))]
+        lo, hi = next(((a, b) for a, b in words if a <= spot[1] < b), (0, 0))
+        if hi:
+            self._picked = (((spot[0], lo), (spot[0], hi - 1)), now + PICKED_S)
+            self.copy("".join(cells[lo:hi]).rstrip(".:"))
 
     def _span(self) -> tuple[tuple[int, int], tuple[int, int]] | None:
         if self._press is None or self._drag is None:
-            return None
+            return self._picked[0] if time.monotonic() < self._picked[1] else None
         return (self._press, self._drag) if self._press <= self._drag else (self._drag, self._press)
 
     def _dragged_text(self, rows: list[Row]) -> str:
@@ -917,10 +1069,10 @@ class Screen:
             what = f"{hidden} row{'s' if hidden != 1 else ''} below{', new output' if new else ''}"
             key = "" if self.focus() == "menu" else "end or "
             return f"  {T.PRIMARY}{what}{T.RST} {T.MUTED}{d} {key}click here to jump to the latest{T.RST}"
-        if self.cols < 100:
-            return f"  {T.SUBTLE}click opens {d} ctrl+o keys {d} wheel scrolls {d} drag copies {d} f2 mouse off{T.RST}"
-        return (f"  {T.SUBTLE}click opens a block {d} ctrl+o with the keys {d} wheel scrolls {d} drag copies {d} "
-                f"f2 mouse off{T.RST}")
+        if self._opened:
+            return ""
+        what = f"click opens a block {d} ctrl+o with the keys {d} wheel scrolls {d} drag copies {d} f2 mouse off"
+        return f"  {T.SUBTLE}{T.whole_parts(what, self.cols - 3, d)}{T.RST}"
 
     def compose(self) -> tuple[list[str], tuple[int, int] | None]:
         """The whole window as rows, and where the cursor goes (0-based) or None."""
@@ -929,9 +1081,11 @@ class Screen:
             panel, cursor = self._panel_rows()
             rows = self.rows()
             body_h = max(1, h - 1 - len(panel))
+            if len(rows) < body_h and self.focus() == "menu" and getattr(self.agent, "busy", False):
+                body_h = max(1, len(rows))       # a new chat: the choices stand right under the question, not at the far end
             self.top = self._place(rows, body_h)
             self._rows, self._body_h = rows, body_h
-            printed = self.page.dropped + len(self.page.lines)
+            printed = self.task_view.grown if self._placed and self.task_view is not None else self.page.dropped + len(self.page.lines)
             if self.follow:
                 self._seen = printed
             span = self._span()
@@ -948,6 +1102,7 @@ class Screen:
             offset = len(out)
             out += panel
             out.append(hint)
+            out += [""] * (h - len(out))
             out = [T.truncate(r, w) if plat.str_width(r) > w else r for r in out[:h]]
             if cursor is None or self.browsing or offset + cursor[0] >= h:
                 return out, None
@@ -1019,13 +1174,14 @@ class Screen:
         while not self._stop.wait(0.05):
             if self._readers or not self._on or time.monotonic() - self._last_read < 0.1:
                 continue
+            with contextlib.suppress(Exception):         # a prompt that cannot be drawn must not take the keys with it
+                self._rest()
             if not self._read_lock.acquire(blocking=False):
                 continue
             try:
-                key = self._real_read(0.05, False) if self._on else None
-                kept = self.filter_key(key) if key else None
-                if kept:
-                    self._kept.append(kept)
+                while self._on and not self._readers and (key := self._real_read(0.05, False)):
+                    if kept := self.filter_key(key):
+                        self._kept.append(kept)
             except EOFError:
                 return
             except Exception:  # noqa: BLE001 - a key that fails here is dropped, the pump goes on
@@ -1148,7 +1304,7 @@ class Screen:
         from pathlib import Path
 
         from axon.ui.history_view import format_session_history
-        from axon.ui.render import format_conversation_replay
+        from axon.ui.render import TRACE_LEVELS, format_conversation_replay
         from axon.ui.transcript_view import entries_from_messages
         messages = list(getattr(conversation, "messages", None) or [])
         if not messages:
@@ -1158,15 +1314,17 @@ class Screen:
             self.extra[e.uid] = e
         by_id = {e.id: e.uid for e in restored if e.kind == "tool" and e.id}
         width, tags = max(30, self.cols - 4), []
+        level = getattr(getattr(self.agent, "renderer", None), "trace_level", "normal")
         rows: list[str] = []
         if path:
             try:
-                rows = format_session_history(Path(path), width=width, tag="", row_tags=tags, tool_tags=by_id)
+                rows = format_session_history(Path(path), registry=self.layout.registry, width=width, tag="", row_tags=tags,
+                                              tool_tags=by_id, trace_level=level)
             except Exception:  # noqa: BLE001 - an unreadable record: the messages below still show the conversation
                 rows, tags = [], []
         if not rows:
             tags = []
-            rows = format_conversation_replay(messages, width=width, tag="", row_tags=tags)
+            rows = format_conversation_replay(messages, width=width, tag="", row_tags=tags, detail=TRACE_LEVELS.index(level))
         for row, tag in zip(rows, tags or [None] * len(rows)):
             screen_log.set_tag(tag)
             sys.stdout.write(row + "\n")
@@ -1175,8 +1333,7 @@ class Screen:
 
     def transcript_text(self, limit: int = 3000) -> str:
         """The conversation for the normal scrollback, with the command that continues it."""
-        with self.lock:
-            rows = [r.text for r in self.rows()]
+        rows = [r.text for r in self._page_rows()]
         cut = len(rows) - limit
         out = ([f"  {T.MUTED}{T.glyph('ellipsis')} {cut} earlier rows are in the session{T.RST}"] if cut > 0 else []) + rows[-limit:]
         session = getattr(self.agent, "session", None)

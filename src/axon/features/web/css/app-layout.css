@@ -318,7 +318,7 @@ details.cmd-quick{margin-top:22px}details.cmd-quick>summary{cursor:pointer;color
 :root{--muted:var(--ink2)}
 @media (prefers-color-scheme:light){:root:not([data-theme="dark"]){--muted:var(--ink2)}}
 :root[data-theme="dark"]{--muted:var(--ink2)}
-:root[data-theme="light"]{--muted:var(--ink2);--primary:#00705E}
+:root[data-theme="light"]{--muted:var(--ink2);--primary:#00705E;--code-fg:#00705E}
 ::placeholder{color:var(--ink2);opacity:1}
 .td,.ad{opacity:.92}
 .tabstrip{position:relative;overflow:visible;scrollbar-width:auto}

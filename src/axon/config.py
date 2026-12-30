@@ -30,6 +30,13 @@ from axon.project_policy import NOW, STRICT_MODES, TIGHTEN, TRUST, USER, env_cla
 
 Mode = Literal["default", "acceptEdits", "plan", "dontAsk", "auto", "bypass"]
 TraceLevel = Literal["compact", "normal", "detailed", "debug"]
+# what each level shows, as every menu says it
+TRACE_LEVEL_SAYS: dict[str, str] = {
+    "compact": "one row per call, then the answer",
+    "normal": "each call with its command and the first rows of its output; a click opens all of it",
+    "detailed": "the whole timeline too: every model call, why a tool was chosen, permissions, what goes back to the model",
+    "debug": "all of that with the raw request and usage of every event",
+}
 Effort = Literal["reflex", "balanced", "synapse", "quantum", "low", "medium", "high", "xhigh", "max", "hyper"]
 
 PROVIDER_KEY_ENV_VARS: tuple[str, ...] = (
@@ -319,7 +326,9 @@ class Settings(BaseSettings):
     max_width: int = 0                   # cap output width in columns (0 = use the whole terminal)
     screen_log: bool = True              # keep a plain-text copy of everything shown (projects/<p>/screen/)
     mouse_click_expand: bool = False     # capture clicks at the prompt to expand blocks (wheel/drag then go to Axon)
-    terminal_mode: str = "inline"        # inline: print into the scrollback | fullscreen: Axon owns the window (ui/fullscreen.py)
+    # fullscreen: Axon owns the window, a click opens a step (ui/fullscreen.py) | inline: print into the scrollback |
+    # auto: full screen where the terminal can do it
+    terminal_mode: str = "auto"
     notifications: str = "important"     # desktop notifications: important | all | off
     notify_after_seconds: float = 30.0   # "important": notify a finished turn only if it ran this long
     terminal_notify: str = "off"         # also tell the terminal itself when work finishes: off | bell | osc9 | osc777

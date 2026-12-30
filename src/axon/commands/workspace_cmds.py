@@ -277,6 +277,9 @@ class LoopJob:
     rescheduled: bool = False
     fallback_used: bool = False
     reason: str = ""
+    session_id: str = ""
+    ended: str = ""                      # how it ended, for /tasks: "finished" or "cancelled"
+    ended_at: float = 0.0
     remote: bool = field(default_factory=serving_client)   # set up by a web or phone client
 
     @property
@@ -340,6 +343,7 @@ def _tick(agent: Any, job: LoopJob, now: float | None = None) -> bool:
     if (job.max_runs is not None and job.runs >= job.max_runs) or not job.recurring or following is None \
             or (job.expires_at is not None and now >= job.expires_at):
         job.stop.set()
+        job.ended, job.ended_at = "finished", now
     if job.cron is not None and (job.stop.is_set() or job.max_runs is not None):
         save_cron_jobs(agent)
     return True
@@ -397,6 +401,7 @@ def _check_room(agent: Any) -> None:
 
 
 def _start_job(agent: Any, job: LoopJob, clock: Callable[[], float], start_thread: bool) -> LoopJob:
+    job.session_id = str(getattr(getattr(agent, "session", None), "active_session_id", "") or "")
     _loops(agent).append(job)
     _tick(agent, job, clock())  # runs now when next_at has come (always for a /loop)
     if start_thread and job.active:
@@ -650,6 +655,7 @@ def stop_loops(agent: Any, job_id: int | str | None = None) -> int:
     for job in _loops(agent):
         if job.active and (job_id is None or str(job_id) in (str(job.id), job.uid)):
             job.stop.set()
+            job.ended, job.ended_at = "cancelled", time.time()
             n += 1
             if q is not None:
                 for qid in job.queued_ids:
@@ -657,6 +663,12 @@ def stop_loops(agent: Any, job_id: int | str | None = None) -> int:
                         q.remove(qid)
                     except Exception:
                         pass
+    ended = [j for j in _loops(agent) if not j.active]
+    if ended:
+        try:
+            agent.past_loops = [*(getattr(agent, "past_loops", None) or []), *ended][-20:]
+        except AttributeError:
+            pass
     _loops(agent)[:] = [j for j in _loops(agent) if j.active]
     return n
 

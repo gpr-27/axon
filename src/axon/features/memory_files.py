@@ -657,20 +657,23 @@ def _finish_write(ws: Path, scope: str, path: Path, before: str | None, text: st
 def _put(ws: Path, scope: str, path: Path, before: str | None, text: str | None, action: str, note: str = "", who: Any = None) -> str | None:
     """Make ``text`` the content of a note (None: delete it), everywhere at once."""
     from axon.features import memory_history as _mh
+    from axon.features import memory_page
     from axon.memory import store as _st
     st = _st.get()
-    if st is None:
-        return _finish_write(ws, scope, path, before, text, action, note, who)
-    who = who or _st.who_is(_mh._ACTOR.get(), _mh._SESSION.get())
-    return st.put(ws, scope, path.name, text, who, action, lambda: _finish_write(ws, scope, path, before, text, action, note, who), note)
+    with memory_page.after(ws):
+        if st is None:
+            return _finish_write(ws, scope, path, before, text, action, note, who)
+        who = who or _st.who_is(_mh._ACTOR.get(), _mh._SESSION.get())
+        return st.put(ws, scope, path.name, text, who, action, lambda: _finish_write(ws, scope, path, before, text, action, note, who), note)
 
 
 def _locked(fn: Any) -> Any:
     """Run a read-modify-write of memory files alone: no other Axon process or thread changes memory meanwhile."""
     @functools.wraps(fn)
     def run(*a: Any, **k: Any) -> Any:
+        from axon.features import memory_page
         from axon.memory import store as _st
-        with _st.lock():
+        with _st.lock(), memory_page.after(a[0]):
             return fn(*a, **k)
     return run
 
@@ -822,9 +825,9 @@ def scope_of_path(ws: Path, path: Path) -> str | None:
     return None
 
 
-def guard_write(ws: Path, path: Path, new_text: str) -> tuple[str, list[str]]:
-    """For code that writes a memory file itself (the Write/Edit tools): keep the version being replaced in
-    the trash and redact secrets. Returns (text to write, notes to show). Other paths pass through."""
+def guard_write(ws: Path, path: Path, new_text: str, session: str = "") -> tuple[str, list[str]]:
+    """For code that writes a memory file itself (the Write/Edit tools, in the chat ``session``): keep the version being
+    replaced in the trash and redact secrets. Returns (text to write, notes to show). Other paths pass through."""
     scope = scope_of_path(ws, path)
     if scope is None:
         return new_text, []
@@ -842,7 +845,7 @@ def guard_write(ws: Path, path: Path, new_text: str) -> tuple[str, list[str]]:
         if n:
             notes.append(f"Left out {n} statement{'s' if n != 1 else ''} the user deleted from memory before. Only the user can add {'them' if n != 1 else 'it'} back (/memory add).")
         try:
-            st.expect(p, new_text, _st.who_is("model (Write/Edit tool)", _mh._SESSION.get()))
+            st.expect(p, new_text, _st.who_is("model (Write/Edit tool)", session))
         except _st.StoreUnavailable as e:             # then the change counts as made by somebody outside Axon, which is trusted no more
             _log.debug("the memory write was not announced: %s", e)
     _old = None
@@ -856,7 +859,7 @@ def guard_write(ws: Path, path: Path, new_text: str) -> tuple[str, list[str]]:
         except OSError:
             pass
     if _old != new_text and p.name != INDEX:
-        with _mh.writing_as("model (Write/Edit tool)"):      # the tool writes right after this returns
+        with _mh.writing_as("model (Write/Edit tool)", session):      # the tool writes right after this returns
             _mh.record(ws, _mh.note_key(scope, p.name), _old, new_text, "written")
     return new_text, notes
 
@@ -1297,6 +1300,8 @@ def why_report(loader: Any, ws: Path | None = None) -> dict[str, Any]:
             why = f"nested file loaded when {node.trigger} was touched"
         elif node.path.parent.name == "rules" or "rules" in node.path.parts[-3:-1]:
             why = f"rule file ({reason})"
+        elif node.scope == "auto" and node.path.name != INDEX:
+            why = "what holds for this project, as you said it"
         else:
             why = reason
         loaded.append({"path": str(node.path), "scope": node.scope, "why": why, "depth": depth,

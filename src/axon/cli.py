@@ -763,6 +763,15 @@ def _session_in_use(agent: Any, say: Callable[[str], None]) -> bool | None:
     return True
 
 
+def _recall_context(agent: Any) -> None:
+    """The `ctx N%` of a chat that was taken up again starts at what its last model call held; the messages alone would
+    leave out the system prompt and the tools."""
+    from axon.agent.exact_count import prompt_tokens
+    last = next((e for e in reversed(getattr(agent.ledger, "entries", ())) if e.source in ("main", "compaction")), None)
+    if last is not None and last.source == "main" and hasattr(getattr(agent, "renderer", None), "last_context"):
+        agent.renderer.last_context = (prompt_tokens(agent.provider, last.usage) + int(last.usage.output or 0), 0)
+
+
 def _resume(agent: Any, session_id: str, say: Callable[[str], None], restore_mode: bool = True,
             replay: bool = False) -> bool:
     """Open a saved session. *replay*: the prompt that follows draws its conversation (under the banner), so only a
@@ -772,6 +781,7 @@ def _resume(agent: Any, session_id: str, say: Callable[[str], None], restore_mod
         agent.conversation = agent.session.load(session_id)
         agent.conversation.repair()
         agent.ledger = agent.session.load_ledger(session_id, agent.settings.model)
+        _recall_context(agent)
     except Exception as e:
         say(f"Could not resume session {session_id}: {e}")
         return False
@@ -821,16 +831,37 @@ def _resume(agent: Any, session_id: str, say: Callable[[str], None], restore_mod
 
 # ─── shell shortcut ────────────────────────────────────────────────────────
 
+class _UnderEcho:
+    """What a `!command` prints, set under its echo like the result of a call: `  ⎿  ` before the first line, then spaces."""
+
+    def __init__(self) -> None:
+        from axon.ui.theme import RST, SUBTLE, glyph
+        self.lead, self.fresh = f"  {SUBTLE}{glyph('result')}{RST}  ", True
+
+    def __call__(self, text: str) -> str:
+        out = []
+        for part in re.split(r"([\r\n]+)", text):
+            if part and part[0] in "\r\n":
+                out.append(part)
+                self.fresh = True
+                if "\n" in part:
+                    self.lead = " " * 5
+            elif part:
+                out.append((self.lead if self.fresh else "") + part)
+                self.fresh = False
+        return "".join(out)
+
+
 def run_shell_shortcut(cmd_shell: str, sink: list[str] | None = None) -> int:
     """Run a `!command` line in the platform shell (PowerShell/cmd on Windows, bash/sh elsewhere).
 
     Output streams to the terminal; with ``sink`` it is also captured (stdout+stderr merged)
     so the caller can add it to the conversation."""
-    from axon.ui.theme import GOLD, MINT, ROSE, RST, WHITE
+    from axon.ui.theme import MUTED, ROSE, RST
     cmd_shell = cmd_shell.strip()
     if not cmd_shell:
         return 0
-    print(f"\n  {GOLD}Shell:{RST} {WHITE}{cmd_shell}{RST}\n")
+    under = _UnderEcho()
     if cmd_shell == "cd" or cmd_shell.startswith("cd "):
         target_dir = cmd_shell[2:].strip().strip('"').strip("'") or str(Path.home())
         target_path = Path(os.path.expandvars(target_dir)).expanduser()
@@ -839,11 +870,11 @@ def run_shell_shortcut(cmd_shell: str, sink: list[str] | None = None) -> int:
         if target_path.is_dir():
             os.chdir(target_path)
             msg = f"Changed directory to {target_path.resolve()}"
-            print(f"  {MINT}{msg}{RST}\n")
+            print(under(f"{MUTED}{msg}{RST}\n"))
             if sink is not None:
                 sink.append(msg)
             return 0
-        print(f"  {ROSE}Directory not found: {target_dir}{RST}\n")
+        print(under(f"{ROSE}Directory not found: {target_dir}{RST}\n"))
         if sink is not None:
             sink.append(f"Directory not found: {target_dir}")
         return 1
@@ -856,7 +887,7 @@ def run_shell_shortcut(cmd_shell: str, sink: list[str] | None = None) -> int:
             stdin=subprocess.DEVNULL if sink is not None else None,
         )
     except Exception as e:
-        print(f"  {ROSE}Command failed to start: {e}{RST}\n")
+        print(under(f"{ROSE}Command failed to start: {e}{RST}\n"))
         if sink is not None:
             sink.append(f"Command failed to start: {e}")
         return 1
@@ -870,7 +901,7 @@ def run_shell_shortcut(cmd_shell: str, sink: list[str] | None = None) -> int:
                     break
                 text = data.decode("utf-8", errors="replace")
                 try:
-                    sys.stdout.write(text)
+                    sys.stdout.write(under(text))
                     sys.stdout.flush()
                 except Exception:
                     pass
@@ -885,14 +916,17 @@ def run_shell_shortcut(cmd_shell: str, sink: list[str] | None = None) -> int:
             kill_process_tree(proc)
         except Exception:
             proc.kill()
-        print(f"\n  {ROSE}Interrupted.{RST}\n")
+        print(("" if under.fresh else "\n") + under(f"{ROSE}Interrupted.{RST}\n"))
         if sink is not None:   # what it printed before the interrupt still reaches the model
             sink.append("".join(chunks) + ("\n" if chunks and not chunks[-1].endswith("\n") else "")
                         + "[interrupted by user]")
         return 130
+    end = "" if under.fresh else "\n"                 # its last line may lack the line break
     if code:
-        print(f"\n  {ROSE}exit code {code}{RST}")
-    print()
+        end += under(f"{ROSE}exit code {code}{RST}\n")
+    elif sink is not None and not any(chunks):
+        end += under(f"{MUTED}(no output){RST}\n")
+    print(end)
     return code
 
 
@@ -925,7 +959,7 @@ def _shell_into_context(agent: Any, renderer: Any, command: str) -> None:
         try:
             from axon import storage
             saved = storage.save_full_output(agent.settings.workspace, str(agent.session.active_session_id),
-                                             f"shell-{int(time.time())}", output)
+                                             f"shell {command}", output)
             full = str(saved) if saved else ""
         except Exception:
             full = ""
@@ -934,7 +968,7 @@ def _shell_into_context(agent: Any, renderer: Any, command: str) -> None:
     _journal("shell", shell_rec, agent=agent)
     cmd = command.strip()
     if not getattr(agent.settings, "respond_to_bash_commands", True) or not cmd or cmd == "cd" or cmd.startswith("cd "):
-        print(f"  {SLATE}(output added to context for your next message){RST}\n")
+        print(f"     {SLATE}added to the context of your next message{RST}\n")
         return
     # The model answers right away: the captured output reaches it as context with this instruction.
     status = "it failed" if code else "it succeeded"
@@ -1084,7 +1118,17 @@ def expand_file_mentions(line: str, workspace: Path, limit: int = 20_000, warn_s
         if len(text) > limit:
             text, note = text[:limit], f"\n[... truncated at {limit:,} characters ...]"
         line = line.replace(f"@{m}", f"\n\n[File: {m}]\n```\n{text}{note}\n```\n")
+        _note_mention(m, p)
     return line
+
+
+def _note_mention(name: str, path: Path) -> None:
+    """List an @mentioned file with what the chat was given (no copy: the file is part of the project)."""
+    from axon import storage
+    from axon.agent.attachments import keep
+    if storage.active_session_id():
+        with contextlib.suppress(OSError):
+            keep("mention", "", name, came_from=str(path.resolve()), size=path.stat().st_size, chip=f"@{name}")
 
 
 # ─── print mode ────────────────────────────────────────────────────────────
@@ -1416,6 +1460,8 @@ def _open_session_switcher(agent: Any, renderer: Any) -> str | None:
 def _quick_memory(agent: Any, line: str) -> None:
     """`# note` saves a project memory; `#global note` (or `#~ note`) a user memory; `#local note` a private one (AXON.local.md)."""
     from axon.agent.memory import MemoryStore
+    from axon.features.memory_history import writing_as
+    from axon.session.guide import chat_id
     from axon.ui.theme import MINT, ROSE, RST, SLATE
     body = line[1:]
     scope = "project"
@@ -1427,7 +1473,8 @@ def _quick_memory(agent: Any, line: str) -> None:
         text = body.split(" ", 1)[1].strip()
         try:
             from axon.features import memory_hub
-            res = memory_hub.append_line(agent.settings.workspace, "local", text)
+            with writing_as("user (# quick-add)", chat_id(agent)):
+                res = memory_hub.append_line(agent.settings.workspace, "local", text)
         except Exception as e:
             print(f"  {ROSE}Could not save memory: {e}{RST}\n")
             return
@@ -1436,7 +1483,8 @@ def _quick_memory(agent: Any, line: str) -> None:
         getattr(agent, "reload_memory", lambda: None)()
         return
     try:
-        item = MemoryStore(agent.settings.workspace).add(body, scope=scope)
+        with writing_as("user (# quick-add)", chat_id(agent)):
+            item = MemoryStore(agent.settings.workspace).add(body, scope=scope)
     except Exception as e:
         _journal("memory", {"scope": scope, "text": body.strip(), "success": False, "error": str(e)}, agent=agent)
         print(f"  {ROSE}Could not save memory: {e}{RST}\n")
@@ -1512,6 +1560,8 @@ def _print_verification(res: Any, out: Any = None) -> None:
     from axon.ui.theme import MUTED, RST
     text = line_text(getattr(res, "verification", None))
     if text:
+        if out is None and res.verification.get("state") == "unchecked":
+            text = f"{text.rstrip('.')} · /verify runs the checks"
         print(f"  {MUTED}{text}{RST}\n", file=out or sys.stdout)
 
 
@@ -1668,13 +1718,14 @@ class PromptGate:
 
 
 def _carry_draft(listener: Any) -> None:
-    """A line the user was typing when a turn started by itself goes on in the box under that turn, not after it."""
+    """What the user was typing when a turn started by itself goes on in the prompt under that turn, not after it."""
     from axon.ui import input as prompt
     draft = prompt._RESIZE_DRAFT
-    if draft is None or draft[2] or not hasattr(listener, "_ed") or not sys.stdin.isatty():
-        return                                      # pasted blocks stay with the prompt, which can expand them
+    if draft is None or not hasattr(listener, "_ed") or not sys.stdin.isatty():
+        return
     prompt._RESIZE_DRAFT = None
     listener._ed.set_text(draft[0], draft[1])
+    listener._ed.pastes = dict(draft[2])
 
 
 def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, typed_text: str | None = None) -> None:
@@ -1685,8 +1736,7 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
     except Exception:
         import contextlib
         listener = contextlib.nullcontext()
-    if agent.__dict__.get("_turn_origin") == "agent":       # any other turn leaves the draft to the next prompt
-        _carry_draft(listener)
+    _carry_draft(listener)
     t0 = time.time()
     agent._turn_seconds = None
     try:
@@ -1771,21 +1821,27 @@ _MODE_SAYS = {
 
 
 def _first_run_mode_notice(agent: Any) -> None:
-    """Once, the first time the terminal opens: which permission mode it starts in and how to change it."""
+    """Once, the first time the terminal opens: which permission mode it starts in and how to change it, and (in full
+    screen) what the mouse does."""
     from axon import storage
+    from axon.ui import fullscreen
     from axon.ui.theme import RST, SLATE, WHITE, shorten_path, term_width
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return
-    marker = storage.axon_home() / "mode-notice-shown"
+    marker = storage.state_path("mode-notice-shown")
     if marker.exists():
         return
     mode = agent.settings.mode
     import textwrap
     other = "bypass" if mode == "default" else "default"
-    text = (f"Permission mode: {mode}. {_MODE_SAYS.get(mode, '')}. Shift+Tab changes it for now; `axon --mode {other}` "
-            f"starts in another mode, and `mode = \"{other}\"` in {shorten_path(str(storage.axon_home() / 'config.toml'), 200)} keeps it.")
-    for i, row in enumerate(textwrap.wrap(text, max(30, term_width() - 4), break_on_hyphens=False)):
-        print(f"  {WHITE if i == 0 else SLATE}{row}{RST}")
+    lines = [(WHITE, f"Permission mode {mode}: {_MODE_SAYS.get(mode, '')}."),
+             (SLATE, f"Shift+Tab changes it for now, mode = \"{other}\" in "
+                     f"{shorten_path(str(storage.axon_home() / 'config.toml'), 200)} for good.")]
+    if fullscreen.active() is not None:
+        lines.append((SLATE, "Click a step to open it, scroll with the wheel, drag to copy. /fullscreen off goes back to plain scrolling."))
+    for colour, text in lines:
+        for row in textwrap.wrap(text, max(30, term_width() - 4), break_on_hyphens=False):
+            print(f"  {colour}{row}{RST}")
     print()
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
@@ -1853,13 +1909,8 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
                 agent.settings = agent.settings.model_copy(update={"trace_level": level})
             except Exception:
                 pass
-            what = {
-                "compact": "one tidy row per tool call with a short preview",
-                "normal": "each step: model, thinking summary, tools and results, timing and cost",
-                "detailed": "adds full tool inputs, result previews, what is sent to the model, cost split",
-                "debug": "adds raw request and usage fields of every event",
-            }.get(level, "")
-            print(f"  {SLATE}Trace level {WHITE}{level}{RST}{SLATE}: {what} (alt+l for the next level){RST}")
+            from axon.config import TRACE_LEVEL_SAYS
+            print(f"  {SLATE}Trace level {WHITE}{level}{RST}{SLATE}: {TRACE_LEVEL_SAYS.get(level, '')} (alt+l for the next level){RST}")
         return True
     if line == "__REWIND__":
         line = "/rewind"
@@ -1950,11 +2001,12 @@ def _run_line(agent: Any, renderer: Any, line: str, from_queue: bool, typed_text
 def drain_queue(agent: Any, renderer: Any) -> bool:
     """Process queued prompts in order. Returns False if a queued command ended the session."""
     from axon.ui.theme import CYAN, RST
-    from axon.agent.state import agents_heard, queued_turn_text
+    from axon.agent.state import queued_turn_text
+    from axon.ui.render import print_notices
     while not getattr(agent, "busy", False) and (items := agent.message_queue.pop_turn()):
         nxt = items[0]
         if nxt.origin in ("agent", "system"):
-            print(f"\n  {CYAN}{agents_heard(items)}{RST}\n")
+            print_notices(items)
             try:
                 process_line(agent, renderer, queued_turn_text(agent, items), from_queue=True, plain=True)
             except KeyboardInterrupt:
@@ -1966,8 +2018,8 @@ def drain_queue(agent: Any, renderer: Any) -> bool:
         remaining = len(agent.message_queue)
         rem_str = f" · {remaining} remaining" if remaining else ""
         try:
-            from axon.ui.input import format_user_prompt_banner
-            banner = format_user_prompt_banner(nxt.text)
+            from axon.ui.input import RESTORED_PROMPT_ROWS, format_user_prompt_banner
+            banner = format_user_prompt_banner(nxt.echo or nxt.text, max_rows=RESTORED_PROMPT_ROWS)
         except Exception:
             banner = nxt.text
         print(f"\n  {CYAN}[Queued #{nxt.id}{rem_str}]{RST}\n{banner}\n")

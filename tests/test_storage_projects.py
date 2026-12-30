@@ -72,12 +72,12 @@ def test_readmes_are_pure_and_written_only_on_change(tmp_path: Path, isolate_use
     home_text = layout.render_home_readme()
     assert home_text == layout.render_home_readme()
     for needle in ("activity.jsonl", "screen.log", "trash/", "outputs/", "session.jsonl", "cleanup_period_days", "axon purge",
-                   "/restore", "projects/index.json", "Global", "Per project"):
+                   "/restore", "Your settings", "In a project's folder"):
         assert needle in home_text, needle
     info = {"name": "shop", "key": "k", "workspace": "/w/shop", "sessions": 3, "memory_files": 1,
             "screen_logs": 2, "trash": 0, "git_remote": "r", "git_branch": "main"}
     proj = layout.render_project_readme(info)
-    assert proj.startswith("# shop") and "Sessions: 3" in proj and "/w/shop" in proj
+    assert proj.startswith("# shop") and "Chats: 3" in proj and "/w/shop" in proj
     assert layout.render_project_readme(info) == proj
     repo = _repo(tmp_path)
     written = layout.write_readmes(repo)
@@ -129,7 +129,7 @@ def test_migration_copies_verifies_and_backs_up(tmp_path: Path, isolate_user_hom
     assert not list((home / "sessions").glob("*.jsonl"))
     report = Path(rep["report"]).read_text(encoding="utf-8")
     assert "session_a.jsonl" in report and "prefer-concise.md" in report
-    assert (home / "migrations" / layout.MIGRATION_MARKER).exists()
+    assert (home / "state" / "migrations" / layout.MIGRATION_MARKER).exists()
     mig = activity.read(repo, kinds=["migration"])
     assert {Path(e["data"]["from"]).name for e in mig} == {"session_a.jsonl", "session_a_sub_1.jsonl",
                                                           "session_a.traces.jsonl", "session_c.jsonl"}

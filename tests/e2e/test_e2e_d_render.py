@@ -30,8 +30,8 @@ def _run(axon_env: AxonEnv, scripts, *args: str, env: dict[str, str] | None = No
 
 
 def _answer_block(stdout: str) -> list[str]:
-    """Lines of the final answer (compact trace: everything before the ✓ Done footer)."""
-    return strip_ansi(stdout).split("✓ Done")[0].splitlines()
+    """Lines of the final answer (compact trace: everything before the ✓ Done footer); the answer's dot is its indent."""
+    return re.sub(r"(?m)^● ", "  ", strip_ansi(stdout).split("✓ Done")[0]).splitlines()
 
 
 # ─── colour control ────────────────────────────────────────────────────────
@@ -230,7 +230,7 @@ def test_compact_trace_fits_40_columns(axon_env: AxonEnv) -> None:
 
 def test_turn_header_truncates_long_prompt(axon_env: AxonEnv) -> None:
     """A long prompt in the turn header is cut with an ellipsis at narrow widths."""
-    out = _wide_turn(axon_env, 40, "normal")
+    out = _wide_turn(axon_env, 40, "detailed")          # turn headers are a detailed-level row
     head = next(ln for ln in visible_lines(out) if ln.startswith("┌ Turn 1"))
     assert head.endswith("…") and _width(head) <= 40, head
 
@@ -396,10 +396,11 @@ def test_long_tool_output_detailed_shows_more_but_bounded(axon_env: AxonEnv) -> 
     assert re.search(r"\+\d+ more lines", out)
 
 
-def test_long_tool_output_compact_hint(axon_env: AxonEnv) -> None:
-    """The compact trace says how to see truncated output in full (/output <n>)."""
+def test_long_tool_output_compact_is_one_row(axon_env: AxonEnv) -> None:
+    """The compact trace keeps a call to its one row, however much it printed."""
     out = _seq_turn(axon_env, 300, "compact")
-    assert re.search(r"… \+\d+ more lines · /output \d+", out), out
+    rows = [ln.strip() for ln in visible_lines(out) if ln.strip()]
+    assert rows[0] == "● Bash  count" and rows[1] == "● k", out
 
 
 def test_huge_tool_output_head_and_tail_sent_to_model(axon_env: AxonEnv) -> None:

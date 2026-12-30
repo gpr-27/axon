@@ -226,3 +226,37 @@ def test_shell_interrupt_keeps_partial_output(monkeypatch) -> None:
     sink: list[str] = []
     assert cli.run_shell_shortcut("echo hi", sink=sink) == 130
     assert sink == ["partial output\n[interrupted by user]"]
+
+
+def test_a_shell_line_prints_its_output_under_its_echo(capsys):
+    from axon import cli
+    from axon.platform import strip_ansi
+    from axon.ui.theme import glyph
+
+    def run(command: str) -> tuple[list[str], list[str]]:
+        sink: list[str] = []
+        cli.run_shell_shortcut(command, sink=sink)
+        return [r.rstrip() for r in strip_ansi(capsys.readouterr().out).split("\n")], sink
+
+    mark = f"  {glyph('result')}  "
+    assert run("printf 'one\\ntwo'") == ([f"{mark}one", "     two", "", ""], ["one\ntwo"])
+    assert run("printf 'a\\n\\nb\\n'; exit 3") == ([f"{mark}a", "", "     b", "     exit code 3", "", ""], ["a\n\nb\n"])
+    assert run("true")[0] == [f"{mark}(no output)", "", ""]
+    assert strip_ansi(cli._UnderEcho()("10%\r20%\nend")) == f"{mark}10%\r{mark}20%\n     end"       # a progress bar draws over itself
+
+
+def test_a_chat_taken_up_again_knows_how_full_its_context_was():
+    from axon import cli
+    from axon.providers.base import Usage
+    from axon.session.ledger import Ledger
+    from axon.ui.statusline import context_usage
+    agent = SimpleNamespace(ledger=Ledger(), renderer=SimpleNamespace(last_context=(0, 0)), provider=SimpleNamespace(name="anthropic"),
+                            settings=SimpleNamespace(model="gpt-4o"), conversation=SimpleNamespace(token_estimate=lambda: 40))
+    agent.ledger.record("gpt-4o", Usage(input=1000, output=50, cache_read=8000), "main")
+    agent.ledger.record("gpt-4o", Usage(input=700_000, output=50), "subagent_1")
+    cli._recall_context(agent)
+    assert context_usage(agent)[0] == 9050
+    agent.ledger.record("gpt-4o", Usage(input=9000, output=50), "compaction")      # summarized since: the call says nothing about now
+    agent.renderer = SimpleNamespace(last_context=(0, 0))
+    cli._recall_context(agent)
+    assert context_usage(agent)[0] == 40

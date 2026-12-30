@@ -124,8 +124,9 @@ def test_default_line_and_prompt_rows(tmp_path):
     (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     agent = make_agent(tmp_path)
     line = strip_ansi(sl.default_status_line(agent, width=200))
-    for part in ("claude-opus-5", "ctx 25%", "$0.1234", "trace normal", "main"):
+    for part in ("claude-opus-5", "ctx 25%", "$0.1234", "main"):
         assert part in line
+    assert "trace" not in line                   # only a level that is not the usual one is worth a word
     assert "default" not in line                 # the mode row above the status line already shows it
     assert "default" in strip_ansi(sl.default_status_line(agent, width=200, include_mode=True))
     rows = sl.prompt_status_rows(agent, width=200)

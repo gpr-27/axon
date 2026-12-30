@@ -8,7 +8,7 @@ import json
 import hashlib
 import os
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 from axon.errors import StaleFileError
@@ -391,16 +391,24 @@ class FileState:
         self._partial.clear()
 
 
+# The model's task-list tools. TodoWrite, the older whole-list tool, stands for all of them in rules and tool lists.
+TASK_TOOLS = ("TaskCreate", "TaskUpdate", "TaskGet", "TaskList")
+
+
 @dataclass
 class Todo:
     id: str
     content: str
     status: str  # "pending", "in_progress", "completed"
     active_form: str = ""
+    description: str = ""
+    owner: str = ""       # "" is the lead agent
+    blocked_by: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class TodoState:
-    """Maintains task todo list with constraint of at most one in_progress.
+    """The task list, shared by the lead and its subagents, with at most one in_progress task per owner.
 
     Once :meth:`bind` is called with the workspace and a session-id getter, every
     :meth:`replace` is persisted to ``axon.storage.todos_path(ws, session_id)`` (``sessions/<id>/todos.json``) and the
@@ -412,6 +420,7 @@ class TodoState:
         self._workspace: Path | None = None
         self._sid_fn: Callable[[], str] | None = None
         self._loaded_sid: str | None = None
+        self._next = 1          # the next id: never goes back within a session
         self._lock = threading.RLock()
 
     # ── persistence ──
@@ -457,6 +466,7 @@ class TodoState:
             return
         self._loaded_sid = sid
         self._items = []
+        self._next = 1
         p = self.path()
         if p is None or not p.is_file():
             return
@@ -469,9 +479,18 @@ class TodoState:
         if isinstance(raw, list):
             self._items = [
                 Todo(id=str(it.get("id", i)), content=str(it.get("content", "")),
-                     status=str(it.get("status", "pending")), active_form=str(it.get("activeForm", "") or ""))
+                     status=str(it.get("status", "pending")), active_form=str(it.get("activeForm", "") or ""),
+                     description=str(it.get("description", "") or ""), owner=str(it.get("owner", "") or ""),
+                     blocked_by=[str(x) for x in it["blockedBy"]] if isinstance(it.get("blockedBy"), list) else [],
+                     metadata=dict(it["metadata"]) if isinstance(it.get("metadata"), dict) else {})
                 for i, it in enumerate(raw, 1) if isinstance(it, dict) and it.get("content")
             ]
+        stored = data.get("next") if isinstance(data, dict) else None
+        self._next = max(stored if isinstance(stored, int) else 1, self._after(t.id for t in self._items))
+
+    @staticmethod
+    def _after(ids: Any) -> int:
+        return max((int(i) + 1 for i in ids if str(i).isdecimal()), default=1)
 
     def _save(self) -> None:
         p = self.path()
@@ -479,15 +498,25 @@ class TodoState:
             return
         import json
         payload = [{"id": t.id, "content": t.content, "status": t.status,
-                    **({"activeForm": t.active_form} if t.active_form else {})} for t in self._items]
+                    **({"activeForm": t.active_form} if t.active_form else {}),
+                    **({"description": t.description} if t.description else {}),
+                    **({"owner": t.owner} if t.owner else {}),
+                    **({"blockedBy": t.blocked_by} if t.blocked_by else {}),
+                    **({"metadata": t.metadata} if t.metadata else {})} for t in self._items]
         try:
             p.parent.mkdir(parents=True, exist_ok=True)  # the session folder is created on first write
             tmp = p.with_name(p.name + ".tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.write_text(json.dumps({"next": self._next, "todos": payload}, ensure_ascii=False, indent=2, default=str) + "\n",
+                           encoding="utf-8")
             import os
             os.replace(tmp, p)
         except OSError:
             pass
+
+    def _changed(self) -> None:
+        if self.bound:
+            self._loaded_sid = self._sid()
+            self._save()
 
     # ── list API ──
     @property
@@ -508,20 +537,142 @@ class TodoState:
             self._sync()
             self._items = []
 
-    def replace(self, items: list[dict[str, Any]]) -> None:
-        in_prog_count = sum(1 for it in items if it.get("status") == "in_progress")
-        if in_prog_count > 1:
-            raise ValueError("At most one todo item can be 'in_progress' at any time.")
+    def wipe(self) -> None:
+        """Empty the list of this session, on disk too; ids go on from where they were."""
         with self._lock:
             self._sync()
-            self._items = [
-                Todo(id=str(it.get("id", i)), content=it.get("content", ""), status=it.get("status", "pending"),
-                     active_form=str(it.get("activeForm") or it.get("active_form") or ""))
-                for i, it in enumerate(items)
-            ]
-            if self.bound:
-                self._loaded_sid = self._sid()
-                self._save()
+            self._items = []
+            self._changed()
+
+    def replace(self, items: list[dict[str, Any]]) -> None:
+        """The whole list at once (TodoWrite). A task already listed keeps its id, owner and dependencies."""
+        with self._lock:
+            self._sync()
+            old = list(self._items)
+            self._next = max(self._next, self._after(str(it.get("id") or "") for it in items))
+            new: list[Todo] = []
+            taken: set[str] = set()
+            for it in items:
+                content, given = it.get("content", ""), str(it.get("id") or "")
+                was = next((t for t in old if t.content == content and t.id not in taken and (not given or t.id == given)), None)
+                tid = given or (was.id if was else "")
+                if not tid or tid in taken:
+                    tid, self._next = str(self._next), self._next + 1
+                taken.add(tid)
+                new.append(Todo(id=tid, content=content, status=it.get("status", "pending"),
+                                active_form=str(it.get("activeForm") or it.get("active_form") or ""),
+                                description=was.description if was else "", owner=was.owner if was else "",
+                                blocked_by=list(was.blocked_by) if was else [], metadata=dict(was.metadata) if was else {}))
+            busy = [t.owner for t in new if t.status == "in_progress"]
+            if len(busy) != len(set(busy)):
+                raise ValueError("At most one todo item can be 'in_progress' at any time.")
+            for t in new:
+                t.blocked_by = [b for b in t.blocked_by if b in taken]
+            self._items = new
+            self._changed()
+
+    # ── single tasks ──
+    def get(self, task_id: Any) -> Todo:
+        tid = str(task_id).strip().lstrip("#")
+        with self._lock:
+            found = next((t for t in self.items if t.id == tid), None)
+        if found is None:
+            raise ValueError(f"There is no task #{tid}. TaskList shows the ids.")
+        return found
+
+    def blocks(self, task_id: str) -> list[str]:
+        """The tasks that wait for this one."""
+        return [t.id for t in self.items if task_id in t.blocked_by]
+
+    def open_blockers(self, task: Todo) -> list[str]:
+        unfinished = {t.id for t in self.items if t.status != "completed"}
+        return [b for b in task.blocked_by if b in unfinished]
+
+    def create(self, content: str, description: str = "", active_form: str = "",
+               metadata: dict[str, Any] | None = None) -> Todo:
+        with self._lock:
+            self._sync()
+            task = Todo(id=str(self._next), content=content, status="pending", active_form=active_form,
+                        description=description, metadata={k: v for k, v in (metadata or {}).items() if v is not None})
+            self._next += 1
+            self._items = [*self._items, task]
+            self._changed()
+            return task
+
+    def update(self, task_id: Any, *, status: str | None = None, content: str | None = None, description: str | None = None,
+               active_form: str | None = None, add_blocks: Any = (), add_blocked_by: Any = (), owner: str | None = None,
+               metadata: dict[str, Any] | None = None, actor: str = "") -> tuple[Todo, list[str]]:
+        """Change one task, all or nothing. *actor* is the subagent doing it ("" for the lead). Returns the task and
+        the ids that became free to start because of this change. Raises ValueError with what to do instead."""
+        with self._lock:
+            task = self.get(task_id)
+            waiting = [t for t in self._items if task.id in t.blocked_by]
+            if status == "deleted":
+                self._items = [t for t in self._items if t is not task]
+                for t in waiting:
+                    t.blocked_by = [b for b in t.blocked_by if b != task.id]
+                self._changed()
+                return task, [t.id for t in waiting if t.status == "pending" and not self.open_blockers(t)]
+            deps = {t.id: list(t.blocked_by) for t in self._items}
+            edges = [(task.id, self.get(b).id) for b in add_blocked_by] + [(self.get(b).id, task.id) for b in add_blocks]
+            for later, first in edges:
+                seen, todo = set(), [first]
+                while todo:
+                    here = todo.pop()
+                    if here == later:
+                        raise ValueError(f"Task #{later} cannot wait for #{first}: the two would wait for each other.")
+                    if here not in seen:
+                        seen.add(here)
+                        todo += deps.get(here, [])
+                if first not in deps[later]:
+                    deps[later].append(first)
+            new_owner = task.owner if owner is None else owner
+            new_status = status or task.status
+            if actor and status == "in_progress":
+                if task.status == "in_progress" and task.owner not in ("", actor):
+                    raise ValueError(f"Task #{task.id} is already being worked on by {task.owner}. Pick another task.")
+                new_owner = actor
+            if new_status == "in_progress" and (task.status != "in_progress" or new_owner != task.owner):
+                unfinished = {t.id for t in self._items if t.status != "completed"}
+                blockers = [b for b in deps[task.id] if b in unfinished]
+                if blockers and task.status != "in_progress":
+                    names = ", ".join(f"#{b}" for b in blockers)
+                    raise ValueError(f"Task #{task.id} cannot start yet: it waits for {names}. Complete those first, "
+                                     "or pick another task.")
+                busy = next((t for t in self._items if t is not task and t.status == "in_progress" and t.owner == new_owner), None)
+                if busy:
+                    raise ValueError(f"Task #{busy.id} is already in progress for {new_owner or 'the lead agent'}. "
+                                     "Complete it or set it back to pending first.")
+            finished = new_status == "completed" and task.status != "completed"
+            for t in self._items:
+                t.blocked_by = deps[t.id]
+            task.status, task.owner = new_status, new_owner
+            if content:
+                task.content = content
+            if description is not None:
+                task.description = description
+            if active_form is not None:
+                task.active_form = active_form
+            for key, value in (metadata or {}).items():
+                if value is None:
+                    task.metadata.pop(key, None)
+                else:
+                    task.metadata[key] = value
+            self._changed()
+            freed = [t.id for t in self._items if finished and task.id in t.blocked_by and t.status == "pending"
+                     and not self.open_blockers(t)]
+            return task, freed
+
+    def release(self, owner: str) -> list[str]:
+        """Give back what *owner* did not finish: pending again, with no owner. The lead's tasks ("") stay."""
+        with self._lock:
+            self._sync()
+            mine = [t for t in self._items if owner and t.owner == owner and t.status != "completed"]
+            for t in mine:
+                t.status, t.owner = "pending", ""
+            if mine:
+                self._changed()
+            return [t.id for t in mine]
 
     def progress(self) -> tuple[int, int, int]:
         """Returns (completed_count, total_count, percentage)."""
@@ -552,14 +703,16 @@ class TodoState:
         if curr:
             lines.append(f"Active Step: {curr}")
         lines.append("")
-        for idx, t in enumerate(self.items, 1):
+        for t in self.items:
             if t.status == "completed":
                 mark = "[✓]"
             elif t.status == "in_progress":
                 mark = "[▶]"
             else:
                 mark = "[ ]"
-            lines.append(f"  {mark} {idx}. {t.content}")
+            blockers = [] if t.status == "completed" else self.open_blockers(t)
+            note = (f" (waits for {', '.join('#' + b for b in blockers)})" if blockers else "") + (f" · {t.owner}" if t.owner else "")
+            lines.append(f"  {mark} {t.id}. {t.content}{note}")
         return "\n".join(lines)
 
 
@@ -576,6 +729,8 @@ class QueuedMessage:
     held: bool = False    # left over from before a restart: shown, and sent only when the person says so
     stored: bool = False  # kept by the runtime's own input store, so the queue file does not keep it too
     remote: bool = False  # written or changed by a web or phone client: a message, never a terminal command or shell line
+    echo: str = ""        # how the terminal shows it when that is not the text: a pasted block as its chip
+    draft: tuple[str, dict[int, str]] | None = None   # the prompt it was sent from, with pasted blocks: Up puts it back as it was
 
 
 _CLIENT = threading.local()
@@ -819,7 +974,7 @@ class MessageQueue:
             item = self._mine(item_id)
             if item is None or not text.strip():
                 return False
-            item.text = text.strip()
+            item.text, item.echo, item.draft = text.strip(), "", None
             item.remote = item.remote or serving_client()
             if getattr(item, "typed_text", None) is not None:
                 item.typed_text = item.text

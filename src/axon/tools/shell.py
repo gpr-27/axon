@@ -543,6 +543,20 @@ def _session_folder(ctx: Any) -> Path:
     return storage.session_dir(ws, sid, create=False)
 
 
+def _scratch(ctx: Any) -> Path | None:
+    """The session's scratch folder, created; None without an agent, or when something put a link in its place."""
+    make = getattr(getattr(ctx, "agent", None), "scratch_dir", None)
+    path = make(create=True) if callable(make) else None
+    return None if path is None or path.is_symlink() else path
+
+
+def _log_path(folder: Path | None, shell_id: str) -> Path | None:
+    if folder is None:
+        return None
+    from axon import storage
+    return storage.shell_log_path(folder, shell_id)
+
+
 def _persist_spill(spill: str, ctx: Any, cmd: str, post: Callable[[str], str] | None = None) -> str:
     """Move a spooled full output into the project's outputs/ folder; returns a note for the model.
     ``post`` cleans the text further (Bash strips its cwd-tracking sentinel line)."""
@@ -553,8 +567,7 @@ def _persist_spill(spill: str, ctx: Any, cmd: str, post: Callable[[str], str] | 
         if post is not None:
             full = post(full).strip("\n") + "\n"
         ws, sid = _session_of(ctx)
-        name = "bash-" + re.sub(r"[^A-Za-z0-9]+", "-", cmd)[:40].strip("-")
-        saved = storage.save_full_output(ws, sid, name, full)
+        saved = storage.save_full_output(ws, sid, f"bash {cmd}", full)
         return f"(full output, {len(full):,} chars, saved to {saved})" if saved else ""
     except OSError:
         return ""
@@ -694,24 +707,26 @@ class BashTool(Tool):
     def _subagent_cwd(self, ctx: ToolContext) -> str | None:
         return str(ctx.workspace) if getattr(getattr(ctx, "agent", None), "parent_agent", None) is not None else None
 
-    def _start_background(self, cmd: str, cwd: str, env: dict[str, str], info: plat.ShellInfo, ctx: ToolContext) -> str:
-        log_path: Path | None = None
+    def _start_background(self, cmd: str, cwd: str, env: dict[str, str], info: plat.ShellInfo, ctx: ToolContext,
+                          title: str = "") -> str:
+        log_dir: Path | None = None
+        scratch = env.get("AXON_SCRATCH_DIR")
+        writable = (Path(scratch),) if scratch else ()
         try:
             from axon import storage
-            ws, sid = _session_of(ctx)
-            log_path = storage.outputs_dir(ws, sid) / f"background-{int(time.time() * 1000)}.log"
+            log_dir = storage.outputs_dir(*_session_of(ctx))
         except Exception:
-            log_path = None
+            log_dir = None
         try:
             shell = BACKGROUND.start(self._prelude(info) + cmd if not info.is_powershell and info.kind != "cmd" else cmd,
-                                     cwd, env, info, log_path=log_path, session_folder=_session_folder(ctx),
-                                     wrap=lambda argv: _apply_shell_prefix(sandbox.wrap_argv(argv, ctx.settings)),
-                                     display=cmd, agent=getattr(ctx, "agent", None))
+                                     cwd, env, info, log_dir=log_dir, session_folder=_session_folder(ctx),
+                                     wrap=lambda argv: _apply_shell_prefix(sandbox.wrap_argv(argv, ctx.settings, writable)),
+                                     display=cmd, agent=getattr(ctx, "agent", None), title=title)
         except FileNotFoundError as e:
             raise ToolError(f"Shell not found ({info.name}): {e}. Set AXON_SHELL to a valid shell.") from e
         except OSError as e:
             raise ToolError(f"Failed to start {info.name}: {e}") from e
-        logged = f"\nIts complete output is also logged to {log_path}." if log_path else ""
+        logged = f"\nIts complete output is also logged to {shell.log_path}." if shell.log_path else ""
         return (f"Started background shell {shell.id} (pid {shell.proc.pid}) in {cwd}.\n"
                 f"Use BashOutput with shell_id={shell.id!r} to read its output and KillShell to stop it. "
                 f"{promise(ctx)}{logged}")
@@ -724,17 +739,17 @@ class BashTool(Tool):
 
     def _move_to_background(self, cmd: str, ctx: ToolContext, proc: subprocess.Popen[bytes], relay: _Relay,
                             reader: threading.Thread, capture: _Capture, child: children.Child, timeout: int,
-                            inline: int) -> str:
-        log_path: Path | None = None
+                            inline: int, title: str = "") -> str:
+        log_dir: Path | None = None
         try:
             from axon import storage
-            log_path = storage.outputs_dir(*_session_of(ctx)) / f"background-{int(time.time() * 1000)}.log"
+            log_dir = storage.outputs_dir(*_session_of(ctx))
         except Exception:  # noqa: BLE001 - no log: the output is still kept in memory
-            log_path = None
-        shell, so_far = BACKGROUND.adopt(cmd, proc, relay, reader, capture, child, self._sentinel, log_path=log_path,
-                                         session_folder=_session_folder(ctx), agent=ctx.agent)
+            log_dir = None
+        shell, so_far = BACKGROUND.adopt(cmd, proc, relay, reader, capture, child, self._sentinel, log_dir=log_dir,
+                                         session_folder=_session_folder(ctx), agent=ctx.agent, title=title)
         output = capture_excerpt(_clean_output(so_far).strip("\n"), inline)
-        logged = f"\nComplete log: {log_path}" if shell.logged else ""
+        logged = f"\nComplete log: {shell.log_path}" if shell.logged else ""
         return (f"Still running after {timeout}s, so the command moved to the background as shell {shell.id} "
                 f"(pid {proc.pid}). It was not restarted. {promise(ctx)} BashOutput reads new "
                 f"output and KillShell stops it.{logged}\nOutput so far:\n{output or '(none yet)'}")
@@ -758,14 +773,19 @@ class BashTool(Tool):
         info = self.shell_for()
         cwd = self._subagent_cwd(ctx) or self.current_dir(ctx.workspace)
         env = _child_env(ctx.workspace, _session_of(ctx)[1])
+        scratch = _scratch(ctx)
+        env.pop("AXON_SCRATCH_DIR", None)        # an outer Axon's folder is not this session's
+        if scratch is not None:
+            env["AXON_SCRATCH_DIR"] = str(scratch)
+        writable = (scratch,) if scratch is not None else ()
         if args.get("run_in_background"):
             if background_disabled():
                 raise ToolError("Background commands are disabled (AXON_DISABLE_BACKGROUND_TASKS). Run it in the foreground.")
-            return self._start_background(cmd, cwd, env, info, ctx)
+            return self._start_background(cmd, cwd, env, info, ctx, str(args.get("description") or ""))
         proc_box: list[subprocess.Popen[bytes]] = []
         capture = _Capture(window, live.add if live is not None else None, spill_after=inline,
                            on_overflow=lambda: proc_box and plat.kill_process_tree(proc_box[0]))
-        argv = _apply_shell_prefix(sandbox.wrap_argv(self._wrap(cmd, info), ctx.settings))
+        argv = _apply_shell_prefix(sandbox.wrap_argv(self._wrap(cmd, info), ctx.settings, writable))
         not_started: list[Exception] = []
         launched = threading.Event()
         recorded: list[children.Child] = []
@@ -828,7 +848,8 @@ class BashTool(Tool):
                 pass
             elif self._may_move(ctx):
                 try:
-                    message = self._move_to_background(cmd, ctx, proc, relay, reader, capture, recorded[0], timeout, inline)
+                    message = self._move_to_background(cmd, ctx, proc, relay, reader, capture, recorded[0], timeout, inline,
+                                                       str(args.get("description") or ""))
                     moved = True
                     return message
                 except BaseException:       # stopped during the move: the command stops, and no notice follows
@@ -976,11 +997,13 @@ class BackgroundShell:
     stopped_by = ""
     ended_at = 0.0
     log_cut = False
+    title = ""                  # what the command is for, in the model's words
 
     def __init__(self, shell_id: str, command: str, proc: subprocess.Popen[bytes], log_path: Path | None = None,
                  child: children.Child | None = None, on_end: Callable[[], None] | None = None, agent: Any = None,
-                 reader: threading.Thread | None = None, watch: bool = True) -> None:
+                 reader: threading.Thread | None = None, watch: bool = True, title: str = "") -> None:
         """*reader*: the thread that already reads the output (a moved command); without it one is started here."""
+        self.title = " ".join(title.split())
         self.starter, self.lead = agent, shell_notices.lead_of(agent)
         self.session_id = shell_notices.session_id(self.lead)
         self.told = self.lead is None
@@ -1139,8 +1162,8 @@ class BackgroundShells:
         self._folders: set[Path] = set()        # sessions that have had a background shell in this process
 
     def start(self, command: str, cwd: str, env: dict[str, str], info: plat.ShellInfo,
-              log_path: Path | None = None, wrap: Callable[[Any], Any] | None = None,
-              display: str | None = None, session_folder: Path | None = None, agent: Any = None) -> BackgroundShell:
+              log_dir: Path | None = None, wrap: Callable[[Any], Any] | None = None,
+              display: str | None = None, session_folder: Path | None = None, agent: Any = None, title: str = "") -> BackgroundShell:
         argv = plat.shell_command_argv(command, info)
         shown = display if display is not None else command
         proc = subprocess.Popen(wrap(argv) if wrap else argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
@@ -1148,27 +1171,29 @@ class BackgroundShells:
         with self._lock:
             self._seq += 1
             shell_id, child = f"bash_{self._seq}", None
+            log_path = _log_path(log_dir, shell_id)
             if session_folder is not None:
                 child = children.record(session_folder, proc, shown, "background", shell_id, str(log_path or ""))
                 self._folders.add(session_folder)
             shell = BackgroundShell(shell_id, shown, proc, log_path=log_path, child=child, on_end=self._drop_finished,
-                                    agent=agent)
+                                    agent=agent, title=title)
             self._shells[shell.id] = shell
         return shell
 
     def adopt(self, command: str, proc: subprocess.Popen[bytes], relay: _Relay, reader: threading.Thread, capture: _Capture,
-              child: children.Child, sentinel: str, log_path: Path | None = None, session_folder: Path | None = None,
-              agent: Any = None) -> tuple[BackgroundShell, str]:
+              child: children.Child, sentinel: str, log_dir: Path | None = None, session_folder: Path | None = None,
+              agent: Any = None, title: str = "") -> tuple[BackgroundShell, str]:
         """Take over a running foreground command: the same process, process group, record and reader thread. Returns the
         shell and the output so far, which the caller shows: BashOutput continues after it."""
         with self._lock:
             self._seq += 1
             shell_id = f"bash_{self._seq}"
+        log_path = _log_path(log_dir, shell_id)
         child.kind, child.id, child.log = "background", shell_id, str(log_path or "")
         child.save()
         with relay.lock:                        # no output can arrive between what was captured and what follows
             shell = BackgroundShell(shell_id, command, proc, log_path=log_path, child=child, on_end=self._drop_finished,
-                                    agent=agent, reader=reader, watch=False)
+                                    agent=agent, reader=reader, watch=False, title=title)
             keep = _DropCwdLine(sentinel, shell.feed)
             keep.add(capture.take_all())
 
@@ -1252,8 +1277,10 @@ class BackgroundShells:
         """Quitting: stop the commands Axon started, and say which."""
         live = [s for s in self.all() if s.proc.poll() is None]
         self.kill_all()
+        from axon.session import guide
+        guide.close()                  # after the commands were stopped, so that the log says so
         if live:
-            names = ", ".join(f"{s.id} ({shell_notices.one_line(s.command, 60)})" for s in live)
+            names = ", ".join(shell_notices.name_of(s, 60) for s in live)
             try:
                 sys.stderr.write(f"Axon stopped {len(live)} background command{'s' if len(live) != 1 else ''} it had "
                                  f"started: {names}\n")

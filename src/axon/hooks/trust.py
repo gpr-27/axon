@@ -6,7 +6,7 @@ None of them has an effect until you trusted the folder. ``deny`` and ``ask`` ru
 :func:`collect` lists everything a folder asks for; :mod:`axon.project_policy` says which settings need trust and which a
 project may never set. User-scope config (``~/.axon``) is never gated.
 
-The answer is kept per real path in ``$AXON_HOME/trusted-folders.json``: ``folders`` (yes) and ``declined`` (no). Each entry
+The answer is kept per real path in ``$AXON_HOME/state/trusted-folders.json``: ``folders`` (yes) and ``declined`` (no). Each entry
 holds a hash of the full list, so a ``git pull`` that adds or edits something asks again.
 
 Trust also decides the starting mode (SEC-18): a trusted folder starts in your own default mode (full access as shipped),
@@ -563,7 +563,7 @@ def fingerprint(items: list[Item]) -> str:
 
 def store_path() -> Path:
     from axon import storage
-    return storage.user_file(STORE_NAME)
+    return storage.state_path(STORE_NAME)
 
 
 def _key(workspace: Path | str) -> str:

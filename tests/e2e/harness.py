@@ -137,6 +137,7 @@ def make_env(home: Path, axon_home: Path, base_url: str, model: str = "gpt-4o") 
         "AXON_TITLE_LLM": "0",         # the model-written session title is one more request; scripted replies are for the turn
         "AXON_PROMPT_SUGGESTIONS": "0",  # ghost text replaces the "Ask anything" placeholder the tests wait for, and its call eats a scripted reply
         "AXON_NO_NOTIFY": "1",         # never pop desktop notifications from test sessions
+        "AXON_TERMINAL_MODE": "inline",  # most tests read the scrollback; test_e2e_fullscreen.py has the default mode
         "PYTHONPATH": str(SRC),
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUTF8": "1",

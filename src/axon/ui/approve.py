@@ -9,6 +9,7 @@ import time
 from typing import Any, Callable, Literal
 
 from axon import platform as plat
+from axon.permissions.engine import MODE_ASKS
 from axon.ui import decision_help, live_status
 from axon.ui.picker import SelectItem, Selector
 from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE, sanitize, strip_ansi, wrap_ansi
@@ -178,7 +179,8 @@ def _detail_lines(tool_name: str, args: dict[str, Any], reason: str) -> list[str
         lines += _whole(args.get("command", ""), width, f"{GOLD}${RST} ", WHITE + BOLD)
         if args.get("description"):
             lines += _whole(args["description"], width, "", SLATE)
-        lines.append(f"    {DARK_SLATE}runs in {plat.shell_name()}{RST}")
+        if plat.IS_WINDOWS:              # which of its shells reads the command
+            lines.append(f"    {DARK_SLATE}runs in {plat.shell_name()}{RST}")
     elif "path" in args or "file_path" in args:
         preview = _diff_preview(tool_name, args, cols - 4)
         if preview:
@@ -222,6 +224,8 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "", waiting
         pause_spinners = contextlib.nullcontext  # type: ignore[assignment]
 
     comment = ""
+    if reason == MODE_ASKS and not live_status.explainers_enabled():
+        reason = ""                      # the mode stands under the prompt; another reason is always said
     tool_name_s = _clean(tool_name)
     is_plan = tool_name == "ExitPlanMode"
     if is_plan:
@@ -251,10 +255,9 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "", waiting
                 items.append(SelectItem(f"Yes, always allow {_clean(rule)}", value="rule",
                                         hint="saved for this project (.axon/settings.local.json)"))
 
-            comments = None if tool_name in _NO_COMMENT_TOOLS else _CommentField(
-                f"↑↓ move · enter choose · tab comment · 1-{len(items)} quick pick · y yes · {'' if is_plan or not covers else 'a session · '}n/esc deny")
-            footer = comments.footer if comments is not None else (
-                f"↑↓ move · enter choose · 1-{len(items)} quick pick · y yes · {'a session · ' if covers else ''}n/esc deny")
+            pick = f"1-{len(items)} quick pick"                   # the letters stand beside the choices
+            comments = None if tool_name in _NO_COMMENT_TOOLS else _CommentField(f"↑↓ move · enter choose · tab comment · {pick}")
+            footer = comments.footer if comments is not None else f"↑↓ move · enter choose · {pick}"
 
             def on_key(sel: Selector, key: str) -> bool:
                 if comments is not None and comments.on_key(sel, key):
@@ -267,21 +270,25 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "", waiting
                     sel.finish(found)
                 return True
 
-            sys.stdout.write("\n" + "\n".join(header) + "\n")
-            sys.stdout.flush()
+            from axon.ui.fullscreen import passing
+            take_back = passing("\n" + "\n".join(header) + "\n")
             # Keys typed while the model was working (the next message) must never answer a permission prompt:
             # a "y" or "1" in that text would allow the call. Anything that arrives before a person could have read
             # the question is dropped.
             time.sleep(_SETTLE_SECONDS)
             plat.flush_input()
             with decision_help.shown(explain):
-                selector = Selector(items, title="Permission", subtitle=tool_name_s, on_key=on_key, footer=footer,
+                selector = Selector(items, title="", on_key=on_key, footer=footer,      # what is asked stands right above
                                     extra_lines=comments.extra_lines if comments is not None else None)
                 selector.key_context = "Confirmation"
                 chosen = selector.run()
             result: ApprovalResult = chosen.value if isinstance(chosen, SelectItem) else "deny"
             if comments is not None and isinstance(chosen, SelectItem):
                 comment = comments.notes.get(result, "").strip()
+            if take_back is not None and not is_plan:      # the call's own block says what it did; a plan stays to be read
+                take_back()
+                if result == "once" and not comment:
+                    return result
         else:
             print("\n" + "\n".join(header))
             decision_help.show(explain)

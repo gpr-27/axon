@@ -2,6 +2,8 @@
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 from axon.agent.subagent import SubagentManager, SubagentTask
 from axon.ui.render import render_subagent_dashboard, render_subagent_result_card
 from axon.ui.subagent_monitor import build_monitor_frame
@@ -176,7 +178,8 @@ def test_transcript_falls_back_to_the_activity_timeline(capsys, monkeypatch):
     assert "Activity · 3 events" in out and "Read docs/index.md" in out and "HTTP 500" in out
 
 
-def test_after_the_monitor_only_this_batch_is_summarized_and_steps_are_not_replayed(workspace, monkeypatch):
+@pytest.mark.parametrize("level", [1, 2])
+def test_after_the_monitor_only_this_batch_is_summarized_and_steps_are_not_replayed(workspace, monkeypatch, level):
     from axon.agent.trace import SubagentStep
     from axon.providers.base import ToolExecutionResult, ToolUseBlock
     from tests.fakes import FakeProvider
@@ -185,6 +188,7 @@ def test_after_the_monitor_only_this_batch_is_summarized_and_steps_are_not_repla
 
     events = []
     agent = make_agent(FakeProvider([]), workspace, events=events)
+    agent.renderer = SimpleNamespace(level=level)
     for n in (1, 2, 3):
         agent.subagents.register(f"p{n}", title=f"Task {n}")
     shown, steps_given = [], []
@@ -194,11 +198,11 @@ def test_after_the_monitor_only_this_batch_is_summarized_and_steps_are_not_repla
             ToolExecutionResult(id="b", name="Task", input={}, content="second", is_error=False),
             ToolExecutionResult(id="a", name="Task", input={}, content="first", is_error=False)]
     agent._deliver_after_monitor(held, calls, {2, 3})
-    assert shown == [[2, 3]]                                      # #1 belongs to an earlier batch
+    assert shown == ([[2, 3]] if level == 2 else [])              # #1 belongs to an earlier batch; at normal the blocks say it all
     printed = [e for e in events if type(e).__name__ != "SubagentStep"]
     assert [e.content for e in printed] == ["first", "second"]    # cards in call order, not finish order
     assert not any(type(e).__name__ == "SubagentStep" for e in events)
-    assert [s.task_id for s in steps_given] == ["sub-3"]          # handed to the summary, grouped there
+    assert [s.task_id for s in steps_given] == (["sub-3"] if level == 2 else [])      # handed to the summary, grouped there
 
 
 def test_a_note_typed_in_the_monitor_says_it_goes_to_the_main_agent():

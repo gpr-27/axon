@@ -12,6 +12,7 @@ from axon.commands.common import (
     typed_only, update_global_config, update_settings, usage, warn,
 )
 from axon.commands.registry import CommandResult, command
+from axon.config import TRACE_LEVEL_SAYS
 from axon.ui.theme import BOLD, GOLD, MINT, PURPLE, ROSE, RST, SLATE, TEAL, WHITE
 
 CAT = "Model & Modes"
@@ -372,7 +373,7 @@ def handle_thinking(agent: Any, arg: str) -> CommandResult:
     return CommandResult(handled=True)
 
 
-TRACE_LEVELS = ("compact", "normal", "detailed", "debug")
+TRACE_LEVELS = tuple(TRACE_LEVEL_SAYS)
 
 
 def current_trace_level(agent: Any) -> str:
@@ -391,8 +392,7 @@ def handle_trace(agent: Any, arg: str) -> CommandResult:
     if a in ("last", "inspect"):
         from axon.commands.agent_cmds import handle_inspect
         return handle_inspect(agent, "")
-    levels = (("compact", "one tidy row per tool with a short preview"), ("normal", "step timeline with args, results, permissions"),
-              ("detailed", "+ full tool input, result heads, prompt breakdown"), ("debug", "+ raw request and usage"))
+    levels = tuple(TRACE_LEVEL_SAYS.items())
     if not a and is_tty():
         from axon.ui.menus import choose_value
         picked = choose_value("Trace level", [(lv, lv, d) for lv, d in levels], current=current_trace_level(agent))

@@ -18,8 +18,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor  # noqa: F401  (moved code looks it up here; tests patch it)
 from dataclasses import dataclass, field
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Callable
-from axon import untrusted
+from axon import storage, untrusted
 from axon.config import Settings
 from axon.agent import evidence
 from axon.agent.state import Conversation, FileState, TodoState, record_usage
@@ -64,6 +65,7 @@ from axon.providers.base import (
 )
 from axon.skills.manager import SkillManager
 from axon.hooks.manager import user_interrupted
+from axon.session import guide        # early: it notes when this process started
 from axon.session.checkpoint import CheckpointManager
 # The parts of Agent that live in their own modules. Names other modules and tests take from here are imported back.
 from axon.agent.run_state import RunState
@@ -83,6 +85,13 @@ from axon.agent.turn_hooks import TurnHooks, _stop_hook_cap, classify_stop_failu
 
 MAX_THRASH_COMPACTIONS = 2      # compactions in a row that freed too little before the turn stops
 STEER_PREFIX = "[User added while you were working]:"
+SHOWN_CHARS = 8000        # of a message in the event that shows it
+
+
+def _as_shown(items: list[Any]) -> tuple[str, ...]:
+    return tuple((getattr(it, "echo", "") or it.text)[:SHOWN_CHARS] for it in items)
+
+
 # The one state line the user sees under a message typed while the agent works (terminal, web and subagent views).
 STEER_STATE_TEXT = {
     "interrupt": "interrupting the current answer to include it",
@@ -324,6 +333,8 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self.on_tool_output: Callable[[str, str], None] | None = None
         self.agent_name = agent_name
         self.is_subagent = agent_name != "main"
+        if not self.is_subagent and isinstance(permissions, PermissionEngine):
+            permissions.scratch = self.scratch_dir     # writing there is never asked about
         self.extra_system = extra_system
         self.max_retries = 2
         self.retry_backoff_s = 1.0
@@ -660,7 +671,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             try:
                 from axon import storage
                 saved = storage.save_full_output(self.settings.workspace, str(getattr(self.session, "active_session_id", "")),
-                                                 f"shell-{int(time.time())}", out)
+                                                 f"shell {command}", out)
                 full_path = str(saved) if saved else ""
             except Exception:
                 full_path = ""
@@ -718,7 +729,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             pass
         self._hook("TaskCreated", {"task_id": rec.id, "task_type": "background_turn", "task_subject": rec.prompt.strip().splitlines()[0][:200] if rec.prompt.strip() else "",
                                     "task_description": rec.prompt[:2000], "prompt": rec.prompt[:2000]})
-        self.journal("background", {"action": "start", "id": rec.id, "prompt": rec.prompt[:500]})
+        guide.note(self)
         self._bg_request.set()
         return rec
 
@@ -758,8 +769,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self._hook("TaskCompleted", {"task_id": rec.id, "task_type": "background_turn", "status": rec.status,
                                      "task_subject": rec.prompt.strip().splitlines()[0][:200] if rec.prompt.strip() else "",
                                      "last_assistant_message": str(getattr(result, "final_text", "") or "")[:4000]})
-        self.journal("background", {"action": "finish", "id": rec.id, "status": rec.status, "error": rec.error or "",
-                                    "elapsed_s": round(rec.ended_at - rec.started_at, 3)}, sync=True)
+        guide.note(self)
         self.notify(f"Background turn {rec.id} {rec.status}", "background_task")
 
     def run_turn_threaded(self, user_input: str, poll_s: float = 0.1, *, typed_text: str | None = None,
@@ -1097,6 +1107,20 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         return total
 
     # ── prompt assembly ─────────────────────────────────────────────
+    def scratch_dir(self, create: bool = False) -> Path | None:
+        """The session's folder for temporary files; subagents share the lead's."""
+        lead = self
+        while getattr(lead, "parent_agent", None) is not None:
+            lead = lead.parent_agent
+        sid = str(getattr(lead.session, "active_session_id", "") or "")
+        if not sid:
+            return None
+        from axon import storage
+        try:
+            return storage.scratch_dir(lead.settings.workspace, sid, create=create)
+        except OSError:
+            return None
+
     def system_blocks(self) -> list[dict[str, Any]]:
         if self._git_snapshot is None:
             from axon.agent.prompt import git_snapshot
@@ -1110,6 +1134,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             session_context=self._session_context,
             memory_text=self.memory_text(),
             repo_map=self.repo_map_text(),
+            scratch=self.scratch_dir() is not None,
         )
         self._refresh_recent_files()
         if self._post_compact_context:
@@ -1253,8 +1278,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self._full_outputs: dict[str, str] = {}
         self._call_meta: dict[str, Any] = {}
         self._think_blocks: list[float] = []
+        by = self.__dict__.get("_turn_origin") or ("schedule" if self._model_written_prompt_flag() else "user")
         self.journal("turn_start", {"turn": trace.turn, "prompt": user_input, "model": self.settings.model,
-                                    "mode": self.settings.mode})
+                                    "mode": self.settings.mode,
+                                    "asked": (self._typed_text or user_input) if by == "user" else ""})   # the person's own words
         boost = self._apply_thinking_boost(user_input)
         turn_error: BaseException | None = None
         evidence.start_turn(self)
@@ -1300,6 +1327,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                     turn_record.save(self, end, user_input, result)
             except Exception:
                 pass
+            guide.note(self)
             if boost is not None:
                 try:
                     self.settings = self.settings.model_copy(update={"effort": boost[0], "thinking": boost[1]})
@@ -1351,7 +1379,9 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         if str(result.final_text or "").strip():
             self._hook("MessageDisplay", {"message": str(result.final_text)[:4000]})
         self._maybe_suggest(user_input, result)
-        self._after_turn_title(user_input, result)
+        said = (self._typed_text or "").lstrip()
+        # named after the words, not the files an @mention put into them; a dropped path ("/Users/…/a.png what is this?") is no command
+        self._after_turn_title(user_input if said[:1] in ("", "/") else said, result)
 
     # what the agent is doing right now, for steer messages: "streaming" (a model call that has not started a
     # tool call), "tool_call" (the model is writing tool calls), "tools" (tools run) or "idle"
@@ -1467,9 +1497,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             self._merge_user_note(msg)
         self.session.append_user(msg)
         self.message_queue.commit()
-        self._emit(SteerEvent(count=len(texts), texts=tuple(t[:500] for t in texts), iteration=iteration,
+        self._emit(SteerEvent(count=len(texts), texts=_as_shown(items), iteration=iteration,
                               mode="interrupt", shown=self._steer_shown))
-        self.journal("steer", {"action": "interrupted", "texts": texts, "iteration": iteration, "kept_text": kept})
+        self.journal("steer", {"action": "interrupted", "texts": texts, "iteration": iteration, "kept_text": kept,
+                               "typed": [it.text for it in items if it.origin not in ("system", "schedule")]})
         try:
             for it in items:
                 if it.origin != "system":
@@ -1488,9 +1519,12 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             return results
         texts = [it.text for it in items]
         results = self._with_note(results, self._steer_note(items))
-        self._emit(SteerEvent(count=len(texts), texts=tuple(t[:500] for t in texts), iteration=iteration,
+        self._emit(SteerEvent(count=len(texts), texts=_as_shown(items), iteration=iteration,
                               mode="next_step", shown=self._steer_shown))
-        self.journal("steer", {"action": "delivered", "texts": texts, "iteration": iteration})
+        said = [it.text for it in items if it.origin not in ("system", "schedule")]
+        self.journal("steer", {"action": "delivered", "texts": texts, "iteration": iteration, "typed": said})
+        if said:
+            guide.sent(self, "\n".join(said))
         try:
             for it in items:             # a steer_message record is shown as the person's words
                 if it.origin != "system":
@@ -1609,7 +1643,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         if limit is None:
             return text
         large_input.shrink_messages(self.conversation.messages, limit)
-        fitted, path = large_input.fit(text, limit)
+        fitted, path = large_input.fit(text, limit, upload=self.__dict__.get("_turn_from") == "user" and not self.is_subagent)
         full = large_input.estimate_tokens(text)
         if path is None and full < large_input.COST_NOTICE_TOKENS:
             return text
@@ -1703,12 +1737,15 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         if pending:
             user_input = f"{pending}\n\n{user_input}" if user_input.strip() else pending
         self.conversation.repair()
-        user_input = self._fit_large_input(user_input)
+        sid = str(getattr(self.session, "active_session_id", "") or "")        # uploads belong to this chat, whatever thread this is
+        with storage.for_session(self.settings.workspace, sid):
+            user_input = self._fit_large_input(user_input)
         # A subagent's prompt is written by the model: paths in it are files to read, not images to attach.
         # The same goes for a scheduled prompt.
         model_written = self.is_subagent or self.__dict__.pop("_model_written_prompt", False)
         from axon.tools.pdf_render import agent_vision
-        self.conversation.append_user(user_input, attach_images=not model_written, vision=agent_vision(self))
+        with storage.for_session(self.settings.workspace, sid):
+            self.conversation.append_user(user_input, attach_images=not model_written, vision=agent_vision(self))
         prompt_message = self.conversation.messages[-1]
         if skills_run:
             prompt_message["axon_skills"] = skills_run
@@ -1717,6 +1754,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         except Exception:                   # not saved (another process has the session, a full disk): not sent either
             self._drop_from(prompt_message)
             raise
+        if self._turn_from == "user" and not self.is_subagent:
+            content = prompt_message.get("content")
+            blocks = [b.get("text", "") for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+            guide.sent(self, "\n".join([typed or "", user_input, *blocks]))
         self.message_queue.commit()
         self._current_turn_prompt = user_input
         self._give_saved_notes(prompt_message, typed or raw_prompt)
@@ -2051,6 +2092,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                         for tu in tool_uses
                     ]
 
+            guide.note(self, mid_turn=True)
             batch_stop = self._hook_stop
             if not cut_by:          # nothing ran, so there is no batch to report
                 calls = []

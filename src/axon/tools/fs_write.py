@@ -67,7 +67,8 @@ def _load_for_edit(p: Path, raw_path: str, ctx: ToolContext, allow_changed: bool
 def _guard_memory(p: Path, text: str, ctx: ToolContext) -> tuple[str, str]:
     """Memory files keep the version being replaced, and never store secrets. Returns (text, note for the model)."""
     from axon.features.memory_files import guard_write
-    guarded, notes = guard_write(Path(ctx.workspace), p, text)
+    from axon.session.guide import chat_id
+    guarded, notes = guard_write(Path(ctx.workspace), p, text, chat_id(ctx.agent))
     return guarded, f"\n{' '.join(notes)}" if notes else ""
 
 

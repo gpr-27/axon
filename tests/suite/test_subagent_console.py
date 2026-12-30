@@ -48,11 +48,13 @@ def test_table_is_aligned_and_fits_at_every_width(width: int) -> None:
     assert "HTTP 500" in text
 
 
-def test_table_shows_a_dash_for_what_a_shell_does_not_have() -> None:
+def test_table_leaves_out_columns_no_row_has() -> None:
     row = SimpleNamespace(index=10_000, label="bash_1", id="bash_1", title="sleep 9", status="running", kind="shell",
                           tool_calls=None, tokens_consumed=0, start_time=time.time() - 3, elapsed_s=0, activity="tick")
-    line = strip_ansi(agent_table([row], 80)[1])
-    assert "bash_1" in line and "tick" in line and line.rstrip().endswith("-")
+    head, line = (strip_ansi(ln) for ln in agent_table([row], 80)[:2])
+    assert "bash_1" in line and "tick" in line and line.rstrip().endswith("3s") and "tok" not in head      # only a shell: no token column
+    lines = [strip_ansi(ln) for ln in agent_table([row, _mk(1, "Read it", "completed")], 80)]
+    assert "tok" in lines[0] and next(ln for ln in lines if "bash_1" in ln).rstrip().endswith("-")           # beside an agent: a dash
 
 
 def test_frame_never_gets_taller_than_the_window() -> None:

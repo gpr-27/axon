@@ -2,10 +2,11 @@
 
 A drop usually names a temporary file, so the copy happens at drop time, not at submit time. The prompt
 shows a ``[File #N: name]`` chip; on submit the chip becomes a line telling the model where the saved copy
-is. Each session's ``attachments/index.jsonl`` lists everything kept, images included.
+is. Each session's ``attachments/index.json`` says what was given, from where, and with which message it was sent.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import mimetypes
@@ -13,8 +14,10 @@ import os
 import re
 import shlex
 import shutil
+import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +26,16 @@ from axon.permissions.paths import is_protected_path
 
 MAX_STORED_BYTES = 2 * 1024 ** 3        # bigger files are referenced where they are, and the user is told
 MAX_DROP_CHARS = 16_384                 # a drop is a few paths; anything longer is ordinary pasted text
-MANIFEST = "index.jsonl"
+INDEX = "index.json"
 FILE_CHIP_RE = re.compile(r"\[File #(\d+): ([^\]]*)\]")
 _UNSAFE_NAME = re.compile(r"[^\w.\- ]+", re.UNICODE)
 
 _registry: dict[int, "FileAttachment"] = {}
 _counter = 1
+_LOCK = threading.RLock()
+_here = threading.local()
+_pending: dict[str, tuple[Path, str, str]] = {}
+_SINCE = time.time() - 1
 
 
 class ProtectedFile(Exception):
@@ -53,6 +60,7 @@ class FileAttachment:
 def reset_for_tests() -> None:
     global _counter
     _registry.clear()
+    _pending.clear()
     _counter = 1
 
 
@@ -125,31 +133,236 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def record_attachment(kind: str, name: str, stored: Path, original: str, size: int, sha256: str,
-                      mime: str = "", index: int = 0) -> None:
-    """Add a line to the session's manifest of what the user gave Axon."""
-    entry: dict[str, Any] = {"ts": time.time(), "kind": kind, "index": index, "name": name, "stored": str(stored),
-                             "original": original, "size": size, "sha256": sha256, "mime": mime}
+# ── the index of a chat: attachments/index.json ──
+# One entry per thing the person gave: number, kind (image, file, text, page, mention), name, file (inside the chat's
+# folder, "" when Axon keeps no copy), came_from, added, size, bytes, pixels, sent_with, message, sha256, chip.
+
+@contextlib.contextmanager
+def coming_from(origin: str):
+    """What this thread keeps inside the block arrived from *origin* ("web app", "phone")."""
+    before = getattr(_here, "origin", "")
+    _here.origin = origin
     try:
-        with open(storage.active_session_subdir("attachments") / MANIFEST, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        yield
+    finally:
+        _here.origin = before
+
+
+def _origin() -> str:
+    return getattr(_here, "origin", "")
+
+
+def chat_folder() -> Path:
+    return storage.active_session_subdir("attachments").parent
+
+
+def _slug(text: str, limit: int = 60) -> str:
+    return re.sub(r"[\W_]+", "-", text.lower()).strip("-")[:limit].strip("-")
+
+
+def _human(n: int) -> str:
+    return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 ** 2 else f"{n / 1024 ** 2:.1f} MB"
+
+
+def _iso(t: float) -> str:
+    return datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
+
+
+def load_index(folder: Path) -> list[dict[str, Any]]:
+    """The entries of the chat in *folder*. An index.jsonl of an older version is turned into index.json."""
+    path = folder / "attachments" / INDEX
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        return [r for r in rows if isinstance(r, dict)]
+    except FileNotFoundError:
+        return _convert(folder)
+    except (ValueError, TypeError):
+        with contextlib.suppress(OSError):          # edited by hand and broken: keep it, do not write over it
+            os.replace(path, path.with_name("index.broken.json"))
     except OSError:
         pass
+    return []
+
+
+def save_index(folder: Path, rows: list[dict[str, Any]]) -> bool:
+    from axon.session.store import atomic_write_text
+    try:
+        atomic_write_text(folder / "attachments" / INDEX, json.dumps(rows, indent=2, ensure_ascii=False) + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def _convert(folder: Path) -> list[dict[str, Any]]:
+    old = folder / "attachments" / "index.jsonl"
+    try:
+        lines = old.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+            stored = Path(str(e.get("stored") or ""))
+            kind = "image" if e.get("kind") == "image" else "file"
+            chip = f"[Image #{e.get('index')}]" if kind == "image" else f"[File #{e.get('index')}: {e.get('name')}]"
+            rows.append({"number": len(rows) + 1, "kind": kind, "name": str(e.get("name") or ""),
+                         "file": stored.relative_to(folder).as_posix() if folder in stored.parents else "",
+                         "came_from": str(e.get("original") or ""), "added": _iso(float(e.get("ts") or 0)),
+                         "size": _human(int(e.get("size") or 0)), "bytes": int(e.get("size") or 0),
+                         "sha256": str(e.get("sha256") or ""), "chip": chip})       # no sent_with: nobody noted it
+        except (ValueError, TypeError, AttributeError):
+            continue
+    if save_index(folder, rows):
+        with contextlib.suppress(OSError):
+            old.unlink()
+    return rows
+
+
+def _write_private(target: Path, data: bytes | None, source: Path | None) -> None:
+    storage.make_dirs(target.parent)
+    partial = target.with_name(target.name + ".partial")
+    partial.unlink(missing_ok=True)          # a leftover from an interrupted copy may have looser permissions
+    # Owner-only from the first byte: the file may hold a secret and must never be briefly readable by others.
+    fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "wb") as out:
+        if data is not None:
+            out.write(data)
+        else:
+            with open(source, "rb") as src:
+                shutil.copyfileobj(src, out, 1024 * 1024)
+    os.chmod(partial, 0o600)
+    os.replace(partial, target)
+
+
+def keep(kind: str, sub: str, name: str, *, came_from: str, size: int, sha256: str = "", disk: str = "",
+         data: bytes | None = None, source: Path | None = None, chip: str = "") -> Path | None:
+    """Note one thing the person gave in the active chat's index and, when *sub* names a folder, keep a copy there
+    as ``<sub>/<number>-<disk>`` (owner-only). Returns where the copy is. Raises OSError."""
+    from axon.session.activity import redact_text
+    folder = chat_folder()
+    with _LOCK:
+        rows = load_index(folder)
+        mine = next((r for r in reversed(rows) if r.get("kind") == kind and sha256 and r.get("sha256") == sha256
+                     and r.get("file") and (folder / r["file"]).is_file()), None)
+        if mine is None and kind == "mention":
+            mine = next((r for r in reversed(rows) if r.get("kind") == kind and r.get("came_from") == came_from), None)
+        if mine is not None:
+            path = folder / mine["file"] if mine.get("file") else None
+            # Not sent yet, or Axon's own copy named again: it is the same thing, not a second one.
+            if mine.get("sent_with", 0) is None or (path is not None and source is not None and source.resolve() == path.resolve()):
+                if chip and mine.get("sent_with", 0) is None:
+                    mine["chip"] = chip
+                    save_index(folder, rows)
+                return path
+        number = max((int(r.get("number") or 0) for r in rows), default=0) + 1
+        file, path = "", None
+        if mine is not None and mine.get("file"):
+            file, path = mine["file"], folder / mine["file"]       # sent again: a new entry, one copy
+        elif sub:
+            file = f"{sub}/{number:03d}-{disk}"
+            path = folder / file
+            _write_private(path, data, source)
+        row = {"number": number, "kind": kind, "name": redact_text(name), "file": file, "came_from": redact_text(came_from),
+               "added": _iso(time.time()), "size": _human(size), "bytes": size}
+        if kind in ("image", "page") and path is not None:
+            from axon.agent.images import _get_image_dimensions
+            w, h = _get_image_dimensions(path)
+            if w and h:
+                row["pixels"] = f"{w} × {h}"
+        row.update(sent_with=None, message="", sha256=sha256, chip=chip)
+        save_index(folder, rows + [row])
+        return path
+
+
+def keep_image(source: Path, data: bytes, ext: str, chip: str) -> Path:
+    """The copy of a picture (*data*, maybe converted from *source*) in the active chat's images/ folder."""
+    folder, source = chat_folder(), source.resolve()
+    kind, name, came_from = "image", source.name, _origin()
+    if not came_from:
+        if source.parent == (folder / "images").resolve() and re.fullmatch(r"clip_\d+", source.stem):
+            name, came_from = f"pasted-image{ext}", "clipboard"
+        elif storage.state_path("browser_chats").resolve() in source.parents:
+            kind, name, came_from = "page", f"pasted-image{ext}", "browser"
+        else:
+            came_from = str(source)
+    path = keep(kind, "images", name, came_from=came_from, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                disk=(_slug(Path(name).stem) or "image") + ext, data=data, source=source, chip=chip)
+    if came_from == "clipboard" and path != source:
+        source.unlink(missing_ok=True)       # the clipboard's temporary file
+    return path
+
+
+def keep_text(text: str, chip: str = "") -> Path:
+    """A large paste, kept in the active chat's pastes/ folder under its first words."""
+    from axon.session.activity import redact_text
+    from axon.session.guide import encrypted
+    data = text.encode("utf-8", "replace")
+    sha = hashlib.sha256(data).hexdigest()
+    words = "" if encrypted() else " ".join(redact_text(text[:300]).split()[:6])[:60]
+    path = keep("text", "pastes", words or "pasted text", came_from=_origin() or "clipboard", size=len(data), sha256=sha,
+                disk=(_slug(words, 40) or "pasted-text") + ".txt", data=data, chip=chip)
+    plain = chat_folder() / "pastes" / f"{sha[:16]}.txt"        # the terminal's own copy of the same paste
+    with contextlib.suppress(OSError):
+        if plain.stat().st_mtime >= _SINCE and plain != path:      # older ones are named in transcripts: left alone
+            plain.unlink()
+    return path
+
+
+def offer(mark: str, path: Path, name: str, came_from: str) -> None:
+    """A file given before its chat is known (the browser panel): the first message holding *mark* takes it in."""
+    _pending[mark] = (Path(path), name, came_from)
+
+
+def _named(row: dict[str, Any], texts: str, folder: Path) -> bool:
+    """Does this message carry the upload of *row*?"""
+    chip = str(row.get("chip") or "")
+    if chip.startswith("[File #"):
+        chip = chip.split(":")[0] + ":"
+    if chip and (chip in texts or (row.get("kind") == "mention" and f"[File: {chip[1:]}]" in texts)):
+        return True
+    if row.get("file"):
+        path = folder / row["file"]
+        if str(path) in texts:
+            return True
+        if row.get("kind") == "text":
+            with contextlib.suppress(OSError):
+                content = path.read_text(encoding="utf-8", errors="replace").strip()
+                return bool(content) and content in texts
+    came = str(row.get("came_from") or "")
+    return os.path.isabs(came) and came in texts
+
+
+def mark_sent(texts: str, number: int, message: str) -> None:
+    """Message *number* of the active chat went out: the uploads it carries are noted as sent with it."""
+    folder = chat_folder()
+    with _LOCK:
+        for mark, (path, name, came_from) in list(_pending.items()):
+            if mark in texts and path.is_file():
+                keep("file", "attachments", name, came_from=came_from, size=path.stat().st_size, sha256=_sha256(path),
+                     disk=_safe_name(name), source=path, chip=mark)
+                del _pending[mark]
+        with contextlib.suppress(OSError):
+            for p in sorted((folder / "pastes").glob("*.txt")):       # pastes the terminal saved as they arrived
+                if re.fullmatch(r"[0-9a-f]{16}\.txt", p.name) and p.stat().st_mtime >= _SINCE:
+                    if keep_text(p.read_text(encoding="utf-8", errors="replace")) != p:
+                        p.unlink(missing_ok=True)
+        rows, taken, changed = load_index(folder), set(), False
+        for row in reversed(rows):
+            chip = row.get("chip")
+            if row.get("sent_with", 0) is None and chip not in taken and _named(row, texts, folder):
+                row["sent_with"], row["message"], changed = number, message, True
+                if chip:
+                    taken.add(chip)                  # chip numbers start over in a new process: the newest one is meant
+        if changed:
+            save_index(folder, rows)
 
 
 def list_session_attachments() -> list[dict[str, Any]]:
-    """Everything kept for the active session, oldest first."""
-    rows = []
-    try:
-        text = (storage.active_session_subdir("attachments") / MANIFEST).read_text(encoding="utf-8")
-    except OSError:
-        return rows
-    for line in text.splitlines():
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            continue
-    return rows
+    """Everything kept for the active session, oldest first; ``stored`` is where the content is now."""
+    folder = chat_folder()
+    return [{**r, "stored": str(folder / r["file"]) if r.get("file") else str(r.get("came_from") or "")}
+            for r in load_index(folder)]
 
 
 def ingest_file(path: Path) -> FileAttachment:
@@ -163,27 +376,15 @@ def ingest_file(path: Path) -> FileAttachment:
     mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
     index = _counter
     _counter += 1
+    chip = f"[File #{index}: {name}]"
+    came_from = _origin() or str(path)
     if size > MAX_STORED_BYTES:
         att = FileAttachment(index, name, path, str(path), size, mime, by_reference=True)
-        record_attachment("reference", name, path, str(path), size, "", mime, index)
+        keep("file", "", name, came_from=str(path), size=size, chip=chip)
     else:
-        sha256 = _sha256(path)
-        folder = storage.active_session_subdir("attachments")
-        target = folder / f"{sha256[:12]}_{_safe_name(name)}"
-        if not target.exists():
-            partial = target.with_name(target.name + ".partial")
-            try:
-                os.unlink(partial)          # a leftover from an interrupted copy may have looser permissions
-            except FileNotFoundError:
-                pass
-            # Owner-only from the first byte: the file may hold a secret and must never be briefly readable by others.
-            fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-            with os.fdopen(fd, "wb") as out, open(path, "rb") as src:
-                shutil.copyfileobj(src, out, 1024 * 1024)
-            os.chmod(partial, 0o600)
-            os.replace(partial, target)
+        target = keep("file", "attachments", name, came_from=came_from, size=size, sha256=_sha256(path),
+                      disk=_safe_name(name), source=path, chip=chip)
         att = FileAttachment(index, name, target, str(path), size, mime)
-        record_attachment("file", name, target, str(path), size, sha256, mime, index)
     _registry[index] = att
     return att
 
@@ -193,8 +394,8 @@ def _lookup(index: int) -> tuple[str, str, int] | None:
     if att is not None:
         return att.name, str(att.stored_path), att.size_bytes
     for row in reversed(list_session_attachments()):
-        if row.get("index") == index and row.get("kind") in ("file", "reference"):
-            return str(row.get("name", "")), str(row.get("stored", "")), int(row.get("size") or 0)
+        if row.get("kind") == "file" and str(row.get("chip") or "").startswith(f"[File #{index}:"):
+            return str(row.get("name", "")), row["stored"], int(row.get("bytes") or 0)
     return None
 
 

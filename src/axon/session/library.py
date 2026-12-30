@@ -238,7 +238,7 @@ def sync_all(workspace: Path | str, agent: Any = None) -> int:
     candidates += [p for p in (ws / "AXON.md", ws / "CLAUDE.md", ws / "AGENTS.md", _home() / "AXON.md") if p.is_file()]
     for p in candidates[:2000]:
         item = classify(p, ws)
-        if item is None:
+        if item is None or (item["type"], p.name) == ("memory", "MEMORY.md"):      # Axon makes that list from the notes
             continue
         folder = library_dir(ws) / _safe(item["type"]) / _safe(item["name"])
         existing = sorted(folder.glob(f"*-{_safe(p.name)}")) if folder.is_dir() else []
@@ -339,14 +339,14 @@ def collect(workspace: Path | str) -> dict[str, Any]:
 
     mem: list[dict[str, Any]] = []
     try:
-        from axon.agent.memory import MemoryStore
-        for it in MemoryStore(ws).list_all():
-            base = MemoryStore(ws).global_memory_dir if it.scope == "global" else MemoryStore(ws).project_memory_dir
-            mem.append({"name": it.id, "scope": it.scope, "title": it.title, "path": str(base / f"{it.id}.md")})
+        from axon.features import memory_page
+        known = memory_page.collect(_home(), ws)
+        here = [m for p in known["projects"] if p["key"] == pd.name for m in p["memories"]]
+        for scope, rows in (("every project", known["every_project"]), ("this project", here)):
+            mem += [{"name": Path(m["file"]).stem, "scope": "in the repository" if m.get("in_repository") else scope, "title": m["text"],
+                     "path": str(_home() / m["file"]), "saved": m["saved"], "by": m["by"]} for m in rows]
     except Exception:
         pass
-    for p in _files(pd / "memory", "*.md"):
-        mem.append({"name": p.stem, "scope": "auto", "title": p.stem, "path": str(p)})
     for p in (ws / "AXON.md", ws / "CLAUDE.md", ws / "AGENTS.md", ws / ".axon" / "AXON.md", _home() / "AXON.md"):
         if p.is_file():
             mem.append({"name": p.name, "scope": "instructions", "title": str(p), "path": str(p)})
@@ -356,12 +356,13 @@ def collect(workspace: Path | str) -> dict[str, Any]:
     plans = _files(pd / "plans", "*.json") + _files(pd / "plans", "*.md")
     out["plans"] = {"items": [{"name": p.stem, "path": str(p)} for p in plans],
                     "events": [e.get("data", {}) | {"t": e.get("t")} for e in by_kind.get("plan", [])]}
-    out["todos"] = {"items": [{"name": p.stem, "path": str(p)} for p in _files(pd / "todos", "*.json")]}
-    cps = [d for d in (pd / "checkpoints").glob("*") if d.is_dir()] if (pd / "checkpoints").is_dir() else []
-    out["files"] = {"sessions_with_checkpoints": len(cps), "path": str(pd / "checkpoints"),
-                    "bytes": _size(p for d in cps for p in d.rglob("*") if p.is_file())}
-    outs = [p for p in (pd / "outputs").rglob("*") if p.is_file()] if (pd / "outputs").is_dir() else []
-    out["outputs"] = {"count": len(outs), "path": str(pd / "outputs"), "bytes": _size(outs)}
+    # in each chat's folder; the second place is where older versions kept them
+    out["todos"] = {"items": [{"name": p.parent.name, "path": str(p)} for p in _files(pd / "sessions", "*/todos.json")]
+                    + [{"name": p.stem, "path": str(p)} for p in _files(pd / "todos", "*.json")]}
+    cps = [kept for d in (*(pd / "sessions").glob("*/checkpoints"), *(pd / "checkpoints").glob("*")) if (kept := _files(d, "**/*"))]
+    out["files"] = {"sessions_with_checkpoints": len(cps), "path": str(pd / "sessions"), "bytes": _size(p for kept in cps for p in kept)}
+    outs = _files(pd / "sessions", "*/outputs/**/*") + _files(pd / "outputs", "**/*")
+    out["outputs"] = {"count": len(outs), "path": str(pd / "sessions"), "bytes": _size(outs)}
     lib = library_dir(ws)
     copies = [p for p in lib.rglob("*") if p.is_file()] if lib.is_dir() else []
     out["library"] = {"copies": len(copies), "path": str(lib),
@@ -392,6 +393,7 @@ def _one(s: Any, n: int = 90) -> str:
 
 def render(inv: dict[str, Any], section: str | None = None, limit: int = 10) -> list[str]:
     """Plain-text lines for /library and ``axon library``."""
+    from axon.tools.base import plural
     L: list[str] = []
     def want(s: str) -> bool:
         return section in (None, s)
@@ -443,7 +445,7 @@ def render(inv: dict[str, Any], section: str | None = None, limit: int = 10) -> 
             L.append(f"  /{x['name']:<22} {x['scope']:<9} {_one(x['description'], 60)}")
     if want("memory"):
         s = inv["memory"]
-        head("Memory", f"{len(s['items'])} files · {len(s['events'])} changes" + typed_only(" · /memory"))
+        head("Memory", f"{len(s['items'])} saved · {len(s['events'])} changes" + typed_only(" · /memory"))
         for x in s["items"][:n]:
             L.append(f"  [{x['scope']}] {_one(x['title'], 70)}" + (f"\n      {x['path']}" if full else ""))
     if want("hooks"):
@@ -463,10 +465,10 @@ def render(inv: dict[str, Any], section: str | None = None, limit: int = 10) -> 
             L.append(f"  {x['name']}")
     if want("files"):
         f = inv["files"]
-        head("File history", f"{f['sessions_with_checkpoints']} sessions · {f['bytes'] // 1024} KB")
+        head("File history", f"{plural(f['sessions_with_checkpoints'], 'session')} · {f['bytes'] // 1024} KB")
     if want("outputs"):
         o = inv["outputs"]
-        head("Full tool outputs", f"{o['count']} files · {o['bytes'] // 1024} KB")
+        head("Full tool outputs", f"{plural(o['count'], 'file')} · {o['bytes'] // 1024} KB")
     if want("library"):
         s = inv["library"]
         head("Saved versions", f"{s['copies']} copies in {s['path']}")

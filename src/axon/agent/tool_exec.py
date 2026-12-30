@@ -19,6 +19,7 @@ from axon.agent.trace import (
 from axon.tools.base import ToolContext
 from axon.tools.registry import check_args
 from axon.permissions.engine import Decision as _Decision
+from axon.permissions.rules import PATH_ARG_KEYS
 from axon.runtime.asking import asking
 from axon.permissions import netproxy, sandbox
 from axon.providers.base import (
@@ -224,19 +225,17 @@ class ToolExecution:
             pass
 
     def _deliver_after_monitor(self, held: list[Any], tool_uses: list[ToolUseBlock], batch_nums: set[int]) -> None:
-        """Print a fan-out once the live monitor closes: the summary of this batch's subagents, then each Task
-        call with its result card, in the order the model asked for them. The subagents' own step-by-step events
-        were on screen in the monitor; the summary lists them again grouped by subagent (normal trace level and up)."""
+        """Print a fan-out once the live monitor closes: each Task call's block, in the order the model asked for them.
+        From the detailed trace level a table of this batch's subagents with all of their steps comes first."""
         tasks = [t for t in self.subagents.all_tasks() if t.index in batch_nums]
-        if tasks:
+        if tasks and int(getattr(self.renderer, "level", 1)) >= 2:
             try:
                 from axon.ui.render import render_subagent_dashboard
-                render_subagent_dashboard(tasks, step_events=[ev for ev in held if type(ev).__name__ == "SubagentStep"],
-                                          level=int(getattr(self.renderer, "level", 1)))
+                render_subagent_dashboard(tasks, step_events=[ev for ev in held if type(ev).__name__ == "SubagentStep"])
             except Exception:
                 pass
         order = {tu.id: i for i, tu in enumerate(tool_uses)}
-        quiet = ("SubagentEvent", "SubagentStep")     # the summary above covers these; a held retry is still shown
+        quiet = ("SubagentEvent", "SubagentStep")     # the blocks (or the table) cover these; a held retry is still shown
         rank = lambda ev: order.get(getattr(ev, "id", None) or getattr(ev, "tool_use_id", None), -1)  # noqa: E731
         for ev in sorted(held, key=rank):
             self._deliver(ev, show=type(ev).__name__ not in quiet, held=True)
@@ -245,6 +244,9 @@ class ToolExecution:
         if self.is_subagent or self.on_event is None:
             return False
         import sys
+        from axon.ui import fullscreen
+        if fullscreen.active() is not None:      # the calls' own blocks show the steps live, a click opens one
+            return False
         try:
             return bool(sys.stdin.isatty() and sys.stdout.isatty())
         except Exception:
@@ -281,7 +283,7 @@ class ToolExecution:
 
     def _cap_output(self, text: str, block: ToolUseBlock | None = None) -> str:
         """Shorten a tool output for the model. The complete output is never dropped: it is saved to
-        ``projects/<key>/outputs/<session>/<tool_use_id>.txt`` and referenced from the result."""
+        ``sessions/<session>/outputs/<number>-<tool>-<what>.txt`` and referenced from the result."""
         cap = tool_output.limit_for(self.settings, block.name if block is not None else "")
         saved_by_tool = (getattr(self, "_full_outputs", None) or {}).get(block.id, "") if block is not None else ""
         if saved_by_tool and tool_output.size(text) <= cap + 4096:
@@ -292,7 +294,12 @@ class ToolExecution:
                 if where:
                     raise StopIteration  # the tool already saved its complete output (e.g. Bash)
                 from axon import storage
-                name = f"{block.id}-{block.name}" if block is not None else f"output-{int(time.time() * 1000)}"
+                name = "output"
+                if block is not None:
+                    given = block.input if isinstance(block.input, dict) else {}
+                    what = next((given[k] for k in ("command", "path", "file_path", "pattern", "url", "query", "description")
+                                 if isinstance(given.get(k), str) and given[k]), "")
+                    name = f"{block.name} {what}"
                 saved = storage.save_full_output(self.settings.workspace,
                                                  str(getattr(self.session, "active_session_id", "") or ""), name, text)
                 if saved is not None:
@@ -375,6 +382,9 @@ class ToolExecution:
         if tool_name in WRITE_TOOLS and p.suffix == ".md" and p.name != "MEMORY.md" and not content.startswith("Error"):
             try:
                 from axon.agent.memory import auto_memory_dir
+                from axon.features import memory_files, memory_page
+                if memory_files.scope_of_path(self.settings.workspace, p) is not None:
+                    memory_page.refresh(self.settings.workspace)
                 if p.resolve().parent == auto_memory_dir(self.settings.workspace).resolve():
                     self._emit(MemoryLoadedEvent(path=str(p), reason="saved", message=p.stem.replace("-", " ")))
             except Exception:
@@ -474,6 +484,9 @@ class ToolExecution:
             return self._error_result(block, str(e))
 
         tool_input: dict[str, Any] = dict(block.input) if isinstance(block.input, dict) else {}
+        for key in PATH_ARG_KEYS:                          # the prompt names the scratch folder, a file tool needs its path
+            if "AXON_SCRATCH_DIR" in str(tool_input.get(key)):
+                tool_input[key] = self.permissions.with_scratch(str(tool_input[key]), str(tool_input[key]))
         hook_perm: str | None = None
         pre_context = ""
         pre = self._hook("PreToolUse", {"tool_name": tool.name, "tool_input": tool_input}, tool_use_id=block.id)

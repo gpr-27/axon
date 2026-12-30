@@ -39,6 +39,7 @@ def keys(monkeypatch):
 @pytest.fixture(autouse=True)
 def _isolate_history(monkeypatch):
     monkeypatch.setattr(ui_input, "_SESSION_HISTORY", [])
+    monkeypatch.setattr(ui_input, "_VIM_ENABLED", False)          # an earlier test may have turned it on
     monkeypatch.setattr(ui_input, "registered_slash_commands", lambda cwd=None: [])
     ui_input.set_prompt_agent(None)     # an agent left by an earlier test would bring its own project, with its own history
 
@@ -275,24 +276,47 @@ def test_paused_stops_and_resumes_listener(monkeypatch) -> None:
     assert not listener._thread
 
 
-def test_agent_panel_rows_list_main_and_running_agents_first():
+def test_the_list_under_the_prompt_has_main_and_what_runs():
     import time
     from types import SimpleNamespace as N
-    from axon.ui.statusline import agent_panel_rows
-    done = N(id="sub-1", status="completed", agent_type="explore", activity="", title="Scan", start_time=0, elapsed_s=40, tokens_consumed=900)
-    live = N(id="sub-2", status="running", agent_type="general-purpose", activity="Reading x.ts", title="", start_time=time.time() - 65,
+    from axon.ui.theme import strip_ansi
+    from axon.ui.work_list import WorkList
+    now = time.time()
+    done = N(id="sub-1", status="completed", agent_type="explore", activity="", title="Scan", start_time=now - 50, elapsed_s=40, tokens_consumed=900,
+             result_text="Three files.")
+    old = N(**{**vars(done), "id": "sub-0", "title": "Long ago", "start_time": now - 500})
+    live = N(id="sub-2", status="running", agent_type="general-purpose", activity="Reading x.ts", title="Fix the table", start_time=now - 65,
              elapsed_s=0, tokens_consumed=2500)
-    rows = agent_panel_rows(N(subagents=N(all_tasks=lambda: [done, live])), 100)
-    text = "\n".join(rows)
-    assert "1 agent running" in text and "main" in text and "2.5k" in text and "Reading x.ts" in text and "1m 05s" in text
-    assert "explore" not in text          # finished agents leave the roster
-    assert agent_panel_rows(N(subagents=N(all_tasks=lambda: [])), 100) == []
+    work = WorkList(N(subagents=N(all_tasks=lambda: [old, done, live])))
+    main, first, second = (strip_ansi(r) for r in work.rows(100))
+    assert main.startswith("  ● main ") and work.hits == {0: "", 1: "sub-2", 2: "sub-1"}
+    assert first.startswith("  ○ general-purpose  Fix the table · Reading x.ts") and first.endswith("1m 05s · ↓ 2.5k tokens")
+    assert second.startswith("  ○ explore          Scan · Three files.") and second.endswith("done · 40s")     # stays for a moment
+    assert all(len(strip_ansi(r)) <= 44 for r in work.rows(44)) and "tokens" not in strip_ansi(work.rows(44)[1])
+    assert WorkList(N(subagents=N(all_tasks=lambda: [old]))).rows(100) == []
+
+
+def test_a_long_list_moves_with_the_choice():
+    import time
+    from types import SimpleNamespace as N
+    from axon.ui.theme import strip_ansi
+    from axon.ui.work_list import WorkList
+    tasks = [N(id=f"sub-{i}", status="running", agent_type="explore", activity="", title=f"Part {i}", start_time=time.time() + i, elapsed_s=0,
+               tokens_consumed=0) for i in range(9)]
+    work = WorkList(N(subagents=N(all_tasks=lambda: tasks)))
+    text = "\n".join(strip_ansi(r) for r in work.rows(80, 4))
+    assert "Part 0" in text and "Part 3" in text and "Part 4" not in text and "5 more below" in text
+    for _ in range(9):
+        assert work.nav("down", True)
+    text = "\n".join(strip_ansi(r) for r in work.rows(80, 4))
+    assert "❯ ○ explore  Part 8" in text and "5 more above" in text and text.count("Part") == 4
 
 
 def test_footer_agent_selection_opens_feed_and_routes_replies():
     from types import SimpleNamespace as N
     from axon.agent.subagent import SubagentManager
     from axon.ui.footer import PinnedFooter
+    from axon.ui.theme import strip_ansi
     mgr = SubagentManager()
     task = mgr.register("Read x", title="Read x")
     task.add_entry("tool", "Read x.ts")
@@ -301,5 +325,5 @@ def test_footer_agent_selection_opens_feed_and_routes_replies():
     assert f.nav("down", draft_empty=True) and f.nav("enter", True)
     assert f.reply_to == task.id
     text = "\n".join(f.build(100))
-    assert "▸ Read x.ts" in text and f"[{task.id}]" in text
+    assert "▸ Read x.ts" in text and "Message general-purpose" in text and "── general-purpose · Read x ──" in strip_ansi(text)
     assert f.nav("esc", True) and f.reply_to is None

@@ -4,7 +4,8 @@ tip on the row under it.
 
 Everything comes from data Axon already has (the events the renderer receives, plus a few "waiting" marks
 placed around hooks, MCP calls and compaction). No model call, no extra request, nothing invented: when the
-state is not known the line only says which step the turn is on and for how long.
+state is not known the line only says which step the turn is on and for how long. This is the wording of the detailed trace
+level; the others show the running calls above the row, so there it is short ("thinking · ~1.9k tokens · 19s").
 
     waiting for claude-sonnet-4-5 via AgentRouter · 12s · no reply yet, the gateway may be buffering the answer; Esc stops it
     running Bash: Run the unit tests · 4s · step 3
@@ -80,7 +81,7 @@ class View:
     retry: RetryView | None = None
     waits: tuple[Wait, ...] = ()
     context_pct: float = 0.0
-    detail: bool = True      # say the step number and the token count too (off at the compact trace level)
+    detail: bool = True      # False: the running calls are drawn above the row, it only needs a word (compact, normal)
 
     @property
     def tokens(self) -> int:
@@ -132,7 +133,7 @@ def _model_name(v: View) -> str:
 def _tokens_text(tokens: int) -> str:
     if tokens <= 0:
         return ""
-    return f"~{tokens / 1000:.1f}k tokens so far" if tokens >= 1000 else f"~{tokens} tokens so far"
+    return f"~{tokens / 1000:.1f}k tokens" if tokens >= 1000 else f"~{tokens} tokens"
 
 
 def _http_reason(error: str) -> str:
@@ -228,8 +229,20 @@ def _subagent_lines(v: View, now: float) -> list[str]:
             _join("a subagent is running", secs(now - sub.t0))]
 
 
+def _short_lines(v: View, now: float) -> list[str]:
+    """The compact and normal trace levels: the running calls and subagents stand above the row with their own clocks,
+    so it says in a word what the model does and how long the turn has been going."""
+    turn = secs(now - v.turn_t0)
+    if v.tools:
+        return [_join(f"running {len(v.tools)} calls" if len(v.tools) > 1 else "working", turn)]
+    doing = {"thinking": "thinking", "writing": "writing",
+             "writing_call": f"writing a {_clip(v.writing_tool, 30) or 'tool'} call"}.get(v.phase, "working")
+    tokens = _tokens_text(v.tokens) if doing != "working" else ""
+    return [_join(doing, tokens, turn), _join(doing, turn)]
+
+
 def _tool_lines(v: View, now: float) -> list[str]:
-    step = f"step {v.step}" if v.step and v.detail else ""
+    step = f"step {v.step}" if v.step else ""
     tail = _join(secs(now - min(t.t0 for t in v.tools)), step)
     if len(v.tools) > 1:
         names = ", ".join(dict.fromkeys(_clip(t.name, 20) for t in v.tools))
@@ -251,7 +264,7 @@ def _model_lines(v: View, now: float) -> list[str]:
                     _join(f"waiting for {_model_name(v)}", waited, "no reply yet; Esc stops it"),
                     _join("waiting for the model", waited, "Esc stops it")]
         return [_join(f"waiting for {_who(v)}", waited), _join("waiting for the model", waited)]
-    tokens = _tokens_text(v.tokens) if v.detail else ""
+    tokens = f"{_tokens_text(v.tokens)} so far" if v.tokens else ""
     if v.phase == "thinking":
         return [_join(f"{_model_name(v)} is thinking", tokens, waited), _join("thinking", tokens)]
     if v.phase == "writing":
@@ -264,14 +277,18 @@ def _model_lines(v: View, now: float) -> list[str]:
 
 def _unknown_line(v: View, now: float) -> list[str]:
     age = secs(now - v.turn_t0) if v.turn_t0 else ""
-    return [_join(f"step {v.step}" if v.step and v.detail else "working", age)]
+    return [_join(f"step {v.step}" if v.step else "working", age)]
 
 
 def now_candidates(v: View, now: float) -> list[str]:
     """The "what is happening now" line, longest wording first. Never empty."""
     if v.retry is not None:
         return _retry_lines(v, now)
-    for lines in (_wait_lines(v, now), _subagent_lines(v, now) if v.subagents else [],
+    waits = _wait_lines(v if v.detail else replace(v, waits=tuple(w for w in v.waits if w.kind != "mcp_call")), now)
+    no_reply = v.phase == "waiting" and now - v.phase_t0 >= NO_REPLY_S and not v.tools
+    if not v.detail and not waits and not no_reply:
+        return _short_lines(v, now)
+    for lines in (waits, _subagent_lines(v, now) if v.subagents and v.detail else [],
                   _tool_lines(v, now) if v.tools else [], _model_lines(v, now)):
         if lines:
             return lines
@@ -317,7 +334,7 @@ class LiveStatus:
         self.subagents_of: Callable[[], list[SubView]] = self._running_subagents
         self.facts_of: Callable[[], TipFacts] = lambda: live_tips.facts_from_agent(self._agent_of())
         self.tips_enabled_of: Callable[[], bool] = self._tips_setting
-        self.detail_of: Callable[[], bool] = lambda: True    # the renderer: False at the compact trace level
+        self.detail_of: Callable[[], bool] = lambda: True    # the renderer: False at the compact and normal trace levels
         self.fallback_tip: Callable[[], str] | None = None
         self._lock = threading.RLock()
         self._picker = live_tips.TipPicker()
@@ -522,9 +539,9 @@ def current_why(tool_name: str) -> str:
 
 
 def explainers_enabled() -> bool:
-    """False when the user switched live status off (settings key liveStatus)."""
+    """False at the compact and normal trace levels, and when the user switched live status off (settings key liveStatus)."""
     live = _CURRENT
     try:
-        return live.enabled() if live is not None else True
+        return live.enabled() and live.detail_of() if live is not None else True
     except Exception:
         return True

@@ -143,14 +143,14 @@ CALLS = [
 ]
 
 
-def test_live_normal_level_draws_one_phased_card_per_call(capsys, tmp_path, monkeypatch):
+def test_live_normal_level_draws_one_block_per_call(capsys, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     out = strip_ansi(_live(capsys, "normal", CALLS))
-    assert "input   pytest -q \\" in out and "--maxfail 1" in out and "timeout" not in out     # the exact command
-    assert "run     ✗ failed · exit 1" in out and "output  1 failed in 0.1s" in out
-    assert "input   label:bug state:open" in out
-    assert "output  JSON object · 2 keys" in out
-    assert "✗ failed" in out and "output  File not found: nope.py" in out
+    assert "● Read  src/app.py · lines 1-3  3 lines" in out and "● Edit  src/app.py  +1 −1" in out
+    assert "● Bash  failed · exit 1" in out and "$ pytest -q \\" in out and "--maxfail 1" in out and "timeout" not in out     # the exact command
+    assert "1 failed in 0.1s" in out
+    assert "● github › search_issues  label:bug state:open" in out and '"total_count": 2,' in out
+    assert "● Read  nope.py  failed\n  ⎿  File not found: nope.py" in out
     assert "exact call" not in out and "exact result" not in out
 
 
@@ -186,9 +186,7 @@ def test_inspect_and_restored_views_draw_calls_like_the_live_view():
         t.record(ToolExecutionStart(id=f"c{i}", name=name, input=inp))
         t.record(ToolExecutionResult(id=f"c{i}", name=name, input=inp, content=out, is_error=err))
     t.finish("done", "end_turn")
-    card = strip_ansi(format_trace(t, "normal"))
-    assert "▣ TOOLS · 4 calls" in card
-    assert " 1 Bash" in card and "input   pytest -q" in card and "run     ✗ failed · exit 1" in card
+    assert "│   ● Bash  $ pytest -q \\" in strip_ansi(format_trace(t, "normal"))          # /inspect explains at every level
     text = strip_ansi(format_trace(t, "detailed"))
     assert "│   ● Bash  $ pytest -q \\" in text and "│       timeout  120" in text
     assert "│     ⎿  ✗ exit 1 · " in text
@@ -198,8 +196,7 @@ def test_inspect_and_restored_views_draw_calls_like_the_live_view():
             {"role": "assistant", "content": [{"type": "tool_use", "id": "m1", "name": MCP, "input": MCP_ARGS}]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "m1", "content": MCP_OUT}]}]
     cards = "\n".join(strip_ansi(r) for r in format_conversation_replay(msgs, width=96))
-    assert "github › search_issues  input   label:bug state:open" in cards
-    assert "input   label:bug state:open" in cards
+    assert "● github › search_issues  label:bug state:open" in cards
     replay = [strip_ansi(r) for r in format_conversation_replay(msgs, width=96, detail=2)]
     assert "│   ● github › search_issues  label:bug state:open" in replay
     assert "│       owner     acme" in replay and "│       per_page  5" in replay

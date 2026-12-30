@@ -117,14 +117,13 @@ def test_normal_level_shows_result_titles_and_points_to_the_rest(capsys):
     content = _search_output(results=6)
     _two_step_turn(content=content)
     out = _plain(capsys)
-    assert "6 results via DuckDuckGo" in out                      # the run line keeps the count
-    assert "output  Tool use with Claude, page 1" in out and "Tool use with Claude, page 2" in out
+    assert "6 results via DuckDuckGo" in out.splitlines()[2]       # on the header row
+    assert "⎿  Tool use with Claude, page 1" in out and "Tool use with Claude, page 2" in out
     assert "Snippet number" not in out and "exact result sent to the model" not in out
     pointer = re.search(r"… \+(\d+) more results · /output (\d+)", out)
     assert pointer, out
     assert int(pointer.group(1)) == 4
     assert get_tool_output(int(pointer.group(2)))[2] == content        # /output N gives the whole exact text
-    assert "→ 1 result (" in out and "goes to step 2" in out
 
 
 def test_exact_result_is_shown_and_cut_with_an_output_pointer(capsys):
@@ -164,14 +163,15 @@ def test_no_cost_line_in_the_middle_of_the_turn_at_normal_level(capsys):
 
 
 def test_end_of_turn_table_and_totals_follow_the_final_answer(capsys):
+    _two_step_turn("detailed")
+    out = _plain(capsys)
+    assert out.index("Tool use works by") < out.index("final answer written in step 2 by deepseek-v4-flash") < out.index("usage by step")
     _two_step_turn()
     out = _plain(capsys)
     rows = _squeezed(out)
-    answer = out.index("Tool use works by")
-    final = out.index("final answer written in step 2 by deepseek-v4-flash")
-    table = out.index("usage by step")
-    done = out.index("└ ✓ Done in 7.9s")
-    assert answer < final < table < done
+    assert "final answer written" not in out             # normal: the answer itself is the last thing said
+    done = out.index("  ✓ Done in 7.9s")
+    assert out.index("Tool use works by") < out.index("usage by step") < done
     assert "step model time in cached cache write out cost" in rows
     assert "1 deepseek-v4-flash 3.7s 32.5k 95% 1.4k 800 $0.0009" in rows
     assert "2 deepseek-v4-flash 3.7s 32.5k 95% - 800 $0.0009" in rows
@@ -250,8 +250,7 @@ def test_restored_view_shows_the_exact_text_and_the_same_summary(tmp_path: Path)
 
 def test_restored_normal_view_draws_the_same_cards_as_the_live_view(tmp_path: Path):
     out = strip_ansi("\n".join(format_session_history(_session(tmp_path), width=100)))
-    assert "▣ TOOLS · 1 call" in out and "WebSearch  input" in out and "exact call" not in out
-    assert out.count("Let me search the docs first.") == 1                                # above the card, not in it again
-    assert "output  Tool use with Claude, page 1" in out and re.search(r"… \+4 more results · /transcript", out)
-    assert "→ 1 result (" in out and "goes to step 2" in out
-    assert out.index("▍ ANSWER") < out.index("▣ TOOLS") < out.index("usage by step")      # the model wrote text, then called
+    assert '● WebSearch  "Anthropic Claude tool use API documentation"  6 results via DuckDuckGo' in out and "exact call" not in out
+    assert out.count("● Let me search the docs first.") == 1
+    assert "⎿  Tool use with Claude, page 1" in out and re.search(r"… \+4 more results · /transcript", out)
+    assert out.index("● Let me search") < out.index("● WebSearch") < out.index("usage by step")      # the model wrote text, then called

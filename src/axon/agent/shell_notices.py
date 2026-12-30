@@ -87,22 +87,30 @@ def push(target: Any, text: str, sender: str, quiet: bool = False) -> Any:
     return item
 
 
+def name_of(shell: Any, limit: int = 80) -> str:
+    """'"Build the project" (bash_1)': what the model called it, or the command itself, and its id."""
+    return f'"{defused(one_line(shell.title or shell.command, limit))}" ({shell.id})'
+
+
 def how_it_ended(shell: Any) -> str:
     code = shell.proc.returncode
     if shell.stopped_by:
-        return f"stopped by {shell.stopped_by}"
+        return f"was stopped by {shell.stopped_by}"
     if code is not None and code < 0:
         try:
             import signal
-            return f"killed by {signal.Signals(-code).name}"
+            return f"was killed by {signal.Signals(-code).name}"
         except (ValueError, AttributeError):
             pass
-    return f"exit code {code}"
+    return f"failed with exit code {code}" if code else "finished"
 
 
 def end_text(shell: Any) -> str:
+    """The first line is a sentence: the person reads it too (tool_cards.notice_rows)."""
     took = age((shell.ended_at or time.time()) - shell.started)
-    head = f"[Background command {shell.id} ended: {how_it_ended(shell)} after {took}: {defused(one_line(shell.command))}]"
+    head = f"[Background command {name_of(shell)} {how_it_ended(shell)} after {took}]\nExit code: {shell.proc.returncode}"
+    if shell.title:
+        head += f"\nCommand: {defused(one_line(shell.command))}"
     if shell.logged:
         where = f"Full output: {shell.log_path}"
     elif shell.log_path and shell.log_cut:
@@ -116,6 +124,9 @@ def end_text(shell: Any) -> str:
 
 def command_ended(shell: Any) -> None:
     """Called once, from the shell's own thread. Says nothing when the lead already saw the end, or left that session."""
+    if shell.lead is not None:
+        from axon.session import guide
+        guide.note(shell.lead)            # without a terminal nothing else looks until the next turn
     with shell.notice_lock:
         if shell.told:
             return

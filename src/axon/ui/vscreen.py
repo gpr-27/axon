@@ -20,6 +20,7 @@ from axon import platform as plat
 TOKEN_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;:?<>=]*[ -/]*[@-~]|\x1b[()][A-Za-z0-9]|\x1b[^\[\]()]"
                       r"|[\x00-\x1a\x1c-\x1f\x7f]|[^\x00-\x1f\x7f]+")
 _FOR_TERMINAL = re.compile(r"\x1b\](?:0|2|9|777;notify);")       # window title and desktop notifications
+_ROW_TAG = re.compile(r"\x1b\]axon-row;(\d+)\x07")                 # written by the spinner, see render._row_tag
 _PARTIAL_RE = re.compile(r"\x1b(?:\[[0-9;:?<>=]*[ -/]*|\][^\x07\x1b]{0,4096}\x1b?|[()]?)$")
 
 MAX_ROWS = 20_000        # rows kept; the oldest go first (the session file still has everything)
@@ -206,6 +207,7 @@ class Page:
         self._tag_of, self._is_live = tag_of, is_live
         self._control = control     # gets what is meant for the terminal itself (title, bell, notifications)
         self._saved = (0, 0)
+        self._live_tag: int | None = None     # the entry the live row being written belongs to (render._row_tag)
         self._pending = ""
         self._frozen = 0
 
@@ -230,6 +232,7 @@ class Page:
         elif c == "\n":
             self.row += 1
             self.col = 0
+            self._live_tag = None
             self._ensure_row()
         elif c == "\r":
             self.col = 0
@@ -245,6 +248,15 @@ class Page:
     def _forward(self, tok: str) -> None:
         if self._control is not None:
             self._control(tok)
+
+    def remove(self, lines: list[Line]) -> None:
+        """Take rows out again (a question that has been answered)."""
+        gone = {id(ln) for ln in lines}
+        self.row -= sum(id(ln) in gone for ln in self.lines[:self.row])
+        self._frozen -= sum(id(ln) in gone for ln in self.lines[:self._frozen])
+        self.lines = [ln for ln in self.lines if id(ln) not in gone]
+        self.version += 1
+        self._ensure_row()
 
     def _ensure_row(self) -> None:
         while self.row >= len(self.lines):
@@ -264,7 +276,8 @@ class Page:
         cells = _char_cells(text, self.style)
         if not cells:
             return
-        tag, live = self._tag_of(), self._is_live()
+        live = self._is_live()
+        tag = self._live_tag if live else self._tag_of()
         i = 0
         while i < len(cells):
             if self.col >= self.cols:          # past the right edge: the row continues below
@@ -280,7 +293,7 @@ class Page:
             had = line.blank
             row = line.edit()
             if had or line.tag is None:
-                line.tag = None if live else tag
+                line.tag = tag
             line.live = live
             line.width = self.cols
             if len(row) < self.col:
@@ -298,6 +311,8 @@ class Page:
         if tok.startswith("\x1b]"):
             if tok.startswith("\x1b]8;"):
                 self.style = _set_link(self.style, _osc_link(tok))
+            elif (m := _ROW_TAG.match(tok)):
+                self._live_tag = int(m.group(1))
             elif _FOR_TERMINAL.match(tok):       # the rest (clipboard, colours, files) is never sent on: it may be a program's output
                 self._forward(tok)
             return

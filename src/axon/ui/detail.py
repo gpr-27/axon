@@ -52,6 +52,7 @@ class DetailScreen:
         self.body = list(body)
         self.index = max(0, min(index, len(self.items) - 1)) if self.items else 0
         self.offset = 0
+        self._items_at = 0             # the row of the first action, for a click
         self._live = LiveFrame()
         self._result: SelectItem | None = None
         self._done = False
@@ -81,6 +82,7 @@ class DetailScreen:
             if below:
                 lines.append(f"  {DARK_SLATE}↓ {below} more line{'s' if below != 1 else ''} (PgDn){RST}")
             lines.append(f"  {DARK_SLATE}{'─' * width}{RST}")
+        self._items_at = len(lines)
         label_width = max((plat.str_width(item.label) for item in self.items), default=0)
         for position, item in enumerate(self.items):
             selected = position == self.index
@@ -101,6 +103,11 @@ class DetailScreen:
 
     def handle(self, key: str) -> None:
         count = len(self.items)
+        if key.startswith(plat.CLICK_PREFIX):
+            at = int(key.split(":")[1]) - self._items_at
+            if not 0 <= at < count:
+                return
+            self.index, key = at, "enter"
         if key in ("esc", "ctrl-c", "q"):
             self._done = True
         elif key == "enter":

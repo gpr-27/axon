@@ -44,11 +44,15 @@ def test_format_trace_detailed_thinking_is_sanitized():
 
 def test_tool_card_thinking_and_options_are_sanitized():
     from axon.ui import tool_cards
-    rows = tool_cards.thinking_rows(1.0, f"think {EVIL}", 80) + [tool_cards.thinking_line(1.0, f"x {EVIL}", 80)]
-    assert all(_clean_of_injection(r) for r in rows)
+    assert all(_clean_of_injection(r) for r in tool_cards.thinking_rows(f"think {EVIL}", 80))
     assert _clean_of_injection(" ".join(tool_cards.input_options("mcp__x__y", {"q": "a", f"k{EVIL}": f"v{EVIL}"})))
-    call = tool_cards.CardCall(number=1, name="Grep", inp={"pattern": "x"}, why=f"because {EVIL}", why_source="model-text")
-    assert _clean_of_injection(tool_cards.choose_text(call))
+    for name, inp in (("Bash", {"command": f"ls {EVIL}", "description": f"List {EVIL}"}), ("Task", {"prompt": f"p {EVIL}", "description": f"d {EVIL}"}),
+                      ("Write", {"path": f"a{EVIL}.py", "content": f"x {EVIL}"}), ("mcp__x__y", {f"k{EVIL}": f"v{EVIL}"})):
+        for state in ("queued", "running", "done", "stopped"):
+            for full in (False, True):
+                call = tool_cards.CardCall(name, inp, content=f"out {EVIL}", state=state, notes=[f"hook blocked {EVIL}"])
+                assert _clean_of_injection("\n".join(tool_cards.call_rows(call, 80, full=full))), (name, state, full)
+    assert _clean_of_injection("\n".join(tool_cards.notice_rows(f"[Background command {EVIL}]\n{EVIL}", 80)))
 
 
 def test_edit_diff_card_is_sanitized():

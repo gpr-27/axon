@@ -33,10 +33,10 @@ def _session(tmp_path: Path) -> Path:
 
 def test_earlier_turns_keep_thinking_tool_calls_and_outputs_after_compaction(tmp_path: Path) -> None:
     out = strip_ansi("\n".join(format_session_history(_session(tmp_path), width=90)))
-    assert "Turn 1" in out and "Turn 2" in out
+    assert "› find the handler" in out and "› now run the tests" in out
     assert "The handler is probably in app.py." in out          # thinking of an old turn
-    assert "Grep  input" in out and "src/app.py" in out and "def handle(x)" in out   # its tool call and output
-    assert "▎ It is in app.py." in out and "▎ All 5 tests pass." in out
+    assert '● Grep  "def handle"' in out and "src/app.py" in out and "def handle(x)" in out   # its tool call and output
+    assert "● It is in app.py." in out and "● All 5 tests pass." in out
     assert "context compacted" in out                            # the compaction is shown, nothing hidden
     assert "replied in" not in out                               # usage is shown once, at the end of the turn
     table = [" ".join(r.strip("│ ").split()) for r in out.splitlines()]
@@ -48,7 +48,7 @@ def test_row_tags_follow_tool_blocks(tmp_path: Path) -> None:
     tags: list = []
     rows = format_session_history(_session(tmp_path), width=90, row_tags=tags, tool_tags={"t1": 42})
     assert len(tags) == len(rows)
-    grep_rows = [i for i, r in enumerate(rows) if "Grep  input" in strip_ansi(r)]
+    grep_rows = [i for i, r in enumerate(rows) if "● Grep  " in strip_ansi(r)]
     assert grep_rows and tags[grep_rows[0]] == 42
 
 
@@ -80,3 +80,16 @@ def test_restored_step_shows_what_the_live_step_showed(tmp_path: Path) -> None:
     assert "includes 1 tool result from step 1 (10.6 KB · ~2.9k tokens)" in out
     assert "✓ Write hi1.txt · 1 lines · 10,900 bytes · ~2.9k tok" in out   # the tool call fed into the step
     assert "thought for 0.2s" in out and "thought for 0.0s" in out
+
+
+def test_what_checked_the_changes_stands_under_the_footer(tmp_path: Path) -> None:
+    path = _session(tmp_path)
+    store = SessionStore(tmp_path, session_dir=tmp_path / "sessions")
+    store.open(path.parent.name)
+    store.append("verification", {"state": "unchecked", "text": "Changed 1 file, not checked: no check ran."})
+    store.append("turn_end", {"stop_reason": "end_turn", "duration_s": 1.5})
+    store.append("user_message", {"role": "user", "content": "thanks"})
+    rows = [strip_ansi(r) for r in format_session_history(path, width=90)]
+    at = rows.index("  Changed 1 file, not checked: no check ran.")
+    assert "✓ Done" in rows[at - 2] and rows[at - 1] == rows[at + 1] == ""
+    assert sum("not checked" in r for r in rows) == 1

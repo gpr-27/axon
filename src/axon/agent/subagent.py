@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator
 from axon import interruptible
 from axon.agent import budget_pause, evidence, shell_notices
 from axon.agent.child_guard import ChildPermissions
-from axon.agent.state import Conversation, StopSafeLock, record_usage
+from axon.agent.state import TASK_TOOLS, Conversation, StopSafeLock, record_usage
 from axon.errors import ToolError
 from axon.providers.base import Usage
 
@@ -68,7 +68,7 @@ _EXCLUDED_FOR_SUBAGENTS = {"Task", "StopSubagent", "EnterPlanMode", "ExitPlanMod
 # What a background subagent keeps of the built-in tools (it also keeps every MCP tool). Ls, CodeSearch, MultiEdit,
 # Patch and BashOutput/KillShell are Axon's own forms of tools on that list (Glob/Grep, Edit, Monitor/TaskStop).
 BACKGROUND_TOOLS = frozenset({"Read", "Grep", "Glob", "LSP", "Bash", "PowerShell", "Edit", "Write", "NotebookEdit", "WebFetch",
-                              "WebSearch", "TodoWrite", "Skill", "ToolSearch", "EnterWorktree", "ExitWorktree", "Monitor",
+                              "WebSearch", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList", "Skill", "ToolSearch", "EnterWorktree", "ExitWorktree", "Monitor",
                               "TaskStop", "SendMessage", "Artifact", "SubagentHandback",
                               "Ls", "CodeSearch", "MultiEdit", "Patch", "BashOutput", "KillShell"})
 # Session-scoped definitions from `axon --agents '<json>'` (rank above project and user files).
@@ -623,6 +623,7 @@ class SubagentTask:
     resumes: int = 0          # turn-level resumes after a provider error (work kept, run continued)
     live_agent: Any = field(default=None, repr=False, compare=False)   # the running sub-Agent (None once finished)
     name: str = ""            # addressable name given by the delegating agent (SendMessage `to`)
+    owner: str = ""           # the name it owns tasks under in the shared list
     background: bool = False  # started with run_in_background (its report arrives as a message)
     stopped: bool = False     # stopped before it finished
     stopped_by: str = ""      # user | lead | axon (its session was closed): one the user stopped only the user resumes
@@ -651,6 +652,9 @@ class SubagentTask:
     reporting: bool = False   # its background thread has not handed over the report yet
     starting: bool = False    # its thread is running but it cannot be interrupted or messaged yet
     inbox: list[tuple[str, str, str]] = field(default_factory=list)   # (text, origin, sender) sent before it could read
+    received: list[tuple[str, str]] = field(default_factory=list)     # (who, text) of every message sent to it, for its view
+    calls: dict[str, tuple[float, float | None]] = field(default_factory=dict)      # call id -> (when it began, seconds it took)
+    fresh: dict[str, tuple[str, bool]] = field(default_factory=dict)  # results of this step: they join the conversation together
 
     def add_log(self, msg: str) -> None:
         self.live_logs.append(msg)
@@ -664,6 +668,16 @@ class SubagentTask:
         self.timeline.append(entry)
         if len(self.timeline) > 300:
             del self.timeline[:50]
+
+
+def _list_owner(manager: Any, task: Any) -> str:
+    """The name *task* owns tasks under: its own name, or its id when it has none or another agent runs under it."""
+    name = task.name
+    if not name or name.lower() in ("lead", "main") or any(
+            t is not task and t.index < task.index and t.name == name and t.status in ("running", "queued")
+            for t in manager.all_tasks()):
+        return task.id
+    return name
 
 
 class SubagentManager:
@@ -805,6 +819,7 @@ class SubagentManager:
             if origin == "user":
                 task.user_request = f"{task.user_request}\n{text}".strip()
             from axon.agent.loop import STEER_STATE_TEXT
+            task.received.append(("main" if who == "lead" else who, text))
             task.add_entry("note", f"{who}: {text}")
             task.add_entry("note", STEER_STATE_TEXT.get(state, STEER_STATE_TEXT["next_step"]))
             return task
@@ -1286,7 +1301,7 @@ def _match_tools(reg: Any, patterns: list[str], *, allowlist: bool = False) -> s
                 whole_server = pat.count("__") == 1 or not allowlist
                 out |= {n for n in names if n == pat or (whole_server and n.startswith(pat + "__"))}
         else:
-            out |= {t.name for t in reg.subset(names=[pat]).all_tools()}
+            out |= {t.name for t in reg.subset(names=[pat, *(TASK_TOOLS if pat == "TodoWrite" else ())]).all_tools()}
     return out
 
 
@@ -1820,6 +1835,7 @@ def run_subagent(
         task.first_background = bool(task.background or background_tools)
     task.color = agent_def.color or ""
     task.isolation = iso
+    task.owner = _list_owner(parent.subagents, task)
     started = time.time()
     calls_before, tokens_before = task.tool_calls, task.tokens_consumed if task.runs > 1 else 0
     asked = prompt
@@ -1831,6 +1847,8 @@ def run_subagent(
         whoever hears that it ended can already open the report. *counted*: the usage the task shows as its tokens."""
         here = parent.subagents.holds(task)
         if phase == "end":
+            if here and (todos := getattr(parent, "todos", None)) is not None:
+                todos.release(task.owner)          # what it did not finish is free again
             parent.subagents.settle(task, time.time() - started, calls_before, tokens_before, counted)
             if status in ("error", "cancelled"):
                 task.error_msg = result_text
@@ -1933,7 +1951,13 @@ def run_subagent(
                    input_tokens=int(getattr(u, "input", 0) or 0), output_tokens=int(getattr(u, "output", 0) or 0))
         elif isinstance(event, ToolExecutionStart):
             pending_args[event.id] = _short_args(event.input)
+            task.calls[event.id] = (time.time(), None)
+        elif isinstance(event, ToolExecutionResult):
+            task.fresh[event.id] = (str(event.content or ""), bool(event.is_error))
+        elif isinstance(event, LLMCallStart):
+            task.fresh.clear()
         elif isinstance(event, ToolTiming):
+            task.calls[event.id] = (event.started_at, event.duration_s)
             args_txt = pending_args.pop(event.id, "")
             nested("tool", name=event.name,
                    summary=(f"{args_txt} -> " if args_txt else "") + f"{event.lines} lines · ~{event.est_tokens} tok",
@@ -2106,6 +2130,7 @@ def run_subagent(
         budget_pause.add_child(parent, sub_agent)
         sub_agent.subagents = parent.subagents      # siblings can reach each other with SendMessage
         sub_agent.subagent_task = task
+        sub_agent.todos = parent.todos              # one task list: the lead's
         task.evidence_of = (sub_agent, parent)     # its facts go to the lead with its report
         if resume is not None and getattr(resume.conversation, "messages", None):
             sub_agent.conversation = Conversation(list(resume.conversation.messages))
@@ -2522,8 +2547,9 @@ def _deliver_report(parent: Any, task: SubagentTask, report: str) -> None:
     task.report_to = None
     reader = getattr(to, "subagent_task", None)
     main = _main_agent(parent)
-    word = {"failed": "failed", "stopped": "stopped"}.get(outcome_of(task.status), "finished")
-    text = f"[Background subagent {task.id} ({task.title}) {word}]\n{report}"
+    word = {"failed": "failed", "stopped": "was stopped", "step limit": "stopped at its step limit"}.get(outcome_of(task.status), "finished")
+    name = shell_notices.defused(shell_notices.one_line(task.title, 80))
+    text = f'[Background subagent "{name}" ({task.id}) {word} after {shell_notices.age(task.elapsed_s)}]\n{report}'
     if reader is not None and parent.subagents.send(reader.id, text, origin="agent", sender=task.id) is not None:
         return
     if task.stopped and task.stopped_by == "lead":
@@ -2944,6 +2970,8 @@ def _restore_saved_runs(agent: Any, parent_sess: str) -> None:
         task.error_msg = str(d.get("error") or "") or task.error_msg
         if task.status in ("running", "queued"):
             task.status, task.error_msg = "error", "Axon was closed before it finished"
+            if (todos := getattr(agent, "todos", None)) is not None:
+                todos.release(_list_owner(agent.subagents, task))
         if task.status == "cancelled":
             task.error_msg = stopped_words(task.stopped_by)
         task.runs = int(d.get("runs") or 1)

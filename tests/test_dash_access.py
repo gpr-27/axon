@@ -321,7 +321,7 @@ def test_a_phone_cannot_sign_others_out(srv):
 def test_the_secret_file_is_private_and_holds_no_link(srv, tmp_path):
     import os
     link = srv.token
-    f = tmp_path / "home" / "dashboard-secret.json"
+    f = tmp_path / "home" / "state" / "dashboard-secret.json"
     text = f.read_text("utf-8")
     assert link not in text and srv.cookie not in text
     if os.name != "nt":

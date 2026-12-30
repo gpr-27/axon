@@ -4,6 +4,7 @@ Monitor: wait until a background shell prints a line matching a regex, or exits,
 """
 from __future__ import annotations
 
+import itertools
 import re
 import threading
 import time
@@ -24,6 +25,9 @@ WATCH_GAP_S = 10.0          # at least this long between two notices of one watc
 WATCH_MAX_NOTICES = 12      # then the watch ends: a noisy log is for BashOutput
 WATCH_LINES = 20            # lines shown in one notice; the rest are counted
 MAX_WATCHES = 8
+KEPT_WATCHES = 50           # ended ones /tasks still lists
+KEPT_LINES = 200
+_ids = itertools.count(1)
 
 
 class Watch:
@@ -38,6 +42,8 @@ class Watch:
             self.pos = max(shell.stream.read_at, shell.stream.base)      # what the agent has not read yet
         self.partial, self.lines, self.more, self.sent = "", [], 0, 0
         self.item: Any = None
+        self.id, self.started, self.ended_at = f"watch_{next(_ids)}", time.time(), 0.0
+        self.ended, self.stopped_by, self.output = "", "", []        # why it stopped, and every line it passed on
         self.thread = threading.Thread(target=self.run, daemon=True, name=f"watch-{shell.id}")
 
     def _read(self, last: bool) -> None:
@@ -61,11 +67,12 @@ class Watch:
     def _send(self, note: str = "") -> None:
         count = len(self.lines) + self.more
         what = f"{count} new line{'s' if count != 1 else ''}" if count else "no more lines"
-        text = f"[Background watch on {self.shell.id}: {what}{note}: {shell_notices.defused(shell_notices.one_line(self.shell.command, 80))}]"
+        text = f"[Background watch on {shell_notices.name_of(self.shell)}: {what}{note}]"
         if self.lines:
             text += "\n" + shell_notices.fenced("\n".join(self.lines))
             if self.more:
                 text += f"\n({self.more} more not shown; BashOutput(shell_id={self.shell.id!r}) has them)"
+        self.output = (self.output + self.lines)[-KEPT_LINES:]
         if self.lead is not None and shell_notices.session_id(self.lead) == self.session_id:
             self.item = shell_notices.deliver(self.agent, self.lead, text, self.shell.id)
             self.sent += 1
@@ -74,7 +81,19 @@ class Watch:
     def _unread(self) -> bool:
         return self.item is not None and any(it is self.item[1] for it in list(self.item[0].items))
 
+    def stop(self, by: str = "") -> None:
+        self.stopped_by = by
+        self.ended = self.ended or (f"stopped by {by}" if by else "stopped")
+        self.stopped.set()
+
     def run(self) -> None:
+        try:
+            self._follow()
+        finally:
+            self.ended_at = time.time()
+            self.ended = self.ended or "stopped"
+
+    def _follow(self) -> None:
         deadline = time.monotonic() + self.seconds
         first, last_sent = 0.0, -WATCH_GAP_S
         while not self.stopped.wait(0.1):
@@ -91,12 +110,14 @@ class Watch:
             # A notice nobody has read yet holds the next one back: the lines gather instead.
             if first and now - first >= WATCH_SETTLE_S and now - last_sent >= WATCH_GAP_S and not self._unread():
                 if self.sent >= WATCH_MAX_NOTICES - 1:
+                    self.ended = "stopped: it matched too much"
                     self._send("; the watch stops here, it matches too much")
                     return
                 self._send()
                 first, last_sent = 0.0, now
         if self.stopped.is_set():
             return
+        self.ended = "the command still runs, the watch reached its time limit" if self.shell.proc.poll() is None else "the command ended"
         if self.shell.proc.poll() is None:
             self._send(f"; the watch ended at its {self.seconds}s deadline, the command still runs")
         elif self.lines:
@@ -104,6 +125,7 @@ class Watch:
 
 
 _watches: dict[tuple[int, str], Watch] = {}
+history: list[Watch] = []        # oldest first, ended ones included
 _watch_lock = threading.Lock()
 
 
@@ -115,10 +137,12 @@ def start_watch(shell: Any, agent: Any, rx: re.Pattern[str] | None, seconds: int
                 del _watches[key]
         key = (id(agent), shell.id)
         if key in _watches:
-            _watches[key].stopped.set()
+            _watches[key].stop()
         elif len(_watches) >= MAX_WATCHES:
             raise ToolError(f"{MAX_WATCHES} watches already run; wait for one to end.")
         watch = _watches[key] = Watch(shell, agent, rx, seconds)
+        history.append(watch)
+        del history[:-KEPT_WATCHES]
     watch.thread.start()
     return watch
 

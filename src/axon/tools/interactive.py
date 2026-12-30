@@ -161,7 +161,7 @@ def _ask_one(q: dict[str, Any], index: int, total: int) -> list[str] | None:
         cur = sel.current()
         if cur is None:
             return False
-        if cur.value == "__other__" and key == "enter":
+        if cur.value == "__other__" and key in ("enter", " "):
             text = sel.prompt_line("Your answer: ")
             if text:
                 sel.finish(("other", text))
@@ -177,9 +177,12 @@ def _ask_one(q: dict[str, Any], index: int, total: int) -> list[str] | None:
         return False
 
     title = q["header"] or "Question"
-    sub = f"{index}/{total}" if total > 1 else ""
+    sub = f"question {index} of {total}" if total > 1 else ""
     footer = "↑↓ move · space toggle · enter confirm · esc cancel" if multi else None
     sel = Selector(items, title=f"{title}: {q['question']}", subtitle=sub, footer=footer, on_key=on_key)
+    sel.whole_hints = True
+    if multi:
+        sel.click_key = " "
     with live_status.waiting("user", what="your answer"), decision_help.shown(decision_help.question_lines(q, index, total)):
         res = sel.run()
     if res is None:

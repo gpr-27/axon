@@ -135,7 +135,7 @@ def test_in_flight_ptw_detection(mock_agent: Agent):
 
 
 def test_renderer_tool_plan_and_invocation(capsys):
-    """Normal level: the plan line, each call with its arguments, and permission decisions."""
+    """Normal level: one block per call, in the order the model made the calls."""
     from axon.agent.trace import PermissionDecisionEvent
 
     renderer = Renderer(trace_level="normal")
@@ -149,17 +149,16 @@ def test_renderer_tool_plan_and_invocation(capsys):
         ToolUseBlock(id="call_03_bash", name="Bash", input={"command": "echo 'hello from bash'"}),
     ]
     renderer.on_event(ToolBatchStart(total_count=3, tools=tools, user_prompt="Test tool calling", mode="bypass"))
-    assert strip_ansi(capsys.readouterr().out) == ""           # normal level: the TOOLS header comes with the first card
+    assert strip_ansi(capsys.readouterr().out) == ""           # waiting calls are in the live rows, not in the scrollback
 
     renderer.on_event(ToolExecutionStart(id="call_03_bash", name="Bash", input={"command": "echo 'hello from bash'"}, mode="bypass"))
     renderer.on_event(PermissionDecisionEvent(id="call_03_bash", tool="Bash", outcome="allow", reason="bypass mode", source="mode"))
-    assert strip_ansi(capsys.readouterr().out) == ""            # a card is drawn once its result is in
+    assert strip_ansi(capsys.readouterr().out) == ""            # a block is printed for good once its result is in
     for tid in ("call_00_doc", "call_01_ls"):
         renderer.on_event(ToolExecutionStart(id=tid, name="Ls", input={}, mode="bypass"))
         renderer.on_event(ToolExecutionResult(id=tid, name="Ls", input={}, content="x"))
     renderer.on_event(ToolExecutionResult(id="call_03_bash", name="Bash", input={}, content="hello from bash"))
     bash_out = strip_ansi(capsys.readouterr().out)
-    assert "▣ TOOLS · 3 calls · one after another" in bash_out
-    assert "input   echo 'hello from bash'" in bash_out and "output  hello from bash" in bash_out
-    assert "auto-allowed" not in bash_out          # routine bypass-mode approvals are hidden at normal level
+    assert bash_out.endswith("● Bash  $ echo 'hello from bash'\n  ⎿  hello from bash\n") and bash_out.count("● ") == 3
+    assert "allowed" not in bash_out               # routine bypass-mode approvals are hidden at normal level
 

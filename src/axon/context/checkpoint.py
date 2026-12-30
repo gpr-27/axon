@@ -96,7 +96,8 @@ def ref_text(ref: dict[str, Any] | None) -> str:
 
 def agent_state(agent: Any) -> dict[str, Any]:
     """What only the agent knows: todos, goal, permission mode and the rules granted for this session."""
-    todos = [{"content": t.content, "status": t.status} for t in getattr(getattr(agent, "todos", None), "items", None) or []]
+    todos = [{"id": t.id, "content": t.content, "status": t.status, **({"owner": t.owner} if t.owner else {})}
+             for t in getattr(getattr(agent, "todos", None), "items", None) or []]
     rules = [f"{e.kind} {e.rule}" for e in getattr(getattr(agent, "permissions", None), "session_rules", None) or []]
     return {"workspace": str(getattr(agent.settings, "workspace", "") or ""), "mode": str(getattr(agent.settings, "mode", "") or ""),
             "rules": rules, "todos": todos, "goal": str(getattr(agent, "active_goal", "") or "")}
@@ -468,7 +469,9 @@ def render(ckpt: dict[str, Any], budget: int, *, prompt_follows: bool = True, sk
     section("State when this was written", state)
     mark = {"completed": "[x]", "in_progress": "[>]"}
     todos = sorted(ckpt.get("todos") or [], key=lambda t: t.get("status") != "completed")        # open ones last: they are kept first
-    section("Todo list when this was written", _fit([f"- {mark.get(t['status'], '[ ]')} {t['content']}" for t in todos], int(budget * 0.1),
+    section("Todo list when this was written", _fit([f"- {mark.get(t['status'], '[ ]')} {t['content']}"
+                                  + (f" (task #{t['id']}{', ' + t['owner'] if t.get('owner') else ''})" if t.get("id") else "")
+                                  for t in todos], int(budget * 0.1),
                                                     "- ({n} more, mostly done)"))
     files = ckpt.get("files") or []
     section("Files edited", _fit([f"- {f['path']}{ref(f)}" for f in files if f.get("edited")], int(budget * 0.1), "- ({n} more)"))

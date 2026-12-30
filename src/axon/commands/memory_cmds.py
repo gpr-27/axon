@@ -1,6 +1,8 @@
 """Memory & project commands: /memory /learn #quick-memory /init /prompt /optimize."""
 from __future__ import annotations
 
+import contextlib
+import functools
 import json
 import os
 import re
@@ -15,7 +17,7 @@ from axon.commands.common import (
     typed_only,
 )
 from axon.commands.registry import CommandResult, command
-from axon.ui.theme import BOLD, CYAN, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE
+from axon.ui.theme import BOLD, CYAN, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, term_width
 
 CAT = "Memory & Project"
 
@@ -36,6 +38,12 @@ def _short(p: Any) -> str:
     s = str(p)
     home = str(Path.home())
     return "~" + s[len(home):] if s.startswith(home + os.sep) else s
+
+
+def _place(ws: Path, p: Any) -> str:
+    """A path short enough for one row."""
+    from axon.ui.diff_view import short_path
+    return short_path(str(p), Path(ws))
 
 
 def _age(updated: str) -> str:
@@ -105,6 +113,17 @@ def add_memory(agent: Any, text: str, scope: str, distill: bool) -> None:
     _reload(agent)
 
 
+def _in_chat(fn: Any) -> Any:
+    """What this command saves, changes or deletes is noted with the chat it was typed in."""
+    @functools.wraps(fn)
+    def run(agent: Any, *a: Any, **k: Any) -> Any:
+        from axon.features.memory_history import writing_as
+        from axon.session.guide import chat_id
+        with writing_as("user (/memory)", chat_id(agent)):
+            return fn(agent, *a, **k)
+    return run
+
+
 def _reload(agent: Any) -> None:
     if hasattr(agent, "reload_memory"):
         try:
@@ -113,6 +132,7 @@ def _reload(agent: Any) -> None:
             pass
 
 
+@_in_chat
 def quick_memory(agent: Any, text: str) -> Any:
     """``#text`` shortcut: save a note to project memory (``#global text`` for user memory)."""
     from axon.commands.registry import CommandResult
@@ -129,7 +149,8 @@ def quick_memory(agent: Any, text: str) -> Any:
     return CommandResult(handled=True)
 
 
-MEMORY_USAGE = """/memory                       every scope at a glance: global, project, local, repo notes, auto memory
+MEMORY_USAGE = """/memory                       what Axon remembers here, the instructions you wrote, and what you can do with them
+/memory all                   every memory of every project (also as a page: ~/.axon/MEMORIES.md)
 /memory show <scope>          read one (scope = global|project|local|repo|auto)
 /memory add <scope> <text>    append a line (global=~/.axon/AXON.md, project=AXON.md, local=AXON.local.md, auto, repo)
 /memory edit <scope> [text]   open it in $EDITOR (or replace its text inline); local is added to .gitignore
@@ -189,12 +210,39 @@ def _resolve(ws: Path, key: str, items: list[Any]) -> Any:
 
 
 def _view(m: Any) -> None:
-    header(m.name, f"{m.scope} · {m.type} · updated {m.updated} · {m.path}")
-    if m.description:
-        print(f"    {SLATE}{m.description}{RST}\n")
+    header(m.name, f"{SCOPE_GROUP[m.scope].lower()} · {_TYPE_WORDS.get(m.type, m.type)} · updated {m.updated}")
     for ln in m.body.splitlines():
         print(f"    {WHITE}{ln}{RST}")
-    print()
+    print(f"\n    {DARK_SLATE}{_short(m.path)}{RST}\n")
+
+
+def _show_all(agent: Any) -> None:
+    """Every memory of every project, grouped as in MEMORIES.md."""
+    from axon.features import memory_page as page
+    ws = ws_of(agent)
+    page.refresh(ws)
+    data = page.collect(_axon_home(), ws)
+    header("Everything Axon remembers", f"{data['count']} memor{'y' if data['count'] == 1 else 'ies'}")
+    for title, folder, rows in [("In every project", "", data["every_project"]), *((p["name"], p["folder"], p["memories"]) for p in data["projects"])]:
+        if rows:
+            section(title)
+            if folder:
+                print(f"    {DARK_SLATE}{_short(folder)}{RST}")
+        for kind in dict.fromkeys(r["kind"] for r in rows):
+            print(f"\n    {SLATE}{kind}{RST}")
+            for r in (r for r in rows if r["kind"] == kind):
+                first, *rest = ([r["title"]] if r.get("title") else []) + r["text"].splitlines()
+                print(f"    {CYAN}•{RST} {WHITE}{first}{RST}")
+                for ln in rest[:page.LINES_SHOWN]:
+                    print(f"      {SLATE}{ln}{RST}")
+                said = [page.day(r), r.get("by"), Path(r["file"]).name]
+                print(f"      {DARK_SLATE}{' · '.join(filter(None, said))}{RST}")
+    if data["subagents"]:
+        section("What your subagents noted for themselves")
+        for a in data["subagents"]:
+            print(f"    {WHITE}{a['agent']}{RST} {DARK_SLATE}{a['file']} · changed {a['changed']}{RST}")
+    foot = f"As a page, with links to the chats: {_short(_axon_home() / page.PAGE)}" if data["count"] else "Nothing yet."
+    print(f"\n    {SLATE}{foot}{RST}\n")
 
 
 def _after_editor(agent: Any, m: Any) -> None:
@@ -255,12 +303,15 @@ def _search(agent: Any, q: str) -> None:
                         break
         except OSError:
             continue
-    header("Memory search", f"'{q}' · {len(hits) + len(files)} hit(s) across global, project, repo and instruction files")
+    n_found = len(hits) + len(files)
+    header("Memory search", f"{n_found} match{'es' if n_found != 1 else ''} for '{q}' in your memories and instructions")
     for m in hits:
-        print(f"    {CYAN}{m.id}{RST} {WHITE}{m.name}{RST} {SLATE}({m.scope} · {m.type}){RST}")
-        print(f"       {DARK_SLATE}{_short(m.path)}{RST}")
-    for label, p, n, ln in files:
-        print(f"    {GOLD}{label}{RST} {WHITE}{_short(p)}:{n}{RST} {SLATE}{mf.one_line(ln, 70)}{RST}")
+        print(f"    {CYAN}{m.id}{RST} {WHITE}{m.name}{RST} {SLATE}({SCOPE_GROUP[m.scope].lower()}){RST}")
+        for ln in [x.strip() for x in m.body.splitlines() if ql in x.lower() and x.strip().lower() != m.name.lower()][:3]:
+            print(f"       {SLATE}{mf.one_line(ln, max(40, term_width() - 12))}{RST}")
+    for _label, p, n, ln in files:
+        print(f"    {CYAN}{_place(ws, p)}:{n}{RST}")
+        print(f"       {SLATE}{mf.one_line(ln, max(40, term_width() - 12))}{RST}")
     print()
 
 
@@ -350,11 +401,12 @@ def _why(agent: Any) -> None:
         loader = MemoryLoader(ws, auto_memory=bool(getattr(getattr(agent, "settings", None), "auto_memory", True)))
         loader.load_startup()
     rep = mf.why_report(loader, ws)
-    header("Why these were loaded", f"{len(rep['loaded'])} file(s) · ~{fmt_tokens(rep['tokens'])} tokens in the system prompt")
+    n = len(rep["loaded"])
+    header("Loaded into this chat", f"{n} file{'s' if n != 1 else ''} · ~{fmt_tokens(rep['tokens'])} tokens in the system prompt")
     section("Loaded")
     for r in rep["loaded"]:
         pad = "  " * r["depth"]
-        print(f"    {MINT}●{RST} {pad}{WHITE}{_short(r['path'])}{RST} {DARK_SLATE}~{fmt_tokens(r['tokens'])} tok{RST}")
+        print(f"    {MINT}●{RST} {pad}{WHITE}{_place(ws, r['path'])}{RST} {DARK_SLATE}~{fmt_tokens(r['tokens'])} tok{RST}")
         print(f"      {pad}{SLATE}{r['why']}{RST}")
     if not rep["loaded"]:
         print(f"    {SLATE}Nothing loaded.{RST}")
@@ -503,7 +555,7 @@ def _hub_command(agent: Any, sub: str, rest: str) -> bool:
         key = hub.norm(first)
         row = next(r for r in hub.overview(ws, _agent_settings(agent)) if r["key"] == key)
         text = hub.read_scope(ws, key)
-        header(row["label"], f"{row['display']} · {'loaded' if row['loaded'] else 'not loaded'}")
+        header(row["label"], f"{_place(ws, row['path'])} · {'loaded' if row['loaded'] else 'not loaded'}")
         if not text.strip():
             print(f"    {SLATE}Empty. /memory add {key} <text> or /memory edit {key}{RST}\n")
         else:
@@ -589,6 +641,7 @@ def _hub_command(agent: Any, sub: str, rest: str) -> bool:
 
 @command("memory", category=CAT, description="See and edit all memory: global, project, local, repo notes and auto memory",
          aliases=("mem",), usage=MEMORY_USAGE)
+@_in_chat
 def handle_memory(agent: Any, arg: str) -> CommandResult:
     ws = ws_of(agent)
     mf = _mf()
@@ -708,6 +761,10 @@ def handle_memory(agent: Any, arg: str) -> CommandResult:
         _why(agent)
         return done
 
+    if sub == "all":
+        _show_all(agent)
+        return done
+
     if sub == "export":
         _export_cmd(agent, rest)
         return done
@@ -767,47 +824,70 @@ def _ensure_instruction_file(ws: Path, label: str, p: Path) -> None:
         _gitignore_add(ws, "AXON.local.md")
 
 
+PREVIEW_ROWS = 7
+SCOPE_GROUP = {"global": "Every project", "project": "This project, private", "repo": "This project, in the repository"}
+_TYPE_WORDS = {"user": "about you", "feedback": "how you want it", "project": "the project", "reference": "reference"}
+_FILE_WORDS = {"global": "every project", "project": "this project, shared through git", "local": "this project, only yours"}
+
+
 def browser_entries(agent: Any, items: list[Any]) -> list[Any]:
-    """Rows of the interactive browser: memories grouped by scope (type and age on each row), then actions."""
+    """Rows of the interactive browser: what Axon remembers, the instructions you wrote, then what can be done."""
     from axon.ui.picker import SelectItem
     ws = ws_of(agent)
     mf = _mf()
-    entries: list[Any] = []
-    hub = _hub()
-    for r in hub.overview(ws, _agent_settings(agent)):
-        st = (("empty" if r["exists"] else "not created") if r["kind"] == "file" and (r["empty"] or not r["exists"])
-              else f"{r['size']:,} bytes" if r["kind"] == "file" else f"{r['count']} note{'s' if r['count'] != 1 else ''}")
-        entries.append(SelectItem(label=f"{r['label']:<12} {r['display']}", value=("scope", r["key"]), group="Memory scopes",
-                                  hint=f"{st} · {'loaded' if r['loaded'] else 'not loaded'}", badge=f"{MINT}●{RST}" if r["loaded"] else "○"))
-    for scope in mf.SCOPES:
-        d = mf.scope_dir(ws, scope) if scope != "project" else (mf._project_dir_nocreate(ws) or Path("."))
-        group = f"{SCOPE_TITLE[scope]}  {_short(d)}/"
-        rows = [m for m in items if m.scope == scope]
-        for m in rows:
-            entries.append(SelectItem(label=f"{m.type:<9} {m.name[:56]}", value=("mem", m), group=group,
-                                      hint=f"{_age(m.updated)} · {m.file}",
-                                      search=f"{m.description} {m.body[:300]} {scope} {m.type}"))
-        if not rows:
-            entries.append(SelectItem(label="(empty)", value=("none", None), group=group))
-    own = {r["path"] for r in hub.overview(ws) if r["kind"] == "file"}
+    entries: list[Any] = [SelectItem(label=mf.one_line(m.name, 56), value=("mem", m), group=SCOPE_GROUP[scope],
+                                     hint=" · ".join(filter(None, (_TYPE_WORDS.get(m.type, m.type), _age(m.updated)))),
+                                     search=f"{m.file} {m.description} {m.body[:2000]} {scope} {m.type}")
+                          for scope in mf.SCOPES for m in items if m.scope == scope]
+    if not entries:
+        entries.append(SelectItem(label="Nothing yet. Tell Axon what holds from now on, or start a line with #", value=("none", None), group="Memories"))
+    own = [r for r in _hub().overview(ws, _agent_settings(agent)) if r["kind"] == "file"]
+    for r in own:
+        state = "not written yet" if not r["exists"] else "empty" if r["empty"] else f"{_lines_of(r['path'])} lines"
+        entries.append(SelectItem(label=_place(ws, r["path"]), value=("scope", r["key"]), group="Instructions you wrote",
+                                  hint=f"{_FILE_WORDS[r['key']]} · {state}"))
     for label, p in _instruction_files(ws):
-        if str(p) in own:
-            continue                     # global, project and local are the scope rows above
-        entries.append(SelectItem(label=f"{label:<8} {_short(p)}", value=("file", label, p), group="Other instruction files",
-                                  hint="" if p.exists() else "create", badge=f"{MINT}●{RST}" if p.exists() else "○"))
-    tools = [("add", "Remember something new…", "save to a scope"), ("why", "Why was each file loaded?", "tokens and reasons"),
-             ("doctor", "Doctor: index health, stale, broken paths", ""), ("reindex", "Rebuild MEMORY.md indexes", "fixes orphans"),
-             ("restore", "Restore a deleted or overwritten version", "")]
-    for key, label, hint_ in tools:
-        entries.append(SelectItem(label=label, value=("cmd", key), group="Tools", hint=hint_))
+        if str(p) not in {r["path"] for r in own}:          # CLAUDE.md, AGENTS.md, rules
+            entries.append(SelectItem(label=_place(ws, p), value=("file", label, p), group="Instructions you wrote",
+                                      hint=f"{'a rule' if label == 'rule' else 'also read'} · {_lines_of(p)} lines"))
     auto = bool(getattr(getattr(agent, "settings", None), "auto_memory", True))
-    entries.append(SelectItem(label=f"Auto memory: {'on' if auto else 'off'}", value=("toggle",), group="Auto memory", hint="Enter toggles"))
-    try:
-        entries.append(SelectItem(label=f"Open project memory folder {_short(mf.scope_dir(ws, 'project'))}", value=("dir", mf.scope_dir(ws, "project")),
-                                  group="Auto memory"))
-    except Exception:
-        pass
+    more = [("add", "Remember something new…", ""), ("all", "Show every memory of every project", _place(ws, _axon_home() / "MEMORIES.md")),
+            ("why", "What was loaded into this chat, and why", ""), ("doctor", "Check for stale, broken or double notes", ""),
+            ("reindex", "Rebuild the lists (MEMORY.md) from the notes", ""), ("restore", "Bring back a deleted or overwritten version", "")]
+    entries += [SelectItem(label=label, value=("cmd", key), group="More", hint=hint_) for key, label, hint_ in more]
+    entries.append(SelectItem(label=f"Auto memory: {'on' if auto else 'off'}", value=("toggle",), group="More",
+                              hint="Axon keeps what you say holds for this project" if auto else "nothing is saved by itself"))
+    entries.append(SelectItem(label="Open the folder of this project's notes", value=("dir", mf.scope_dir(ws, "project")), group="More"))
     return entries
+
+
+def _lines_of(p: Any) -> int:
+    try:
+        return len(Path(p).read_text(encoding="utf-8", errors="replace").splitlines())
+    except OSError:
+        return 0
+
+
+def _preview(ws: Path, value: Any, rows: int = PREVIEW_ROWS, pad: bool = True) -> list[str]:
+    """The text of the selected row and where it is, under the list. ``pad``: always as many rows, so that the list stays put."""
+    from axon import platform as plat
+    from axon.ui.theme import sanitize, wrap_ansi
+    cols, height = plat.term_size()
+    if height < 30:
+        return []
+    text, path = "", None
+    if value and value[0] == "mem":
+        text, path = value[1].body, value[1].path
+    elif value and value[0] in ("scope", "file"):
+        path = _hub().file_path(ws, value[1]) if value[0] == "scope" else value[2]
+        with contextlib.suppress(OSError):
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+    lines = [r for ln in text.splitlines()[:rows * 2] if ln.strip() for r in wrap_ansi(sanitize(ln), max(20, cols - 10))]
+    room = rows - 1
+    out = [f"    {WHITE}{ln}{RST}" for ln in (lines if len(lines) <= room else [*lines[:room - 1], "…"])]
+    if path is not None:
+        out.append(f"    {DARK_SLATE}{plat.truncate_ansi(_place(ws, path), cols - 8)}{RST}")
+    return ["", *out, *[""] * (rows - len(out) if pad else 0)]
 
 
 def memory_picker(agent: Any, items: list[Any]) -> bool:
@@ -819,8 +899,8 @@ def memory_picker(agent: Any, items: list[Any]) -> bool:
     acted = False
     while True:
         items = mf.list_memories(ws)
-        chosen = Selector(browser_entries(agent, items), title="Memory",
-                          subtitle="by scope · type to filter · Enter opens", filterable=True, max_visible=14).run()
+        chosen = Selector(browser_entries(agent, items), title="Memory", subtitle="what Axon remembers", filterable=True, max_visible=14,
+                          extra_lines=lambda s: _preview(ws, s.current().value if s.current() else None)).run()
         if chosen is None:
             return acted
         kind = chosen.value[0]
@@ -865,7 +945,7 @@ def _scope_actions(agent: Any, key: str) -> None:
     hub = _hub()
     ws = ws_of(agent)
     row = next(r for r in hub.overview(ws, _agent_settings(agent)) if r["key"] == key)
-    acts = [SelectItem(label="View", value="show", hint=row["display"]),
+    acts = [SelectItem(label="Show all of it", value="show"),
             SelectItem(label="Edit in $EDITOR" if row["kind"] == "file" else "Open the folder", value="edit"),
             SelectItem(label="Add a line…", value="add"),
             SelectItem(label="Delete (a copy is kept)" if row["kind"] == "file" else "Delete all notes (copies are kept)", value="delete")]
@@ -873,7 +953,8 @@ def _scope_actions(agent: Any, key: str) -> None:
         on = hub.auto_enabled(_agent_settings(agent))
         acts.append(SelectItem(label=f"Auto memory: {'on' if on else 'off'} (Enter toggles)", value="toggle"))
     acts.append(SelectItem(label="Back", value="back"))
-    pick = Selector(acts, title=row["label"], subtitle=f"{row['display']} · {row['blurb']}").run()
+    pick = Selector(acts, title=_place(ws, row["path"]), subtitle=_FILE_WORDS.get(key, row["blurb"]),
+                    extra_lines=lambda s: _preview(ws, ("scope", key), 12, pad=False) if key in _FILE_WORDS else []).run()
     if pick is None or pick.value == "back":
         return
     v = pick.value
@@ -904,10 +985,11 @@ def _memory_actions(agent: Any, m: Any) -> None:
     from axon.ui.picker import SelectItem, Selector
     mf = _mf()
     others = [s for s in mf.SCOPES if s != m.scope]
-    acts = [SelectItem(label="View", value="view", hint=_short(m.path)), SelectItem(label="Edit in $EDITOR", value="edit"),
-            *[SelectItem(label=f"Move to {s}", value=f"move:{s}") for s in others],
+    acts = [SelectItem(label="Edit in $EDITOR", value="edit"), SelectItem(label="Show all of it", value="view"),
+            *[SelectItem(label=f"Move to: {SCOPE_GROUP[s].lower()}", value=f"move:{s}") for s in others],
             SelectItem(label="Delete (a copy is kept)", value="delete"), SelectItem(label="Back", value="back")]
-    pick = Selector(acts, title=m.name, subtitle=f"{m.scope} · {m.type} · {_short(m.path)}").run()
+    pick = Selector(acts, title=m.name, subtitle=f"{SCOPE_GROUP[m.scope].lower()} · updated {m.updated}",
+                    extra_lines=lambda s: _preview(ws_of(agent), ("mem", m), 12, pad=False)).run()
     if pick is None or pick.value == "back":
         return
     v = pick.value
@@ -955,6 +1037,7 @@ def _gitignore_add(ws: Path, entry: str) -> None:
 
 @command("learn", category=CAT, description="Save a memory (same as /memory add)", aliases=("remember",),
          usage="/learn [--global] <rule or fact>")
+@_in_chat
 def handle_learn(agent: Any, arg: str) -> CommandResult:
     if not arg.strip():
         usage("/learn [--global] <rule or fact>")

@@ -250,7 +250,7 @@ def apply_vim_mode(on: bool) -> bool:
         return False
 
 
-@command("fullscreen", category=CAT_SYS, description="Full-screen mode with a clickable timeline, or the normal inline mode",
+@command("fullscreen", category=CAT_SYS, description="Full screen with blocks you can click (the default), or plain scrolling",
          usage="/fullscreen [on|off]")
 def handle_fullscreen(agent: Any, arg: str) -> CommandResult:
     import threading
@@ -263,7 +263,7 @@ def handle_fullscreen(agent: Any, arg: str) -> CommandResult:
         return _done()
     # Only the terminal prompt can switch now; from the web page or -p the choice is saved for the next session.
     here = INBOX.active and threading.current_thread() is threading.main_thread()
-    was_on = fullscreen.active() is not None if here else agent.settings.terminal_mode == "fullscreen"
+    was_on = fullscreen.active() is not None if here else agent.settings.terminal_mode != "inline"
     new = not was_on if a in ("", "toggle") else a == "on"
     why = fullscreen.unsupported() if here and new and not was_on else ""
     if why:
@@ -283,7 +283,8 @@ def handle_fullscreen(agent: Any, arg: str) -> CommandResult:
         fullscreen.stop()
     ok(f"{'Full-screen' if new else 'Inline'} mode {_saved_note(path)}")
     if new:
-        hint("    Click a block to open it, ctrl+o does it with the keys. /fullscreen off goes back.")
+        hint("    Click a block to open it, or an agent or task under the prompt to go there; ctrl+o does it with the keys.")
+        hint("    The wheel scrolls, dragging copies, F2 gives the mouse back to the terminal. /fullscreen off goes back.")
     print()
     return _done()
 

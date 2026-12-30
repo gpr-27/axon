@@ -468,17 +468,17 @@ def test_the_timeline_never_shows_a_subagents_message_as_typed_by_you(capsys: py
     from axon.agent.trace import SteerEvent
     from axon.ui.render import Renderer
     r = Renderer()
-    r.on_event(SteerEvent(count=2, texts=("[Background subagent sub-1 (ann) finished]\n[Subagent #1 Result]", "use tabs")))
-    out = capsys.readouterr().out
-    assert "Background subagent sub-1 (ann) finished" in out and "use tabs" in out
-    assert "you:" not in next(ln for ln in out.splitlines() if "sub-1" in ln)
+    r.on_event(SteerEvent(count=2, texts=('[Background subagent "ann" (sub-1) finished after 4s]\n[Subagent #1 Result]', "use tabs")))
+    from axon.platform import strip_ansi
+    rows = [ln for ln in strip_ansi(capsys.readouterr().out).splitlines() if ln.strip()]
+    assert rows[0] == '● Background subagent "ann" (sub-1) finished after 4s' and rows[1].strip() == "› use tabs"
 
 
-def _renderer(task: Any) -> Any:
+def _renderer(task: Any, level: str = "detailed") -> Any:
     from types import SimpleNamespace
 
     from axon.ui.render import Renderer
-    r = Renderer(trace_level="normal")
+    r = Renderer(trace_level=level)
     r._agent = SimpleNamespace(subagents=SimpleNamespace(get_task=lambda i: task if i == task.id else None, all_tasks=lambda: [task]))
     return r
 
@@ -509,6 +509,8 @@ def test_one_completion_line_has_the_outcome_time_calls_tokens_and_report_but_no
     _renderer(task).on_event(event)
     out = capsys.readouterr().out
     assert "subagent stopped" in out and "Stopped by the lead agent" in out
+    _renderer(task, "normal").on_event(event)
+    assert capsys.readouterr().out == ""                    # there its block and the message with its report say it
 
 
 def test_a_background_agent_that_ends_during_an_answer_does_not_cut_it(capsys: pytest.CaptureFixture[str]) -> None:

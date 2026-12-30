@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import tempfile
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -483,43 +482,8 @@ def save_api_key(env_var: str, value: str) -> Path:
             return path
     except Exception:
         pass
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lines: list[str] = []
-    replaced = False
-    try:
-        existing = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-    except OSError:
-        existing = []
-    pat = re.compile(rf"^\s*(?:export\s+)?{re.escape(env_var)}\s*=")
-    for line in existing:
-        if pat.match(line):
-            if not replaced:
-                lines.append(f'{env_var}="{clean}"')
-                replaced = True
-            continue
-        lines.append(line)
-    if not replaced:
-        lines.append(f'{env_var}="{clean}"')
-    payload = "\n".join(lines).strip("\n") + "\n"
-    fd, tmp = tempfile.mkstemp(prefix=".env.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(payload)
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    from axon.providers.keystore import set_env_value
+    set_env_value(path, env_var, clean)
     os.environ[env_var] = clean
     return path
 

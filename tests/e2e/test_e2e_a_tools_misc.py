@@ -334,7 +334,7 @@ def test_task_custom_project_agent(axon_env: AxonEnv) -> None:
     assert not res["is_error"] and "LINT-OK" in res["content"], res
     sub = axon_env.llm.completion_requests()[1]
     assert "CUSTOM-AGENT-PROMPT-MARK" in sub.system_text
-    assert set(sub.tool_names) <= {"Read", "Grep", "TodoWrite", "Skill"}, sub.tool_names
+    assert set(sub.tool_names) <= {"Read", "Grep", "Skill"}, sub.tool_names
 
 
 # ─── Skill / ToolSearch / UsageStats ────────────────────────────────────────
