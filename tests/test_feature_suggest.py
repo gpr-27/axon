@@ -198,5 +198,7 @@ def test_next_step_becomes_the_single_tip_and_is_not_repeated(monkeypatch) -> No
     sg._LAST_TIP[0] = ""
     assert sg.next_step_tip(agent) == "2 file(s) edited but no tests were run — /verify"
     assert sg.next_step_tip(agent) == ""                    # same advice is not shown again
+    sg._LAST_TIP[0] = ""
+    assert sg.next_step_tip(agent, SimpleNamespace(verification={"state": "unchecked"})) == ""     # the turn's last line says it
     agent.settings.suggestions = False
     assert sg.next_step_tip(agent) == ""

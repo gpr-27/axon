@@ -290,6 +290,8 @@ def next_step_tip(agent: Any, result: Any = None) -> str:
         sugs = suggest_next(agent, result)
     except Exception:
         return ""
+    if getattr(result, "verification", None):       # the turn's last line has just said what checked its changes
+        sugs = [s for s in sugs if s.command != "/verify"]
     if not sugs:
         return ""
     s = sugs[0]

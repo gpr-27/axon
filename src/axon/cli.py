@@ -763,6 +763,15 @@ def _session_in_use(agent: Any, say: Callable[[str], None]) -> bool | None:
     return True
 
 
+def _recall_context(agent: Any) -> None:
+    """The `ctx N%` of a chat that was taken up again starts at what its last model call held; the messages alone would
+    leave out the system prompt and the tools."""
+    from axon.agent.exact_count import prompt_tokens
+    last = next((e for e in reversed(getattr(agent.ledger, "entries", ())) if e.source in ("main", "compaction")), None)
+    if last is not None and last.source == "main" and hasattr(getattr(agent, "renderer", None), "last_context"):
+        agent.renderer.last_context = (prompt_tokens(agent.provider, last.usage) + int(last.usage.output or 0), 0)
+
+
 def _resume(agent: Any, session_id: str, say: Callable[[str], None], restore_mode: bool = True,
             replay: bool = False) -> bool:
     """Open a saved session. *replay*: the prompt that follows draws its conversation (under the banner), so only a
@@ -772,6 +781,7 @@ def _resume(agent: Any, session_id: str, say: Callable[[str], None], restore_mod
         agent.conversation = agent.session.load(session_id)
         agent.conversation.repair()
         agent.ledger = agent.session.load_ledger(session_id, agent.settings.model)
+        _recall_context(agent)
     except Exception as e:
         say(f"Could not resume session {session_id}: {e}")
         return False
@@ -821,16 +831,37 @@ def _resume(agent: Any, session_id: str, say: Callable[[str], None], restore_mod
 
 # ─── shell shortcut ────────────────────────────────────────────────────────
 
+class _UnderEcho:
+    """What a `!command` prints, set under its echo like the result of a call: `  ⎿  ` before the first line, then spaces."""
+
+    def __init__(self) -> None:
+        from axon.ui.theme import RST, SUBTLE, glyph
+        self.lead, self.fresh = f"  {SUBTLE}{glyph('result')}{RST}  ", True
+
+    def __call__(self, text: str) -> str:
+        out = []
+        for part in re.split(r"([\r\n]+)", text):
+            if part and part[0] in "\r\n":
+                out.append(part)
+                self.fresh = True
+                if "\n" in part:
+                    self.lead = " " * 5
+            elif part:
+                out.append((self.lead if self.fresh else "") + part)
+                self.fresh = False
+        return "".join(out)
+
+
 def run_shell_shortcut(cmd_shell: str, sink: list[str] | None = None) -> int:
     """Run a `!command` line in the platform shell (PowerShell/cmd on Windows, bash/sh elsewhere).
 
     Output streams to the terminal; with ``sink`` it is also captured (stdout+stderr merged)
     so the caller can add it to the conversation."""
-    from axon.ui.theme import GOLD, MINT, ROSE, RST, WHITE
+    from axon.ui.theme import MUTED, ROSE, RST
     cmd_shell = cmd_shell.strip()
     if not cmd_shell:
         return 0
-    print(f"\n  {GOLD}Shell:{RST} {WHITE}{cmd_shell}{RST}\n")
+    under = _UnderEcho()
     if cmd_shell == "cd" or cmd_shell.startswith("cd "):
         target_dir = cmd_shell[2:].strip().strip('"').strip("'") or str(Path.home())
         target_path = Path(os.path.expandvars(target_dir)).expanduser()
@@ -839,11 +870,11 @@ def run_shell_shortcut(cmd_shell: str, sink: list[str] | None = None) -> int:
         if target_path.is_dir():
             os.chdir(target_path)
             msg = f"Changed directory to {target_path.resolve()}"
-            print(f"  {MINT}{msg}{RST}\n")
+            print(under(f"{MUTED}{msg}{RST}\n"))
             if sink is not None:
                 sink.append(msg)
             return 0
-        print(f"  {ROSE}Directory not found: {target_dir}{RST}\n")
+        print(under(f"{ROSE}Directory not found: {target_dir}{RST}\n"))
         if sink is not None:
             sink.append(f"Directory not found: {target_dir}")
         return 1
@@ -856,7 +887,7 @@ def run_shell_shortcut(cmd_shell: str, sink: list[str] | None = None) -> int:
             stdin=subprocess.DEVNULL if sink is not None else None,
         )
     except Exception as e:
-        print(f"  {ROSE}Command failed to start: {e}{RST}\n")
+        print(under(f"{ROSE}Command failed to start: {e}{RST}\n"))
         if sink is not None:
             sink.append(f"Command failed to start: {e}")
         return 1
@@ -870,7 +901,7 @@ def run_shell_shortcut(cmd_shell: str, sink: list[str] | None = None) -> int:
                     break
                 text = data.decode("utf-8", errors="replace")
                 try:
-                    sys.stdout.write(text)
+                    sys.stdout.write(under(text))
                     sys.stdout.flush()
                 except Exception:
                     pass
@@ -885,14 +916,17 @@ def run_shell_shortcut(cmd_shell: str, sink: list[str] | None = None) -> int:
             kill_process_tree(proc)
         except Exception:
             proc.kill()
-        print(f"\n  {ROSE}Interrupted.{RST}\n")
+        print(("" if under.fresh else "\n") + under(f"{ROSE}Interrupted.{RST}\n"))
         if sink is not None:   # what it printed before the interrupt still reaches the model
             sink.append("".join(chunks) + ("\n" if chunks and not chunks[-1].endswith("\n") else "")
                         + "[interrupted by user]")
         return 130
+    end = "" if under.fresh else "\n"                 # its last line may lack the line break
     if code:
-        print(f"\n  {ROSE}exit code {code}{RST}")
-    print()
+        end += under(f"{ROSE}exit code {code}{RST}\n")
+    elif sink is not None and not any(chunks):
+        end += under(f"{MUTED}(no output){RST}\n")
+    print(end)
     return code
 
 
@@ -934,7 +968,7 @@ def _shell_into_context(agent: Any, renderer: Any, command: str) -> None:
     _journal("shell", shell_rec, agent=agent)
     cmd = command.strip()
     if not getattr(agent.settings, "respond_to_bash_commands", True) or not cmd or cmd == "cd" or cmd.startswith("cd "):
-        print(f"  {SLATE}(output added to context for your next message){RST}\n")
+        print(f"     {SLATE}added to the context of your next message{RST}\n")
         return
     # The model answers right away: the captured output reaches it as context with this instruction.
     status = "it failed" if code else "it succeeded"
@@ -1512,6 +1546,8 @@ def _print_verification(res: Any, out: Any = None) -> None:
     from axon.ui.theme import MUTED, RST
     text = line_text(getattr(res, "verification", None))
     if text:
+        if out is None and res.verification.get("state") == "unchecked":
+            text = f"{text.rstrip('.')} · /verify runs the checks"
         print(f"  {MUTED}{text}{RST}\n", file=out or sys.stdout)
 
 

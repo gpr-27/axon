@@ -80,3 +80,16 @@ def test_restored_step_shows_what_the_live_step_showed(tmp_path: Path) -> None:
     assert "includes 1 tool result from step 1 (10.6 KB · ~2.9k tokens)" in out
     assert "✓ Write hi1.txt · 1 lines · 10,900 bytes · ~2.9k tok" in out   # the tool call fed into the step
     assert "thought for 0.2s" in out and "thought for 0.0s" in out
+
+
+def test_what_checked_the_changes_stands_under_the_footer(tmp_path: Path) -> None:
+    path = _session(tmp_path)
+    store = SessionStore(tmp_path, session_dir=tmp_path / "sessions")
+    store.open(path.parent.name)
+    store.append("verification", {"state": "unchecked", "text": "Changed 1 file, not checked: no check ran."})
+    store.append("turn_end", {"stop_reason": "end_turn", "duration_s": 1.5})
+    store.append("user_message", {"role": "user", "content": "thanks"})
+    rows = [strip_ansi(r) for r in format_session_history(path, width=90)]
+    at = rows.index("  Changed 1 file, not checked: no check ran.")
+    assert "✓ Done" in rows[at - 2] and rows[at - 1] == rows[at + 1] == ""
+    assert sum("not checked" in r for r in rows) == 1

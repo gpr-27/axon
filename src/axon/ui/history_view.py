@@ -161,7 +161,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
     def fresh() -> dict[str, Any]:
         """The per-turn figures."""
         return {"step": 0, "cost": 0.0, "calls": 0, "tools": 0, "time": 0.0, "answer": (0, ""), "steps": [],
-                "context": (0, 0), "stop": "", "error": "", "denied": False, "text": False}
+                "context": (0, 0), "stop": "", "error": "", "denied": False, "text": False, "checked": ""}
 
     state: dict[str, Any] = {"open": False, "turn": 0, "card": 0, **fresh()}
     reply: dict[str, Any] = {}     # the model reply whose tool calls are being drawn (for 'chosen by' / 'why')
@@ -227,6 +227,9 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
         add(rows[0])
         add_many(f"    {r}" for r in rows[1:])
         add("")
+        if state["checked"]:
+            add_many(wrap_rows(f"{MUTED}{state['checked']}{RST}", note, note))
+            add("")
         state.update(open=False, **fresh())
 
     def open_turn(prompt: str) -> None:
@@ -488,7 +491,7 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
                         f"{dot} copy kept: {data.get('copy') or data.get('path', '')}{RST}")
             add_many(wrap_rows(line, lead, lead + "    "))
         elif t == "verification" and isinstance(data, dict):
-            add_many(wrap_rows(f"{MUTED}{_one_line(data.get('text', ''), 300)}{RST}", note, note))
+            state["checked"] = _one_line(data.get("text", ""), 300)       # under the footer, as in the live view
         elif t == "turn_failed" and isinstance(data, dict):
             if not state["open"]:
                 open_turn(str(data.get("prompt") or ""))
