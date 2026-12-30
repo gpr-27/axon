@@ -823,6 +823,7 @@ class TranscriptEntry:
     then: str = ""           # where the result went ('result (54 B, ~14 tokens) goes to the model in step 3')
     uid: int = field(default_factory=lambda: next(_UIDS))   # stable id: screen rows are tagged with it
     agent: Any = field(default=None, repr=False, compare=False)   # the subagent this call started: its live steps
+    keep: int = 0            # an "output" block shows this many rows until it is opened (0: the usual preview)
 
 
 _UIDS = itertools.count(1)
@@ -849,6 +850,23 @@ def _tag_rows(uid: int | None) -> None:
 _TRANSCRIPT: list[TranscriptEntry] = []
 _TRANSCRIPT_LOCK = threading.RLock()
 _TRANSCRIPT_KEEP = 4000
+
+
+def print_notices(items: list[Any]) -> None:
+    """What reached the model from the background, before the turn that reads it: one row each. In full screen a click
+    opens what came with it, a command's last lines or a report."""
+    from axon.ui.fullscreen import active, output_block
+    for it in items:
+        text = str(it.text)
+        if not text.startswith("[Background "):
+            print(f"\n  {CYAN}Reading a message from {_one_line(it.sender or 'a subagent', 40)}{RST}")
+            continue
+        rows = _tool_cards.notice_rows(text, layout_width(0))
+        head = len(_tool_cards.notice_rows(text.split("\n", 1)[0], layout_width(0)))
+        print()
+        with output_block("notice", keep=head):
+            print("\n".join(rows if active() else rows[:head]))
+    print()
 
 
 def get_transcript() -> list[TranscriptEntry]:
@@ -4045,7 +4063,7 @@ class Renderer:
             told = [t for t in texts if t.startswith(("[Background ", "[Message from subagent"))]
             texts = [t for t in texts if t not in told]
             for t in told:                           # not typed by the person: never shown as "you"
-                self._line(f"{MUTED}{glyph('info')} read {_one_line(t.splitlines()[0].strip('[]'), 120)}{RST}", "  ")
+                self._lines(_tool_cards.notice_rows(t.splitlines()[0], self._summary_width()), "")
             if told and not texts:
                 return
             if _get(e, "shown", default=False):      # already printed where it was typed: only say it was read
@@ -4290,7 +4308,7 @@ class Renderer:
         if pending:                         # a next step for this turn beats a generic usage tip
             self.pending_tip = ""
             return sanitize(pending)
-        if os.environ.get("AXON_NO_TIPS"):
+        if self.level <= 1 or os.environ.get("AXON_NO_TIPS"):      # the clean levels show these under the spinner only
             return ""
         try:
             from axon.features.tips import tip_engine

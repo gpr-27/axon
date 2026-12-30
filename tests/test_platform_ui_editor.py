@@ -275,7 +275,7 @@ def test_paused_stops_and_resumes_listener(monkeypatch) -> None:
     assert not listener._thread
 
 
-def test_agent_panel_rows_list_main_and_running_agents_first():
+def test_agent_panel_rows_list_the_running_agents():
     import time
     from types import SimpleNamespace as N
     from axon.ui.statusline import agent_panel_rows
@@ -284,7 +284,7 @@ def test_agent_panel_rows_list_main_and_running_agents_first():
              elapsed_s=0, tokens_consumed=2500)
     rows = agent_panel_rows(N(subagents=N(all_tasks=lambda: [done, live])), 100)
     text = "\n".join(rows)
-    assert "1 agent running" in text and "main" in text and "2.5k" in text and "Reading x.ts" in text and "1m 05s" in text
+    assert "1 agent running" in text and "2.5k" in text and "Reading x.ts" in text and "1m 05s" in text
     assert "explore" not in text          # finished agents leave the roster
     assert agent_panel_rows(N(subagents=N(all_tasks=lambda: [])), 100) == []
 

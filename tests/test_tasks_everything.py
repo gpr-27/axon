@@ -69,7 +69,7 @@ def test_a_monitor_stays_listed_with_how_it_ended(workspace: Path) -> None:
     agent = make_agent(FakeProvider([]), workspace)
     stream = SimpleNamespace(lock=threading.Lock(), buf="ready\n", base=0, read_at=0)
     proc = SimpleNamespace(poll=lambda: 0)
-    shell = SimpleNamespace(id="bash_77", command="npm run dev", stream=stream, proc=proc, lead=agent, starter=agent,
+    shell = SimpleNamespace(id="bash_77", command="npm run dev", title="", stream=stream, proc=proc, lead=agent, starter=agent,
                             session_id=shell_notices.session_id(agent), ended_at=time.time(), log_path=None,
                             reader=SimpleNamespace(join=lambda timeout=None: None))
     watch = monitor.start_watch(shell, agent, None, 30)

@@ -24,13 +24,14 @@ the restored-session views and the transcript viewer all call it, so they agree.
 """
 from __future__ import annotations
 
+import os
 import re
 import signal
+import time
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from axon.agent import decision as _decision
-import os
 
 from axon.ui.theme import (
     BOLD, DIM, ERROR, INFO, ITALIC, MUTED, PRIMARY, RST, SUBTLE, SUCCESS, SYNAPSE, TEXT,
@@ -89,6 +90,8 @@ class CardCall:
     registry: Any = None
     workspace: str = ""           # paths under it are shown relative (default: the current folder)
     agent: Any = None             # the subagent this call started (SubagentTask): the block shows its steps
+    work: Any = None              # what it left running in the background: the block shows how that stands now
+    background: str = ""          # the words for that in the header row ('in the background', 'finished')
 
 
 # ─── small helpers ─────────────────────────────────────────────────────────
@@ -537,13 +540,16 @@ def _quiet(row: str) -> str:
 
 def _tails(c: CardCall, fact: str) -> list[str]:
     """What follows the argument on the header row, longest first (a narrow window takes a shorter one)."""
-    secs = _secs(c.duration)
+    clock = _elapsed(int(c.duration)) if (c.duration or 0) >= 60 else f"{int(c.duration)}s" if c.duration is not None else ""
+    secs = clock if c.background else _secs(c.duration)
     dot = f" {glyph('dot')} "
     if c.state == "queued":
         return [""]
+    if c.background and not is_failed(c):
+        said = [c.background] + ([fact] if fact else [])
+        return [f"{MUTED}{dot.join([*words, clock] if clock else words)}{RST}" for words in (said, said[:1])] + [f"{MUTED}{clock}{RST}", ""]
     if c.state == "running":                      # whole seconds: the row changes once a second
-        n = int(c.duration or 0)
-        return [f"{MUTED}{_elapsed(n) if n >= 60 else f'{n}s'}{RST}" if n else "", ""]
+        return [f"{MUTED}{clock}{RST}" if (c.duration or 0) >= 1 else "", ""]
     if c.state == "stopped":
         return [f"{ERROR}{STOPPED}{RST}", f"{ERROR}stopped{RST}"]
     if is_failed(c):
@@ -570,9 +576,35 @@ def _without_subagent_banner(c: CardCall, facts: bool = True) -> CardCall:
     return replace(c, content=rest if first.startswith("[Subagent #") and rest.strip() else text)
 
 
+def _as_it_stands(c: CardCall, full: bool) -> CardCall:
+    """A call that went on in the background: its result only tells the model so, what counts is how the work stands now."""
+    from axon.ui.agent_panel import STARTED
+    from axon.ui.subagent_monitor import _doing, _elapsed as elapsed_of
+    behind = c.agent is not None and c.agent.background
+    if c.state != "done" or c.is_error or not (behind or STARTED.match(c.content or "")):
+        return c
+    words = "in the background"
+    if c.work is None:                    # printed once and never again, or a chat that was opened again: no more is known
+        return replace(c, background=words, duration=None, content=c.content if full and not behind else "")
+    status = str(c.work.status)
+    lines = [] if behind else c.work.transcript()
+    text = str(c.work.result_text or "") if behind else "\n".join(lines)
+    c = replace(c, duration=elapsed_of(c.work, time.time()), content=text, background=words)
+    if status in ("running", "queued", "pending"):
+        return replace(c, state="running")
+    if status == "cancelled":
+        return replace(c, state="stopped", background=_doing(c.work)[0])
+    code = re.search(r"code (-?\d+)$", str(getattr(c.work, "state", "") or ""))
+    if status == "error" and code:        # in the words of a command that was waited for: read by bash_exit_code, taken out by _shell_text
+        return replace(c, content=f"Command exited with non-zero code {code.group(1)}.\nOutput:\n{text}")
+    return replace(c, is_error=status == "error", background="finished", content=text or str(getattr(c.work, "error_msg", "") or ""))
+
+
 def _call_dot(c: CardCall) -> str:
     if c.state == "queued":
         return f"{SUBTLE}{glyph('circle')}{RST}"
+    if c.background and c.state == "stopped":
+        return f"{MUTED}{glyph('tool')}{RST}"
     if c.state == "running":
         return " " if int((c.duration or 0) / BLINK_S) % 2 else f"{PRIMARY}{glyph('tool')}{RST}"
     return f"{ERROR if c.state == 'stopped' or is_failed(c) else SUCCESS}{glyph('tool')}{RST}"
@@ -629,9 +661,9 @@ def _agent_rows(agent: Any, width: int, limit: int = 0) -> list[str]:
 
 
 def _agent_facts(agent: Any) -> str:
-    """'3 tool calls · 18.5k tokens', or that it goes on beside the conversation."""
+    """'3 tool calls · 18.5k tokens'."""
     if agent.status in ("running", "queued", "pending"):
-        return "in the background" if agent.background else ""
+        return ""
     render = _render()
     calls, tokens = int(agent.run_tool_calls or agent.tool_calls or 0), int(agent.run_tokens or agent.tokens_consumed or 0)
     return f" {glyph('dot')} ".join([render._plural(calls, "tool call")] + ([f"{render._fmt_tokens(tokens)} tokens"] if tokens else []))
@@ -685,6 +717,9 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
     header row); *full* is the opened block, with all of the input and the output."""
     width = max(20, width)
     body_w = max(12, width - GUTTER)
+    c = _as_it_stands(c, full)
+    if c.background and not full:
+        live_rows = 1                  # it runs beside the conversation: its last line is enough
     inp = c.inp if isinstance(c.inp, dict) else {}
     failed, shell, diff = is_failed(c), c.name in _BASH_TOOLS, c.name in _DIFF_TOOLS
     what = _current_item(inp) if c.name == "TodoWrite" else tidy_paths(_render().tool_target(c.name, inp), c.workspace)
@@ -700,7 +735,7 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
     fact, out = "", []
     if c.state in ("running", "stopped"):
         out = _agent_rows(c.agent, body_w, live_rows) if c.agent is not None else _live_rows(c, body_w, live_rows)
-    elif c.state == "done" and not _plain_decline(c):
+    elif c.state == "done" and not _plain_decline(c) and (c.content or not c.background):
         if diff and not failed:
             fact, out = _diff_preview(c, body_w)
         else:
@@ -709,8 +744,7 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
             if len(out) == 1 and strip_ansi(out[0]).strip() in _EMPTY_NOTES:
                 fact, out = strip_ansi(out[0]).strip().strip("()"), []
             fact = _agent_facts(c.agent) if c.agent is not None else result_summary(c).split(f" {glyph('dot')} ")[0] or fact
-            behind = c.agent is not None and c.agent.background          # its result only tells the model that it started
-            out = [] if c.name in _READ_TOOLS or behind else [_quiet(r) for r in out]      # the header says how much was read
+            out = [] if c.name in _READ_TOOLS else [_quiet(r) for r in out]      # the header says how much was read
         if width < SHOW_PREVIEW_FROM and not diff:
             out = _one_row(out, body_w, c.hint)
     body = _full_body(c, body_w, command) if full else command + (out if preview or failed else [])
@@ -719,6 +753,30 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
     options = input_options(c.name, inp) if width >= SHOW_OPTIONS_FROM and c.name not in _SUBAGENT_TOOLS and not full else []
     mark = f"  {SUBTLE}{glyph('result')}{RST}" + " " * (GUTTER - 2 - display_width(glyph("result")))
     return [_header(c, width, what, options, fact)] + [(mark if i == 0 else " " * GUTTER) + r for i, r in enumerate(body)]
+
+
+# ─── what ended in the background ──────────────────────────────────────────
+
+_FOR_THE_MODEL = re.compile(r"</?command-output>|<[^<>]*untrusted[^<>]*>|\[(?:Subagent #|Run: ).*|(?:Exit code|Command): .*|Last lines:|"
+                            r"It printed nothing\.")
+
+
+def notice_rows(text: str, width: int) -> list[str]:
+    """A message about background work, for the person: '● Background command "Build" (bash_1) finished after 8s', then what
+    came with it (the last lines it printed, a report) without the parts that only the model needs."""
+    first, _, rest = sanitize(strip_ansi(text or "")).partition("\n")
+    said = first.strip("[]")
+    color = ERROR if re.search(r" (?:failed|was killed)\b", said) else SUCCESS if re.search(r" (?:finished|completed)\b", said) else MUTED
+    head = [f"{color}{glyph('tool')}{RST} " if i == 0 else "  " for i in range(3)]
+    rows = [head[i] + r for i, r in enumerate(_wrap(f"{TEXT}{said}{RST}", max(12, width - 2), 3))]
+    lines = [line for line in rest.splitlines() if not _FOR_THE_MODEL.fullmatch(line.strip())]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    body = [r for line in lines for r in hard_wrap_ansi(f"{MUTED}{tidy_paths(line.expandtabs(4))}{RST}", max(12, width - GUTTER)) or [""]]
+    mark = f"  {SUBTLE}{glyph('result')}{RST}" + " " * (GUTTER - 2 - display_width(glyph("result")))
+    return rows + [(mark if i == 0 else " " * GUTTER) + r for i, r in enumerate(body)]
 
 
 # ─── what the model says and thinks ─────────────────────────────────────────
@@ -754,6 +812,6 @@ def thinking_rows(text: str, width: int) -> list[str]:
 
 
 __all__ = [
-    "CardCall", "answer_bar", "answer_dot", "answer_rows", "call_rows", "first_error_line", "output_rows", "thinking_label", "thinking_rows",
-    "tidy_paths",
+    "CardCall", "answer_bar", "answer_dot", "answer_rows", "call_rows", "first_error_line", "notice_rows", "output_rows", "thinking_label",
+    "thinking_rows", "tidy_paths",
 ]

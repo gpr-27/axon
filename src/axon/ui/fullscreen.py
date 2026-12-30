@@ -136,13 +136,14 @@ def stop(summary: bool = True) -> None:
 
 
 @contextlib.contextmanager
-def output_block(title: str) -> Iterator[None]:
-    """What is printed inside is one block: when it is long, a preview that a click opens."""
+def output_block(title: str, keep: int = 0) -> Iterator[None]:
+    """What is printed inside is one block: when it is long, a preview that a click opens. With *keep* only that many
+    rows show until then, however short it is."""
     if _SCREEN is None:
         yield
         return
     from axon.ui.render import TranscriptEntry
-    entry = TranscriptEntry("output", 0, title=title, status="running")
+    entry = TranscriptEntry("output", 0, title=title, status="running", keep=keep)
     _SCREEN.extra[entry.uid] = entry
     before = screen_log.current_tag
     screen_log.set_tag(entry.uid)
@@ -272,6 +273,7 @@ class Screen:
         self.layout = Layout(getattr(agent, "tools", None))
         self.extra: dict[int, Any] = {}          # blocks that are not in the renderer's transcript (restored sessions, !cmd)
         self.toggled: set[int] = set()           # blocks shown in their other form
+        self._behind: set[int] = set()           # ... whose work goes on in the background: redrawn as it does
         self.top = 0
         self.follow = True
         self._anchor: tuple[Line, int] | None = None
@@ -618,7 +620,9 @@ class Screen:
         kind, running = e.kind, e.status == "running"
         flipped = tag in self.toggled
         if kind == "tool":
-            if not flipped and (running or all(ln.width == self.cols for ln in lines)):
+            work = self.layout.work_of(e)
+            (self._behind.add if self.layout.goes_on(work, time.time()) else self._behind.discard)(tag)
+            if not flipped and work is None and (running or all(ln.width == self.cols for ln in lines)):
                 return None
             # opened, or printed for another window width: drawn again
             if plain(lines[0].text())[:1] != T.glyph("v"):
@@ -629,15 +633,16 @@ class Screen:
             return None
         texts = [ln.text() for ln in lines]
         shown = [t for t in texts if plain(t).strip(" │|")]
-        if len(shown) < PREVIEW_MIN:                  # short: shown in full, a click folds it to one row
+        keep = getattr(e, "keep", 0)
+        if len(shown) < PREVIEW_MIN and not keep:     # short: shown in full, a click folds it to one row
             if not flipped:
                 return None
             if kind == "thinking":
                 return [f"{thinking_label(e.duration)}  {T.DIM}{T.ITALIC}{' '.join(T.strip_ansi(e.body).split())}{T.RST}"]
             return texts[:1] + [self._more_row(texts[0], len(texts) - 1)] if len(texts) > 1 else None
-        if flipped:
+        if flipped or len(texts) <= keep:
             return None
-        keep = PREVIEW_ROWS
+        keep = keep or PREVIEW_ROWS
         return texts[:keep] + [self._more_row(texts[keep - 1], len(texts) - keep)]
 
     @staticmethod
@@ -679,8 +684,9 @@ class Screen:
         with self.lock:
             page, known = self.page, self.entries()
             lines = page.lines
-            key = (page.cleared, page.dropped, page.cols, self._epoch)
-            ticking = any(t in self._cold[3] and known[t].status == "running" for t in self.toggled if t in known)
+            beside = any(t in self._cold[3] for t in self._behind)            # work in the background, scrolled far up:
+            key = (page.cleared, page.dropped, page.cols, self._epoch, beside and int(time.time() // 5))   # now and then
+            ticking = any(t in self._cold[3] and (known[t].status == "running" or t in self._behind) for t in self.toggled if t in known)
             if self._cold[0] != key or ticking or self._cold[1] > len(lines):
                 self._cold = (key, 0, [], set())
             _key, upto, cold, seen = self._cold

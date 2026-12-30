@@ -2043,7 +2043,7 @@ def _status_rows(agent: Any, idle: bool = False) -> list[str]:
 
 
 def _agent_at(agent: Any, row: int) -> Any:
-    """The running subagent on that row of :func:`_status_rows`, or None."""
+    """The running subagent, command or call on that row of :func:`_status_rows`, or None."""
     from axon.ui.statusline import agent_panel_rows, running_tasks
     hits: list[tuple[int, str]] = []
     panel = agent_panel_rows(agent, row_ids=hits, arrow_keys=True)
@@ -2060,6 +2060,12 @@ def _cancel_loop_wakeup(agent: Any) -> bool:
         return cancel_wakeup(agent)
     except Exception:
         return False
+
+
+def _work_running(agent: Any) -> bool:
+    """Something works in the background: its row under the prompt has a clock, and the down arrow opens the list."""
+    from axon.ui.statusline import running_tasks
+    return bool(running_tasks(agent))
 
 
 def _agents_running(agent: Any) -> bool:
@@ -2261,7 +2267,7 @@ def read_input(
                     if st.spell is not None or editor.resolver.pending:    # checker answers and chord timeouts come by themselves
                         waiting_for_suggestion = True
                     key = plat.read_key(timeout=0.25 if (wake is not None or resized_at or waiting_for_suggestion)
-                                        else (1.0 if _agents_running(agent) else None))
+                                        else (1.0 if _work_running(agent) else None))
                 except EOFError:
                     frame.clear()
                     raise
@@ -2333,10 +2339,10 @@ def read_input(
                     if not key and chosen is None:
                         frame.render(*build_frame(st, chrome))
                         continue
-                if chosen is not None or key == "down" and not st.buf and st.search is None and _agents_running(agent):
+                if chosen is not None or key == "down" and not st.buf and st.search is None and _work_running(agent):
                     from axon.ui.agent_panel import open_console
                     frame.clear()                      # the list takes these rows; the prompt comes back after Esc
-                    open_console(agent, target=chosen)
+                    open_console(agent, everything=True, target=chosen)
                     st.status_rows = _status_rows(agent)
                     frame.render(*build_frame(st, chrome))
                     if clicks is not None:

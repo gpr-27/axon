@@ -161,11 +161,16 @@ class PinnedFooter:
     # ── agent selection / peek ─────────────────────────────────────────────
     @property
     def reply_to(self) -> str | None:
-        """Id of the subagent whose feed is open: what you type goes to it."""
-        return self._peek
+        """Id of the subagent whose feed is open: what you type goes to it. A command reads nothing."""
+        return self._peek if getattr(self._open_task(), "kind", "agent") == "agent" else None
+
+    def _open_task(self) -> Any:
+        """The row whose feed is open, also after it has ended."""
+        from axon.ui.agent_panel import task_rows
+        return next((t for t in task_rows(self.agent) if t.id == self._peek), None) if self._peek else None
 
     def _order(self) -> list[Any]:
-        """The agents listed under the input bar: the running ones."""
+        """The work listed under the input bar: what runs in the background."""
         from axon.ui.statusline import running_tasks
         return running_tasks(self.agent)
 
@@ -200,7 +205,7 @@ class PinnedFooter:
         elif key == "x":
             task = order[self._focus]
             mgr = getattr(self.agent, "subagents", None)
-            if mgr is not None and task.status == "running" and mgr.cancel(task.id):
+            if task.stop() if getattr(task, "kind", "agent") != "agent" else mgr is not None and mgr.cancel(task.id):
                 self.notice(f"stopped {task.id}")
         else:
             self._focus = None            # any other key goes back to typing
@@ -217,11 +222,15 @@ class PinnedFooter:
             del hist[:-60]
 
     def _peek_rows(self, task: Any, w: int) -> list[str]:
-        """Live feed of one subagent: status, token-rate chart and its latest steps."""
+        """Live feed of one subagent: status, token-rate chart and its latest steps. For a command: what it prints."""
         from axon.ui.statusbar import generate_sparkline
         from axon.ui.theme import MINT, ROSE, SLATE, WHITE
         colour = {"running": GOLD, "completed": MINT}.get(task.status, ROSE)
         secs = (time.time() - task.start_time) if task.status == "running" and task.start_time else float(task.elapsed_s or 0.0)
+        if getattr(task, "kind", "agent") != "agent":
+            head = (f"  {CYAN}◂ esc{RST} {WHITE}{task.id}{RST} {SLATE}{_plain(task.title)}{RST} {colour}{task.state or task.status}{RST}"
+                    f" {SLATE}· {int(secs // 60)}m {int(secs % 60):02d}s{RST}")
+            return [truncate(r, w) for r in [head] + [f"  {SLATE}{_plain(line)}{RST}" for line in task.transcript()[-9:]]]
         hist = self._history.get(task.id, [])
         rate = [max(0, b - a) for a, b in zip(hist, hist[1:])][-40:]
         tok = int(task.tokens_consumed or 0)
@@ -249,10 +258,10 @@ class PinnedFooter:
         else:
             rule = f"{DARK_SLATE}{'─' * width}{RST}"
         draft = self._draft() or ""
-        from axon.ui.statusline import ordered_tasks
-        target = next((t for t in ordered_tasks(self.agent) if t.id == self._peek), None)   # a finished one stays open
-        if self._peek and target is None:
+        opened = self._open_task()                 # a finished one stays open
+        if self._peek and opened is None:
             self._peek = None
+        target = opened if getattr(opened, "kind", "agent") == "agent" else None      # who gets what is typed
         lead = f"{CYAN}{BOLD}[{target.id}] ❯{RST}" if target is not None else f"{CYAN}{BOLD}❯{RST}"
         if draft:
             text = draft.replace("\n", " ⏎ ")
@@ -273,12 +282,12 @@ class PinnedFooter:
             from axon.ui.input import PromptChrome, status_line
             from axon.ui.statusline import agent_panel_rows
             settings = getattr(self.agent, "settings", None)
-            rows.append(truncate(status_line(settings.mode, PromptChrome(effort=settings.effort), width), w))
+            rows.append(truncate(status_line(getattr(settings, "mode", ""), PromptChrome(effort=getattr(settings, "effort", "")), width), w))
             rows += [truncate(r, w) for r in self._status[1]]
             at = len(rows)
-            if target is not None:
+            if opened is not None:
                 self.agent_hits = {at: ""}
-                rows += self._peek_rows(target, w)
+                rows += self._peek_rows(opened, w)
             else:
                 hits: list[tuple[int, str]] = []
                 rows += agent_panel_rows(self.agent, w, max_rows=4, selected=self._focus, row_ids=hits, arrow_keys=True)

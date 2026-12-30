@@ -1956,11 +1956,12 @@ def _run_line(agent: Any, renderer: Any, line: str, from_queue: bool, typed_text
 def drain_queue(agent: Any, renderer: Any) -> bool:
     """Process queued prompts in order. Returns False if a queued command ended the session."""
     from axon.ui.theme import CYAN, RST
-    from axon.agent.state import agents_heard, queued_turn_text
+    from axon.agent.state import queued_turn_text
+    from axon.ui.render import print_notices
     while not getattr(agent, "busy", False) and (items := agent.message_queue.pop_turn()):
         nxt = items[0]
         if nxt.origin in ("agent", "system"):
-            print(f"\n  {CYAN}{agents_heard(items)}{RST}\n")
+            print_notices(items)
             try:
                 process_line(agent, renderer, queued_turn_text(agent, items), from_queue=True, plain=True)
             except KeyboardInterrupt:

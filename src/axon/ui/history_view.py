@@ -330,7 +330,8 @@ def format_session_history(path: Path, registry: Any = None, width: int | None =
             if heard or text:
                 open_turn(text)
             for line in heard:      # Axon's notice: not something the person typed
-                add(f"{note}{INFO}{glyph('info')}{RST} {MUTED}{_one_line(line, 160)}{RST}")
+                for row in tool_cards.notice_rows(line, width) if clean else [f"{note}{INFO}{glyph('info')}{RST} {MUTED}{_one_line(line, 160)}{RST}"]:
+                    add(row)
         elif t == "turn_end" and isinstance(data, dict):
             close_turn(data)
         elif t == "tool_results" and isinstance(data, list):

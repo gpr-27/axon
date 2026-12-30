@@ -37,7 +37,7 @@ class _Row:
 
     def _times(self, started: float, ended: float) -> None:
         running = self.status in LIVE
-        self.start_time = started if self.status == "running" else 0.0
+        self.start_time = started
         self.ended_at = 0.0 if running else ended
         self.elapsed_s = max(0.0, (ended if ended and not running else time.time()) - started) if started else 0.0
 
@@ -58,7 +58,7 @@ class ShellRow(_Row):
         self.shell = shell
         self.id = self.label = shell.id
         self.index = 10_000 + _number(self.id, number)     # never a subagent's number, so digit keys only open subagents
-        self.title = " ".join(str(shell.command).split())
+        self.title = getattr(shell, "title", "") or " ".join(str(shell.command).split())
         state = self.state = str(shell.status)
         by = str(getattr(shell, "stopped_by", "") or "")
         killed = bool(by) or state.endswith(("code -15", "code -9"))
@@ -66,15 +66,16 @@ class ShellRow(_Row):
         self.stopped_by = "lead" if by and by != "the user" else ""
         self.error_msg = state if self.status == "error" else None
         self._times(float(shell.started or 0.0), float(getattr(shell, "ended_at", 0.0) or 0.0))
-        tail = self.transcript()
-        self.activity = tail[-1] if tail else ""
+        tail = self.transcript(4_000)
+        self.activity = tail[-1] if tail else "no output yet"
         if self.status == "completed":
-            self.result_text = f"exit code 0: {self.activity}" if self.activity else state
+            self.result_text = f"exit code 0: {tail[-1]}" if tail else state
 
-    def transcript(self) -> list[str]:
+    def transcript(self, chars: int = 200_000) -> list[str]:
+        """The newest lines it printed, out of the last *chars* characters: this is read for every frame."""
         with self.shell.stream.lock:
-            text = self.shell.stream.buf
-        return [ln for ln in str(text).splitlines() if ln.strip()][-400:]
+            text = str(self.shell.stream.buf[-chars:])
+        return [ln for ln in text.splitlines() if ln.strip()][-400:]
 
     def stop(self) -> bool:
         from axon.tools.shell import BACKGROUND
@@ -197,6 +198,25 @@ class JobRow(_Row):
         return bool(stopped)
 
 
+# How the result of a call begins that goes on in the background. The rest of that text is for the model.
+STARTED = re.compile(r"(?:Started background shell|Still running after \S+ so the command moved to the background as shell|"
+                     r"This MCP call is still running, so it moved to background task) (\w+?_\d+)")
+
+
+def started_by(result: str) -> Any:
+    """The work a call left running, found by what its result says; None when this process does not know it."""
+    found = STARTED.match(result or "")
+    if found is None:
+        return None
+    ident = found.group(1)
+    if ident.startswith("mcp_"):
+        from axon.mcp import background
+        task = background.get(ident)
+        return McpRow(task) if task is not None else None
+    from axon.tools.shell import BACKGROUND
+    return next((ShellRow(s, 0) for s in BACKGROUND.all() if s.id == ident), None)
+
+
 def _session(agent: Any) -> str:
     return str(getattr(getattr(agent, "session", None), "active_session_id", "") or "")
 
@@ -247,6 +267,12 @@ def task_rows(agent: Any, shells: list[Any] | None = None) -> list[Any]:
     rows = shell_rows(shells) + turn_rows(agent) + [r for r in other_rows(agent) if r.id not in _cleared] + subagent_rows(agent)
     live = [r for r in rows if r.status in LIVE]
     return live + sorted((r for r in rows if r.status not in LIVE), key=ended_at, reverse=True)
+
+
+def running_rows(agent: Any) -> list[Any]:
+    """What works in the background now: subagents, then commands, turns, watches and MCP calls. A scheduled job waits:
+    it has its own row under the prompt."""
+    return sorted((r for r in task_rows(agent) if r.status == "running"), key=lambda r: getattr(r, "kind", "agent") != "agent")
 
 
 def available() -> bool:

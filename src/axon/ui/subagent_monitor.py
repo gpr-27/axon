@@ -229,9 +229,11 @@ def _cost_text(t: Any) -> str:
     return "-" if cost <= 0 else (f"${cost:.3f}" if cost < 10 else f"${cost:.1f}")
 
 
-def _numbers(t: Any, now: float, cost: bool = False) -> str:
+def _numbers(t: Any, now: float, cost: bool = False, counts: bool = True) -> str:
     calls = getattr(t, "tool_calls", 0)
     toks = getattr(t, "tokens_consumed", 0)
+    if not counts:
+        return f"{TEXT}{_clock(_elapsed(t, now)):>{_NUM_T}}{RST}"
     c = "-" if calls is None else str(int(calls or 0))
     k = "-" if not toks else _tok(int(toks))
     text = f"{TEXT}{_clock(_elapsed(t, now)):>{_NUM_T}}{RST} {MUTED}{c:>{_NUM_C}} {k:>{_NUM_K}}"
@@ -272,10 +274,11 @@ def _table_layout(tasks: list[Any], width: int, bars: bool = False) -> dict[str,
     bar_w = 0
     if bars and width >= _BAR_MIN_WIDTH:
         bar_w = max(8, min(24, (width - _BAR_MIN_WIDTH) // 3 + 8))
-    right = _NUM_T + _NUM_C + _NUM_K + 2 + cost_w + (bar_w + 1 if bar_w else 0)
+    counts = any(getattr(t, "tool_calls", 0) is not None or getattr(t, "tokens_consumed", 0) for t in tasks)    # commands have neither
+    right = _NUM_T + (_NUM_C + _NUM_K + 2 if counts else 0) + cost_w + (bar_w + 1 if bar_w else 0)
     rest = width - 6 - id_w - 1 - right - 1       # "  ❯ ▶ " + id + " " ... " " + numbers
     if width < _WIDE:
-        return {"id": id_w, "name": max(6, rest), "type": 0, "doing": 0, "right": right, "bar": 0, "cost": 0}
+        return {"id": id_w, "name": max(6, rest), "type": 0, "doing": 0, "right": right, "bar": 0, "cost": 0, "counts": counts}
     names = max([plat.str_width(_display_name(t)) for t in tasks] or [8])
     type_w = 0
     if width >= 110:
@@ -283,7 +286,7 @@ def _table_layout(tasks: list[Any], width: int, bars: bool = False) -> dict[str,
     avail = rest - (type_w + 2 if type_w else 0)
     name_w = max(14, min(names, int(avail * 0.5)))
     return {"id": id_w, "name": name_w, "type": type_w, "doing": max(8, avail - name_w - 2), "right": right,
-            "bar": bar_w, "cost": cost_w}
+            "bar": bar_w, "cost": cost_w, "counts": counts}
 
 
 def _table_head(lay: dict[str, int], width: int, noun: str = "agent", axis: tuple[float, float] | None = None) -> str:
@@ -297,7 +300,8 @@ def _table_head(lay: dict[str, int], width: int, noun: str = "agent", axis: tupl
         end = _clock(axis[1] - axis[0]) if axis else ""
         bar = " " + "0s" + " " * max(1, lay["bar"] - 2 - plat.str_width(end)) + end
         bar = bar[: lay["bar"] + 1]
-    row = f"{left}{bar} {'time':>{_NUM_T}} {'tools':>{_NUM_C}} {'tok':>{_NUM_K}}" + (f" {'cost':>{_NUM_D}}" if lay.get("cost") else "")
+    row = (f"{left}{bar} {'time':>{_NUM_T}}" + (f" {'tools':>{_NUM_C}} {'tok':>{_NUM_K}}" if lay.get("counts", True) else "")
+           + (f" {'cost':>{_NUM_D}}" if lay.get("cost") else ""))
     return _fit(f"{SUBTLE}{row}{RST}", width)
 
 
@@ -315,7 +319,7 @@ def _table_row(t: Any, lay: dict[str, int], width: int, selected: bool, now: flo
         line += f"  {tone}{_pad(doing, lay['doing'])}{RST}"
     if lay.get("bar") and axis is not None:
         line += " " + _bar_cells(t, lay["bar"], axis, now)
-    rows = [_fit(f"{line} {_numbers(t, now, bool(lay.get('cost')))}", width)]
+    rows = [_fit(f"{line} {_numbers(t, now, bool(lay.get('cost')), bool(lay.get('counts', True)))}", width)]
     if not lay["doing"]:                          # narrow: the activity gets its own line, under the name
         indent = " " * (6 + lay["id"] + 1)
         rows.append(_fit(f"{indent}{tone}{_shorten(doing, width - len(indent) - 1)}{RST}", width))
@@ -589,7 +593,7 @@ def _detail_footer(t: Any, width: int, expanded: bool) -> list[str]:
     items: list[tuple[str, str]] = []
     if can_message(t):
         items.append(("⏎", "send"))
-    items += [("esc", "back"), ("↑↓", "scroll"), ("←→", "next agent"), ("ctrl+o", "collapse" if expanded else "expand")]
+    items += [("esc", "back"), ("↑↓", "scroll"), ("←→", "next"), ("ctrl+o", "collapse" if expanded else "expand")]
     if getattr(t, "status", "") in ("running", "pending", "queued"):
         items.append(("ctrl+x", "stop"))
     return _footer(items, width)

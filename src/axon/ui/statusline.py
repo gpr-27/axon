@@ -372,28 +372,39 @@ def ordered_tasks(agent: Any) -> list[Any]:
     return running + [t for t in reversed(tasks) if t.status != "running"]
 
 
+_KINDS = {"agent": "agent", "shell": "command", "turn": "turn", "monitor": "watch", "mcp": "MCP call"}
+
+
 def running_tasks(agent: Any) -> list[Any]:
-    """Subagents that are still working: the only ones the roster lists (finished ones disappear)."""
-    return [t for t in ordered_tasks(agent) if t.status == "running"]
+    """Everything that works in the background now, subagents first. What has ended is not listed here."""
+    from axon.ui.agent_panel import running_rows
+    try:
+        return running_rows(agent)
+    except Exception:
+        return []
 
 
 def agent_panel_rows(agent: Any, width: int | None = None, max_rows: int = 6, selected: int | None = None,
                      row_ids: list | None = None, arrow_keys: bool = False) -> list[str]:
-    """Live roster under the prompt: ``main`` plus one row per subagent (running first) with what
-    it is doing, how long it has run and its tokens. ``selected`` marks one agent row (index into
-    :func:`ordered_tasks`); ``row_ids``, when given, receives (row offset, task id) for every agent row
-    so clicks can be mapped back. Empty when the session has no subagents."""
+    """Live roster under the prompt: one row per subagent, background command or MCP call with what it is doing and how
+    long it has run. ``selected`` marks one row (index into :func:`running_tasks`); ``row_ids``, when given, receives
+    (row offset, task id) for every row so clicks can be mapped back. Empty when nothing runs in the background."""
+    from collections import Counter
+
+    from axon.ui.fullscreen import active
     from axon.ui.subagent_monitor import agent_table
-    from axon.ui.theme import GOLD, RST, SLATE, WHITE, term_width, truncate
+    from axon.ui.theme import GOLD, RST, SLATE, term_width, truncate
     order = running_tasks(agent)
     if not order:
         return []
     w = (width or term_width()) - 1
-    head = f"  {GOLD}{len(order)} agent{'s' if len(order) != 1 else ''} running{RST}"
-    hint = (("↓ select · /tasks · /stop" if arrow_keys else "/tasks opens the list · /tell · /stop") if selected is None
+    kinds = Counter(getattr(t, "kind", "agent") for t in order)
+    count = " · ".join(f"{n} {_KINDS.get(k, 'task')}{'s' if n != 1 else ''}" for k, n in kinds.items())
+    head = f"  {GOLD}{count} running{'' if 'agent' in kinds else ' in the background'}{RST}"
+    hint = ((f"{'click or ' if active() else ''}↓ opens one · /tasks · /stop" if arrow_keys else "/tasks opens the list · /tell · /stop") if selected is None
             else "↑↓ move · enter open · x stop · esc back")
-    rows = [truncate(head + f"{SLATE} · {hint}{RST}", w), f"  {WHITE}● main{RST}"]
-    table = agent_table(order, w, selected, max_rows=max_rows + 2)
+    rows = [truncate(head + f"{SLATE} · {hint}{RST}", w)]
+    table = agent_table(order, w, selected, max_rows=max_rows + 2, noun="agent" if set(kinds) == {"agent"} else "task")
     per = 2 if len(table) > 1 + len(order) else 1      # narrow windows give each agent a second line
     if row_ids is not None:
         for i, t in enumerate(order[:(len(table) - 1) // per]):

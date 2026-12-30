@@ -164,7 +164,7 @@ def test_footer_narrow_and_tip_once(capsys, monkeypatch):
     monkeypatch.setattr("axon.ui.render.term_width", lambda: 30)
     monkeypatch.setattr("axon.ui.theme.term_width", lambda: 30)
     Renderer._tip_shown = False
-    r = Renderer(trace_level="normal")
+    r = Renderer(trace_level="detailed")       # the clean levels show usage tips under the spinner only
     r.turn_footer(1, Usage(input=6835, output=52), 0.0166, 2.8, 1)
     first = strip_ansi(capsys.readouterr().out)
     assert "6.8k in" in first and "52 out" in first and "Tip:" in first

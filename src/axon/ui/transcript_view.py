@@ -463,12 +463,28 @@ class Layout:
             return bool(getattr(e, "body", ""))
         return bool(getattr(e, "body", "")) or bool(getattr(e, "detail", ""))
 
+    @staticmethod
+    def work_of(e: Any) -> Any:
+        """What this call left running in the background: a subagent, a command or an MCP call. None for every other call,
+        and for one read back from a saved chat (it was never started here, so its number may be somebody else's)."""
+        agent = getattr(e, "agent", None)
+        if agent is not None:
+            return agent if agent.background else None
+        from axon.ui.agent_panel import started_by
+        return started_by(e.body) if e.kind == "tool" and e.status == "ok" and e.started_at else None
+
+    @staticmethod
+    def goes_on(work: Any, now: float) -> bool:
+        """Whether *work* (see :meth:`work_of`) runs, or ended so lately that its last output may still arrive."""
+        from axon.ui.agent_panel import ended_at
+        return work is not None and (work.status in ("running", "queued", "pending") or now - ended_at(work) < 5.0)
+
     def call_rows(self, e: Any, width: int, now: float, opened: bool = False, preview: bool = True) -> list[str]:
         """A tool entry as the timeline draws the call: closed, or *opened* with all of its input and output."""
         from axon.ui import tool_cards
-        running, agent = getattr(e, "status", "") == "running", getattr(e, "agent", None)
+        running, agent, work = getattr(e, "status", "") == "running", getattr(e, "agent", None), self.work_of(e)
         ck = ("call", id(e), width, opened, preview, e.status, e.duration, len(e.body or ""), T.RST, glyph("ok"))
-        done = not running and getattr(agent, "status", "") not in ("running", "queued")      # one in the background goes on
+        done = not running and not self.goes_on(work, now)
         if done and ck in self._cache:
             return self._cache[ck]
         try:
@@ -481,7 +497,7 @@ class Layout:
             name=_split_title(e.title)[0], inp=inp if isinstance(inp, dict) else {}, allowed=getattr(e, "allowed", "") or "",
             content=e.body or "", is_error=e.status == "error",
             duration=max(0.0, now - started) if running and started else getattr(e, "duration", None),
-            state="running" if running else "stopped" if stopped else "done", registry=self.registry, hint="", agent=agent),
+            state="running" if running else "stopped" if stopped else "done", registry=self.registry, hint="", agent=agent, work=work),
             width, preview=preview, full=opened)
         if done:
             self._cache[ck] = rows

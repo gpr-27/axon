@@ -67,7 +67,7 @@ class Watch:
     def _send(self, note: str = "") -> None:
         count = len(self.lines) + self.more
         what = f"{count} new line{'s' if count != 1 else ''}" if count else "no more lines"
-        text = f"[Background watch on {self.shell.id}: {what}{note}: {shell_notices.defused(shell_notices.one_line(self.shell.command, 80))}]"
+        text = f"[Background watch on {shell_notices.name_of(self.shell)}: {what}{note}]"
         if self.lines:
             text += "\n" + shell_notices.fenced("\n".join(self.lines))
             if self.more:
