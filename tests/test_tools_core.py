@@ -57,7 +57,7 @@ def backend(request, monkeypatch):
 def test_default_tool_set_is_compact(reg):
     names = set(reg.visible_names())
     for n in ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "Ls", "Bash",
-              "TodoWrite", "WebFetch", "WebSearch", "Task", "ExitPlanMode", "CodeSearch", "Patch",
+              "TaskCreate", "TaskUpdate", "TaskGet", "TaskList", "WebFetch", "WebSearch", "Task", "ExitPlanMode", "CodeSearch", "Patch",
               "Skill", "AskUserQuestion"):
         assert n in names
     for removed in ("FileTree", "CodeSymbols", "TableSearch", "DeepResearch", "Http", "Env", "Diff",
@@ -65,7 +65,8 @@ def test_default_tool_set_is_compact(reg):
         assert removed not in names
     # 20 built-ins + feature TOOLS (UsageStats) + Monitor, Git, CheckpointList/Undo, EnterPlanMode, LSP (only with a server)
     # + CronCreate/List/Delete, ScheduleWakeup + StopSubagent (the lead manages its subagents)
-    assert len(names) <= 33
+    # + the task list is four tools (TaskCreate/Update/Get/List) instead of TodoWrite
+    assert len(names) <= 36
 
 
 @pytest.mark.parametrize("style", ["anthropic", "openai"])

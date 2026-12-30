@@ -292,6 +292,9 @@ and `httpHookAllowedEnvVars` restrict HTTP hooks.
 `InstructionsLoaded`, `CwdChanged`, `DirectoryAdded`, `WorktreeCreate`, `WorktreeRemove`, `MessageDisplay`, `PreCompact`,
 `PostCompact`, `PreModelSwitch`, `PostModelSwitch` (`/model`) and `SessionEnd`. These also fire:
 
+`TaskCreated` and `TaskCompleted` also run for the model's task list (`task_type` is `todo`). A hook that blocks
+`TaskCompleted` keeps the task open, and its message goes to the model.
+
 | Event | When it fires |
 |---|---|
 | `Setup` (`trigger: "init"`) | once per folder, the first time Axon starts in it, just before that session's `SessionStart` hooks (marker: `~/.axon/state/setup-done.json`). There is no `--init-only` / `--maintenance` flag. |

@@ -581,7 +581,10 @@ def b_todos(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] |
     done, total, p = todos.progress()
     mark = {"completed": "ok", "in_progress": "run"}
     return card("Task list", bars([{"label": "Progress", "frac": done / total, "value": f"{done} of {total}", "tone": "ok" if done == total else "info", "note": ""}]),
-                items([{"mark": mark.get(t.status, "off"), "text": t.content, "detail": t.status.replace("_", " ")} for t in its]), sub=f"{p}% done")
+                items([{"mark": mark.get(t.status, "off"), "text": t.content, "detail": "  ·  ".join(filter(None, (
+                    t.status.replace("_", " "), t.owner,
+                    t.status != "completed" and todos.open_blockers(t) and "waits for " + ", ".join("#" + b for b in todos.open_blockers(t)))))}
+                       for t in its]), sub=f"{p}% done")
 
 
 def b_tasks(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] | None:

@@ -1114,7 +1114,7 @@ _TOOL_GROUPS = [
     ("Search", ["Glob", "Grep", "Ls", "CodeSearch"]),
     ("Shell", ["Bash"]),
     ("Web", ["WebFetch", "WebSearch"]),
-    ("Planning & agents", ["TodoWrite", "Task", "ExitPlanMode"]),
+    ("Planning & agents", ["TaskCreate", "TaskUpdate", "TaskGet", "TaskList", "Task", "ExitPlanMode"]),
 ]
 
 

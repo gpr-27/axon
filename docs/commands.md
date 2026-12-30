@@ -610,7 +610,7 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 | `/security-review` |  | Security review of the branch's changes vs its base |
 | `/simplify` |  | Simplify the changed code (reuse, dead code, efficiency) and apply fixes |
 | `/test` | `/tests` | Detect and run the project's test suite |
-| `/todos` | `/todo` | Show the agent's task checklist |
+| `/todos` | `/todo` | Show the task list with owners and what is waiting; `/todos clear` empties it (asks first while tasks are unfinished) |
 | `/transcript` | `/tr` `/scrollback` | Full-screen transcript: click or Enter expands a tool call's full output (Ctrl+O) |
 | `/worktree` | `/wt` `/worktrees` | Git worktrees: list with changes, switch, create, remove |
 

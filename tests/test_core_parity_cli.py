@@ -59,7 +59,7 @@ def test_agent_flag_sets_prompt_model_and_tools(workspace: Path) -> None:
     s, ad = cli._apply_agent_flag(make_settings(workspace), "auditor")
     assert s.model == "gpt-4o" and s.max_iterations == 9
     agent = cli.build_agent(s, provider=FakeProvider([]), connect_mcp=False, agent_def=ad)
-    assert set(agent.registry.visible_names()) == {"Read", "Grep", "TodoWrite"}
+    assert set(agent.registry.visible_names()) == {"Read", "Grep", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList"}
     assert "You audit code." in "\n".join(b["text"] for b in agent.system_blocks())
     with pytest.raises(ConfigError, match="unknown agent"):
         cli._apply_agent_flag(make_settings(workspace), "ghost")

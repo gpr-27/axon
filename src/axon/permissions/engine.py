@@ -49,7 +49,7 @@ RuleKind = Literal["allow", "deny", "ask"]
 RULE_KINDS: tuple[str, ...] = ("allow", "ask", "deny")
 
 # Task: subagents get read-only tools in plan mode. ScheduleWakeup only times a /loop the user started.
-PLAN_MODE_ALLOWED = frozenset({"TodoWrite", "Task", "ScheduleWakeup"})
+PLAN_MODE_ALLOWED = frozenset({"TodoWrite", "TaskCreate", "TaskUpdate", "Task", "ScheduleWakeup"})
 PLAN_MODE_ASK = frozenset({"WebFetch", "WebSearch"})  # network reads: allowed to ask in plan mode
 READONLY_GIT = frozenset({"status", "diff", "log", "show", "branch", "blame", "remote", "describe", "rev-parse", "ls-files", "shortlog", "tag"})
 LOCAL_SETTINGS = Path(".axon") / "settings.local.json"
