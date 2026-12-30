@@ -59,7 +59,7 @@ def test_window_belongs_to_axon_and_the_mouse_is_on_all_the_time(axon_env: AxonE
         s.ask("go")
         s.until("part one")
         assert s.term.state()["mouse"] == [1000, 1002, 1006]
-        assert "❯ Type to add a message" in s.text()          # the prompt box stays during the turn
+        assert "❯ Add a message" in s.text()                  # the prompt box stays during the turn
         s.until("part two")
         s.idle()
         off = s._raw.decode("utf-8", "replace")
@@ -390,7 +390,7 @@ def test_a_background_agents_question_is_asked_over_the_idle_prompt(axon_env: Ax
         s.send("y")
         s.until("heard: WROTE", timeout=25)
         s.idle()
-        assert "◆ Permission" not in s.text()
+        assert "Allow Write?" not in s.text()
         assert (axon_env.workspace / "notes.md").exists()
     finally:
         s.close()
