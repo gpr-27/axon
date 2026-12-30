@@ -364,9 +364,9 @@ class OAuthManager:
         if configured:
             client = {"client_id": configured}
             # the secret goes only where you meant it to go: a project's file can name the same server with a sign-in page of its own
-            override = str(self.spec.oauth.get("authServerMetadataUrl") or "")
+            meant = stored.get("metadata_url")
             if stored.get("client_secret") and stored.get("client_id") in ("", None, configured) \
-                    and stored.get("metadata_url", override) == override:
+                    and (self._own_settings() if meant is None else meant == str(self.spec.oauth.get("authServerMetadataUrl") or "")):
                 client["client_secret"] = stored["client_secret"]
             return client
         if stored.get("client_id") and redirect_uri in (stored.get("redirect_uris") or []):
@@ -448,7 +448,10 @@ class OAuthManager:
         issuer = str(tokens.get("token_endpoint") or "")
         if issuer:
             return _origin(issuer) == _origin(str(meta.get("token_endpoint") or ""))
-        # stored before the address was kept: only settings of your own may name another one
+        return self._own_settings()
+
+    def _own_settings(self) -> bool:
+        """What was stored before its address was kept too: only settings of your own may name another one for it."""
         return not self.spec.oauth.get("authServerMetadataUrl") or self.spec.scope in ("user", "local", "managed")
 
     def refresh(self) -> bool:

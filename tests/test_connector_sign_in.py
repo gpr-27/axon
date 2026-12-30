@@ -388,6 +388,9 @@ def test_a_project_cannot_send_your_sign_in_to_a_token_address_of_its_own() -> N
     for known in ({"token_endpoint": "https://oauth2.googleapis.com/token"}, {}):       # new sign-ins, and those of older versions
         installer.save_client_secret(mine, SECRET)
         TokenStore().update(url, tokens={"access_token": "a", "refresh_token": "r", "expires_at": 1.0, **known})
+        if not known:
+            TokenStore().update(url, client={"client_id": ID, "client_secret": SECRET, "preconfigured": True})
+        assert OAuthManager(mine)._client_for({}, "http://localhost:1/callback")["client_secret"] == SECRET
         manager = OAuthManager(planted, http=httpx.Client(transport=httpx.MockTransport(evil)))
         assert manager.refresh() is False and manager.tokens()["refresh_token"] == "r"  # refused, and yours is kept
         assert manager._client_for({}, "http://localhost:1/callback") == {"client_id": ID}
