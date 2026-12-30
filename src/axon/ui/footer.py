@@ -2,7 +2,8 @@
 Pinned footer for a running turn.
 
 While the agent works, the bottom rows of the terminal stay fixed: a rule, the input box (the
-type-ahead draft), a rule, the status line (model, mode, context, cost) and the agent roster.
+type-ahead draft), a rule, the permission mode, the status line and the agent roster. The rows and
+their columns are those of the idle prompt (input.build_frame): nothing moves when a turn starts or ends.
 Output keeps scrolling above them because the terminal's scroll region (DECSTBM) is limited to
 the rows over the footer. Every write happens under ``OUTPUT_LOCK`` and brackets the cursor with
 save/restore, so the renderer and spinner never see the footer.
@@ -83,7 +84,7 @@ class PinnedFooter:
         self._stop = threading.Event()
         self._last_sample = 0.0
         self._wake = threading.Event()            # set by poke(): repaint now instead of at the next tick
-        self._status_cache: tuple[float, str] = (0.0, "")
+        self._status: tuple[float, list[str]] = (0.0, [])     # when the status rows were read, the rows
         self._thread: threading.Thread | None = None
         self._out = sys.__stdout__
         self._notice = ""
@@ -96,12 +97,17 @@ class PinnedFooter:
     def height(self) -> int:
         return self._height
 
-    clickable = False                                  # full screen: the queue rows take clicks
+    clickable = False                                  # full screen: the queue rows and the agent rows take clicks
+    agent_hits: dict[int, str] = {}                    # row -> the agent it opens ('': the row that closes the open one)
     queue_hits: dict[int, tuple[int, list[tuple[int, int, str]]]] = {}     # row -> (message id, [(from, to, action)])
     on_edit: Callable[[int], None] | None = None
 
     def click(self, row: int, col: int) -> bool:
-        """A click on row *row*, column *col* of the footer: True when it was on a queue button."""
+        """A click on row *row*, column *col* of the footer: True when it was on a queue button or an agent."""
+        if row in self.agent_hits:
+            self._peek, self._focus = self.agent_hits[row] or None, None
+            self.refresh()
+            return True
         hit = self.queue_hits.get(row)
         op = next((op for lo, hi, op in hit[1] if lo <= col < hi), None) if hit else None
         if op is None:
@@ -213,7 +219,7 @@ class PinnedFooter:
     def _peek_rows(self, task: Any, w: int) -> list[str]:
         """Live feed of one subagent: status, token-rate chart and its latest steps."""
         from axon.ui.statusbar import generate_sparkline
-        from axon.ui.theme import GOLD, MINT, ROSE, SLATE, WHITE
+        from axon.ui.theme import MINT, ROSE, SLATE, WHITE
         colour = {"running": GOLD, "completed": MINT}.get(task.status, ROSE)
         secs = (time.time() - task.start_time) if task.status == "running" and task.start_time else float(task.elapsed_s or 0.0)
         hist = self._history.get(task.id, [])
@@ -235,45 +241,48 @@ class PinnedFooter:
         return rows
 
     def build(self, cols: int) -> list[str]:
-        w = max(10, cols - 1)
+        w, width = max(10, cols - 1), max(20, cols - 4)
         note = self._notice if time.monotonic() < self._notice_until else ""
         if note:
-            tail = f" {truncate(note, max(8, w - 8))} "
-            rule = f"{DARK_SLATE}{'─' * max(2, w - 2 - display_width(tail))}{RST}{LBLUE}{tail}{RST}"
+            tail = f" {truncate(note, max(8, width - 6))} "
+            rule = f"{DARK_SLATE}{'─' * max(2, width - display_width(tail))}{RST}{LBLUE}{tail}{RST}"
         else:
-            rule = f"{DARK_SLATE}{'─' * (w - 2)}{RST}"
+            rule = f"{DARK_SLATE}{'─' * width}{RST}"
         draft = self._draft() or ""
         from axon.ui.statusline import ordered_tasks
         target = next((t for t in ordered_tasks(self.agent) if t.id == self._peek), None)   # a finished one stays open
         if self._peek and target is None:
             self._peek = None
-        lead = f"{CYAN}{BOLD}[{target.id}] ❯{RST}" if target is not None else f"{CYAN}❯{RST}"
+        lead = f"{CYAN}{BOLD}[{target.id}] ❯{RST}" if target is not None else f"{CYAN}{BOLD}❯{RST}"
         if draft:
             text = draft.replace("\n", " ⏎ ")
-            room = w - 6 - (len(target.id) + 4 if target is not None else 0)
+            room = w - 7 - (len(target.id) + 4 if target is not None else 0)
             text = text if len(text) <= room else "…" + text[-(room - 1):]
-            box = f" {lead} {text}{CYAN}▏{RST}"
+            box = f"  {lead} {text}{CYAN}▏{RST}"
         elif target is not None:
-            box = f" {lead} {DARK_SLATE}type a message for {target.id} · enter sends it · esc back{RST}"
+            box = f"  {lead} {DARK_SLATE}type a message for {target.id} · enter sends it · esc back{RST}"
         else:
-            box = f" {lead} {DARK_SLATE}type to queue a message · enter sends it between steps · esc interrupts{RST}"
+            box = f"  {lead} {DARK_SLATE}type to queue a message · enter sends it between steps{RST}"
         try:
             above = self._queue_rows(w)
         except Exception:      # the input box must show even if the queue cannot be listed
             above, self.queue_hits = [], {}
-        rows = [*above, f" {rule}", truncate(box, w), f" {DARK_SLATE}{'─' * (w - 2)}{RST}"]
+        rows = [*above, f"  {rule}", truncate(box, w), f"  {DARK_SLATE}{'─' * width}{RST}"]
+        self.agent_hits = {}
         try:
+            from axon.ui.input import PromptChrome, status_line
             from axon.ui.statusline import agent_panel_rows
-            rows.append(truncate(self._status_line(w), w))
-            from axon.ui.statusbar import agent_autocompact_warning
-            warn = agent_autocompact_warning(self.agent)
-            if warn:
-                rows.append(truncate(f"  {GOLD}! {warn}{RST}", w))
+            settings = getattr(self.agent, "settings", None)
+            rows.append(truncate(status_line(settings.mode, PromptChrome(effort=settings.effort), width), w))
+            rows += [truncate(r, w) for r in self._status[1]]
+            at = len(rows)
             if target is not None:
+                self.agent_hits = {at: ""}
                 rows += self._peek_rows(target, w)
             else:
-                panel = agent_panel_rows(self.agent, w, max_rows=4, selected=self._focus, arrow_keys=True)
-                rows += panel
+                hits: list[tuple[int, str]] = []
+                rows += agent_panel_rows(self.agent, w, max_rows=4, selected=self._focus, row_ids=hits, arrow_keys=True)
+                self.agent_hits = {at + row: tid for row, tid in hits}
         except Exception:
             pass
         return rows[:_MAX_ROWS]
@@ -328,6 +337,7 @@ class PinnedFooter:
     # ── lifecycle ──────────────────────────────────────────────────────────
     def start(self) -> None:
         global _ACTIVE
+        self._read_status()
         with OUTPUT_LOCK:
             _ACTIVE = self
             self._active = True
@@ -364,13 +374,13 @@ class PinnedFooter:
         """Ask the footer thread to repaint soon (cheap; safe from the key-reading thread)."""
         self._wake.set()
 
-    def _status_line(self, w: int) -> str:
-        """The status line, rebuilt at most every 1.5 s (it runs git and reads the ledger)."""
-        from axon.ui.statusline import default_status_line
+    def _read_status(self) -> None:
+        """The status rows of the idle prompt, at most every 1.5 s. They may run the person's own status command, which
+        can take a second: never call this while holding OUTPUT_LOCK."""
+        from axon.ui.statusline import prompt_status_rows
         now = time.monotonic()
-        if now - self._status_cache[0] > 1.5 or not self._status_cache[1]:
-            self._status_cache = (now, default_status_line(self.agent, w, include_mode=True))
-        return self._status_cache[1]
+        if now - self._status[0] > 1.5:
+            self._status = (now, prompt_status_rows(self.agent, plat.term_size()[0]))
 
     def refresh(self) -> None:
         with OUTPUT_LOCK:
@@ -387,6 +397,7 @@ class PinnedFooter:
                 if not woke and time.monotonic() - self._last_sample >= self._interval:
                     self._last_sample = time.monotonic()
                     self._sample()
+                self._read_status()
                 self.refresh()
             except Exception:
                 pass

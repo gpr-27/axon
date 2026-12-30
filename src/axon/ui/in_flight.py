@@ -343,6 +343,10 @@ class InFlightInputListener:
         if key == "ctrl-b":
             self._background_running()
             return
+        if key == "ctrl-t":                 # the task list under the spinner
+            from axon.ui.render import Spinner
+            Spinner.show_tasks = not Spinner.show_tasks
+            return
         if key == "ctrl-z" and hasattr(signal, "SIGTSTP"):
             self._suspend = True
             return

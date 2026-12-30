@@ -62,6 +62,7 @@ except ImportError:
 PASTE_PREFIX = "paste:"
 MOUSE_PREFIX = "mouse:"
 CPR_PREFIX = "cpr:"
+CLICK_PREFIX = "click:"      # "click:<row>:<column>": a click in the bottom panel of the full-screen mode, from 0
 # SGR mouse reporting (press/release + wheel, SGR-encoded coordinates). Only the idle prompt and
 # full-screen views turn it on, and always off again in a finally block (and atexit).
 ENABLE_MOUSE = "\033[?1000h\033[?1006h"

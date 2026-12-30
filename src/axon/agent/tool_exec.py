@@ -224,19 +224,17 @@ class ToolExecution:
             pass
 
     def _deliver_after_monitor(self, held: list[Any], tool_uses: list[ToolUseBlock], batch_nums: set[int]) -> None:
-        """Print a fan-out once the live monitor closes: the summary of this batch's subagents, then each Task
-        call with its result card, in the order the model asked for them. The subagents' own step-by-step events
-        were on screen in the monitor; the summary lists them again grouped by subagent (normal trace level and up)."""
+        """Print a fan-out once the live monitor closes: each Task call's block, in the order the model asked for them.
+        From the detailed trace level a table of this batch's subagents with all of their steps comes first."""
         tasks = [t for t in self.subagents.all_tasks() if t.index in batch_nums]
-        if tasks:
+        if tasks and int(getattr(self.renderer, "level", 1)) >= 2:
             try:
                 from axon.ui.render import render_subagent_dashboard
-                render_subagent_dashboard(tasks, step_events=[ev for ev in held if type(ev).__name__ == "SubagentStep"],
-                                          level=int(getattr(self.renderer, "level", 1)))
+                render_subagent_dashboard(tasks, step_events=[ev for ev in held if type(ev).__name__ == "SubagentStep"])
             except Exception:
                 pass
         order = {tu.id: i for i, tu in enumerate(tool_uses)}
-        quiet = ("SubagentEvent", "SubagentStep")     # the summary above covers these; a held retry is still shown
+        quiet = ("SubagentEvent", "SubagentStep")     # the blocks (or the table) cover these; a held retry is still shown
         rank = lambda ev: order.get(getattr(ev, "id", None) or getattr(ev, "tool_use_id", None), -1)  # noqa: E731
         for ev in sorted(held, key=rank):
             self._deliver(ev, show=type(ev).__name__ not in quiet, held=True)
@@ -245,6 +243,9 @@ class ToolExecution:
         if self.is_subagent or self.on_event is None:
             return False
         import sys
+        from axon.ui import fullscreen
+        if fullscreen.active() is not None:      # the calls' own blocks show the steps live, a click opens one
+            return False
         try:
             return bool(sys.stdin.isatty() and sys.stdout.isatty())
         except Exception:

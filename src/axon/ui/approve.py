@@ -267,8 +267,8 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "", waiting
                     sel.finish(found)
                 return True
 
-            sys.stdout.write("\n" + "\n".join(header) + "\n")
-            sys.stdout.flush()
+            from axon.ui.fullscreen import passing
+            take_back = passing("\n" + "\n".join(header) + "\n")
             # Keys typed while the model was working (the next message) must never answer a permission prompt:
             # a "y" or "1" in that text would allow the call. Anything that arrives before a person could have read
             # the question is dropped.
@@ -282,6 +282,10 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "", waiting
             result: ApprovalResult = chosen.value if isinstance(chosen, SelectItem) else "deny"
             if comments is not None and isinstance(chosen, SelectItem):
                 comment = comments.notes.get(result, "").strip()
+            if take_back is not None and not is_plan:      # the call's own block says what it did; a plan stays to be read
+                take_back()
+                if result == "once" and not comment:
+                    return result
         else:
             print("\n" + "\n".join(header))
             decision_help.show(explain)

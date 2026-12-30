@@ -822,9 +822,11 @@ class TranscriptEntry:
     allowed: str = ""        # the permission decision in plain words
     then: str = ""           # where the result went ('result (54 B, ~14 tokens) goes to the model in step 3')
     uid: int = field(default_factory=lambda: next(_UIDS))   # stable id: screen rows are tagged with it
+    agent: Any = field(default=None, repr=False, compare=False)   # the subagent this call started: its live steps
 
 
 _UIDS = itertools.count(1)
+TASK_ROWS = 5                 # of the task list, shown under the spinner while something in it is open
 
 
 def _click_expand_on(settings: Any = None) -> bool:
@@ -1660,22 +1662,30 @@ _OUT_HEAD_TAIL = ((0, 0), (4, 2), (20, 6), (_FULL, 0))
 _TRANSCRIPT_CARDS = _CARD_HEADER_TOOLS | READ_TOOLS | GREP_TOOLS | {"Glob", "WebFetch", "Http"}
 
 
-def transcript_card_rows(name: str, detail_json: str, body: str, width: int) -> list[str] | None:
-    """Full card body (without its summary row) for an expanded tool entry of the transcript viewer,
-    so history looks like the live timeline; None when the tool has no card (raw output is shown)."""
+def full_card_rows(name: str, inp: dict[str, Any], body: str, width: int) -> list[str] | None:
+    """A call's whole result drawn as its card (a file, a diff, search hits, JSON) without the summary row;
+    None when the tool has no card (its raw output is shown)."""
     if not body.strip() and name not in _CARD_HEADER_TOOLS:
         return None
     if name not in _TRANSCRIPT_CARDS and not (name.startswith("mcp__") and _cards.find_json(body)):
         return None
     try:
-        import json as _json
-        inp = _json.loads(detail_json) if detail_json else {}
-        rows = tool_result_rows(name, inp if isinstance(inp, dict) else {}, body, False, width, detail=3)
+        rows = tool_result_rows(name, inp, body, False, width, detail=3)
     except Exception:
         return None
     if name in _CARD_HEADER_TOOLS:
         return rows            # the header row says what changed
     return rows[1:] or None
+
+
+def transcript_card_rows(name: str, detail_json: str, body: str, width: int) -> list[str] | None:
+    """``full_card_rows`` for a transcript entry, which keeps its input as JSON text."""
+    try:
+        import json as _json
+        inp = _json.loads(detail_json) if detail_json else {}
+    except ValueError:
+        return None
+    return full_card_rows(name, inp if isinstance(inp, dict) else {}, body, width)
 
 
 def _lim(table: tuple, detail: int) -> Any:
@@ -2210,6 +2220,15 @@ class pause_spinners:
                 sp._paused = max(0, sp._paused - 1)
 
 
+def _row_tag(uid: int | None) -> str:
+    """The mark that makes a row of the live area belong to transcript entry *uid*, so that a click opens it. Only the
+    full-screen page reads it; nothing is sent to a real terminal."""
+    if uid is None:
+        return ""
+    from axon.ui import fullscreen
+    return f"\033]axon-row;{uid}\007" if fullscreen.active() is not None else ""
+
+
 class Spinner:
     """Thread-safe status spinner: '⠋ running Bash: List files · 4s · esc to interrupt', and a tip under it at times.
 
@@ -2220,6 +2239,8 @@ class Spinner:
 
     # Type-ahead draft shown at the end of the spinner line (set by the in-flight listener).
     draft_provider: Callable[[], str] | None = None
+    show_tasks = True             # the task list under the running row (ctrl+t)
+    air: Callable[[bool], bool] | None = None      # whether a blank row belongs above the spinner row (told: rows precede it)
 
     def __init__(self, status: Callable[[], str] | None = None, interval: float = 0.1) -> None:
         self._status = status
@@ -2245,6 +2266,8 @@ class Spinner:
         self.preview_provider: Callable[[], str] | None = None   # the response's unfinished line
         self.board_provider: Callable[[int, int, str], list[str] | None] | None = None   # parallel calls block (parallel_board.py)
         self.output_provider: Callable[[int, int], list[str]] | None = None   # last rows a running command printed
+        self.calls_provider: Callable[[int, int], list[tuple[str, int | None]]] | None = None   # blocks of the running calls: (row, uid)
+        self.tasks_provider: Callable[[int, int], list[str]] | None = None   # the task list, under the spinner row
 
     @staticmethod
     def enabled() -> bool:
@@ -2423,19 +2446,37 @@ class Spinner:
                     break
 
     def frame_text(self, frame: str = "") -> tuple[str, int]:
-        """One frame of the live area and its row count: the response's unfinished line, the spinner, its status."""
+        """One frame of the live area and its row count: the response's unfinished line, the running calls, the spinner,
+        its status."""
+        width, height = max(10, term_width() - 1), term_height()
         preview = ""
         if self.preview_provider is not None:
             try:
-                preview = truncate(self.preview_provider() or "", max(10, term_width() - 1))
+                preview = truncate(self.preview_provider() or "", width)
             except Exception:
                 preview = ""
-        board = self._board_rows()
+        rows = [preview] if preview else []
+        calls: list[tuple[str, int | None]] = []
+        if self.calls_provider is not None:
+            try:
+                calls = self.calls_provider(width, height)
+            except Exception:                 # another thread changed the calls while they were listed: the next frame has them
+                calls = []
+        rows += [_row_tag(uid) + row for row, uid in calls]
+        board = [] if calls else self._board_rows()
         if board:           # the block's header row is the spinner row: one place for the status, the clock and the hint
-            rows = ([preview] if preview else []) + board
+            rows += board
         else:
-            output = self.output_provider(max(10, term_width() - 1), term_height()) if self.output_provider is not None else []
-            rows = ([preview] if preview else []) + [self.render_line(frame), *output] + ([] if output else self.status_rows())
+            output = self.output_provider(width, height) if self.output_provider is not None else []
+            if self.air is not None and self.air(bool(rows)) and height >= 14:
+                rows.append("")
+            tasks: list[str] = []
+            if self.tasks_provider is not None and Spinner.show_tasks:
+                try:
+                    tasks = self.tasks_provider(width, height)
+                except Exception:             # as above: another thread may be changing the list
+                    tasks = []
+            rows += [self.render_line(frame), *output, *(tasks or ([] if output or calls else self.status_rows()))]
         return "\n\033[2K".join(rows), len(rows)
 
     def _board_rows(self) -> list[str]:
@@ -2531,13 +2572,11 @@ class Renderer:
 
     Trace levels (``set_trace_level`` / ``cycle_trace_level`` / ``AXON_TRACE_LEVEL``):
 
-    * ``compact``  - the answer, one tidy row per tool call with a short preview, failures with
-      their error, and a short summary row; Ctrl+O opens the transcript with everything else
-    * ``normal``   - (default) turn rail with every LLM call (tokens, cache, time, cost), reasoning
-      summary, tool calls with arguments, result summaries + what is fed back, diffs, permission /
-      hook / retry / compaction events
-    * ``detailed`` - plus full tool input JSON, result previews, observation payload details, full
-      reasoning stream and stop reasons
+    * ``compact``  - the answers and one row per tool call; only a failure says more
+    * ``normal``   - (default) plus the model's thinking, each command and the first rows of its result;
+      a running call shows its last output. In full screen a click opens any of it.
+    * ``detailed`` - a turn rail with every LLM call (tokens, cache, time, cost), who chose and allowed each
+      call, its exact input and result, what was fed back, and stop reasons
     * ``debug``    - plus raw request / usage fields of every event
     """
 
@@ -2558,12 +2597,16 @@ class Renderer:
         self.spinner = Spinner(status=self._spinner_status)
         self.live = _live.LiveStatus(agent_of=lambda: getattr(self, "_agent", None), provider_of=self._provider_for)
         self.live.fallback_tip = self._generic_tip
-        self.live.detail_of = lambda: self.level >= 1
+        self.live.detail_of = lambda: self.level >= 2
         self.spinner.live = self.live
         self.spinner.preview_provider = self._stream_preview
         self.board = _ParallelBoard()
         self.spinner.board_provider = self.board.frame_rows
         self.spinner.output_provider = self._output_tail
+        self.spinner.calls_provider = self._live_calls
+        self.spinner.tasks_provider = self._task_rows
+        # compact and normal: a blank row above the spinner, unless there is one
+        self.spinner.air = lambda rows: self.level <= 1 and (rows or not self._tail.endswith("\n\n"))
         _live.set_current(self.live)
         self._tail = "\n\n"
         self._md: MarkdownStream | None = None
@@ -2600,7 +2643,6 @@ class Renderer:
         self._batch_parallel = False
         self._batch_tasks = 0                            # Task calls in the current batch
         self._late_subs: list[Any] = []                  # background subagents' lines that wait for the text to end
-        self._sub_steps: dict[str, list[Any]] = {}       # normal: a subagent's steps held until it ends (parallel runs)
         self._step_said = ""                             # the text the model wrote in this step, as printed
         self._text_in_step = False
         self._turn_cost = 0.0
@@ -2619,22 +2661,14 @@ class Renderer:
         self._pending_exact: dict[str, list[str]] = {}   # tool id -> its 'exact call' rows, not printed yet
         self._turn_steps: list[dict[str, Any]] = []      # usage of each LLM call this turn (end-of-turn table)
         self._turn_context: tuple[int, int] = (0, 0)     # context use after the turn's last LLM call
-        # Phased tool cards (normal trace level): a call is drawn once, when its result is in.
-        self._calls: dict[str, dict[str, Any]] = {}      # tool id -> what its card shows (see _on_tool_start)
-        self._ready_cards: dict[str, tuple[list[str], str]] = {}   # finished cards waiting for their turn to print
-        self._call_notes: dict[str, list[str]] = {}      # tool id -> hook messages for its card
+        # Compact and normal: a call's block stands in the spinner's live area while it runs (_live_calls) and is
+        # printed for good when its result is in, in the order the model made the calls.
+        self._batch_calls: dict[str, tuple[str, dict[str, Any]]] = {}   # tool id -> (name, input) of the current batch
+        self._ready_cards: dict[str, tuple[list[str], int | None]] = {}   # finished blocks waiting for an earlier call: rows, uid
+        self._call_notes: dict[str, list[str]] = {}      # tool id -> hook messages for its block
         self._allowed_info: dict[str, str] = {}          # tool id -> permission text (may arrive before the call starts)
-        self._step_results = [0, 0, 0]                   # results of this step: count, bytes, estimated tokens
-        self._step_calls_due = 0                         # calls of this step that have not finished yet
-        self._step_line_open = False                     # a '→ N results go to step N' line is waiting to be printed
-        self._batch_total = 1                            # calls in the current batch (numbers show when > 1)
-        self._batch_mode = ""                            # 'sequential' / 'parallel' / '' (one call)
-        self._batch_common: str | None = None            # permission outcome the batch shares (None: not known yet)
-        self._tools_header_done = False                  # the 'TOOLS' header of the current batch is printed
-        self._row_blank = False                          # the last row written was an empty rail row
-        self._after_header = False                       # nothing written since the step header
-        self._answer_label_step = 0                      # step whose 'ANSWER' label is already printed
-        self._batch_name_w = 4                           # width of the tool-name column of the current batch
+        self._after_card = 0                             # rows of the call block just printed (0: something else was)
+        self._dot_due = False                            # the text block has not printed its first row yet
         # What the model is doing right now, for the live status line (ui/live_status.py reads it):
         # {"phase": "idle" | "choosing" | "selected" | "input" | "running", "tool": name, "args": text so far,
         #  "since": time.time() when the phase began}. Set by ToolUseStart, ToolArgsDelta, the tool start and
@@ -2710,9 +2744,7 @@ class Renderer:
     def _out(self, text: str) -> None:
         if text:
             self._tail = (self._tail + text)[-2:]
-            self._after_header = False
-            last_row = strip_ansi(text).rstrip("\n").rsplit("\n", 1)[-1]
-            self._row_blank = not last_row.strip(" │|")
+            self._after_card = 0
             _write(text)
 
     def _gap_text(self) -> str:
@@ -2732,24 +2764,26 @@ class Renderer:
 
     @property
     def _railed(self) -> bool:
-        return self._turn_open and self.level >= 1
+        return self._turn_open and self.level >= 2
 
     def _rail(self, extra: str = "") -> str:
-        """Left prefix for timeline rows (rail when a turn is open, plain indent otherwise). At the compact
-        level there is no step above a row to nest under, so rows of a turn sit one level further left."""
-        if self._turn_open and self.level == 0:
+        """Left prefix for timeline rows (rail when a turn is open, plain indent otherwise). At the compact and
+        normal levels there is no step above a row to nest under, so rows of a turn sit one level further left."""
+        if self._turn_open and self.level <= 1:
             extra = extra[2:]
         return (f"{BORDER}{glyph('v')}{RST} " if self._railed else "  ") + extra
 
     def _step_label(self, what: str) -> str:
-        """The spinner's label: 'Step 2 · thinking', or just 'Thinking' at the compact level."""
-        return f"Step {self._step} {glyph('dot')} {what}" if self.level >= 1 else what[:1].upper() + what[1:]
+        """The spinner's label: 'Thinking', or 'Step 2 · thinking' where the steps are numbered."""
+        return f"Step {self._step} {glyph('dot')} {what}" if self.level >= 2 else what[:1].upper() + what[1:]
 
     def _line(self, text: str, extra: str = "", atomic: bool = False, hang: str = "  ") -> None:
         """Write one timeline row, wrapped (with hanging indent *hang*) to the terminal width.
 
         ``atomic=True`` (stats / summary rows made of ' · '-separated facts) only wraps at the
         separators, so a unit like '6% of 200k' or '0.03s' is never split across rows."""
+        if self._after_card and self.level <= 1:
+            self._gap()                 # a note is no part of the call above it
         if atomic:
             text = _dot_sep_re().sub(lambda m: f"{_NBSP}{m.group(1)}{glyph('dot')}{m.group(2)} ",
                                    text.replace(" ", _NBSP))
@@ -2939,7 +2973,6 @@ class Renderer:
         # Number turns like the session does (/clear and /resume start over); count locally otherwise.
         traces = getattr(getattr(self, "_agent", None), "traces", None)
         self._turn_no = len(traces) if isinstance(traces, list) and traces else self._turn_no + 1
-        self._answer_label_step = 0                 # steps count from 1 again in each turn
         self._t_turn = _record(TranscriptEntry("turn", self._turn_no, title=f'Turn {self._turn_no}' + (f' · "{_one_line(prompt, 80)}"' if prompt else ""),
                                                summary=f"{model}" + (f" · {mode} mode" if mode else ""), body=_plain(prompt),
                                                started_at=time.time(), status="running"))
@@ -2951,7 +2984,7 @@ class Renderer:
         self._turn_cost_known = False
         self._turn_steps = []
         self._turn_context = (0, 0)
-        if self.level < 1:
+        if self.level < 2:
             return
         self._gap()
         dot = glyph("dot")
@@ -2969,10 +3002,7 @@ class Renderer:
         self.board.end()
         self._flush_cards(force=True)
         self._flush_blocks(force=True)
-        if self._sub_steps:
-            self._flush_sub_steps()
         self._finish_stream()
-        self._flush_step_line()
         self._set_phase("idle")
         self._close_step_stats()
         if e.user_prompt:
@@ -2989,7 +3019,6 @@ class Renderer:
         self._round_obs_count = 0
         self._step_tool_count, self._step_prompt_tools = 0, False
         self._step_tool_uses, self._step_call_no = 0, 0
-        self._step_results, self._step_calls_due = [0, 0, 0], 0
         if e.iteration == 1:
             self._answer_step = (0, "")
         self._step = e.iteration
@@ -3001,7 +3030,7 @@ class Renderer:
         self._t_step = _record(TranscriptEntry("step", self._turn_no, e.iteration, title=f"Step {e.iteration} · {e.model}",
                                                summary=f"reads {_plural(e.message_count, 'message')}", started_at=time.time(),
                                                status="running"))
-        if self.level >= 1:
+        if self.level >= 2:
             dot = glyph("dot")
             if e.iteration > 1:
                 self._line("")          # air between steps
@@ -3009,33 +3038,24 @@ class Renderer:
             prov = self._provider_for(e.model)
 
             def step_row(with_prov: bool) -> str:
-                if self.level == 1:       # normal: the turn header names the provider; no 'LLM call' / 'reads'
-                    tokens = f" {dot} ~{_fmt_tokens(e.tokens_in)} tokens" if e.tokens_in else ""
-                    return (f"{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {e.iteration}{RST} {MUTED}{dot}{RST} {TEXT}{e.model}{RST}"
-                            f" {MUTED}{dot} {_plural(e.message_count, 'message')}{tokens}{RST}")
                 return (f"{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {e.iteration}{RST}  {TEXT}LLM call{RST} {MUTED}{dot}{RST} "
                         f"{TEXT}{e.model}{RST}" + (f" {MUTED}({prov}){RST}" if with_prov and prov else "")
                         + f" {MUTED}{dot} reads {_plural(e.message_count, 'message')}{size}{RST}")
             row = step_row(True)
             if prov and display_width(self._rail() + row) > term_width() - 1:
                 row = step_row(False)          # narrow window: the turn header already names the provider
-            if self.level == 1 and display_width(self._rail() + row) > term_width() - 1:
-                short = f" {MUTED}{dot} {_plural(e.message_count, 'message')}{RST}"      # then the token count goes,
-                row = (f"{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {e.iteration}{RST} {MUTED}{dot}{RST} {TEXT}{e.model}{RST}"
-                       + (short if display_width(self._rail() + f'Step {e.iteration} {dot} {e.model} {dot} {_plural(e.message_count, "message")}') <= term_width() - 1 else ""))
             self._line(row)
-            self._after_header = True
             self._render_fed_back(e)
             if self.level >= 3:
                 self._render_debug_fields(e, skip={"iteration", "model", "message_count", "tokens_in", "tools_ingested", "user_prompt"})
-        self.spinner.prefix = self._rail() if self._railed else "  "
+        self.spinner.prefix = self._rail() if self._railed else ""       # in line with the dots of the blocks above
         self.spinner.start(self._step_label("thinking"))
         self.spinner.set_label(self._step_label("thinking"))
 
     def _render_fed_back(self, e: LLMCallStart) -> None:
         items = e.tools_ingested or []
-        if e.iteration <= 1 or not items or self.level < 2:
-            return          # normal level: the '→ N results go to step N' line under the tools says it
+        if e.iteration <= 1 or not items:
+            return
         total_bytes = sum(int(t.get("bytes", 0) or 0) for t in items)
         total_tok = sum(int(t.get("tokens", 0) or 0) for t in items)
         errors = sum(1 for t in items if t.get("is_error"))
@@ -3044,14 +3064,13 @@ class Renderer:
         if errors:
             summary += f" {glyph('dot')} {ERROR}{_plural(errors, 'error')}{RST}{MUTED}"
         self._line(f"{MUTED}{summary}{RST}", "  ")
-        if self.level >= 2:
-            for t in items:
-                status = f"{ERROR}{glyph('fail')}{RST}" if t.get("is_error") else f"{SUCCESS}{glyph('ok')}{RST}"
-                target = t.get("target", "") or (tool_target(str(t.get("name", "")), t["input"]) if t.get("input") else "")
-                self._line(f"{status} {BOLD}{t.get('name', 'Tool')}{RST} {MUTED}{target}{RST} {SUBTLE}{glyph('dot')} "
-                           f"{t.get('lines', 0)} lines {glyph('dot')} {int(t.get('bytes', 0) or 0):,} bytes {glyph('dot')} "
-                           f"~{_fmt_tokens(int(t.get('tokens', 0) or 0))} tok"
-                           + (f" {glyph('dot')} [{str(t.get('id'))[:12]}]" if t.get("id") else "") + f"{RST}", "    ")
+        for t in items:
+            status = f"{ERROR}{glyph('fail')}{RST}" if t.get("is_error") else f"{SUCCESS}{glyph('ok')}{RST}"
+            target = t.get("target", "") or (tool_target(str(t.get("name", "")), t["input"]) if t.get("input") else "")
+            self._line(f"{status} {BOLD}{t.get('name', 'Tool')}{RST} {MUTED}{target}{RST} {SUBTLE}{glyph('dot')} "
+                       f"{t.get('lines', 0)} lines {glyph('dot')} {int(t.get('bytes', 0) or 0):,} bytes {glyph('dot')} "
+                       f"~{_fmt_tokens(int(t.get('tokens', 0) or 0))} tok"
+                       + (f" {glyph('dot')} [{str(t.get('id'))[:12]}]" if t.get("id") else "") + f"{RST}", "    ")
 
     def _close_step_stats(self, usage: Any = None, stop: str = "", cost: Any = None, duration: float | None = None,
                           miss_cause: str = "", context: tuple[int, int] | None = None) -> None:
@@ -3087,25 +3106,19 @@ class Renderer:
         if context:
             self._turn_context = context
         if self.level < 2:
-            if miss_cause and self.level == 1 and self._new_miss(miss_cause):   # why it missed is said here
-                expected = "first request" in miss_cause or "reported no cache usage" in miss_cause
-                mark = "info" if expected else "warn"     # a cold start or a provider without caching is not a problem
-                self._line(f"{MUTED}{glyph(mark)} cache miss: {miss_cause}{RST}", "  ")
             return       # compact / normal: no cost line mid-turn; the end-of-turn table has it
-        show_stop = stop if (self.level >= 2 or stop not in ("end_turn", "tool_use", "")) else ""
         sep = f" {MUTED}{glyph('dot')}{RST} "
         stats = (f"{SUBTLE}{glyph('wrap')}{RST} {MUTED}replied in {dur:.1f}s {glyph('dot')} "
-                 f"{_usage_line(usage, cost=cost, stop=show_stop)}{RST}")
+                 f"{_usage_line(usage, cost=cost, stop=stop)}{RST}")
         gauge = context_gauge(*context) if context else ""
         if gauge and display_width(stats + sep + gauge) > term_width() - 1 - display_width(self._rail("    ")):
             gauge = context_gauge(*context, compact=True)
         self._line(stats + (sep + gauge if gauge else ""), "  ", atomic=True)
-        if miss_cause and self.level >= 2 and self._new_miss(miss_cause):
+        if miss_cause and self._new_miss(miss_cause):
             self._line(f"{MUTED}{glyph('warn')} cache miss: {miss_cause}{RST}", "    ")
-        if self.level >= 2:
-            split = _cost_split(self._step_model, usage)
-            if split:
-                self._line(f"{SUBTLE}{split}{RST}", "    ")
+        split = _cost_split(self._step_model, usage)
+        if split:
+            self._line(f"{SUBTLE}{split}{RST}", "    ")
         if self.level >= 3:
             self._render_debug_fields(usage, skip=set(), title="usage")
 
@@ -3133,8 +3146,9 @@ class Renderer:
         self._thinking_lines.append(e.text)
         if self._think_full and len(self._thinking_lines) == 1:
             # thinking is its own block, set apart from tool calls and the response
-            if self.level == 1:       # normal: the same THINKING label as the finished card, then the thought as it arrives
-                self._section(f"{SYNAPSE}{BOLD}{glyph('star')} THINKING{RST}")
+            if self.level == 1:
+                self._gap()
+                self._out(_tool_cards.thinking_label() + "\n")
             else:
                 self._line(f"{SUBTLE}{glyph('star')}{RST} {MUTED}{ITALIC}Thinking{RST}", "  ")
         if self._think_full:
@@ -3149,7 +3163,7 @@ class Renderer:
     def _think_stream(self, text: str) -> None:
         avail = max(20, layout_width(10))
         out: list[str] = []
-        lead = self._rail("  ") + f"{SUBTLE}{glyph('thinking_bar')}{RST} {DIM}{ITALIC}"
+        lead = self._rail("  ") + (f"{SUBTLE}{glyph('thinking_bar')}{RST} " if self.level >= 2 else "") + f"{DIM}{ITALIC}"
 
         def start_row() -> None:
             out.append(lead)
@@ -3206,17 +3220,10 @@ class Renderer:
             if self._think_col >= 0:
                 self._out(f"{RST}\n")
                 self._think_col = -1
-            if self.level != 1:       # normal already has its THINKING label above the thought; the time is in /transcript
+            if self.level != 1:       # normal has its label above the thought; the time is in /transcript
                 self._line(f"{SUBTLE}{glyph('star')} thought for {elapsed:.1f}s{RST}", "  ")
             return
         if self.level < 1:
-            return
-        if self.level == 1:       # normal: '✻ THINKING  0.1s · first words of the thought…' (the rest: detailed)
-            if full_text:
-                head, *body = _tool_cards.thinking_rows(elapsed, full_text, self._card_width(), indent="")
-                self._section(head)
-                if body:
-                    self._card_out(body)
             return
         full = " ".join("".join(self._thinking_lines).split())
         first = re.split(r"(?<=[.!?])\s", full, maxsplit=1)[0] if full else ""
@@ -3240,9 +3247,7 @@ class Renderer:
             self._text_in_step = True
             if not self._railed:
                 self._gap()
-            if self.level == 1 and self._answer_label_step != self._step:
-                self._answer_label_step = self._step
-                self._section(_tool_cards.answer_label(), gap=True)
+            self._dot_due = self.level <= 1
             # On the timeline the text is a child of its step (same column as tool calls); no header row.
             self.spinner.set_label(self._step_label("responding"))
         self._resp_raw.append(e.text)
@@ -3252,10 +3257,22 @@ class Renderer:
         self.spinner.nudge()            # show the unfinished line now, not at the next 100 ms tick
 
     def _md_out(self, chunk: str) -> None:
-        """Write rendered markdown rows, behind the timeline rail when the response is on it."""
+        """Write rendered markdown rows: behind the timeline rail when the response is on it, else with a dot in
+        front of the first one."""
         if chunk and getattr(self, "_md_railed", False):
             chunk = "".join(self._railed_row(row) + "\n" for row in chunk.split("\n")[:-1])
+        elif chunk and self._dot_due:
+            rows = chunk.split("\n")
+            while len(rows) > 1 and not strip_ansi(rows[0]).strip():
+                rows.pop(0)
+            if strip_ansi(rows[0]).strip():
+                rows[0], self._dot_due = self._dotted(rows[0]), False
+            chunk = "\n".join(rows)
         self._out(chunk)
+
+    @staticmethod
+    def _dotted(row: str) -> str:
+        return _tool_cards.answer_dot() + (row[2:] if row.startswith("  ") else row)
 
     @staticmethod
     def _railed_row(row: str) -> str:
@@ -3266,7 +3283,9 @@ class Renderer:
         """The response's unfinished line, styled like the rows it will become."""
         md = self._md
         row = md.preview() if md is not None else ""
-        return self._railed_row(row) if row and getattr(self, "_md_railed", False) else row
+        if row and getattr(self, "_md_railed", False):
+            return self._railed_row(row)
+        return self._dotted(row) if self._dot_due and strip_ansi(row).strip() else row
 
     @staticmethod
     def _md_pending_text(text: str) -> bool:
@@ -3342,7 +3361,7 @@ class Renderer:
         said = getattr(e, "parallel", None)          # the loop's own word (parallel_tools = 1 runs them one by one)
         self._batch_parallel = (readonly if said is None else bool(said)) and len(self._batch_order) > 1
         self._batch_tasks = sum(1 for t in tools if (getattr(t, "name", "") or "") == "Task")
-        if self._batch_parallel and not self._batch_tasks:          # a fan-out of subagents has its own board (the monitor)
+        if self.level >= 2 and self._batch_parallel and not self._batch_tasks:     # a fan-out of subagents has its own board
             self.board.begin([(i, _clean(str(getattr(t, "name", "") or "tool"))) for t in tools
                               if (i := str(getattr(t, "id", "") or ""))])
         else:
@@ -3354,14 +3373,9 @@ class Renderer:
             self._current_user_prompt = e.user_prompt
         if e.mode:
             self._current_permission_mode = e.mode
-        if self.level <= 1:
-            names = [str(getattr(t, "name", "") or "tool") for t in tools]
-            self._batch_name_w = _tool_cards.name_column_width(names, self._card_width())
-            self._batch_total = int(e.total_count or len(tools))
-            self._step_calls_due = max(self._step_calls_due, 0) + self._batch_total
-            self._batch_mode = ("parallel" if self._batch_parallel else "sequential") if self._batch_total > 1 else ""
-            self._batch_common, self._tools_header_done = None, False       # the TOOLS header waits for the first card
-        elif self.level >= 2:
+        self._batch_calls = {str(getattr(t, "id", "") or ""): (str(getattr(t, "name", "") or "tool"), dict(getattr(t, "input", None) or {}))
+                             for t in tools}
+        if self.level >= 2:
             if e.total_count > 1:
                 how = "in parallel, read-only" if self._batch_parallel else "one after another"
             else:
@@ -3384,7 +3398,7 @@ class Renderer:
         """The '● Name  target' row of a call (re-printed when another call's output came in between)."""
         if mark_last:
             self._last_header_id = call_id
-        return tool_header_rows(name, inp, 1 if self.level >= 1 else 0)[0][1]
+        return tool_header_rows(name, inp)[0][1]
 
     def _print_call(self, rows: list[tuple[int, str]]) -> None:
         """Header, command block, purpose and argument rows of a call (see ``tool_call_rows``)."""
@@ -3462,30 +3476,22 @@ class Renderer:
                                                       why=_plain(why), why_source=str(why_source), chosen=chosen))
         self._set_phase("running", _clean(e.name))
         self.board.start(e.id, _clean(e.name), _one_line(_tool_cards.tidy_paths(tool_target(e.name, inp)), 120))
-        if self.level <= 1:
-            # The whole call is drawn when the result is in (see _card_result).
-            number = self._batch_order.index(e.id) + 1 if e.id in self._batch_order else self._step_call_no
-            self._calls[e.id] = {"name": e.name, "input": inp, "why": _clean(why), "why_source": str(why_source),
-                                 "t0": time.time(), "number": number}
-            call, exact = [], []
-        else:
+        if self.level >= 2:             # compact and normal: the block is in the live area until the result is in
             call = tool_call_rows(e.name, inp, self.level, _width(160) - 12, self.registry, why, str(why_source), chosen)
             exact = self._exact_call(e, inp)
-        if self.level <= 1:
-            pass
-        elif self._batch_parallel and e.id in self._batch_order:
-            b = self._block(e.id)
-            b["uid"] = self._t_tools[e.id].uid
-            b["header"] = self._tool_header(e.id, e.name, inp, mark_last=False)
-            b["call"] = call
-            b["exact"] = exact
-        else:
-            # printed after the permission decision ('allowed: …'), or with the result at the latest
-            self._pending_exact[e.id] = exact
-            if not self._railed:
-                self._gap()
-            self._last_header_id = e.id
-            self._print_call(call)
+            if self._batch_parallel and e.id in self._batch_order:
+                b = self._block(e.id)
+                b["uid"] = self._t_tools[e.id].uid
+                b["header"] = self._tool_header(e.id, e.name, inp, mark_last=False)
+                b["call"] = call
+                b["exact"] = exact
+            else:
+                # printed after the permission decision ('allowed: …'), or with the result at the latest
+                self._pending_exact[e.id] = exact
+                if not self._railed:
+                    self._gap()
+                self._last_header_id = e.id
+                self._print_call(call)
         running = [i for i in self._active_tools.values()]
         label = (f"Running {_clean(e.name)} {_one_line(tool_target(e.name, inp), 40)}".rstrip() if len(running) == 1
                  else f"Running {len(running)} tools")
@@ -3494,24 +3500,100 @@ class Renderer:
 
     OUTPUT_ROWS = 5
 
+    LIVE_CHARS = 64_000                 # of a running command's output are kept for its block; the result has it all
+
     def on_tool_output(self, call_id: str, text: str) -> None:
-        """The next piece of a running command's output (any thread). Its last rows stand under the spinner until the
-        result takes their place."""
-        info = self._active_tools.get(call_id)
-        if info is not None:
-            info["out"] = (info.get("out", "") + text)[-8000:]
-            self.spinner.nudge()
+        """The next piece of a running command's output (any thread, at most ten times a second). Its last rows stand in
+        the call's block until the result takes their place; the opened block shows all that is kept."""
+        info, entry = self._active_tools.get(call_id), self._t_tools.get(call_id)
+        if info is None:
+            return
+        raw = info["out"] = (info.get("out", "") + text)[-self.LIVE_CHARS:]
+        if entry is not None:
+            # a progress bar goes back with \r and writes over itself: only what it wrote last is on the row
+            entry.body = sanitize(strip_ansi("\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in raw.split("\n"))))
+        self.spinner.nudge()
 
     def _output_tail(self, width: int, height: int) -> list[str]:
-        """The last rows the running command printed; [] when there are none, several calls run, or the window is low."""
-        running = list(self._active_tools.values())
-        out = running[0].get("out", "") if len(running) == 1 else ""
-        if not out or height < 14:
+        """Detailed and debug: the last rows the running command printed; [] when there are none, several calls run, or
+        the window is low."""
+        running = [i for i in list(self._active_tools) if self.level >= 2]
+        entry = self._t_tools.get(running[0]) if len(running) == 1 else None
+        if entry is None or height < 14:
             return []
-        # a progress bar goes back with \r and writes over itself: only what it wrote last is on the row
-        rows = [r for r in (line.rstrip("\r").rsplit("\r", 1)[-1].rstrip() for line in out.split("\n")) if r]
-        return [truncate(f"{self.spinner.prefix}  {SUBTLE}{glyph('v')}{RST} {MUTED}{sanitize(strip_ansi(r)).expandtabs(4)}{RST}", width)
+        rows = [r.rstrip() for r in entry.body.split("\n") if r.strip()]
+        return [truncate(f"{self.spinner.prefix}  {SUBTLE}{glyph('v')}{RST} {MUTED}{r.expandtabs(4)}{RST}", width)
                 for r in rows[-self.OUTPUT_ROWS:]]
+
+    def _task_rows(self, width: int, height: int) -> list[str]:
+        """The task list while something in it is open: what is being done, what comes next and what was done last."""
+        items = list(getattr(getattr(self._agent, "todos", None), "items", None) or [])
+        done, open_ = [t for t in items if t.status == "completed"], [t for t in items if t.status != "completed"]
+        room = min(TASK_ROWS, height // 4)
+        if not open_ or room < 2:
+            return []
+        shown = sorted(open_, key=lambda t: t.status != "in_progress")[:room - bool(done)]
+        shown += done[len(shown) - room:] if len(shown) < room else []
+        waiting = {t.id for t in open_}
+        rows = []
+        for t in (t for t in items if t in shown):
+            text = " ".join(sanitize(t.active_form if t.status == "in_progress" and t.active_form else t.content).split())
+            before = [f"#{b}" for b in getattr(t, "blocked_by", None) or [] if b in waiting]
+            facts = [f for f in (getattr(t, "owner", ""), f"after {', '.join(before)}" if before and t.status == "pending" else "") if f]
+            mark, style = {"completed": (f"{SUCCESS}{glyph('ok')}{RST}", MUTED), "in_progress": (f"{ACCENT}{glyph('play')}{RST}", f"{BOLD}{TEXT}"),
+                           }.get(t.status, (f"{SUBTLE}{glyph('circle')}{RST}", TEXT))
+            rows.append(f"{mark} {style}{text}{RST}" + (f" {SUBTLE}{glyph('dot')} {_one_line(', '.join(facts), 40)}{RST}" if facts else ""))
+        rest = [f"{n} {word}" for n, word in ((len(open_) - sum(t in open_ for t in shown), "to do"), (len(done) - sum(t in done for t in shown), "done")) if n]
+        if rest:
+            rows.append(f"{SUBTLE}{glyph('ellipsis')} +{', '.join(rest)} {glyph('dot')} ctrl+t hides the list{RST}")
+        return [truncate(f"  {SUBTLE}{glyph('result')}{RST}  {row}" if i == 0 else f"     {row}", width) for i, row in enumerate(rows)]
+
+    def _agent_of_call(self, call_id: str) -> Any:
+        """The subagent that call started; None for every other call."""
+        tasks = getattr(getattr(self._agent, "subagents", None), "all_tasks", None)
+        return next((t for t in reversed(tasks()) if call_id and t.call_id == call_id), None) if callable(tasks) else None
+
+    def _live_calls(self, width: int, height: int) -> list[tuple[str, int | None]]:
+        """Compact and normal: the calls that run or wait, as (row, uid) for the spinner's live area. Each is drawn as the
+        block it leaves behind, so a result only fills it in. Takes no lock: the spinner holds the output lock, and a
+        printing thread takes the two the other way round."""
+        if self.level > 1:
+            return []
+        order = self._batch_order[self._batch_next:]
+        busy = list(self._active_tools)
+        blocks: list[tuple[list[str], int | None]] = []
+        for call_id in order + [i for i in busy if i not in self._batch_order]:
+            ready, info, entry = self._ready_cards.get(call_id), self._active_tools.get(call_id), self._t_tools.get(call_id)
+            if ready is not None:                 # finished before a call that comes first: its header says how it went
+                blocks.append((ready[0][:1], ready[1]))
+            elif info is not None:
+                agent = self._agent_of_call(call_id)
+                if entry is not None:
+                    entry.agent = agent
+                call = _tool_cards.CardCall(info["name"], info["input"], state="running", content=entry.body if entry else "",
+                                            duration=max(0.0, time.time() - info["t0"]), registry=self.registry, agent=agent)
+                blocks.append((_tool_cards.call_rows(call, width, preview=self.level == 1,
+                                                     live_rows=_tool_cards.LIVE_ROWS if len(busy) == 1 else 1), entry.uid if entry else None))
+            elif call_id in self._batch_calls:
+                name, inp = self._batch_calls[call_id]
+                blocks.append((_tool_cards.call_rows(_tool_cards.CardCall(name, inp, state="queued"), width, preview=False), None))
+        if not blocks:
+            return []
+        room = max(4, height - 12)                # the prompt, the status line and what was said last stay in view
+        if sum(len(rows) + 1 for rows, _uid in blocks) > room:
+            blocks = [(rows[:1], uid) for rows, uid in blocks]
+        more = len(blocks) - room
+        if more > 0:
+            blocks = blocks[:room - 1] + [([f"  {MUTED}{glyph('ellipsis')} +{_plural(more + 1, 'more call')}{RST}"], None)]
+        out: list[tuple[str, int | None]] = []
+        single = self._after_card == 1
+        blank = self._tail.endswith("\n\n")
+        for rows, uid in blocks:
+            if not blank and not (single and len(rows) == 1):
+                out.append(("", None))
+            out += [(row, uid) for row in rows]
+            single, blank = len(rows) == 1, False
+        return out
 
     def _exact_call(self, e: ToolExecutionStart, inp: dict[str, Any]) -> list[str]:
         """The 'exact call' rows of a call: its arguments exactly as the model sent them."""
@@ -3577,7 +3659,7 @@ class Renderer:
         global _MORE_HINT
         self._finish_stream()
         self._print_exact_call(e.id)
-        info = self._active_tools.pop(e.id, None) or {"name": e.name, "input": {}, "idx": 0, "t0": None}
+        info = self._active_tools.get(e.id) or {"name": e.name, "input": {}, "idx": 0, "t0": None}
         self.board.finish(e.id, bool(e.is_error), len((e.content or "").encode("utf-8", "ignore")))
         inp = {**(info.get("input") or {}), **(e.input or {})}
         if "prev" in info:
@@ -3592,6 +3674,7 @@ class Renderer:
         if self.level <= 1:
             self._card_result(e, info, inp, out_no)
             return
+        self._active_tools.pop(e.id, None)
         in_block = self._batch_parallel and e.id in self._batch_order
         if not in_block:
             if self._last_header_id != e.id:
@@ -3618,7 +3701,7 @@ class Renderer:
         if e.is_error and rows and not card:
             rows[0] = f"{ERROR}{glyph('fail')}{RST} " + rows[0]
         self._round_obs_count += 1
-        if self.level >= 1 and rows:
+        if rows:
             t0 = info.get("t0")
             dur = f"{time.time() - t0:.2f}s" if t0 else ""
             facts = [dur] if dur else []
@@ -3631,9 +3714,8 @@ class Renderer:
                 rows = [rows[0] + f"{SUBTLE}{sep}{sep.join(facts)}{RST}"] + rows[1:]
         then = self._then_text(e)
         entry.then = then
-        then_row = tool_then_row(then) if self.level >= 1 else ""
-        if then_row:
-            rows = rows + [then_row]
+        if then:
+            rows = rows + [tool_then_row(then)]
         if in_block:
             b = self._block(e.id)
             if not b["header"]:
@@ -3652,30 +3734,10 @@ class Renderer:
             self.spinner.set_label(self._step_label("waiting for model"))
 
     # ── tool calls at the compact and normal levels ────────────────────────
-    # A call is drawn once, when its result is in (ui/tool_cards.py): one tidy row and a preview at compact,
-    # the choose / input / run / output card at normal.
-    # Parallel calls finish in any order but their cards are printed in the order the model asked.
-    def _section_width(self) -> int:
-        return max(20, term_width() - 1 - display_width(self._rail()))
-
-    def _section(self, text: str, gap: bool = False) -> None:
-        """One section label row on the rail ('▣ TOOLS · 2 calls', '✻ THINKING …', '▍ ANSWER'). *gap*: a blank
-        rail row first, unless the step header or a blank row is right above."""
-        if gap and not self._row_blank and not self._after_header:
-            self._line("")
-        self._out(self._rail() + truncate(text, self._section_width()) + "\n")
-
-    def _card_width(self) -> int:
-        """Columns a card row may use: never wide enough for the terminal to wrap it."""
-        return max(30, term_width() - 1 - display_width(self._rail("  ")))
-
+    # A call's block (ui/tool_cards.py) is in the live area while it runs and printed for good when its result is in.
+    # Parallel calls finish in any order but are printed in the order the model asked.
     def _call_rows(self, call: "_tool_cards.CardCall") -> list[str]:
-        draw = _tool_cards.compact_rows if self.level == 0 else _tool_cards.card_rows
-        return draw(call, self._card_width())
-
-    def _card_out(self, rows: list[str]) -> None:
-        lead = self._rail("  ")
-        self._out("".join(lead + r + "\n" for r in rows))
+        return _tool_cards.call_rows(call, max(20, term_width() - 1), preview=self.level == 1)   # never the last column
 
     def _set_phase(self, phase: str, tool: str = "", args: str = "") -> None:
         self.tool_phase = {"phase": phase, "tool": tool, "args": args, "since": time.time()}
@@ -3693,26 +3755,24 @@ class Renderer:
         for old in sorted(_TOOL_CALLS)[:-_TOOL_OUTPUT_KEEP]:
             del _TOOL_CALLS[old]
 
-    def _card_call(self, call_id: str, name: str, inp: dict[str, Any], content: str, is_error: bool, state: str,
-                   out_no: int, why: str, duration: float | None) -> "_tool_cards.CardCall":
-        saved = self._calls.pop(call_id, {})
-        batched = call_id in self._batch_order
-        if batched and self._batch_common is None:
-            self._batch_common = _tool_cards.common_permission([self._allowed_info.get(i, "") for i in self._batch_order])
-        common = (self._batch_common or "") if batched else _decision.short_allowed(self._allowed_info.get(call_id, ""))
-        self._card_common = common
-        hint = f"/output {out_no}" if out_no else "/output"
-        link = _output_file(out_no, content) if out_no and content.strip() else ""
-        if link:
+    def _card_call(self, call_id: str, name: str, inp: dict[str, Any], content: str = "", is_error: bool = False,
+                   state: str = "done", out_no: int = 0, duration: float | None = None) -> "_tool_cards.CardCall":
+        hint = f"/output {out_no}" if out_no else ""
+        try:
+            from axon.ui import fullscreen
+            in_screen = fullscreen.active() is not None
+        except Exception:
+            in_screen = False
+        if in_screen:
+            hint = ""                               # a click opens the block: the bottom row says so
+        elif hint and content.strip() and (link := _output_file(out_no, content)):
             hint = hyperlink(link, hint)            # click (cmd/ctrl+click) opens the full output
+        agent = self._agent_of_call(call_id)
+        if agent is not None and not agent.background:
+            duration = float(agent.elapsed_s or 0.0) or duration       # its events may arrive late, all at once
         return _tool_cards.CardCall(
-            number=int(saved.get("number") or self._step_call_no or 1), name=name, inp=inp,
-            why=str(saved.get("why") or why or ""), why_source=str(saved.get("why_source") or ""),
-            said=self._step_said, total=self._batch_total if batched else 1, common_allowed=common,
-            allowed=self._allowed_info.pop(call_id, ""),
-            content=content, is_error=is_error, duration=duration, state=state,
-            hint=hint, notes=self._call_notes.pop(call_id, []),
-            registry=self.registry, name_w=self._batch_name_w)
+            name=name, inp=inp, allowed=self._allowed_info.pop(call_id, ""), content=content, is_error=is_error,
+            duration=duration, state=state, hint=hint, notes=self._call_notes.pop(call_id, []), registry=self.registry, agent=agent)
 
     def _card_result(self, e: ToolExecutionResult, info: dict[str, Any], inp: dict[str, Any], out_no: int) -> None:
         entry = self._t_tools.pop(e.id, None) or _record(TranscriptEntry(
@@ -3723,84 +3783,62 @@ class Renderer:
         if entry.started_at:
             entry.duration = time.time() - entry.started_at
         t0 = info.get("t0")
-        call = self._card_call(e.id, e.name, inp, content, e.is_error, "done", out_no, entry.why,
-                               (time.time() - t0) if t0 else None)
+        call = self._card_call(e.id, e.name, inp, content, e.is_error, "done", out_no, (time.time() - t0) if t0 else None)
+        entry.agent, entry.duration = call.agent, call.duration
         preview = _tool_cards.output_rows(call, 120)
         entry.summary = _plain(preview[0]) if preview else ""
         entry.then = self._then_text(e)
         self._round_obs_count += 1
-        self._queue_card(e.id, self._call_rows(call), content)
+        rows = self._call_rows(call)
+        if e.id in self._batch_order[self._batch_next:]:
+            self._ready_cards[e.id] = (rows, entry.uid)      # before it stops running: the live area shows it all the time
+            self._active_tools.pop(e.id, None)
+            self._flush_cards()
+        else:
+            with OUTPUT_LOCK:
+                self._active_tools.pop(e.id, None)
+                self._print_card(rows, entry.uid)
         self._set_phase("idle")
         if not self._active_tools:
             self.spinner.set_label(self._step_label("waiting for model"))
 
-    def _queue_card(self, call_id: str, rows: list[str], content: str) -> None:
-        if call_id in self._batch_order[self._batch_next:]:
-            self._ready_cards[call_id] = (rows, content)
-            self._flush_cards()
-        else:
-            self._print_card(rows, content, batched=False)
-
     def _flush_cards(self, force: bool = False) -> None:
-        """Print finished cards in the order the model called them; *force* also closes calls that never finished."""
+        """Print finished calls in the order the model made them; *force* also closes calls that never finished."""
         while self._batch_next < len(self._batch_order):
             call_id = self._batch_order[self._batch_next]
-            ready = self._ready_cards.pop(call_id, None)
-            if ready is None:
-                if not force:
-                    return
-                ready = self._stopped_card(call_id)
-            if ready is not None:
-                self._print_card(*ready)
-            self._batch_next += 1
+            if call_id not in self._ready_cards and not force:
+                return
+            ready = self._ready_cards.get(call_id) or self._stopped_card(call_id)
+            with OUTPUT_LOCK:                      # no frame in between: the block leaves the live area as it is printed
+                self._batch_next += 1
+                self._ready_cards.pop(call_id, None)
+                if ready is not None:
+                    self._print_card(*ready)
         if force:
-            for call_id in list(self._calls):
+            for call_id in list(self._active_tools):
                 ready = self._stopped_card(call_id)
                 if ready is not None:
                     self._print_card(*ready)
 
-    def _stopped_card(self, call_id: str) -> tuple[list[str], str] | None:
-        saved = self._calls.get(call_id)
-        if saved is None:
+    def _stopped_card(self, call_id: str) -> tuple[list[str], int | None] | None:
+        if self.level > 1 or call_id not in self._active_tools:
             return None
-        self._active_tools.pop(call_id, None)
+        info = self._active_tools.pop(call_id)
         entry = self._t_tools.pop(call_id, None)
         if entry is not None:
-            entry.status, entry.summary = "error", "stopped before it finished"
-        call = self._card_call(call_id, str(saved.get("name", "tool")), dict(saved.get("input") or {}), "", False,
-                               "stopped", 0, entry.why if entry else "", time.time() - float(saved.get("t0") or time.time()))
-        return self._call_rows(call), ""
+            entry.status, entry.summary = "error", _tool_cards.STOPPED
+        call = self._card_call(call_id, str(info["name"]), dict(info["input"]), entry.body if entry is not None else "", state="stopped",
+                               duration=time.time() - float(info["t0"] or time.time()))
+        return self._call_rows(call), entry.uid if entry is not None else None
 
-    def _print_card(self, rows: list[str], content: str, batched: bool = True) -> None:
-        if self.level == 0:         # no sections and no accounting: the rows are the whole story
-            self._card_out(rows)
-            self._step_calls_due -= 1
-            return
-        if not batched:
-            self._section(_tool_cards.tools_label(1, "", getattr(self, "_card_common", ""), self._section_width()), gap=True)
-        elif not self._tools_header_done:
-            self._tools_header_done = True
-            self._section(_tool_cards.tools_label(self._batch_total, self._batch_mode, self._batch_common or "",
-                                                       self._section_width()), gap=True)
-        self._card_out(rows)
-        self._step_results[0] += 1
-        self._step_results[1] += len(content.encode("utf-8", errors="replace"))
-        self._step_results[2] += max(1, int(len(content) / 3.7)) if content else 0
-        self._step_calls_due -= 1
-        self._step_line_open = True
-        if self._step_calls_due <= 0 and content and not self._turn_denied:   # stopped or refused: there may be no next step
-            self._flush_step_line()
-
-    def _flush_step_line(self) -> None:
-        """'→ 2 results (314 B, ~84 tokens) go to step 2': one line under the last tool of a step."""
-        if not self._step_line_open:
-            return
-        self._step_line_open = False
-        count, n_bytes, est = self._step_results
-        self._step_results, self._step_calls_due = [0, 0, 0], 0
-        if count:
-            self._card_out([_tool_cards.step_results_text(count, n_bytes, est, self._current_iteration + 1,
-                                                          self._card_width())])
+    def _print_card(self, rows: list[str], uid: int | None) -> None:
+        """One call's block for good. Blocks stand apart; calls that are a single row each stay together as a list."""
+        if not (len(rows) == 1 and self._after_card == 1):
+            self._gap()
+        _tag_rows(uid)                       # not the call whose result just came: this one may have waited for it
+        self._out("".join(row + "\n" for row in rows))
+        self._after_card = len(rows)
+        _tag_rows(None)
 
     def _then_text(self, e: ToolExecutionResult) -> str:
         """Where this result goes: 'result (54 B, ~14 tokens) goes to the model in step 3' (detailed: '#n [id]')."""
@@ -3816,7 +3854,6 @@ class Renderer:
         self.board.end()
         self._flush_cards(force=True)
         self._flush_blocks(force=True)
-        self._flush_step_line()
         self._finish_stream()
         if not self._step_stats_done:
             self._pending_stats = (e.usage, e.stop_reason)
@@ -3875,11 +3912,10 @@ class Renderer:
             if call_id in self._t_tools:
                 self._t_tools[call_id].allowed = allowed_text
             if source == "user" and outcome != "deny":        # the tool starts now: the wait for your answer is not its run time
-                for info in (self._active_tools.get(call_id), self._calls.get(call_id)):
-                    if info is not None:
-                        info["t0"] = time.time()
+                if (info := self._active_tools.get(call_id)) is not None:
+                    info["t0"] = time.time()
             if self.level <= 1:
-                return          # the card says it; the transcript and /output keep it at every level
+                return          # a refusal is on the call's block; /transcript and /output keep it at every level
             self._annotate_tool(call_id, str(_get(e, "tool", default="")), text)
             self._print_exact_call(call_id)
         elif kind == "HookEvent":
@@ -3893,7 +3929,7 @@ class Renderer:
                     + (f" {dot} {_one_line(msg, 100)}" if msg else "") + RST)
             for w in _get(e, "warnings", default=()) or ():
                 text += f"\n{WARNING}{glyph('warn')} {_one_line(w, 120)}{RST}"
-            if self.level <= 1:       # a note on the call's card (compact shows only the ones that matter)
+            if self.level <= 1:       # a note on the call's block (only the ones that matter show until it is opened)
                 self._call_notes.setdefault(str(_get(e, "tool_use_id", default="")), []).append(
                     " ".join(_plain(text).split()))
                 return
@@ -3953,10 +3989,14 @@ class Renderer:
                        + (f" {dot} {model}" if model else "") + (f" {dot} ${cost:.4f}" if cost and USAGE_SUMMARY else "")
                        + (f" {dot} no model summary, facts kept by Axon" if _get(e, "fallback", default=False) else "") + RST, "  ")
         elif kind == "SubagentEvent":
-            if self._md is not None and self._sub_in_background(_get(e, "task_id", default="")):
+            phase = str(_get(e, "phase", default=""))
+            task = self._sub_task(_get(e, "task_id", default=""))
+            behind = bool(getattr(task, "background", False))
+            if self.level <= 1 and getattr(task, "call_id", "") in self._batch_calls and not (behind and phase == "end"):
+                return                            # the block of the call that started it says all of this
+            if self._md is not None and behind:
                 self._late_subs.append(e)         # an answer is streaming: this line waits for its end, never cuts it
                 return
-            phase = str(_get(e, "phase", default=""))
             title = _one_line(_get(e, "title", default="subagent"), 50)
             agent_type = _one_line(_get(e, "agent_type", default=""), 40)
             num = _subagent_number(_get(e, "task_id", default=""))
@@ -3969,20 +4009,10 @@ class Renderer:
                 self._line(f"{CYAN}{glyph('play')} subagent started{RST} {TEXT}{label}{RST}" + (f" {MUTED}{dot} {_one_line(_get(e, 'model'), 60)}{RST}" if _get(e, "model") else ""), "  ")
             else:
                 self._subagent_end_line(e, label)
-                self._sub_step_out(self._sub_steps.pop(str(_get(e, "task_id", default="")), []))
         elif kind == "SubagentStep":
-            # Each subagent's own LLM and tool calls. Normal: a lone subagent's steps are listed as they happen;
-            # with several running at once each one's steps wait for its 'subagent completed' line, so parallel
-            # runs don't interleave. Detailed and debug print every step at once, tagged with its subagent.
-            if self.level < 1:
-                return
-            if self.level == 1:
-                task_id = str(_get(e, "task_id", default=""))
-                if self._batch_tasks > 1 or task_id in self._sub_steps or self._sub_in_background(task_id):
-                    self._sub_steps.setdefault(task_id, []).append(e)
-                else:
-                    self._finish_stream()
-                    self._sub_step_out([e])
+            # Each subagent's own LLM and tool calls, tagged with its number. Compact and normal: they are in the block of
+            # the call that started it (_agent_of_call).
+            if self.level <= 1:
                 return
             self._finish_stream()
             is_llm = str(_get(e, "kind", default="")) == "llm"
@@ -4079,9 +4109,6 @@ class Renderer:
                 row = tool_why_row(text, source)
                 if row and self.level >= 2:
                     self._line(row, "      ")
-                elif row and call_id in self._calls and not self._calls[call_id].get("why"):
-                    self._calls[call_id]["why"] = _clean(text)
-                    self._calls[call_id]["why_source"] = source
                 if call_id in self._t_tools and not self._t_tools[call_id].why:
                     self._t_tools[call_id].why = _plain(text)
                     self._t_tools[call_id].why_source = source
@@ -4093,18 +4120,9 @@ class Renderer:
         elif self.level >= 3 and _event_fields(e):
             self._render_debug_fields(e, skip=set())
 
-    def _sub_step_out(self, steps: list[Any]) -> None:
-        """A subagent's own steps, one row each, under its 'subagent started / completed' line."""
-        width = max(20, term_width() - 1 - display_width(self._rail("    ")))
-        for ev in steps:
-            self._line(truncate(_subagent_step_row(ev), width), "    ")
-
     def _sub_task(self, task_id: Any) -> Any:
         get = getattr(getattr(self._agent, "subagents", None), "get_task", None)
         return get(str(task_id)) if callable(get) and task_id else None
-
-    def _sub_in_background(self, task_id: Any) -> bool:
-        return bool(getattr(self._sub_task(task_id), "background", False))
 
     def _subagent_end_line(self, e: Any, label: str) -> None:
         """The one line a finished subagent leaves: how it ended, its time, tool calls and tokens, and its report."""
@@ -4130,17 +4148,6 @@ class Renderer:
             facts.append(_tilde(task.report_path))
         dot = f" {glyph('dot')} "
         self._line(f"{color}{mark} subagent {word}{RST} {TEXT}{label}{RST}{MUTED}{dot}{dot.join(facts)}{RST}", "  ")
-
-    def _flush_sub_steps(self) -> None:
-        """Held steps of subagents that have not ended (stopped before they could). One still working in the
-        background keeps its steps for the line that says it finished."""
-        keep = {i: steps for i, steps in self._sub_steps.items() if self._sub_in_background(i)
-                and self._sub_task(i).status in ("running", "queued")}
-        held, self._sub_steps = {i: s for i, s in self._sub_steps.items() if i not in keep}, keep
-        for task_id, steps in held.items():
-            num = _subagent_number(task_id)
-            self._line(f"{SYNAPSE}subagent {'#' + num if num else task_id}{RST} {MUTED}{glyph('dot')} {_plural(len(steps), 'step')} so far{RST}", "  ")
-            self._sub_step_out(steps)
 
     def _annotate_tool(self, call_id: str, tool: str, text: str) -> None:
         """Print a note on a tool row (re-labelled when another tool's output came in between)."""
@@ -4190,9 +4197,8 @@ class Renderer:
         failed = stop_reason in STOP_LABELS
         with self._lock:
             self._finish_stream()
-            stopped = len(self._calls)
+            stopped = len(self._active_tools)
             self._flush_cards(force=True)     # a call that was running when the turn stopped is still a step
-            self._step_line_open = False      # and there is no next step to read its result
             self._close_step_stats()
             self._note_unfinished_step()
             self._pending_exact.clear()       # calls that never got a result (the turn was stopped)
@@ -4206,14 +4212,14 @@ class Renderer:
             if railed and not failed and llm_calls > 1 and answer_step:
                 # which call wrote the answer above (the earlier ones chose tools)
                 self._line(f"{MUTED}{glyph('arrow')} {_decision.final_answer_text(answer_step, answer_model)}{RST}", "  ")
-            if railed:
+            if self.level >= 1:
                 self._lines(turn_summary_rows(self._turn_steps, self._summary_width(), stopped=failed), "  ")
             self._answer_step = (0, "")
             in_t = int(getattr(usage, "input", 0) or 0)
             out_t = int(getattr(usage, "output", 0) or 0)
             turn_cost = self._turn_cost if self._turn_cost_known else None
             parts = footer_parts(llm_calls, tool_count, in_t, out_t, cost, turn_cost,
-                                 self._turn_context if railed else (0, 0))
+                                 self._turn_context if self.level >= 1 else (0, 0))
             self._turn_steps = []
             if not USAGE_SUMMARY:
                 parts = []          # no token, cost or call-count math unless the user turned the summary on
@@ -4250,10 +4256,10 @@ class Renderer:
             self.spinner.stop()
             self.spinner.started_at = 0.0
             self.live.end_turn()
-            for calls in (self._calls, self._ready_cards, self._active_tools, self._t_tools, self._pending_exact):
+            for calls in (self._ready_cards, self._active_tools, self._t_tools, self._pending_exact):
                 calls.clear()
             self._batch_order, self._batch_next, self._turn_steps = [], 0, []
-            self._step_line_open = self._turn_open = self._turn_denied = False
+            self._turn_open = self._turn_denied = False
             self._answer_step = (0, "")
             if self._t_turn is not None:
                 self._t_turn.status, self._t_turn.summary = "ok", "Went on in the background"
@@ -4338,8 +4344,7 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
     answer_step = (0, "")
     step_rows: list[dict[str, Any]] = []      # usage of each LLM call, for the end-of-turn table
     context = (0, 0)
-    all_steps = list(_get(turn_trace, "steps", default=[]) or [])
-    for pos, step in enumerate(all_steps):
+    for step in list(_get(turn_trace, "steps", default=[]) or []):
         kind = str(_get(step, "kind", default=""))
         d = _get(step, "data", default=None) or {}
         if kind == "llm":
@@ -4349,12 +4354,8 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
                    "prompt_tools": bool(req.get("prompt_tools")), "uses": int(d.get("tool_use_count") or 0), "call_no": 0}
             if d.get("stop_reason") and d.get("stop_reason") != "tool_use" and d.get("outcome", "ok") == "ok":
                 answer_step = (llm["step"], llm["model"])
-            if lvl <= 1:        # normal: no 'LLM call' / 'reads' (the turn header names the provider)
-                out.append(f"{v}{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {d.get('iteration', '?')}{RST} {MUTED}{dot}{RST} {TEXT}{d.get('model', model)}{RST}"
-                           + (f" {MUTED}{dot} {_plural(int(d.get('message_count') or 0), 'message')}{RST}" if d.get("message_count") else ""))
-            else:
-                out.append(f"{v}{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {d.get('iteration', '?')}{RST}  {TEXT}LLM call{RST} {MUTED}{dot}{RST} {TEXT}{d.get('model', model)}{RST}"
-                           + (f" {MUTED}{dot} reads {_plural(int(d.get('message_count') or 0), 'message')}{RST}" if d.get("message_count") else ""))
+            out.append(f"{v}{PRIMARY}{glyph('diamond')}{RST} {PRIMARY}{BOLD}Step {d.get('iteration', '?')}{RST}  {TEXT}LLM call{RST} {MUTED}{dot}{RST} {TEXT}{d.get('model', model)}{RST}"
+                       + (f" {MUTED}{dot} reads {_plural(int(d.get('message_count') or 0), 'message')}{RST}" if d.get("message_count") else ""))
             fed = (d.get("fed_back") or []) if lvl >= 2 else []
             if fed:
                 tok = sum(int(f.get("tokens", 0) or 0) for f in fed if isinstance(f, dict))
@@ -4387,39 +4388,6 @@ def format_trace(turn_trace: Any, level: str = "detailed") -> str:
             inp = inp if isinstance(inp, dict) else {}
             dur = d.get("duration_s")
             why, why_source = _stored_why(d)
-            if lvl <= 1:           # normal: the phased card, like the live view
-                perm = d.get("permission") if isinstance(d.get("permission"), dict) else {}
-                allowed = _decision.allowed_because(str(perm.get("outcome", "")), str(perm.get("source", "")),
-                                                    str(perm.get("reason", "")), perm.get("approval")) if perm else ""
-                llm["call_no"] = llm.get("call_no", 0) + 1
-                if llm["call_no"] == 1 and not llm.get("uses"):      # the trace did not count them: the run of tool steps
-                    run = 0
-                    for nxt in all_steps[pos:]:
-                        if str(_get(nxt, "kind", default="")) != "tool":
-                            break
-                        run += 1
-                    llm["uses"] = run
-                total = int(llm.get("uses") or 1)
-                if llm["call_no"] == 1:
-                    run_perms = []
-                    for nxt in all_steps[pos:pos + total]:
-                        perm_d = (_get(nxt, "data", default=None) or {}).get("permission")
-                        if str(_get(nxt, "kind", default="")) == "tool" and isinstance(perm_d, dict):
-                            run_perms.append(_decision.allowed_because(str(perm_d.get("outcome", "")), str(perm_d.get("source", "")),
-                                                                       str(perm_d.get("reason", "")), perm_d.get("approval")))
-                    llm["common"] = _tool_cards.common_permission(run_perms)
-                    out.append(f"{v}{_tool_cards.tools_label(total, '', llm['common'], width - 4)}")
-                call = _tool_cards.CardCall(
-                    number=llm["call_no"], name=name, inp=inp, why=why, why_source=why_source, total=total, allowed=allowed, common_allowed=llm.get("common", ""),
-                    content=str(d.get("result_preview", "") or ""), is_error=bool(d.get("is_error")),
-                    duration=float(dur) if dur is not None else None, hint="/transcript",
-                    state="done" if "result_preview" in d else "stopped")
-                out += [f"{v}  {r}" for r in _tool_cards.card_rows(call, width - 6)]
-                llm["bytes"] = llm.get("bytes", 0) + int(d.get("bytes") or 0)
-                llm["tokens"] = llm.get("tokens", 0) + int(d.get("est_tokens") or 0)
-                if llm["call_no"] >= total:
-                    out.append(f"{v}  " + _tool_cards.step_results_text(total, llm["bytes"], llm["tokens"], llm.get("step", 0) + 1, width - 6))
-                continue
             chosen = ""
             if llm:
                 llm["call_no"] += 1
@@ -4536,11 +4504,17 @@ def _block_text(content: Any) -> str:
     return str(content or "")
 
 
+def _restored_hint() -> str:
+    """Where the rest of a restored call is: a click opens it in full screen, else the transcript viewer has it."""
+    from axon.ui import fullscreen
+    return "" if fullscreen.active() is not None else "/transcript"
+
+
 def format_conversation_replay(messages: list[Any], registry: Any = None, width: int | None = None,
                                tag: str = "(restored)", row_tags: list[int | None] | None = None,
                                detail: int = 1) -> list[str]:
-    """A restored conversation drawn like the live timeline: each prompt, then per turn the thinking
-    summary, every tool call (what it does, its result preview) and the response behind the accent bar."""
+    """A restored conversation drawn like the live timeline: each prompt, then the thinking, every tool call with
+    a preview of its result and what the model said (from *detail* 2: on the rail, each call explained)."""
     width = width or _width(110)
     results: dict[str, tuple[str, bool]] = {}
     for m in messages:
@@ -4551,21 +4525,32 @@ def format_conversation_replay(messages: list[Any], registry: Any = None, width:
             if isinstance(b, dict) and b.get("type") == "tool_result":
                 results[str(b.get("tool_use_id", ""))] = (_block_text(b.get("content")), bool(b.get("is_error")))
     rail = f"{BORDER}{glyph('v')}{RST} "
-    says = f"{_tool_cards.answer_bar()} "
     out: list[str] = []
     turn_open = False
     turn = 0
+    clean = detail <= 1
+    card_rows = 0                      # rows of the call right above (0: something else is)
 
     def close() -> None:
         nonlocal turn_open
-        if turn_open:
-            out.append(f"{BORDER}{glyph('sq_bl')}{RST}")
+        if turn_open and clean:
+            gap()
+        elif turn_open:
+            out.extend((f"{BORDER}{glyph('sq_bl')}{RST}", ""))
+        turn_open = False
+
+    def gap() -> None:
+        nonlocal card_rows
+        if out and strip_ansi(out[-1]).strip():
             out.append("")
-            turn_open = False
+        card_rows = 0
 
     by_call = {e.id: e.uid for e in get_transcript() if e.kind == "tool" and e.id}
 
     def tool_rows(name: str, inp: dict[str, Any], call_id: str) -> None:
+        if clean:
+            call_block(name, inp, call_id)
+            return
         start = len(out)
         try:
             _tool_rows(name, inp, call_id)
@@ -4574,55 +4559,22 @@ def format_conversation_replay(messages: list[Any], registry: Any = None, width:
                 spans.append((start, len(out), by_call[call_id]))
 
     spans: list[tuple[int, int, int]] = []
-    phased = detail <= 1
-    # the assistant message being drawn: its calls, their reasons, and what its TOOLS section has shown so far
-    msg: dict[str, Any] = {"n": 0, "i": 0, "bytes": 0, "tokens": 0, "names": [], "why": {}, "step": 0}
 
-    def start_message(m: dict[str, Any], blocks: list[Any]) -> None:
-        uses = [(str(b.get("id", "")), str(b.get("name", "tool")), b.get("input") if isinstance(b.get("input"), dict) else {})
-                for b in blocks if isinstance(b, dict) and b.get("type") == "tool_use"]
-        for tc in m.get("tool_calls") or []:
-            fn = (tc or {}).get("function", {}) if isinstance(tc, dict) else {}
-            uses.append((str(tc.get("id", "")) if isinstance(tc, dict) else "", str(fn.get("name", "tool")), {}))
-        reply = []
-        for b in blocks:
-            if not isinstance(b, dict):
-                continue
-            if b.get("type") == "text":
-                reply.append(("text", b.get("text") or ""))
-            elif b.get("type") in ("thinking", "reasoning"):
-                reply.append(("thinking", b.get("thinking") or b.get("text") or ""))
-            elif b.get("type") == "tool_use":
-                reply.append(("tool", (str(b.get("id", "")), str(b.get("name", "tool")), b.get("input") or {})))
-        try:
-            why = _decision.pick_rationales(reply)
-        except Exception:
-            why = {}
-        msg.update(n=len(uses), i=0, bytes=0, tokens=0, names=[u[1] for u in uses], why=why, step=msg["step"] + 1)
-
-    def phased_tool(name: str, inp: dict[str, Any], call_id: str) -> None:
-        msg["i"] += 1
-        if msg["i"] == 1:
-            if out and strip_ansi(out[-1]).strip(" │|"):
-                out.append(rail.rstrip())
-            out.append(f"{rail}{_tool_cards.tools_label(msg['n'], _tool_cards.batch_mode(msg['names'], registry))}")
-        has_result = call_id in results
+    def call_block(name: str, inp: dict[str, Any], call_id: str) -> None:
+        nonlocal card_rows
         content, is_err = results.get(call_id, ("", False))
-        why, why_source = msg["why"].get(call_id) or ("", "")
-        call = _tool_cards.CardCall(
-            number=msg["i"], name=name, inp=inp, why=why, why_source=why_source, content=sanitize(content),
-            is_error=is_err, state="done" if has_result else "stopped", hint="/transcript", registry=registry,
-            name_w=_tool_cards.name_column_width(msg["names"] or [name], width - 6), total=msg["n"])
-        out.extend(f"{rail}  {r}" for r in _tool_cards.card_rows(call, width - 6))
-        msg["bytes"] += len(content.encode("utf-8", errors="replace"))
-        msg["tokens"] += max(1, int(len(content) / 3.7)) if content else 0
-        if msg["i"] >= msg["n"]:
-            out.append(f"{rail}  {_tool_cards.step_results_text(msg['n'], msg['bytes'], msg['tokens'], msg['step'] + 1, width - 6)}")
+        rows = _tool_cards.call_rows(_tool_cards.CardCall(
+            name=name, inp=inp, content=sanitize(content), is_error=is_err, state="done" if call_id in results else "stopped",
+            hint=_restored_hint(), registry=registry), width + 2)
+        if not (len(rows) == 1 and card_rows == 1):
+            gap()
+        spans_at = len(out)
+        out.extend(rows)
+        card_rows = len(rows)
+        if row_tags is not None and call_id in by_call:
+            spans.append((spans_at, len(out), by_call[call_id]))
 
     def _tool_rows(name: str, inp: dict[str, Any], call_id: str) -> None:
-        if phased:
-            phased_tool(name, inp, call_id)
-            return
         for indent, row in tool_call_rows(name, inp, max(1, detail), width - 8, registry):
             out.extend(f"{rail}  {' ' * indent}{r}" for r in _hang(row, width - 4 - indent, "", "  "))
         out.extend(f"{rail}      {r}" for r in exact_call_rows(name, inp, width - 10, max(1, detail)))
@@ -4656,33 +4608,33 @@ def format_conversation_replay(messages: list[Any], registry: Any = None, width:
                 continue
             close()
             turn += 1
-            msg["step"] = 0
             out += format_user_prompt_banner(text, max_w=width + 2).splitlines() + [""]
-            out.append(f"{BORDER}{glyph('sq_tl')}{RST} {PRIMARY}{BOLD}Turn {turn}{RST}" + (f" {MUTED}{tag}{RST}" if tag else ""))
+            if not clean:
+                out.append(f"{BORDER}{glyph('sq_tl')}{RST} {PRIMARY}{BOLD}Turn {turn}{RST}" + (f" {MUTED}{tag}{RST}" if tag else ""))
             turn_open = True
         elif role == "assistant":
-            if not turn_open:
+            if not turn_open and not clean:
                 out.append(f"{BORDER}{glyph('sq_tl')}{RST} {PRIMARY}{BOLD}Turn {turn or 1}{RST}" + (f" {MUTED}{tag}{RST}" if tag else ""))
-                turn_open = True
+            turn_open = True
             blocks = content if isinstance(content, list) else ([{"type": "text", "text": content}] if content else [])
-            start_message(m, blocks)
             for b in blocks:
                 if not isinstance(b, dict):
                     continue
                 kind = b.get("type")
                 if kind == "thinking" and str(b.get("thinking") or b.get("text") or "").strip():
-                    if phased:
-                        out += [f"{rail}{r}" for r in _tool_cards.thinking_rows(None, str(b.get('thinking') or b.get('text')), width - 2)]
+                    if clean:
+                        gap()
+                        out += _tool_cards.thinking_rows(str(b.get("thinking") or b.get("text")), width + 2)
                         continue
                     first = _one_line(b.get("thinking") or b.get("text"), max(20, width - 20))
                     out.append(f"{rail}  {SUBTLE}{glyph('star')} thought {glyph('chevron')}{RST} {DIM}{ITALIC}{first}{RST}")
                 elif kind == "text" and str(b.get("text", "")).strip():
-                    if phased:
-                        if out and strip_ansi(out[-1]).strip(" │|"):
-                            out.append(rail.rstrip())
-                        out.append(f"{rail}{_tool_cards.answer_label()}")
+                    if clean:
+                        gap()
+                        out += _tool_cards.answer_rows(str(b["text"]).strip(), width)
+                        continue
                     md = format_markdown(str(b["text"]).strip(), max_width=width - 2).splitlines()
-                    out.extend(f"{rail}{says}{r[2:] if r.startswith('  ') else r}" for r in md)
+                    out.extend(f"{rail}{_tool_cards.answer_bar()} {r.removeprefix('  ')}" for r in md)
                 elif kind == "tool_use":
                     inp = b.get("input") if isinstance(b.get("input"), dict) else {}
                     tool_rows(str(b.get("name", "tool")), inp, str(b.get("id", "")))

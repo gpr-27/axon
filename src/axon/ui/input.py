@@ -694,6 +694,8 @@ class EditorState:
     popup_moved: bool = False  # the user picked a row with the arrows, so Enter takes that row
     mid_list_open: bool = False  # Tab opened the list of commands for a /word partway through the prompt
     text_width: int = 0        # cells per row of the prompt text, as last laid out (0: not drawn yet)
+    text_at: tuple[int, int, int, int] = (0, 0, 0, 0)     # where the text was drawn: rows, first of them, column, hidden '!'
+    popup_at: tuple[int, int, int] = (0, 0, 0)            # where the completion list was drawn: row, rows, first item
     emoji_enabled: bool = True
     spell: Any = None          # axon.ui.spellcheck.SpellChecker when spell checking is on
     last_esc: float = 0.0
@@ -1088,6 +1090,21 @@ class EditorState:
         return False
 
     # -- completion ---------------------------------------------------------------------------
+    def click(self, row: int, col: int) -> str:
+        """A click on that place of the drawn prompt: on the text the cursor goes there, on a completion the key that
+        fills it in comes back."""
+        rows, first, left, hidden = self.text_at
+        at, listed, top = self.popup_at
+        if 1 <= row <= rows:
+            cells = visual_cells(self.buf[hidden:], self.text_width)
+            line = [n for n, (r, _c) in enumerate(cells) if r == first + row - 1]
+            if line:
+                self.pos = hidden + max((n for n in line if cells[n][1] <= col - left), default=line[0])
+        elif at <= row < at + listed:
+            self.popup_index, self.popup_moved = top + row - at, True
+            return "tab"
+        return ""
+
     def popup(self) -> Popup | None:
         if self.dismissed or self.search is not None:
             return None
@@ -1452,6 +1469,7 @@ def build_frame(st: EditorState, chrome: PromptChrome) -> tuple[list[str], tuple
     max_rows = max(3, rows_total - 6)
     first = max(0, min(crow - max_rows // 2, len(rows) - max_rows)) if len(rows) > max_rows else 0
     shown = rows[first:first + max_rows]
+    st.text_at = (len(shown), first, 2 + pw, int(bash))
     lines = [_top_rule(st.history_position(), width, rule_color)]
     if not body and st.ghost and st.search is None:
         lines.append(f"  {prefix}{ghost_text(st.ghost, text_w)}")
@@ -1485,8 +1503,12 @@ def build_frame(st: EditorState, chrome: PromptChrome) -> tuple[list[str], tuple
     elif st.notice:
         lines.append(f"  {DARK_SLATE}{st.notice}{RST}")
     pop = st.popup()
+    st.popup_at = (0, 0, 0)
     if pop is not None:
+        at = len(lines)
         lines.extend(render_popup(pop, cols, max(1, rows_total - len(lines) - 2)))
+        listed = len(lines) - at - 1                                      # the last row says the keys
+        st.popup_at = (at, listed, max(0, min(pop.index - listed // 2, len(pop.items) - listed)))
     elif st.search is None and not st.dismissed and re.fullmatch(r"/[\w:.-]+", st.buf):
         lines.append(f"  {DARK_SLATE}No commands match \"{st.buf}\"{RST}")
     return lines, cursor
@@ -2020,6 +2042,15 @@ def _status_rows(agent: Any, idle: bool = False) -> list[str]:
         return []
 
 
+def _agent_at(agent: Any, row: int) -> Any:
+    """The running subagent on that row of :func:`_status_rows`, or None."""
+    from axon.ui.statusline import agent_panel_rows, running_tasks
+    hits: list[tuple[int, str]] = []
+    panel = agent_panel_rows(agent, row_ids=hits, arrow_keys=True)
+    tid = dict(hits).get(row - (len(_status_rows(agent, idle=True)) - len(panel)))
+    return next((t for t in running_tasks(agent) if t.id == tid), None)
+
+
 def _cancel_loop_wakeup(agent: Any) -> bool:
     """Esc or Ctrl+C while a self-paced /loop waits for its next run stops it."""
     if agent is None:
@@ -2294,10 +2325,18 @@ def read_input(
                     if clicks is not None:
                         clicks.update(frame)
                     continue
-                if key == "down" and not st.buf and st.search is None and _agents_running(agent):
+                chosen = None
+                if key.startswith(plat.CLICK_PREFIX):
+                    row, col = map(int, key.split(":")[1:])
+                    chosen = _agent_at(agent, row - st.text_at[0] - 3)      # under the two rules and the mode row
+                    key = "" if chosen is not None else st.click(row, col)
+                    if not key and chosen is None:
+                        frame.render(*build_frame(st, chrome))
+                        continue
+                if chosen is not None or key == "down" and not st.buf and st.search is None and _agents_running(agent):
                     from axon.ui.agent_panel import open_console
                     frame.clear()                      # the list takes these rows; the prompt comes back after Esc
-                    open_console(agent)
+                    open_console(agent, target=chosen)
                     st.status_rows = _status_rows(agent)
                     frame.render(*build_frame(st, chrome))
                     if clicks is not None:

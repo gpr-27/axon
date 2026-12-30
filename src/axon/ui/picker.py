@@ -182,6 +182,8 @@ class Selector:
         self.footer = footer
         self.on_key = on_key
         self.key_context = "Select"     # the keybindings context this list answers to
+        self.click_key = "enter"        # what a click on a row does, as a key
+        self._row_at: dict[int, int] = {}      # drawn row -> its item
         self.extra_lines = extra_lines
         self.query = ""
         self.message = ""
@@ -286,11 +288,13 @@ class Selector:
         last_group = None
         if start > 0:
             lines.append(f"    {DARK_SLATE}↑ {start} more{RST}")
+        self._row_at = {}
         for i in range(start, end):
             it = self.items[i]
             if it.group and it.group != last_group:
                 lines.append(f"  {GOLD}{BOLD}{it.group}{RST}")
             last_group = it.group
+            self._row_at[len(lines)] = i
             lines.append(self._row(it, i == self.index, width))
         if end < n:
             lines.append(f"    {DARK_SLATE}↓ {n - end} more{RST}")
@@ -389,6 +393,11 @@ class Selector:
                     key = plat.read_key()
                     if key is None:
                         continue
+                    if key.startswith(plat.CLICK_PREFIX):
+                        at = self._row_at.get(int(key.split(":")[1]))
+                        if at is None or self._prompt is not None:
+                            continue
+                        self.index, key = at, self.click_key
                     from axon.ui.keybindings import translate
                     key = translate(self.key_context, key)
                     if not key:

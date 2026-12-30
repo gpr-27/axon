@@ -397,5 +397,5 @@ def agent_panel_rows(agent: Any, width: int | None = None, max_rows: int = 6, se
     per = 2 if len(table) > 1 + len(order) else 1      # narrow windows give each agent a second line
     if row_ids is not None:
         for i, t in enumerate(order[:(len(table) - 1) // per]):
-            row_ids.append((len(rows) + 1 + i * per, t.id))
+            row_ids += [(len(rows) + 1 + i * per + k, t.id) for k in range(per)]
     return rows + table

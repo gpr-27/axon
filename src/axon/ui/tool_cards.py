@@ -1,50 +1,26 @@
 """
-Tool calls in the terminal, drawn once when the result is in.
+Tool calls in the terminal: one block per call, the same while it runs and after it ended (``call_rows``)::
 
-At the compact trace level (opt-in) a call is one header row and a short preview (``compact_rows``)::
+    ● Bash  Show the files and recent history  1.2s
+      ⎿  $ ls -la && git log --oneline | head -5
+         total 8
+         drwxr-xr-x  4 me  staff  128 Dec 30 21:00 .
+         … +6 more lines · /output 1
+         6de374c release: 0.35.2
+    ● Read  app.py  10 lines
+    ● Bash  Run the tests  failed · exit 1 · 3.4s
+      ⎿  $ pytest -q
+         E   assert 1 == 2
 
-    ✓ Bash  echo hello && ls -la  0.2s
-        hello
-        total 8
-        … +3 more lines · /output 1
-    ✓ Read  notes.md  2 lines  0.1s
-    ✗ Bash  ls /missing  failed · exit 1 · 2.1s
-        ls: /missing: No such file or directory
+The dot says how the call stands: green ended well, red failed (the row says so in words too), blinking
+is running, an empty circle waits for its turn. While a command runs the block shows the last rows it
+printed. ``full=True`` is the opened block: the whole command, every argument and the complete output.
 
-The rest of this module is the phased card of the normal trace level (``card_rows``).
+Why the model made the call, who allowed it and where the result went are in ``/transcript``,
+``/output K`` and at the detailed trace level.
 
-Each step of a turn has up to three sections, told apart by their label::
-
-    ✻ THINKING  0.1s
-      The user wants a quick test of Bash and Ls, so I will run one harmless
-      command and list the folder together.
-
-    ▣ TOOLS · 2 calls · one after another · allowed: bypass mode
-      1 Bash  choose  Run a harmless echo to test Bash
-              input   echo "bash works: $(date)"
-              run     ✓ 0.27s
-              output  bash works: Thu Nov 5 19:59:13 IST 2026
-      2 Ls    input   .
-              run     ✓ 0.00s · 15 dirs, 11 files
-              output  .axon/  .github/  .mypy_cache/  ... +22 more · /output 19
-      → 2 results (314 B, ~84 tokens) go to step 2
-
-The stages of a call, in the order they happen:
-
-* choose  - why the model made the call, in its own words; left out when it gave no real reason
-* input   - the exact command, or the arguments in plain words (workspace paths shortened)
-* run     - how it ended (status, time, result size, 'no output'); the permission outcome is said once in
-            the TOOLS header and again here only for a call that differs (asked, denied, by rule ...)
-* output  - at most 3 rows of the result; the last one is '+N more · /output K' when something is cut
-
-In a narrow window the extra options of the input go first, then the choose line, then the preview
-shrinks to one row.
-
-The model and provider are named once, in the step header, never per call. The longer explainer
-(chosen by / exact call / exact result) belongs to the detailed level, ``/output K`` and ``/transcript``.
-
-Everything here is pure: data in, styled rows out (each at most *width* columns). The live
-renderer, the restored-session views and the transcript viewer all call it, so they agree.
+Everything here is pure: data in, styled rows out (each at most *width* columns). The live renderer,
+the restored-session views and the transcript viewer all call it, so they agree.
 """
 from __future__ import annotations
 
@@ -58,25 +34,23 @@ import os
 
 from axon.ui.theme import (
     BOLD, DIM, ERROR, INFO, ITALIC, MUTED, PRIMARY, RST, SUBTLE, SUCCESS, SYNAPSE, TEXT,
-    display_width, glyph, sanitize, shorten_path, strip_ansi, truncate, wrap_ansi,
+    display_width, glyph, hard_wrap_ansi, sanitize, shorten_path, strip_ansi, truncate, wrap_ansi,
 )
 
-LABEL_W = 6              # 'choose', 'input ', 'run   ', 'output'
-LABEL_GAP = 2
+GUTTER = 5               # columns in front of a block's body rows ('  ⎿  ')
 OUTPUT_ROWS = 3          # rows of result preview, the '+N more' pointer included
-CHOOSE_ROWS = 2
-INPUT_ROWS = 2
-COMMAND_ROWS = 60        # rows of a shell command shown exactly before '+N more lines'
-RUN_ROWS = 2
-SHOW_OPTIONS_FROM = 80   # narrower windows drop the extra options of the input line first ...
-SHOW_CHOOSE_FROM = 60    # ... then the choose line ...
+SHELL_ROWS = 4           # ... of a shell command's output: its start, the pointer and its last row
+LIVE_ROWS = 4            # the last rows a running command printed
+COMMAND_ROWS = 4         # rows of a shell command before '+N more lines' (the opened block has them all)
+ANSWER_ROWS = 2
+SHOW_OPTIONS_FROM = 80   # narrower windows drop the extra options of the header row first ...
 SHOW_PREVIEW_FROM = 46   # ... then the result preview shrinks to one row
 CHANGED_FILE_ROWS = 4    # files a shell command changed that are listed under its output
-DIFF_BODY_ROWS = 8       # changed lines of an Edit / Write card before '+N more lines'
-PLAN_ROWS = 6
-THINK_PREVIEW_CHARS = 100
-THINK_ROWS = 100_000          # the thought as wrapped rows at the normal level: this many, then a pointer to the rest
-COMPACT_DIFF_ROWS = 6    # changed lines of an Edit / Write at the compact level before '+N more lines'
+DIFF_BODY_ROWS = 8       # changed lines of an Edit / Write before '+N more lines'
+LIVE_BLOCK_ROWS = 200    # newest rows an opened block shows while its command still runs
+SHOW_SECS_FROM = 1.0     # a shorter call does not say how long it took
+BLINK_S = 0.6
+STOPPED = "stopped before it finished"
 
 # Arguments that carry no choice of the model (defaults, limits, plumbing): not worth a place on the input line.
 _NOISY_OPTIONS = {
@@ -84,7 +58,6 @@ _NOISY_OPTIONS = {
     "description", "offset", "limit", "num_results", "max_results", "per_page", "page", "format", "encoding",
     "context", "case_insensitive", "max_depth", "depth", "recursive", "show_hidden",
 }
-_REAL_WHY_SOURCES = {"", "model-text", "text", "model-thinking", "thinking"}      # not 'heuristic' (Axon's own filler)
 _EMPTY_NOTES = {"no matches", "no files matched", "(empty directory)", "(no output)"}
 _DIFF_TOOLS = {"Write", "WriteFile", "write_to_file", "Edit", "EditFile", "replace_file_content",
                "MultiEdit", "Patch", "NotebookEdit"}
@@ -98,35 +71,24 @@ _NUMBERED_RE = re.compile(r"^\s*(\d+)→(.*)$")
 _GREP_HIT_RE = re.compile(r"^(.+?):(\d+)[:-](.*)$")
 _SIZE_SUFFIX_RE = re.compile(r" \([\d.]+ ?[KMGB]+\)$")
 _TREE_PREFIX_RE = re.compile(r"^[\s│├└─|`\\-]*(?=\S)")
-_ERROR_WORDS = re.compile(r"error|fatal|failed|not found|no such|denied|exception|cannot|can't|invalid", re.I)
-
-
-def unicode_ok() -> bool:
-    """True when the terminal draws the circled digits and block glyphs."""
-    return glyph("ok") == "✓"
+_ERROR_WORDS = re.compile(r"error|fatal|failed|not found|no such|denied|exception|cannot|can't|invalid|^E {2,}", re.I)       # 'E   assert …': pytest
 
 
 @dataclass
 class CardCall:
-    """Everything one card shows. *state*: 'done', 'running' (no result yet) or 'stopped'."""
-    number: int
+    """Everything one block shows. *state*: 'queued', 'running', 'done' or 'stopped'."""
     name: str
     inp: dict[str, Any] = field(default_factory=dict)
-    why: str = ""                 # the model's own sentence for this call
-    why_source: str = ""          # model-text | model-thinking | heuristic ('' when unknown: counts as the model's)
     allowed: str = ""             # permission text ('allowed: bypass mode is on') or its short form
-    content: str = ""             # the result text the model received
+    content: str = ""             # the result text the model received; while it runs, what it printed so far
     is_error: bool = False
     duration: float | None = None
     state: str = "done"
-    hint: str = "/output"         # where the full result is: '/output 7' or '/transcript'
+    hint: str = "/output"         # where the full result is: '/output 7', '/transcript', '' when a click opens it
     notes: list[str] = field(default_factory=list)   # hook messages and the like (rare)
     registry: Any = None
-    name_w: int = 0               # width of the tool-name column (shared by the calls of a step)
-    total: int = 1                # calls in this step: the number is shown only when there are several
-    common_allowed: str = ""      # the permission outcome said in the TOOLS header: this card repeats it only if it differs
     workspace: str = ""           # paths under it are shown relative (default: the current folder)
-    said: str = ""                # what the model wrote before the calls of this step (printed right above the cards)
+    agent: Any = None             # the subagent this call started (SubagentTask): the block shows its steps
 
 
 # ─── small helpers ─────────────────────────────────────────────────────────
@@ -136,24 +98,10 @@ def _render() -> Any:
     return render
 
 
-def fmt_secs(seconds: float | None) -> str:
-    if seconds is None:
-        return ""
-    return f"{max(0.0, float(seconds)):.2f}s"
-
-
 def _elapsed(seconds: float) -> str:
     """'3.3s', '1m 04s': the clock of a call that is still running (the same one the transcript viewer shows)."""
     from axon.ui.transcript_view import fmt_secs as viewer_secs
     return viewer_secs(seconds)
-
-
-def name_column_width(names: list[str], width: int = 100) -> int:
-    """Width of the tool-name column for the calls of one step: the longest name, between 4 and 10
-    (up to 24 unless the window is narrow, so 'github › search_issues' stays whole)."""
-    render = _render()
-    longest = max((display_width(render.tool_label(n)) for n in names), default=4)
-    return max(4, min(24 if width >= 60 else 10, longest))
 
 
 def tidy_paths(text: str, workspace: str = "") -> str:
@@ -213,20 +161,23 @@ def _fit(styled: str, width: int) -> str:
 
 
 def _pointer(more: int, hint: str, unit: str = "") -> str:
-    return f"{SUBTLE}{glyph('ellipsis')} +{more} more{unit} {glyph('dot')} {hint or '/output'}{RST}"
+    where = f" {glyph('dot')} {hint}" if hint else ""
+    return f"{SUBTLE}{glyph('ellipsis')} +{more} more{unit.removesuffix('s') if more == 1 else unit}{where}{RST}"
 
 
 def _pointer_width(more: int, hint: str, unit: str = "") -> int:
     return display_width(_pointer(more, hint, unit))
 
 
-def _preview(rows: list[str], hint: str, width: int, unit: str = " lines", limit: int = OUTPUT_ROWS) -> list[str]:
-    """At most *limit* rows: all of *rows* when they fit, else the first ones and the pointer."""
-    rows = [_fit(r, width) for r in rows]
-    if len(rows) <= limit:
-        return rows
-    keep = limit - 1
-    return rows[:keep] + [_pointer(len(rows) - keep, hint, unit)]
+def _preview(rows: list[str], hint: str, width: int, unit: str = " lines", limit: int = OUTPUT_ROWS,
+             last: int = 0) -> list[str]:
+    """At most *limit* rows: all of *rows* when they fit, else the first ones, the pointer and the *last* ones.
+    Blank rows are left out (and counted as part of the rest)."""
+    shown = [r for r in rows if strip_ansi(r).strip()]
+    if len(shown) > limit:
+        keep = limit - 1 - last
+        shown = shown[:keep] + [_pointer(len(rows) - keep - last, hint, unit)] + (shown[-last:] if last else [])
+    return [_fit(r, width) for r in shown]
 
 
 def _text_lines(content: str) -> list[str]:
@@ -238,41 +189,10 @@ def _text_lines(content: str) -> list[str]:
     return lines
 
 
-# ─── choose / input / run ──────────────────────────────────────────────────
-
-def _same_words(a: str, b: str) -> bool:
-    """Whether two texts say the same thing once markdown marks, case and spacing are set aside."""
-    def words(s: str) -> str:
-        return " ".join(re.sub(r"[*_`#>]", "", str(s or "")).split()).rstrip(".:!").lower()
-    return bool(words(a)) and words(a) == words(b)
-
-
-def real_reason(c: CardCall) -> str:
-    """The model's own reason for the call; '' for Axon's filler or a sentence that only repeats the
-    shell call's description."""
-    why = " ".join(sanitize(strip_ansi(str(c.why or ""))).split())     # the model's words: no raw escapes
-    if not why or c.why_source not in _REAL_WHY_SOURCES:
-        return ""
-    description = c.inp.get("description") if isinstance(c.inp, dict) else None
-    if isinstance(description, str) and " ".join(description.split()).rstrip(".").lower() == why.rstrip(".").lower():
-        return ""
-    if c.why_source != "model-thinking" and c.said and _same_words(c.said, why):
-        return ""           # the sentence is printed right above the cards
-    return why
-
-
-def choose_text(c: CardCall, with_name: bool = False) -> str:
-    """The model's own reason for the call ('' when it gave no real one: the card then has no choose line).
-    *with_name* puts the full tool name in front of it (for a name too long for the name column)."""
-    why = real_reason(c)
-    if not why:
-        return ""
-    label = _render().tool_label(c.name)
-    return (f"{MUTED}{label} {_dash()}{RST} " if with_name else "") + f"{TEXT}{why}{RST}"
-
+# ─── the call ──────────────────────────────────────────────────────────────
 
 def _option_text(key: str, value: Any) -> str:
-    key = sanitize(strip_ansi(key))           # model-written arguments: no raw escapes on the card
+    key = sanitize(strip_ansi(key))           # model-written arguments: no raw escapes
     if value is True:
         return key
     return f"{key}={' '.join(sanitize(strip_ansi(str(value))).split())[:24]}"
@@ -295,31 +215,18 @@ def input_options(name: str, inp: dict[str, Any]) -> list[str]:
     return out[:2]
 
 
-def input_rows(c: CardCall, width: int, options: bool = True) -> list[str]:
-    """The input line(s): a shell command exactly as the model sent it (every line, up to COMMAND_ROWS), else
-    the main argument in plain words. The workspace is cut off paths. Options go on the same row when they
-    fit, else on a dim row of their own."""
-    render = _render()
+def _command_lines(c: CardCall) -> list[str]:
+    """The lines of a shell command as the model wrote them, workspace paths shortened."""
     inp = c.inp if isinstance(c.inp, dict) else {}
-    if c.name in _BASH_TOOLS:
-        rows: list[str] = []
-        lines = render._command_lines(inp)
-        for line in lines:
-            rows += _wrap_plain(tidy_paths(line, c.workspace), width, COMMAND_ROWS) or [""]
-        if len(rows) > COMMAND_ROWS:
-            hidden = len(rows) - (COMMAND_ROWS - 1)
-            return [f"{TEXT}{r}{RST}" for r in rows[:COMMAND_ROWS - 1]] + [_pointer(hidden, c.hint, " lines")]
-        return [f"{TEXT}{r}{RST}" for r in rows] or [f"{MUTED}(no command){RST}"]
-    target = tidy_paths(render.tool_target(c.name, inp), c.workspace)
-    rows = [f"{TEXT}{r}{RST}" for r in _wrap_plain(target, width, INPUT_ROWS)] if target else []
-    opts = input_options(c.name, inp) if options else []
-    if opts:
-        text = f"{MUTED}{'  '.join(opts)}{RST}"
-        if rows and display_width(rows[-1]) + 2 + display_width(text) <= width:
-            rows[-1] += "  " + text
-        else:
-            rows.append(truncate(text, width))
-    return rows or [f"{MUTED}(no arguments){RST}"]
+    return [tidy_paths(line, c.workspace) for line in _render()._command_lines(inp)]
+
+
+def _command_rows(c: CardCall, width: int, limit: int) -> list[str]:
+    """'$ npm test' and the rest of the command under it, at most *limit* rows (0: all of them)."""
+    rows = [f"{TEXT}{r}{RST}" for line in _command_lines(c) for r in _wrap_plain(line, width - 2, 10_000) or [""]]
+    if limit:
+        rows = _preview(rows, c.hint, width - 2, limit=limit)
+    return [(f"{MUTED}${RST} " if i == 0 else "  ") + r for i, r in enumerate(rows)]
 
 
 def bash_exit_code(content: str) -> int:
@@ -363,43 +270,6 @@ def result_summary(c: CardCall) -> str:
         return ""
     text = (text or "").replace("directories", "dirs").replace("directory", "dir")
     return text if 0 < display_width(text) <= 36 else ""
-
-
-def permission_text(c: CardCall) -> str:
-    """The permission outcome this card must say: nothing when it is the one the TOOLS header already says."""
-    short = _decision.short_allowed(c.allowed) or str(c.allowed or "")
-    common = _decision.short_allowed(c.common_allowed) or str(c.common_allowed or "")
-    if not short or (common and short == common):
-        return ""
-    return short
-
-
-def run_text(c: CardCall, note: str = "") -> str:
-    """'✓ 0.27s', '✓ 0.00s · no matches', '✗ failed · exit 1 · 0.01s', '▶ running…' (+ ' · denied (rule)' when
-    the permission outcome differs from the section's)."""
-    if c.state == "running":
-        secs = f" {MUTED}{_elapsed(c.duration)}{RST}" if c.duration else ""
-        return f"{PRIMARY}{glyph('play')} running{glyph('ellipsis')}{RST}{secs}"
-    permission = permission_text(c)
-    tail = f" {MUTED}{glyph('dot')} {permission}{RST}" if permission else ""
-    if c.state == "stopped":
-        return f"{ERROR}{glyph('fail')} stopped before it finished{RST}{tail}"
-    secs = fmt_secs(c.duration)
-    dot = f" {glyph('dot')} "
-    if is_failed(c):
-        blocked = (_decision.short_allowed(c.allowed) or "").startswith(("denied", "declined"))
-        bits = ["not run" if _plain_decline(c) else "blocked" if blocked else "failed"]
-        code = bash_exit_code(c.content) if c.name in _BASH_TOOLS else 0
-        if code:
-            bits.append(exit_text(code))
-        if secs and not _plain_decline(c):      # nothing ran: the time was yours, reading the question
-            bits.append(secs)
-        if note:
-            bits.append(note)
-        return f"{ERROR}{glyph('fail')} {dot.join(bits)}{RST}{tail}"
-    summary = result_summary(c)
-    bits = [b for b in (secs, summary, "" if note and note in summary else note) if b]
-    return f"{SUCCESS}{glyph('ok')}{RST} {TEXT}{dot.join(bits)}{RST}".rstrip() + tail
 
 
 # ─── output ────────────────────────────────────────────────────────────────
@@ -457,7 +327,8 @@ def _ls_names(lines: list[str]) -> list[str]:
     return [n for n in names if n]
 
 
-def _bash_output(c: CardCall, width: int) -> list[str]:
+def _shell_text(c: CardCall) -> tuple[list[str], int]:
+    """(what a shell command printed, its exit code), without the lines Axon adds for the model."""
     render = _render()
     text = render._split_file_changes(sanitize(c.content or ""))[0].strip("\n")
     m = render._EXIT_RE.match(text.lstrip())
@@ -465,24 +336,30 @@ def _bash_output(c: CardCall, width: int) -> list[str]:
     if m:
         code = int(m.group(1))
         text = text.lstrip()[m.end():]
-    lines = []
-    for line in text.rstrip().splitlines():
-        if render._CWD_NOTE_RE.match(line.strip()) or render._NO_OUTPUT_RE.match(line.strip()):
-            continue
-        lines.append(line.rstrip().expandtabs(4))
-    lines = _text_lines("\n".join(lines))
-    if code or c.is_error:
-        return _error_output(c, lines, width) if lines else [f"{ERROR}(no output){RST}"]
+    return _text_lines("\n".join(line for line in text.rstrip().splitlines()
+                                 if not (render._CWD_NOTE_RE.match(line.strip()) or render._NO_OUTPUT_RE.match(line.strip())))), code
+
+
+def _shell_changes(c: CardCall, width: int, limit: int) -> list[str]:
+    """The files a shell command changed: a totals row and one row per file (at most *limit* files)."""
+    render = _render()
     changes = list(c.inp.get("_changes") or ()) if isinstance(c.inp, dict) else []
     changes = changes or render._split_file_changes(sanitize(c.content or ""))[1]
-    summary = render._cards.file_change_rows(changes, width, 1, c.hint) if changes else []   # totals + one row per file
-    if len(summary) > 1 + CHANGED_FILE_ROWS:
-        summary = summary[:1 + CHANGED_FILE_ROWS] + [_pointer(len(summary) - 1 - CHANGED_FILE_ROWS, c.hint, " files")]
+    rows = render._cards.file_change_rows(changes, width, 1, c.hint) if changes else []
+    if len(rows) > 1 + limit:
+        rows = rows[:1 + limit] + [_pointer(len(rows) - 1 - limit, c.hint, " files")]
+    return [_fit(r, width) for r in rows]
+
+
+def _bash_output(c: CardCall, width: int) -> list[str]:
+    lines, code = _shell_text(c)
+    if code or c.is_error:
+        return _error_output(c, lines, width) if lines else []
+    changed = _shell_changes(c, width, CHANGED_FILE_ROWS)
     if not lines:
-        return ([f"{MUTED}(no output){RST}"] if not summary else []) + [_fit(r, width) for r in summary]
-    shown = _preview([f"{TEXT}{l}{RST}" for l in lines], c.hint, width,
-                     limit=OUTPUT_ROWS - 1 if summary else OUTPUT_ROWS)
-    return shown + [_fit(r, width) for r in summary]
+        return changed or [f"{MUTED}(no output){RST}"]
+    return _preview([f"{TEXT}{line}{RST}" for line in lines], c.hint, width, limit=OUTPUT_ROWS if changed else SHELL_ROWS,
+                    last=0 if changed else 1) + changed
 
 
 def _grep_output(c: CardCall, width: int) -> list[str]:
@@ -538,27 +415,6 @@ def _collapse_diff(body: list[str], limit: int) -> tuple[list[str], int]:
     return [body[i] for i in keep], len(body) - len(keep)
 
 
-def _diff_output(c: CardCall, width: int) -> list[str]:
-    render = _render()
-    rows = render.summarize_tool_result(c.name, dict(c.inp), c.content, False, width, detail=1)
-    if not rows:
-        return [f"{MUTED}(no output){RST}"]
-    created = "Created" in strip_ansi(rows[0])[:12]          # a new file: its first lines, not a 'diff'
-    shown, hidden = _collapse_diff(rows[1:], 12 if created else DIFF_BODY_ROWS)
-    out = [rows[0]] + shown
-    if hidden:
-        out.append(_pointer(hidden, c.hint, " lines"))
-    return [_fit(r, width) for r in out]
-
-
-def _plan_output(c: CardCall, width: int) -> list[str]:
-    render = _render()
-    rows = render._todo_summary(c.content, width=width)
-    if len(rows) > PLAN_ROWS:
-        rows = rows[:PLAN_ROWS] + [_pointer(len(rows) - PLAN_ROWS, c.hint, " lines")]
-    return [_fit(r, width) for r in rows] or [f"{MUTED}(no output){RST}"]
-
-
 def _generic_output(c: CardCall, width: int) -> list[str]:
     render = _render()
     lines = _text_lines(c.content)
@@ -586,18 +442,18 @@ def output_rows(c: CardCall, width: int) -> list[str]:
     if name in _SUBAGENT_TOOLS or name == "ExitPlanMode":
         return _generic_output(c, width) if not c.is_error else _error_output(c, _text_lines(text), width)
     if name == "TodoWrite" and not c.is_error:
-        return _plan_output(c, width)
+        return []                            # the list itself is under the spinner; a click opens the plan of this step
     if name in _BASH_TOOLS:
         return _bash_output(c, width)
     if c.is_error:
         return _error_output(c, _text_lines(text), width)
     if name in _DIFF_TOOLS:
-        return _diff_output(c, width)
+        return _diff_preview(c, width)[1]
     lines = _text_lines(text)
     if name == "AskUserQuestion":
         picked = re.findall(r'^- "(.*)" -> (.*)$', text, re.M)       # one question is on the input row already
         return [r for q, a in picked for r in _wrap(f"{MUTED}{q} {glyph('arrow')}{RST} {TEXT}{a}{RST}" if len(picked) > 1
-                                                    else f"{TEXT}{a}{RST}", width, INPUT_ROWS)] or _generic_output(c, width)
+                                                    else f"{TEXT}{a}{RST}", width, ANSWER_ROWS)] or _generic_output(c, width)
     if name in _LS_TOOLS:
         names = _ls_names(lines)
         return [_names_row(names, width, c.hint)] if names else [f"{MUTED}(empty directory){RST}"]
@@ -615,84 +471,21 @@ def output_rows(c: CardCall, width: int) -> list[str]:
     return _generic_output(c, width)
 
 
-# ─── the card ──────────────────────────────────────────────────────────────
+# ─── the block ─────────────────────────────────────────────────────────────
 
 def _one_row(rows: list[str], width: int, hint: str = "") -> list[str]:
     """The preview squeezed to one row: the first row, with the '+N more' pointer behind it when there is room."""
     if len(rows) <= 1:
         return rows
-    last = strip_ansi(rows[-1])
-    m = re.search(r"\+(\d+) more\w*(?: \w+)? \S+ (.*)$", last)
-    if m:
-        short = f"{SUBTLE}+{m.group(1)} {glyph('dot')} {m.group(2)}{RST}"
-        room = width - display_width(short) - 2
-        return [truncate(rows[0], max(8, room)) + "  " + short]
-    short = f"{SUBTLE}+{len(rows) - 1} {glyph('dot')} {hint or '/output'}{RST}"
+    cut = next((m for m in (re.search(r"\+(\d+) more", strip_ansi(r)) for r in rows) if m), None)
+    left = len(rows) - 2 + int(cut.group(1)) if cut else len(rows) - 1
+    where = f" {glyph('dot')} {hint}" if hint else ""
+    short = f"{SUBTLE}+{left}{where}{RST}"
     return [truncate(rows[0], max(8, width - display_width(short) - 2)) + "  " + short]
 
 
-def card_rows(c: CardCall, width: int) -> list[str]:
-    """One tool call as rows of at most *width* columns: the step number (several calls only) and the tool
-    name, then choose (only with a real reason) / input / run / output."""
-    render = _render()
-    label = render.tool_label(c.name)
-    name_w = c.name_w or name_column_width([c.name], width)
-    gutter_w = 3 if c.total > 1 else 0
-    lead_w = gutter_w + name_w + 2
-    text_w = max(12, width - lead_w - LABEL_W - LABEL_GAP)
-    output = output_rows(_without_subagent_banner(c), text_w) if c.state == "done" else []    # the report, not its banner
-    if _plain_decline(c):
-        output = []
-    note = ""
-    if len(output) == 1 and strip_ansi(output[0]).strip() in _EMPTY_NOTES:
-        note, output = strip_ansi(output[0]).strip().strip("()"), []       # said on the run line, not as an empty row
-    if width < SHOW_PREVIEW_FROM and c.name not in _DIFF_TOOLS and c.name != "TodoWrite":     # a change and the plan stay whole
-        output = _one_row(output, text_w, c.hint)
-    fields: list[tuple[str, list[str]]] = []
-    reason = choose_text(c, with_name=display_width(label) > name_w) if width >= SHOW_CHOOSE_FROM else ""
-    if reason:
-        fields.append(("choose", _wrap(reason, text_w, CHOOSE_ROWS)))
-    fields.append(("input", input_rows(c, text_w, options=width >= SHOW_OPTIONS_FROM)))
-    fields.append(("run", _wrap(run_text(c, note), text_w, RUN_ROWS)))
-    if output:
-        fields.append(("output", output))
-    for line in c.notes[:2]:
-        fields.append(("note", _wrap(f"{MUTED}{line}{RST}", text_w, 1)))
-    rows: list[str] = []
-    first = True
-    for tag, texts in fields:
-        for j, text in enumerate(texts):
-            if first:
-                shown = label if display_width(label) <= name_w else truncate(label, name_w)
-                gutter = f"{MUTED}{str(c.number).rjust(2)}{RST} " if gutter_w else ""
-                lead = gutter + f"{BOLD}{TEXT}{shown}{RST}" + " " * (name_w - display_width(shown)) + "  "
-                first = False
-            else:
-                lead = " " * lead_w
-            marker = f"{SUBTLE}{tag.ljust(LABEL_W)}{RST}  " if j == 0 else " " * (LABEL_W + LABEL_GAP)
-            rows.append(truncate(lead + marker + text, width))
-    return rows
-
-
-# ─── the compact call: one header row and a short preview ───────────────────
-
-def _compact_secs(seconds: float | None) -> str:
-    if seconds is None:
-        return ""
-    return "<0.1s" if float(seconds) < 0.1 else _elapsed(float(seconds))
-
-
-def _compact_target(c: CardCall) -> str:
-    """The key argument on one line: a shell command's first line (with how many follow), else the target."""
-    render = _render()
-    inp = c.inp if isinstance(c.inp, dict) else {}
-    if c.name in _BASH_TOOLS:
-        lines = [l for l in render._command_lines(inp) if l.strip()]
-        if not lines:
-            return ""
-        more = f" +{len(lines) - 1} lines" if len(lines) > 2 else (" +1 line" if len(lines) == 2 else "")
-        return " ".join(tidy_paths(lines[0], c.workspace).split()) + more
-    return tidy_paths(render.tool_target(c.name, inp), c.workspace)
+def _secs(seconds: float | None) -> str:
+    return _elapsed(float(seconds)) if seconds is not None and float(seconds) >= SHOW_SECS_FROM else ""
 
 
 def _fit_target(target: str, room: int) -> str:
@@ -725,13 +518,15 @@ def _diff_stat(first_row: str) -> str:
     return (f"{MUTED}{verb.lower()}{RST} " if verb else "") + " ".join(words)
 
 
-def _compact_diff(c: CardCall, width: int) -> tuple[str, list[str]]:
-    """(the stat for the header row, the changed lines). A diff is the one result that keeps a longer preview."""
-    render = _render()
-    rows = render.summarize_tool_result(c.name, dict(c.inp), c.content, False, width, detail=1)
+def _diff_preview(c: CardCall, width: int) -> tuple[str, list[str]]:
+    """(the '+3 −1' for the header row, the changed lines)."""
+    rows = _render().summarize_tool_result(c.name, dict(c.inp), c.content, False, width, detail=1)
     if not rows:
         return "", []
-    shown, hidden = _collapse_diff(rows[1:], COMPACT_DIFF_ROWS)
+    created = "Created" in strip_ansi(rows[0])[:12]          # a new file: its first lines, not a 'diff'
+    shown, hidden = _collapse_diff(rows[1:], DIFF_BODY_ROWS)
+    if created:
+        shown = [_quiet(r) for r in shown]
     return _diff_stat(rows[0]), [_fit(r, width) for r in shown] + ([_pointer(hidden, c.hint, " lines")] if hidden else [])
 
 
@@ -740,18 +535,24 @@ def _quiet(row: str) -> str:
     return row.replace(TEXT, MUTED) if TEXT else row
 
 
-def _compact_tails(c: CardCall, fact: str) -> list[str]:
+def _tails(c: CardCall, fact: str) -> list[str]:
     """What follows the argument on the header row, longest first (a narrow window takes a shorter one)."""
-    secs = _compact_secs(c.duration)
+    secs = _secs(c.duration)
     dot = f" {glyph('dot')} "
+    if c.state == "queued":
+        return [""]
+    if c.state == "running":                      # whole seconds: the row changes once a second
+        n = int(c.duration or 0)
+        return [f"{MUTED}{_elapsed(n) if n >= 60 else f'{n}s'}{RST}" if n else "", ""]
     if c.state == "stopped":
-        return [f"{ERROR}stopped before it finished{RST}", f"{ERROR}stopped{RST}"]
+        return [f"{ERROR}{STOPPED}{RST}", f"{ERROR}stopped{RST}"]
     if is_failed(c):
         blocked = (_decision.short_allowed(c.allowed) or "").startswith(("denied", "declined"))
         word = "declined by you" if _plain_decline(c) else "blocked" if blocked else "failed"
         code = bash_exit_code(c.content) if c.name in _BASH_TOOLS else 0
-        full = [word] + ([exit_text(code)] if code else []) + ([secs] if secs else [])
-        return [f"{ERROR}{dot.join(full)}{RST}", f"{ERROR}{dot.join([word] + ([secs] if secs else []))}{RST}", f"{ERROR}{word}{RST}"]
+        took = [secs] if secs and not _plain_decline(c) else []     # nothing ran: the time was yours, reading the question
+        full = [word] + ([exit_text(code)] if code else []) + took
+        return [f"{ERROR}{dot.join(full)}{RST}", f"{ERROR}{dot.join([word] + took)}{RST}", f"{ERROR}{word}{RST}"]
     timing = f"{MUTED}{secs}{RST}" if secs else ""
     with_fact = f"{MUTED}{fact}{RST}" + (f"{MUTED}{dot}{RST}{timing}" if timing else "") if fact else ""
     return [t for t in (with_fact, timing) if t] + [""]
@@ -765,178 +566,179 @@ def _without_subagent_banner(c: CardCall) -> CardCall:
     return replace(c, content=rest) if first.startswith("[Subagent #") and rest.strip() else c
 
 
-def compact_rows(c: CardCall, width: int) -> list[str]:
-    """One tool call at the compact level: 'status name  argument  facts · time', then a short preview.
+def _call_dot(c: CardCall) -> str:
+    if c.state == "queued":
+        return f"{SUBTLE}{glyph('circle')}{RST}"
+    if c.state == "running":
+        return " " if int((c.duration or 0) / BLINK_S) % 2 else f"{PRIMARY}{glyph('tool')}{RST}"
+    return f"{ERROR if c.state == 'stopped' or is_failed(c) else SUCCESS}{glyph('tool')}{RST}"
 
-    Failures always say why. The reason for the call, its permission outcome and the rest of the
-    result stay in the transcript (Ctrl+F) and ``/output K``."""
-    render = _render()
-    width = max(20, width)
-    failed = is_failed(c)
-    body_w = max(12, width - 2)
-    fact, body = "", []
-    if c.state == "done" and c.name in _DIFF_TOOLS and not failed:
-        fact, body = _compact_diff(c, body_w)
-    elif c.state == "done" and not _plain_decline(c):
-        body = output_rows(_without_subagent_banner(c), body_w)
-        if len(body) == 1 and strip_ansi(body[0]).strip() in _EMPTY_NOTES and not failed:
-            fact, body = strip_ansi(body[0]).strip().strip("()"), []
-        if not failed:
-            summary = result_summary(c).split(f" {glyph('dot')} ")[0]
-            fact = summary or fact
-            if c.name in _READ_TOOLS:
-                body = []                # the file's text is the model's business: the header says how much it read
-            elif width < SHOW_PREVIEW_FROM:
-                body = _one_row(body, body_w)
-            body = [_quiet(r) for r in body]
-    mark = f"{ERROR}{glyph('fail')}{RST}" if failed or c.state == "stopped" else f"{SUCCESS}{glyph('ok')}{RST}"
-    label = render.tool_label(c.name)
+
+def _header(c: CardCall, width: int, what: str, options: list[str], fact: str) -> str:
+    """'● Bash  Run the tests  failed · exit 1 · 3.4s' on one row of *width* columns."""
+    label = _render().tool_label(c.name)
     if display_width(label) > max(10, width // 3):
         label = truncate(label, max(10, width // 3))
-    lead = f"{mark} {BOLD}{TEXT}{label}{RST}"
-    target = _compact_target(c)
-    used = display_width(lead)
-    tails = _compact_tails(c, fact)
+    head = f"{_call_dot(c)} {BOLD}{TEXT}{label}{RST}"
+    used = display_width(head)
+    tails = _tails(c, fact)
     tail = tails[-1]
     for option in tails:            # keep the facts while the argument still gets a fair share of the row
-        room = width - used - 2 - (display_width(option) + 2 if option else 0)
-        if room >= min(16, display_width(target)):
+        if width - used - 2 - (display_width(option) + 2 if option else 0) >= min(16, display_width(what)):
             tail = option
             break
     room = width - used - 2 - (display_width(tail) + 2 if tail else 0)
-    show_options = width >= SHOW_OPTIONS_FROM and c.name not in _SUBAGENT_TOOLS       # a subagent's prompt is no option
-    options = input_options(c.name, c.inp if isinstance(c.inp, dict) else {}) if show_options else []
-    header = lead
-    if target and room > 0:
-        shown = _fit_target(target, room)
-        header += f"  {TEXT}{shown}{RST}"
+    if what and room > 0:
+        shown = _fit_target(what, room)
+        head += f"  {MUTED if c.state == 'queued' else TEXT}{shown}{RST}"
         extra = "  ".join(options)
         if extra and display_width(shown) + 2 + display_width(extra) <= room:
-            header += f"  {MUTED}{extra}{RST}"
-    if tail:
-        header += f"  {tail}"
-    rows = [truncate(header, width)]
-    rows += ["  " + r for r in body]
-    rows += ["  " + r for line in c.notes[:2] if "blocked" in line or glyph("warn") in line
+            head += f"  {MUTED}{extra}{RST}"
+    return truncate(head + (f"  {tail}" if tail else ""), width)
+
+
+def _live_rows(c: CardCall, width: int, limit: int) -> list[str]:
+    """The last rows a call has printed that has no result (yet)."""
+    lines = [line for line in _text_lines(c.content) if line.strip()]
+    return [_fit(f"{MUTED}{line}{RST}", width) for line in lines[-limit:]]
+
+
+def _current_item(inp: dict[str, Any]) -> str:
+    """The step of a plan that is being done now, else how many there are."""
+    items = [i for i in inp.get("todos") or [] if isinstance(i, dict)]
+    now = next((i for i in items if i.get("status") == "in_progress"), None)
+    return " ".join(sanitize(str(now.get("content") or "")).split()) if now else _render()._plural(len(items), "item")
+
+
+def _agent_rows(agent: Any, width: int, limit: int = 0) -> list[str]:
+    """What a subagent did: its last *limit* calls and problems, or with 0 all of its work and its report."""
+    entries = [e for e in list(agent.timeline) if e.get("kind") != "step"]        # 'step': one more request to the model
+    if limit:
+        last = [e for e in entries if e.get("kind") in ("tool", "retry", "error")][-limit:]
+        return [_fit(f"{ERROR if e.get('is_error') else MUTED}{sanitize(strip_ansi(str(e.get('text') or '')))}{RST}", width) for e in last]
+    from types import SimpleNamespace
+
+    from axon.ui.subagent_monitor import transcript_lines
+    rows = transcript_lines(SimpleNamespace(timeline=entries, live_logs=["starting"], status=agent.status, result_text=agent.result_text,
+                                            worktree_note=agent.worktree_note), width + 4)
+    return [r.removeprefix("    ") for r in rows]
+
+
+def _agent_facts(agent: Any) -> str:
+    """'3 tool calls · 18.5k tokens', or that it goes on beside the conversation."""
+    if agent.status in ("running", "queued", "pending"):
+        return "in the background" if agent.background else ""
+    render = _render()
+    calls, tokens = int(agent.run_tool_calls or agent.tool_calls or 0), int(agent.run_tokens or agent.tokens_consumed or 0)
+    return f" {glyph('dot')} ".join([render._plural(calls, "tool call")] + ([f"{render._fmt_tokens(tokens)} tokens"] if tokens else []))
+
+
+def _full_body(c: CardCall, width: int) -> list[str]:
+    """Everything below the header of an opened block: the input the header does not show, then the whole output."""
+    render = _render()
+    inp = c.inp if isinstance(c.inp, dict) else {}
+    shell, diff = c.name in _BASH_TOOLS, c.name in _DIFF_TOOLS
+    shown = {k: v for k, v in inp.items() if not (diff and k in render._BODY_KEYS)}      # the diff has them
+    rows = _command_rows(c, width, 0) if shell else render.tool_input_rows(c.name, shown, width, 3)
+    out: list[str] = []
+    lines: list[str] = []
+    if c.agent is not None:
+        out = _agent_rows(c.agent, width)
+    elif c.state in ("running", "stopped"):
+        lines = _text_lines(c.content)
+        if len(lines) > LIVE_BLOCK_ROWS:
+            out = [f"{SUBTLE}{glyph('ellipsis')} {len(lines) - LIVE_BLOCK_ROWS:,} earlier lines{RST}"]
+            lines = lines[-LIVE_BLOCK_ROWS:]
+    elif c.state == "done" and not _plain_decline(c):
+        card = None if shell or c.is_error else render.full_card_rows(c.name, inp, c.content, width)
+        if card is not None:
+            out = card[1:] if diff else card                # the header row has the file and its '+3 −1'
+        else:
+            lines = _shell_text(c)[0] if shell else _text_lines(_without_subagent_banner(c).content)
+    for line in lines:
+        out += hard_wrap_ansi(f"{TEXT}{line}{RST}", width) or [""]
+    if c.state == "done" and shell:
+        out += _shell_changes(c, width, 1000)
+    if c.state == "done" and not out and not _plain_decline(c):
+        out = [f"{MUTED}(no output){RST}"]
+    return rows + ([""] if rows and out and not shell else []) + out
+
+
+def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False, live_rows: int = LIVE_ROWS) -> list[str]:
+    """One call as rows of at most *width* columns: '● name  what it does  facts', then what is known of it.
+
+    *preview* adds the command and the first rows of the result (without it only a failure says more than its
+    header row); *full* is the opened block, with all of the input and the output."""
+    width = max(20, width)
+    body_w = max(12, width - GUTTER)
+    inp = c.inp if isinstance(c.inp, dict) else {}
+    failed, shell, diff = is_failed(c), c.name in _BASH_TOOLS, c.name in _DIFF_TOOLS
+    what = _current_item(inp) if c.name == "TodoWrite" else tidy_paths(_render().tool_target(c.name, inp), c.workspace)
+    command: list[str] = []
+    if shell:
+        what = " ".join(sanitize(strip_ansi(str(inp.get("description") or ""))).split())
+        lines = _command_lines(c)
+        if not what and lines and not full and (not preview or len(lines) == 1 and display_width(lines[0]) <= width - 24):
+            what = f"$ {lines[0]}"                   # said once: here, or below when it needs the room
+        elif preview and not full:
+            command = _command_rows(c, body_w, COMMAND_ROWS)
+    fact, out = "", []
+    if c.state in ("running", "stopped"):
+        out = _agent_rows(c.agent, body_w, live_rows) if c.agent is not None else _live_rows(c, body_w, live_rows)
+    elif c.state == "done" and not _plain_decline(c):
+        if diff and not failed:
+            fact, out = _diff_preview(c, body_w)
+        else:
+            out = output_rows(_without_subagent_banner(c), body_w)
+        if not failed and not diff:
+            if len(out) == 1 and strip_ansi(out[0]).strip() in _EMPTY_NOTES:
+                fact, out = strip_ansi(out[0]).strip().strip("()"), []
+            fact = _agent_facts(c.agent) if c.agent is not None else result_summary(c).split(f" {glyph('dot')} ")[0] or fact
+            behind = c.agent is not None and c.agent.background          # its result only tells the model that it started
+            out = [] if c.name in _READ_TOOLS or behind else [_quiet(r) for r in out]      # the header says how much was read
+        if width < SHOW_PREVIEW_FROM and not diff:
+            out = _one_row(out, body_w, c.hint)
+    body = _full_body(c, body_w) if full else command + (out if preview or failed else [])
+    body += [r for line in (c.notes if full else c.notes[:2]) if full or "blocked" in line or glyph("warn") in line
              for r in _wrap(f"{MUTED}{line}{RST}", body_w, 1)]
-    return rows
+    options = input_options(c.name, inp) if width >= SHOW_OPTIONS_FROM and c.name not in _SUBAGENT_TOOLS and not full else []
+    mark = f"  {SUBTLE}{glyph('result')}{RST}" + " " * (GUTTER - 2 - display_width(glyph("result")))
+    return [_header(c, width, what, options, fact)] + [(mark if i == 0 else " " * GUTTER) + r for i, r in enumerate(body)]
 
 
-def step_results_text(count: int, n_bytes: int, est_tokens: int, next_step: int, width: int = 0) -> str:
-    """'→ 2 results (314 B, ~84 tokens) go to step 2'; in a narrow window the token count, then the size, go first."""
-    arrow = glyph("arrow")
-    noun = "result" if count == 1 else "results"
-    verb = "goes" if count == 1 else "go"
-    where = f"step {next_step}" if next_step else "the model"
-    size = _decision._fmt_bytes(int(n_bytes or 0))
-    full = _decision.step_results_text(count, n_bytes, est_tokens, next_step)
-    options = [full, f"{count} {noun} ({size}) {verb} to {where}", f"{count} {noun} {arrow} {where}"]
-    text = options[-1]
-    for option in options:
-        if not width or display_width(f"{arrow} {option}") <= width:
-            text = option
-            break
-    return truncate(f"{SUBTLE}{arrow} {text}{RST}", width) if width else f"{SUBTLE}{arrow} {text}{RST}"
+# ─── what the model says and thinks ─────────────────────────────────────────
+
+def answer_dot() -> str:
+    """The mark in front of what the model says, in the place of a call's dot."""
+    return f"{SYNAPSE}{glyph('tool')}{RST} "
 
 
-# ─── section labels ────────────────────────────────────────────────────────
-
-def _dash() -> str:
-    return "—" if unicode_ok() else "-"
-
-
-def _mark(uni: str, asc: str) -> str:
-    return uni if unicode_ok() else asc
-
-
-def allowed_header(short: str) -> str:
-    """'allowed (bypass mode)' -> 'allowed: bypass mode' for the TOOLS header."""
-    m = re.match(r"^(\w+) \((.+)\)$", short or "")
-    return f"{m.group(1)}: {m.group(2)}" if m else (short or "")
-
-
-def common_permission(allowed_texts: list[str]) -> str:
-    """The permission outcome most calls of a step share, in its short form ('' when none is known)."""
-    shorts = [_decision.short_allowed(t) for t in allowed_texts if t]
-    return max(dict.fromkeys(shorts), key=shorts.count) if shorts else ""
-
-
-def tools_label(count: int, mode: str = "", allowed: str = "", width: int = 0) -> str:
-    """'▣ TOOLS · 2 calls · one after another · allowed: bypass mode' (*mode*: 'sequential', 'parallel' or ''
-    for a single call; *allowed*: the short permission outcome the calls share)."""
-    noun = "call" if count == 1 else "calls"
-    how = {"parallel": "in parallel", "sequential": "one after another"}.get(mode, "") if count > 1 else ""
-    dot = glyph("dot")
-    base = f" {dot} {count} {noun}"
-    perm = f" {dot} {allowed_header(allowed)}" if allowed else ""
-    word = f" {dot} {allowed.split(' ')[0]}" if allowed else ""
-    options = [base + (f" {dot} {how}" if how else "") + perm, base + perm, base + word, base]
-    tail = options[-1]
-    for option in options:             # a narrow window drops the mode first, then the permission detail
-        if not width or display_width("▣ TOOLS" + option) <= width:
-            tail = option
-            break
-    return f"{SYNAPSE}{BOLD}{_mark('▣', '#')} TOOLS{RST}{MUTED}{tail}{RST}"
+def answer_rows(text: str, width: int) -> list[str]:
+    """What the model says, as it stands in the timeline: markdown rows, the dot in front of the first one."""
+    from axon.ui.markdown import format_markdown
+    rows = format_markdown(text, max_width=width).splitlines()
+    while rows and not strip_ansi(rows[0]).strip():
+        rows.pop(0)
+    return [answer_dot() + r.removeprefix("  ") if i == 0 else r for i, r in enumerate(rows)]
 
 
 def answer_bar() -> str:
-    """The bar beside what the model says. Every view draws it through here: live, repaint, replay, transcript."""
+    """The bar beside what the model says at the detailed level and in the transcript viewer."""
     return f"{SYNAPSE}{glyph('quote')}{RST}"
 
 
-def answer_label() -> str:
-    return f"{SYNAPSE}{BOLD}{_mark('▍', '|')} ANSWER{RST}"
+def thinking_label(seconds: float | None = None) -> str:
+    text = "Thinking" if seconds is None else f"Thought for {_elapsed(seconds)}"
+    return f"{SYNAPSE}{glyph('star')} {text}{RST}"
 
 
-def batch_mode(names: list[str], registry: Any = None) -> str:
-    """'parallel' when the calls of one step all only read (they run together), else 'sequential';
-    '' for a single call. The rule the agent loop uses to decide."""
-    if len(names) < 2:
-        return ""
-    render = _render()
-    for name in names:
-        if name == "Task":
-            continue
-        try:
-            readonly = bool(registry.get(name).readonly) if registry is not None else name not in render.MUTATING_TOOLS
-        except Exception:
-            readonly = name not in render.MUTATING_TOOLS
-        if not readonly:
-            return "sequential"
-    return "parallel"
-
-
-def thinking_line(seconds: float | None, text: str, width: int) -> str:
-    """'✻ THINKING  0.1s · first ~100 characters of the thought…' (one row, never wider than *width*)."""
-    flat = " ".join(sanitize(strip_ansi(str(text or ""))).split())
-    cut = flat[:THINK_PREVIEW_CHARS].rstrip()
-    preview = cut + (glyph("ellipsis") if len(flat) > len(cut) else "")
-    head = f"{SYNAPSE}{BOLD}{glyph('star')} THINKING{RST}"
-    if seconds is not None:
-        head += f"  {MUTED}{seconds:.1f}s{RST}"
-    if preview:
-        head += f" {MUTED}{glyph('dot')}{RST} {DIM}{ITALIC}{preview}{RST}" if seconds is not None else f"  {DIM}{ITALIC}{preview}{RST}"
-    return truncate(head, width)
-
-
-def thinking_rows(seconds: float | None, text: str, width: int, hint: str = "/transcript", max_rows: int = THINK_ROWS,
-                  indent: str = "  ") -> list[str]:
-    """The thought as it was written: '✻ THINKING  0.1s' then the text wrapped and indented, dim italic, at most
-    *max_rows* rows and then a pointer to the rest. A thought with no text is just the header."""
-    head = f"{SYNAPSE}{BOLD}{glyph('star')} THINKING{RST}" + (f"  {MUTED}{seconds:.1f}s{RST}" if seconds is not None else "")
+def thinking_rows(text: str, width: int) -> list[str]:
+    """The thought as it was written: '✻ Thinking', then the text wrapped and indented, dim italic."""
     flat = " ".join(sanitize(strip_ansi(str(text or ""))).split())    # restored thinking is raw model text
-    if not flat:
-        return [truncate(head, width)]
-    body = _wrap_plain(flat, max(20, width - len(indent)), 10_000)
-    shown = body[:max_rows]
-    rows = [truncate(head, width)] + [f"{indent}{DIM}{ITALIC}{r}{RST}" for r in shown]
-    if len(body) > max_rows:
-        rows.append(f"{indent}{MUTED}{glyph('ellipsis')} +{len(body) - max_rows} more lines {glyph('dot')} {hint}{RST}")
-    return rows
+    return [thinking_label()] + [f"  {DIM}{ITALIC}{r}{RST}" for r in (_wrap_plain(flat, max(20, width - 2), 10_000) if flat else [])]
 
 
 __all__ = [
-    "CardCall", "batch_mode", "answer_label", "card_rows", "choose_text", "compact_rows", "first_error_line", "input_rows",
-    "name_column_width", "output_rows", "common_permission", "real_reason", "tidy_paths", "run_text", "step_results_text", "thinking_line", "thinking_rows",
-    "tools_label",
+    "CardCall", "answer_bar", "answer_dot", "answer_rows", "call_rows", "first_error_line", "output_rows", "thinking_label", "thinking_rows",
+    "tidy_paths",
 ]

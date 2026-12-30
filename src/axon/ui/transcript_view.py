@@ -463,23 +463,29 @@ class Layout:
             return bool(getattr(e, "body", ""))
         return bool(getattr(e, "body", "")) or bool(getattr(e, "detail", ""))
 
-    def _card(self, e: Any, name: str, width: int, now: float) -> list[str]:
-        """The phased card of a tool entry (``[]`` when it cannot be drawn)."""
+    def call_rows(self, e: Any, width: int, now: float, opened: bool = False, preview: bool = True) -> list[str]:
+        """A tool entry as the timeline draws the call: closed, or *opened* with all of its input and output."""
         from axon.ui import tool_cards
+        running, agent = getattr(e, "status", "") == "running", getattr(e, "agent", None)
+        ck = ("call", id(e), width, opened, preview, e.status, e.duration, len(e.body or ""), T.RST, glyph("ok"))
+        done = not running and getattr(agent, "status", "") not in ("running", "queued")      # one in the background goes on
+        if done and ck in self._cache:
+            return self._cache[ck]
         try:
             inp = json.loads(e.detail) if getattr(e, "detail", "") else {}
-            running = getattr(e, "status", "") == "running"
-            started = getattr(e, "started_at", 0.0) or 0.0
-            call = tool_cards.CardCall(
-                number=0, name=name, inp=inp if isinstance(inp, dict) else {}, why=getattr(e, "why", "") or "", why_source=getattr(e, "why_source", "") or "",
-                allowed=getattr(e, "allowed", "") or "", content=e.body or "", is_error=getattr(e, "status", "") == "error",
-                duration=(max(0.0, now - started) if running and started else getattr(e, "duration", None)),
-                state="running" if running else "done",
-                hint=f"/output {e.output_no}" if getattr(e, "output_no", 0) else "/transcript",
-                registry=self.registry, name_w=tool_cards.name_column_width([name]))
-            return tool_cards.card_rows(call, width)
-        except Exception:
-            return []
+        except ValueError:
+            inp = {}
+        started = getattr(e, "started_at", 0.0) or 0.0
+        stopped = e.status == "error" and e.summary == tool_cards.STOPPED
+        rows = tool_cards.call_rows(tool_cards.CardCall(
+            name=_split_title(e.title)[0], inp=inp if isinstance(inp, dict) else {}, allowed=getattr(e, "allowed", "") or "",
+            content=e.body or "", is_error=e.status == "error",
+            duration=max(0.0, now - started) if running and started else getattr(e, "duration", None),
+            state="running" if running else "stopped" if stopped else "done", registry=self.registry, hint="", agent=agent),
+            width, preview=preview, full=opened)
+        if done:
+            self._cache[ck] = rows
+        return rows
 
     def _tool_rows(self, e: Any, avail: int, expanded: bool, fold: str, now: float) -> list[str]:
         R = T.RST
@@ -492,10 +498,9 @@ class Layout:
             left += f"  {T.TEXT}{_one_line(target, 200)}{R}"
         if purpose and not expanded:
             left += f" {T.SUBTLE}{glyph('dot')} {purpose}{R}"
-        if not expanded:        # collapsed: the same phased card the live view draws (choose / input / run / output)
-            card = self._card(e, name, avail - 2, now)
-            if card:
-                return [f"{fold} {card[0]}"] + [f"  {r}" for r in card[1:]]
+        if not expanded:        # collapsed: the same block the timeline draws
+            card = self.call_rows(e, avail - 2, now)
+            return [f"{fold} {card[0]}"] + [f"  {r}" for r in card[1:]]
         rows = [_fit(left, _status_mark(e, now), avail)]
         body = e.body or ""
         n_lines = len(body.splitlines())

@@ -1771,8 +1771,10 @@ _MODE_SAYS = {
 
 
 def _first_run_mode_notice(agent: Any) -> None:
-    """Once, the first time the terminal opens: which permission mode it starts in and how to change it."""
+    """Once, the first time the terminal opens: which permission mode it starts in and how to change it, and (in full
+    screen) what the mouse does."""
     from axon import storage
+    from axon.ui import fullscreen
     from axon.ui.theme import RST, SLATE, WHITE, shorten_path, term_width
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return
@@ -1782,10 +1784,14 @@ def _first_run_mode_notice(agent: Any) -> None:
     mode = agent.settings.mode
     import textwrap
     other = "bypass" if mode == "default" else "default"
-    text = (f"Permission mode: {mode}. {_MODE_SAYS.get(mode, '')}. Shift+Tab changes it for now; `axon --mode {other}` "
-            f"starts in another mode, and `mode = \"{other}\"` in {shorten_path(str(storage.axon_home() / 'config.toml'), 200)} keeps it.")
-    for i, row in enumerate(textwrap.wrap(text, max(30, term_width() - 4), break_on_hyphens=False)):
-        print(f"  {WHITE if i == 0 else SLATE}{row}{RST}")
+    lines = [(WHITE, f"Permission mode {mode}: {_MODE_SAYS.get(mode, '')}."),
+             (SLATE, f"Shift+Tab changes it for now, mode = \"{other}\" in "
+                     f"{shorten_path(str(storage.axon_home() / 'config.toml'), 200)} for good.")]
+    if fullscreen.active() is not None:
+        lines.append((SLATE, "Click a step to open it, scroll with the wheel, drag to copy. /fullscreen off goes back to plain scrolling."))
+    for colour, text in lines:
+        for row in textwrap.wrap(text, max(30, term_width() - 4), break_on_hyphens=False):
+            print(f"  {colour}{row}{RST}")
     print()
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)

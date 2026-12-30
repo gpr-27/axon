@@ -263,7 +263,7 @@ def handle_fullscreen(agent: Any, arg: str) -> CommandResult:
         return _done()
     # Only the terminal prompt can switch now; from the web page or -p the choice is saved for the next session.
     here = INBOX.active and threading.current_thread() is threading.main_thread()
-    was_on = fullscreen.active() is not None if here else agent.settings.terminal_mode == "fullscreen"
+    was_on = fullscreen.active() is not None if here else agent.settings.terminal_mode != "inline"
     new = not was_on if a in ("", "toggle") else a == "on"
     why = fullscreen.unsupported() if here and new and not was_on else ""
     if why:
