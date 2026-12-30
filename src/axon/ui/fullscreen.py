@@ -161,7 +161,7 @@ def passing(text: str) -> Callable[[], None] | None:
         sys.stdout.flush()
         return None
     with T.OUTPUT_LOCK, screen.lock:
-        first = screen.page.row
+        first = screen.page.row + (screen.page.col > 0)          # a row that already has words is not the question's
         screen.write(text)
         mine = screen.page.lines[first:screen.page.row]
 

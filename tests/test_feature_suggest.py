@@ -89,6 +89,11 @@ def test_fix_falls_back_to_plain_prompt(ws: Path) -> None:
     assert sugs[0].is_prompt and "failing tests" in sugs[0].command
 
 
+def test_a_refused_call_is_nothing_to_fix(ws: Path) -> None:
+    no = _trace([("tool", {"name": "Bash", "is_error": True, "result_preview": "User declined this action. Their reason: not now"})])
+    assert sg.suggest_next(agent_for([no], ws), available=avail(), check_git=False) == []
+
+
 def test_recovered_tool_error_is_ignored_but_final_error_is_not(ws: Path) -> None:
     recovered = _trace([("tool", {"name": "Read", "is_error": True}), ("tool", {"name": "Read", "is_error": False})])
     assert sg.suggest_next(agent_for([recovered], ws), available=avail(), check_git=False) == []

@@ -230,7 +230,7 @@ ALL_SLASH_COMMANDS: list[tuple[str, str, str, str, bool]] = [
     ("/export", "core", "History & Diff", "Export session to Markdown, web page, PDF (print) or JSON", True),
     ("/subagents", "core", "Multi-Agent", "Subagent matrix & isolated worker transcripts", False),
     ("/agents", "core", "Multi-Agent", "List and manage custom subagent definitions", True),
-    ("/todos", "core", "Multi-Agent", "View active multi-step task checklist", False),
+    ("/todos", "core", "Multi-Agent", "The task list of this chat (Ctrl+T shows or hides it while Axon works)", False),
     ("/q", "core", "Multi-Agent", "Prompt queue (/q <text>, /q drop <id>, /q clear)", True),
     ("/skills", "core", "Multi-Agent", "Browse skills and create new ones", True),
     ("/mcp", "core", "Multi-Agent", "Model Context Protocol servers and tools", True),

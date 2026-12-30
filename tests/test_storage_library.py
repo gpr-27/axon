@@ -110,6 +110,27 @@ def test_collect_and_render_show_everything(tmp_path, monkeypatch):
     assert library.show(ws, "nope", io.StringIO()) == 1
 
 
+def test_the_library_counts_what_each_chat_keeps_and_shows_memories_by_their_words(tmp_path, monkeypatch):
+    from axon.agent.memory import MemoryStore
+    ws = _ws(tmp_path, monkeypatch)
+    MemoryStore(ws).add("always use uv")
+    chat = storage.session_dir(ws, "session_1")
+    (chat / "todos.json").write_text("[]")
+    for name in ("outputs/001-bash.txt", "checkpoints/1/a.py"):
+        (chat / name).parent.mkdir(parents=True, exist_ok=True)
+        (chat / name).write_text("x")
+    storage.session_dir(ws, "session_2").joinpath("checkpoints").mkdir()           # a chat that changed nothing
+    inv = library.collect(ws)
+    assert (inv["outputs"]["count"], inv["files"]["sessions_with_checkpoints"]) == (1, 1)
+    assert [x["name"] for x in inv["todos"]["items"]] == ["session_1"]
+    assert [(m["scope"], m["title"]) for m in inv["memory"]["items"]] == [("in the repository", "always use uv")]
+    assert Path(inv["memory"]["items"][0]["path"]).is_file()
+    library.sync_all(ws)
+    assert not (library.library_dir(ws) / "memory" / "MEMORY").exists()            # a list Axon makes from the notes
+    text = "\n".join(library.render(inv))
+    assert "1 session ·" in text and "1 file ·" in text and "[in the repository] always use uv" in text
+
+
 def test_history_shows_library_records(tmp_path, monkeypatch):
     from axon.session.store import iter_history
     from axon.ui.history_view import format_session_history
