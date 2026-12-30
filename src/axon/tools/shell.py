@@ -543,6 +543,13 @@ def _session_folder(ctx: Any) -> Path:
     return storage.session_dir(ws, sid, create=False)
 
 
+def _scratch(ctx: Any) -> Path | None:
+    """The session's scratch folder, created; None without an agent, or when something put a link in its place."""
+    make = getattr(getattr(ctx, "agent", None), "scratch_dir", None)
+    path = make(create=True) if callable(make) else None
+    return None if path is None or path.is_symlink() else path
+
+
 def _persist_spill(spill: str, ctx: Any, cmd: str, post: Callable[[str], str] | None = None) -> str:
     """Move a spooled full output into the project's outputs/ folder; returns a note for the model.
     ``post`` cleans the text further (Bash strips its cwd-tracking sentinel line)."""
@@ -696,6 +703,8 @@ class BashTool(Tool):
 
     def _start_background(self, cmd: str, cwd: str, env: dict[str, str], info: plat.ShellInfo, ctx: ToolContext) -> str:
         log_path: Path | None = None
+        scratch = env.get("AXON_SCRATCH_DIR")
+        writable = (Path(scratch),) if scratch else ()
         try:
             from axon import storage
             ws, sid = _session_of(ctx)
@@ -705,7 +714,7 @@ class BashTool(Tool):
         try:
             shell = BACKGROUND.start(self._prelude(info) + cmd if not info.is_powershell and info.kind != "cmd" else cmd,
                                      cwd, env, info, log_path=log_path, session_folder=_session_folder(ctx),
-                                     wrap=lambda argv: _apply_shell_prefix(sandbox.wrap_argv(argv, ctx.settings)),
+                                     wrap=lambda argv: _apply_shell_prefix(sandbox.wrap_argv(argv, ctx.settings, writable)),
                                      display=cmd, agent=getattr(ctx, "agent", None))
         except FileNotFoundError as e:
             raise ToolError(f"Shell not found ({info.name}): {e}. Set AXON_SHELL to a valid shell.") from e
@@ -758,6 +767,11 @@ class BashTool(Tool):
         info = self.shell_for()
         cwd = self._subagent_cwd(ctx) or self.current_dir(ctx.workspace)
         env = _child_env(ctx.workspace, _session_of(ctx)[1])
+        scratch = _scratch(ctx)
+        env.pop("AXON_SCRATCH_DIR", None)        # an outer Axon's folder is not this session's
+        if scratch is not None:
+            env["AXON_SCRATCH_DIR"] = str(scratch)
+        writable = (scratch,) if scratch is not None else ()
         if args.get("run_in_background"):
             if background_disabled():
                 raise ToolError("Background commands are disabled (AXON_DISABLE_BACKGROUND_TASKS). Run it in the foreground.")
@@ -765,7 +779,7 @@ class BashTool(Tool):
         proc_box: list[subprocess.Popen[bytes]] = []
         capture = _Capture(window, live.add if live is not None else None, spill_after=inline,
                            on_overflow=lambda: proc_box and plat.kill_process_tree(proc_box[0]))
-        argv = _apply_shell_prefix(sandbox.wrap_argv(self._wrap(cmd, info), ctx.settings))
+        argv = _apply_shell_prefix(sandbox.wrap_argv(self._wrap(cmd, info), ctx.settings, writable))
         not_started: list[Exception] = []
         launched = threading.Event()
         recorded: list[children.Child] = []

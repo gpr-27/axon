@@ -708,6 +708,7 @@ every file, and `/project` (alias `/where`) shows which project you opened and w
       trace.jsonl                                     per-turn traces
       outputs/                                        full tool/shell outputs cut for the model,
                                                       background shell logs
+      scratch/                                        the model's temporary files and helper scripts
       checkpoints/                                    file snapshots for /rewind (+ rewound/)
       images/  pastes/                                pasted images and large pastes
       todos.json  exports/  debug.log                 todo list, /export files, --debug log

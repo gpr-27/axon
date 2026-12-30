@@ -384,6 +384,13 @@ def outputs_dir(workspace: Path, session_id: str = "") -> Path:
     return session_subdir(workspace, session_id, "outputs")
 
 
+def scratch_dir(workspace: Path, session_id: str, create: bool = True) -> Path:
+    """``<session folder>/scratch``: temporary files the model writes without being asked. Goes away with the session.
+    A link in its place is not a scratch folder: whoever grants access to it checks ``is_symlink()``."""
+    d = session_dir(workspace, session_id, create=False) / "scratch"
+    return ensure_dir(d) if create and not d.is_symlink() else d
+
+
 def trash_dir(workspace: Path) -> Path:
     """Deleted sessions (moved here, never destroyed; /restore brings them back)."""
     return project_subdir(workspace, "trash")
@@ -660,7 +667,7 @@ PROJECT_ENTRIES: dict[str, str] = {
 SESSION_ENTRIES: dict[str, str] = {
     "session.jsonl": "full transcript", "subagents": "subagent transcripts and traces",
     "screen.log": "terminal copy", "trace.jsonl": "per-turn traces", "outputs": "full tool/shell outputs",
-    "checkpoints": "file snapshots for /rewind", "images": "pasted images", "pastes": "large pastes",
+    "checkpoints": "file snapshots for /rewind", "scratch": "the model's temporary files", "images": "pasted images", "pastes": "large pastes",
     "attachments": "files dropped into the prompt, with index.jsonl listing everything kept",
     "writer.lease": "which process is writing this session",
     "writer.lease.lock": "lets one process at a time take the writer lease (empty)",
@@ -1156,7 +1163,7 @@ __all__ = [
     "set_active_session", "for_session", "active_session_id", "active_session_subdir", "trace_path", "todos_path",
     "SESSION_FILE", "UNATTACHED", "checkpoints_dir", "memory_dir", "logs_dir", "cache_dir",
     "user_file", "user_ext_dir", "append_jsonl", "append_line", "read_jsonl", "record_usage",
-    "project_subdir", "outputs_dir", "trash_dir", "activity_path", "save_full_output",
+    "project_subdir", "outputs_dir", "scratch_dir", "trash_dir", "activity_path", "save_full_output",
     "record_history", "storage_summary", "prune_old", "prune_on_startup",
     "HOME_ENTRIES", "LEGACY_HOME_ENTRIES", "PROJECT_ENTRIES", "SESSION_ENTRIES", "SECRET_HOME_FILES", "make_dirs", "private_opener",
     "state_dir", "read_state", "write_state", "secure_home", "ensure_home_layout", "storage_tree",

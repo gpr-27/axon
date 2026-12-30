@@ -170,7 +170,7 @@ def _bwrap_argv(argv: list[str], policy: Policy) -> list[str]:
     return out + ["--"] + argv
 
 
-def wrap_argv(argv: list[str], settings: Any) -> list[str]:
+def wrap_argv(argv: list[str], settings: Any, writable: tuple[Path, ...] = ()) -> list[str]:
     """*argv* wrapped to run sandboxed. Raises ToolError when the sandbox is on but cannot be used."""
     if not enabled(settings):
         return argv
@@ -179,6 +179,8 @@ def wrap_argv(argv: list[str], settings: Any) -> list[str]:
         raise ToolError(f"{SANDBOX_TAG} the Bash sandbox is on but unavailable: {why}. Refusing to run the command "
                         f"unsandboxed. Install the missing tool, or turn the sandbox off with /sandbox off.")
     policy = policy_for(settings)
+    if writable:
+        policy = replace(policy, extra_dirs=(*policy.extra_dirs, *(_real(p) for p in writable)))
     if name == "sandbox-exec":
         if policy.hosts is not None:
             try:

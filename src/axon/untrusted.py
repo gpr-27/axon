@@ -13,7 +13,7 @@ import re
 import secrets
 import shlex
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 _OPEN = '<untrusted source="'
@@ -304,7 +304,8 @@ def _config_target(path: str, workspace: Path) -> str | None:
     return None
 
 
-def guard(seen: Seen, tool: Any, args: dict[str, Any], workspace: Path) -> tuple[str, bool] | None:
+def guard(seen: Seen, tool: Any, args: dict[str, Any], workspace: Path,
+          skip: Callable[[str], bool] = lambda _target: False) -> tuple[str, bool] | None:
     """(why this call needs the person, whether an allow rule of theirs may answer instead) once outside text was read."""
     if not seen.any:
         return None
@@ -317,7 +318,7 @@ def guard(seen: Seen, tool: Any, args: dict[str, Any], workspace: Path) -> tuple
         folders = [workspace] + [workspace / Path(a[0]).expanduser() for n, a, _f in programs if n == "cd" and a]
         for target in [*bash_file_targets(cmd)[1], *redirect_targets(cmd)]:
             for folder in folders:
-                why = None if target.startswith("/dev/") else _config_target(target, folder)
+                why = None if target.startswith("/dev/") or skip(target) else _config_target(target, folder)
                 if why:
                     return f"the command {why}", False
         for program, argv, _fed in programs:
@@ -332,7 +333,7 @@ def guard(seen: Seen, tool: Any, args: dict[str, Any], workspace: Path) -> tuple
         return ("this git call sends data out", True) if _git_sends([verb, *extra]) else None
     if name in EDIT_TOOLS:
         for path in tool_paths(name, args, keep_prefixed=True):
-            why = _config_target(str(path), workspace)
+            why = None if skip(str(path)) else _config_target(str(path), workspace)
             if why:
                 return f"this {why}", False
         return None

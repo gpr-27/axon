@@ -18,6 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor  # noqa: F401  (moved code looks it up here; tests patch it)
 from dataclasses import dataclass, field
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Callable
 from axon import untrusted
 from axon.config import Settings
@@ -324,6 +325,8 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self.on_tool_output: Callable[[str, str], None] | None = None
         self.agent_name = agent_name
         self.is_subagent = agent_name != "main"
+        if not self.is_subagent and isinstance(permissions, PermissionEngine):
+            permissions.scratch = self.scratch_dir     # writing there is never asked about
         self.extra_system = extra_system
         self.max_retries = 2
         self.retry_backoff_s = 1.0
@@ -1097,6 +1100,20 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         return total
 
     # ── prompt assembly ─────────────────────────────────────────────
+    def scratch_dir(self, create: bool = False) -> Path | None:
+        """The session's folder for temporary files; subagents share the lead's."""
+        lead = self
+        while getattr(lead, "parent_agent", None) is not None:
+            lead = lead.parent_agent
+        sid = str(getattr(lead.session, "active_session_id", "") or "")
+        if not sid:
+            return None
+        from axon import storage
+        try:
+            return storage.scratch_dir(lead.settings.workspace, sid, create=create)
+        except OSError:
+            return None
+
     def system_blocks(self) -> list[dict[str, Any]]:
         if self._git_snapshot is None:
             from axon.agent.prompt import git_snapshot
@@ -1110,6 +1127,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             session_context=self._session_context,
             memory_text=self.memory_text(),
             repo_map=self.repo_map_text(),
+            scratch=str(self.scratch_dir() or ""),
         )
         self._refresh_recent_files()
         if self._post_compact_context:

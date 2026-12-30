@@ -125,7 +125,7 @@ Set the variable to encrypt chat text under `~/.axon` as it is written. Losing t
 Encrypted: session transcripts, prompt history, the activity journal, the daemon's record of running chats and the web page's
 event log, pasted text, queued messages (`queue.json`) and per-turn traces (`trace.jsonl`).
 
-Not encrypted: tool and shell outputs (`outputs/`), file snapshots for `/rewind` (`checkpoints/`), images and attached files,
+Not encrypted: tool and shell outputs (`outputs/`), temporary files (`scratch/`), file snapshots for `/rewind` (`checkpoints/`), images and attached files,
 todo lists, exports, debug logs, plans, project memory, the library copies, usage and cost records, and file and folder names.
 The terminal screen copy (`screen.log`) is not written at all while the variable is set. Files written before you set it stay
 as they were.
@@ -189,6 +189,14 @@ instruction files asks you in every mode. Sending data out (`git push`, `curl` w
 change things, and similar) asks you in every mode except `bypass`. To be asked in `bypass` too, put
 `{"permissions": {"askBeforeSending": true}}` in your own `~/.axon/settings.json`; a project cannot set it. Axon reads the
 command line to decide this: it cannot see what a script file, a git alias, a shell variable or a deploy tool will send.
+
+## Temporary files
+
+Each session has its own folder for temporary files, `scratch/` in the session folder. The agent is told its path, and
+shell commands find it in `AXON_SCRATCH_DIR`. The file tools read and write there without asking, in every permission
+mode, and the shell sandbox allows writing there. Deny and ask rules still apply, and so does
+`permissions.blockWritesOutsideWorkingDirectories`. Running a command still asks as usual. A path that leaves the
+folder through `..` or a link does not count. The folder goes away with the session.
 
 ## Permission rule syntax
 
