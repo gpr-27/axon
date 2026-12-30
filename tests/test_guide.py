@@ -109,7 +109,7 @@ def test_a_process_that_died_is_noted_when_the_chat_is_opened_again(home, tmp_pa
     monkeypatch.setattr(guide, "_still_running", lambda pid: False)
     agent.subagents = SubagentManager()
     guide.note(agent, [SimpleNamespace(kind="shell", id="bash_1", status="running", title="npm run dev", start_time=1e10,
-                                       elapsed_s=0.0, ended_at=0.0, shell=SimpleNamespace(log_path=None, session_id=""))])
+                                       elapsed_s=0.0, ended_at=0.0, shell=SimpleNamespace(log_path=None, session_id="", command="npm run dev"))])
     assert [ln.split()[3] for ln in log(home)] == ["started", "stopped", "started"]
     assert guide.CLOSED in log(home)[1]
 
@@ -149,3 +149,126 @@ def test_note_never_raises_and_writes_nothing_for_stand_ins(home):
     guide.note(None)
     guide.note(SimpleNamespace())
     assert not (home / "logs").exists()
+
+
+# ── the guide of a chat ──
+
+def say(agent, text: str) -> None:
+    activity.record("turn_start", {"asked": text}, agent=agent)
+
+
+def readme(agent, sid) -> str:
+    return (agent.session.session_dir / sid / "README.md").read_text(encoding="utf-8")
+
+
+def test_the_guide_says_what_the_chat_was_about_and_what_ran(home, tmp_path):
+    agent, sid = chat(tmp_path)
+    say(agent, "why does the build fail?")
+    task = agent.subagents.register("Find the failing tests")
+    guide.note(agent)
+    say(agent, "now fix the tests")
+    folder = agent.session.session_dir / sid
+    (folder / "subagents").mkdir()
+    (folder / "subagents" / "1.jsonl").write_text("{}\n")
+    task.report_path = str(folder / "subagents" / "1.report.md")
+    Path(task.report_path).write_text("report")
+    agent.subagents.complete(task.id, "done", None)
+    (folder / "todos.json").write_text(json.dumps([{"id": "1", "content": "Read the log", "status": "completed"},
+                                                   {"id": "2", "content": "Fix the import", "status": "pending", "blockedBy": ["3"]}]))
+    out = storage.save_full_output(agent.settings.workspace, sid, "bash npm test", "x")
+    activity.record("tool", {"name": "Bash", "target": "npm test", "full_output": str(out)}, agent=agent)
+    guide.note(agent)
+    text = readme(agent, sid)
+    assert text.startswith("# why does the build fail?\n")
+    assert f"- Open it again: `axon --resume {sid}`" in text
+    assert re.search(r"1\. \d\d:\d\d · why does the build fail\?\n2\. \d\d:\d\d · now fix the tests", text)
+    assert "Agent #1: Find the failing tests | finished |" in text
+    assert "[report](subagents/1.report.md) · [every step](subagents/1.jsonl)" in text
+    assert "- [x] Read the log\n- [ ] Fix the import (waits for 3)" in text
+    assert "| `outputs/001-bash-npm-test.txt` | full output of: npm test |" in text
+    assert "| `session.jsonl` | the whole chat" in text
+    before = (folder / "README.md").stat().st_mtime_ns
+    guide.note(agent)
+    assert (folder / "README.md").stat().st_mtime_ns == before          # nothing changed, nothing written
+
+
+def test_no_guide_without_a_message(home, tmp_path):
+    agent, sid = chat(tmp_path)
+    guide.note(agent)
+    assert not (agent.session.session_dir / sid / "README.md").exists()
+
+
+def test_words_cannot_break_the_guide(home, tmp_path):
+    agent, sid = chat(tmp_path)
+    say(agent, "x | y ``` <img src=x> [click](http://evil)\n## In the background sk-abcdefghij0123456789")
+    agent.subagents.register("p", title="a|b` <script>")
+    guide.note(agent)
+    text = readme(agent, sid)
+    assert "<img" not in text and "<script>" not in text and not re.search(r"(?<!\\)\]\(http", text) and "sk-abcdefghij" not in text
+    assert text.count("\n## ") == 3 and not re.search(r"(?<!\\)\|b", text)
+    assert guide.code("a`b|c") == "``a`b\\|c``"
+
+
+def test_a_chat_opened_again_keeps_its_messages_and_says_what_was_cut_off(home, tmp_path, monkeypatch):
+    agent, sid = chat(tmp_path)
+    activity.record("prompt", {"text": "first question", "source": "typed"}, agent=agent)     # as an older version did
+    say(agent, "second question")
+    agent.subagents.register("long job")
+    guide.note(agent)
+    assert "| running |" in readme(agent, sid)
+    monkeypatch.setattr(guide, "_CHATS", {})                 # kill -9, then the chat is opened again
+    monkeypatch.setattr(guide, "_still_running", lambda pid: False)
+    agent.subagents = SubagentManager()
+    guide.note(agent, [])                                    # what the first prompt does
+    text = readme(agent, sid)
+    assert "first question" in text and "second question" in text and f"| {guide.CLOSED} |" in text
+
+
+def test_only_the_newest_fifty_messages_are_shown(home, tmp_path):
+    agent, sid = chat(tmp_path)
+    for n in range(60):
+        say(agent, f"question {n} " + "x" * 300)
+    guide.note(agent)
+    text = readme(agent, sid)
+    assert "\n11. " in text and "\n10. " not in text and max(map(len, text.splitlines())) < 250
+
+
+def test_an_encrypted_chat_has_a_guide_without_its_words(home, tmp_path, monkeypatch):
+    monkeypatch.setenv("AXON_SESSION_PASSPHRASE", "correct horse battery staple")
+    agent, sid = chat(tmp_path, "my secret plan")
+    agent.session_title = "Secret title"
+    say(agent, "Secret question")
+    agent.subagents.register("Secret job")
+    (agent.session.session_dir / sid / "todos.json").write_text(json.dumps([{"id": "1", "content": "Secret task"}]))
+    storage.save_full_output(agent.settings.workspace, sid, "bash Secretword", "x")
+    guide.note(agent)
+    text = readme(agent, sid)
+    assert "secret" not in text.lower() and guide.ENCRYPTED in text and "- [ ] task 1" in text and "outputs/" in text
+
+
+def test_memory_purge_finds_erased_words_in_the_guide_and_the_log(home, tmp_path):
+    from axon.memory import purge
+    agent, sid = chat(tmp_path)
+    say(agent, "remember Zebrafinch Quartz please")
+    agent.subagents.register("Zebrafinch Quartz job")
+    guide.note(agent)
+    found = {p.name for p in purge._others(home, [])}
+    assert {"README.md", "background.log"} <= found
+    assert "Zebrafinch" in readme(agent, sid)
+
+
+def test_an_update_of_a_long_chat_is_fast(home, tmp_path):
+    import time
+    agent, sid = chat(tmp_path)
+    for n in range(500):
+        say(agent, f"question {n}")
+        activity.record("tool", {"name": "Bash", "target": "ls", "input": {"command": "ls" * 50}}, agent=agent)
+    guide.note(agent)
+    took = []
+    for n in range(5):
+        say(agent, f"more {n}")
+        t = time.perf_counter()
+        guide.note(agent)
+        took.append(time.perf_counter() - t)
+    print(f"\nupdate of a 500-message chat: {sorted(took)[2] * 1000:.1f} ms")
+    assert sorted(took)[0] < 0.2

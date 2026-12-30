@@ -1271,8 +1271,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self._full_outputs: dict[str, str] = {}
         self._call_meta: dict[str, Any] = {}
         self._think_blocks: list[float] = []
+        by = self.__dict__.get("_turn_origin") or ("schedule" if self._model_written_prompt_flag() else "user")
         self.journal("turn_start", {"turn": trace.turn, "prompt": user_input, "model": self.settings.model,
-                                    "mode": self.settings.mode})
+                                    "mode": self.settings.mode,
+                                    "asked": (self._typed_text or user_input) if by == "user" else ""})   # the person's own words
         boost = self._apply_thinking_boost(user_input)
         turn_error: BaseException | None = None
         evidence.start_turn(self)
@@ -1488,7 +1490,8 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self.message_queue.commit()
         self._emit(SteerEvent(count=len(texts), texts=tuple(t[:500] for t in texts), iteration=iteration,
                               mode="interrupt", shown=self._steer_shown))
-        self.journal("steer", {"action": "interrupted", "texts": texts, "iteration": iteration, "kept_text": kept})
+        self.journal("steer", {"action": "interrupted", "texts": texts, "iteration": iteration, "kept_text": kept,
+                               "typed": [it.text for it in items if it.origin not in ("system", "schedule")]})
         try:
             for it in items:
                 if it.origin != "system":
@@ -1509,7 +1512,8 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         results = self._with_note(results, self._steer_note(items))
         self._emit(SteerEvent(count=len(texts), texts=tuple(t[:500] for t in texts), iteration=iteration,
                               mode="next_step", shown=self._steer_shown))
-        self.journal("steer", {"action": "delivered", "texts": texts, "iteration": iteration})
+        self.journal("steer", {"action": "delivered", "texts": texts, "iteration": iteration,
+                               "typed": [it.text for it in items if it.origin not in ("system", "schedule")]})
         try:
             for it in items:             # a steer_message record is shown as the person's words
                 if it.origin != "system":

@@ -714,7 +714,7 @@ PROJECT_ENTRIES: dict[str, str] = {
     "worktrees": "legacy copies of the repository that subagents worked in",
 }
 SESSION_ENTRIES: dict[str, str] = {
-    "session.jsonl": "full transcript", "subagents": "subagent transcripts and traces",
+    "session.jsonl": "the whole chat; Axon needs it to open the chat again", "subagents": "subagent transcripts and traces",
     "screen.log": "terminal copy", "trace.jsonl": "per-turn traces", "outputs": "full tool/shell outputs",
     "checkpoints": "file snapshots for /rewind", "scratch": "the model's temporary files", "images": "pasted images", "pastes": "large pastes",
     "attachments": "files dropped into the prompt, with index.jsonl listing everything kept",

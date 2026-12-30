@@ -3,22 +3,27 @@ Readable views of what Axon knows, for a person looking into ``~/.axon``. Axon n
 deleted or edited without harm.
 
 * ``logs/background.log``: one line when something beside the conversation starts and one when it ends, all projects.
+* ``sessions/<id>/README.md``: what a chat was about, what ran beside it and what its files are. Only the chat that is
+  running is written: the age of a folder's newest file decides about clean-up.
 
 :func:`note` is called wherever something may have happened. It compares with what it wrote before and does nothing
-when nothing changed. Every start and end is also a ``background`` entry of the project's journal, which is how a chat
-that is opened again knows what was said about it already.
+when nothing changed. Every start and end is also a ``background`` entry of the project's journal. A chat that is
+opened again takes its earlier messages and background work from that journal, once, then only reads what is new.
 """
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
+import re
 import threading
 import time
 import weakref
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from axon import storage
 
@@ -26,6 +31,8 @@ LOG_NAME = "background.log"
 LOG_MAX = 1_000_000
 CLOSED = "ended when Axon closed"
 ENCRYPTED = "This chat is encrypted: its text is only in session.jsonl."
+
+PROMPTS_SHOWN, OUTPUTS_SHOWN = 50, 30
 
 _SINCE = time.time()                  # what ended before this process started is history, not news
 _LOCK = threading.RLock()
@@ -37,8 +44,17 @@ class _Chat:
         self.name = storage._project_root(workspace).name or str(workspace)
         self.log = storage.axon_home() / "logs" / LOG_NAME
         self.rows: dict[str, dict[str, Any]] = {}      # what has been written about each piece of background work
+        self.folder = project / "sessions" / sid
         self.agent: Any = None
         self.said_encrypted = False
+        # from the journal
+        self.offset = 0
+        self.started = 0.0
+        self.typed: list[tuple[float, str]] = []       # messages as older versions noted them (the terminal only)
+        self.asked: list[tuple[float, str]] = []
+        self.has_asked = False
+        self.title = ""
+        self.outputs: dict[str, str] = {}              # saved output -> the command or path it came from
 
 
 _CHATS: dict[tuple[str, str, str], _Chat] = {}
@@ -50,6 +66,12 @@ def one_line(text: Any, limit: int = 100) -> str:
     line = " ".join(redact_text(str(text or "")).split())
     line = "".join(c for c in line if c.isprintable())
     return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
+@functools.lru_cache(maxsize=1000)
+def _said(text: str) -> str:
+    """A message as :func:`one_line`, worked out once: it does not change, and masking is the slow part of a guide."""
+    return one_line(text, 160)
 
 
 def encrypted() -> bool:
@@ -68,25 +90,58 @@ def short_path(path: str | Path) -> str:
     return "~" + s[len(home):] if s == home or s.startswith(home + os.sep) else s
 
 
-def _journal_entries(chat: _Chat, *kinds: str) -> list[dict[str, Any]]:
-    """This chat's lines of the project's journal (read once per chat: it can be long)."""
+def _new_entries(chat: _Chat) -> list[dict[str, Any]]:
+    """This chat's lines of the project's journal that were not read yet. The first time that is all of it."""
     from axon.session.crypto import unseal
+    try:
+        with open(chat.project / "activity.jsonl", "rb") as f:
+            if f.seek(0, os.SEEK_END) < chat.offset:          # replaced: only what is in it now is new
+                chat.offset = 0
+            f.seek(chat.offset)
+            data = f.read()
+    except OSError:
+        return []
+    data = data[:data.rfind(b"\n") + 1]                       # a line still being written is read next time
+    chat.offset += len(data)
     out: list[dict[str, Any]] = []
-    with contextlib.suppress(OSError):
-        with open(chat.project / "activity.jsonl", encoding="utf-8", errors="replace") as f:
-            for raw in f:
-                raw = raw.strip()
-                if raw.startswith("ENC:"):
-                    raw = unseal(raw) or ""
-                if chat.sid not in raw:
-                    continue
-                try:
-                    entry = json.loads(raw)
-                except ValueError:
-                    continue
-                if isinstance(entry, dict) and entry.get("session_id") == chat.sid and entry.get("kind") in kinds:
-                    out.append(entry)
+    for raw in data.decode("utf-8", errors="replace").split("\n"):
+        if raw.startswith("ENC:"):
+            raw = unseal(raw) or ""
+        if chat.sid not in raw:
+            continue
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and storage.split_subagent_id(entry.get("session_id") or "")[0] == chat.sid:
+            out.append(entry)
     return out
+
+
+def _read(chat: _Chat) -> list[dict[str, Any]]:
+    """Take in what is new in the journal. Returns it."""
+    entries = _new_entries(chat)
+    for entry in entries:
+        data, kind, t = entry.get("data"), entry.get("kind"), float(entry.get("t") or 0)
+        data = data if isinstance(data, dict) else {}
+        if kind == "tool" and data.get("full_output"):      # a subagent's output is saved in this chat's folder too
+            chat.outputs[Path(str(data["full_output"])).name] = str(data.get("target") or data.get("name") or "")
+        if entry.get("session_id") != chat.sid:
+            continue
+        chat.started = chat.started or t
+        if kind == "turn_start" and "asked" in data:
+            if not chat.has_asked and chat.typed and chat.typed[-1][1] == data["asked"]:
+                chat.typed.pop()                             # the same message, noted twice
+            chat.has_asked = True
+            if data["asked"]:
+                chat.asked.append((t, str(data["asked"])))
+        elif kind == "steer":
+            chat.asked += [(t, str(text)) for text in data.get("typed") or []]
+        elif kind == "prompt" and not chat.has_asked and data.get("source") in ("typed", "queue", "print"):
+            chat.typed.append((t, str(data.get("text") or "")))
+        elif kind == "rename" and data.get("session") == chat.sid:
+            chat.title = str(data.get("title") or "")
+    return entries
 
 
 def _still_running(pid: Any) -> bool:
@@ -100,13 +155,14 @@ def _still_running(pid: Any) -> bool:
 def _load(chat: _Chat) -> None:
     """What earlier processes recorded. What was still running when one of them died without closing is ended now."""
     open_by: dict[str, Any] = {}
-    for entry in _journal_entries(chat, "background"):
+    for entry in _read(chat):
         data = entry.get("data") or {}
         key = str(data.get("key") or "")
-        if not key:
+        if entry.get("kind") != "background" or not key:
             continue
         rec = chat.rows.setdefault(key, {"id": data.get("id"), "kind": data.get("kind"), "title": data.get("title") or "",
-                                         "where": "", "error": "", "started": float(data.get("started") or entry.get("t") or 0),
+                                         "command": data.get("command") or "", "where": "", "error": "",
+                                         "started": float(data.get("started") or entry.get("t") or 0),
                                          "ended": 0.0, "state": "running"})
         rec["where"] = data.get("where") or rec["where"]
         if data.get("action") == "finish":
@@ -152,7 +208,9 @@ def _facts(row: Any, chat: _Chat) -> tuple[str, dict[str, Any]]:
     # A resumed subagent is a new run; a resumed chat counts its commands from 1 again, so those carry their start.
     key = f"agent:{row.id}:{getattr(row, 'runs', 1)}" if kind == "agent" else f"{kind}:{row.id}:{int(started)}"
     title = str(getattr(row, "title", "") or ident)
-    return key, {"id": ident, "kind": kind, "title": one_line(title, 160), "state": state, "error": one_line(error, 120),
+    command = one_line(row.shell.command, 160) if kind == "shell" else ""
+    return key, {"id": ident, "kind": kind, "title": one_line(title, 160), "command": command, "state": state,
+                 "error": one_line(error, 120),
                  "started": started or time.time(), "ended": 0.0 if state == "running" else ended_at(row),
                  "where": _where(row, kind, chat)}
 
@@ -171,7 +229,7 @@ def _say(chat: _Chat, key: str, rec: dict[str, Any], action: str) -> None:
     from axon.session import activity
     took = max(0.0, rec["ended"] - rec["started"]) if rec["ended"] else 0.0
     data = {"action": action, "key": key, "id": rec["id"], "kind": rec["kind"], "title": rec["title"],
-            "where": rec["where"], "started": round(rec["started"], 3)}
+            "command": rec["command"], "where": rec["where"], "started": round(rec["started"], 3)}
     if action == "finish":
         data.update(status=rec["state"], error=rec["error"], elapsed_s=round(took, 3))
     activity.record("background", data, workspace=chat.workspace, session_id=chat.sid)
@@ -186,19 +244,184 @@ def _say(chat: _Chat, key: str, rec: dict[str, Any], action: str) -> None:
     _log_line(chat, when, "started" if action == "start" else rec["state"], rec["id"], " · ".join(p for p in parts if p))
 
 
-def _take(chat: _Chat, row: Any) -> None:
+def _take(chat: _Chat, row: Any) -> bool:
+    """True when the row started or ended since it was last looked at."""
     key, new = _facts(row, chat)
     old = chat.rows.get(key)
     if old is None:
         if new["state"] != "running" and new["ended"] < _SINCE:
-            return                          # read back from an older chat
+            return False                    # read back from an older chat
         chat.rows[key] = new
         _say(chat, key, new, "start")
         if new["state"] != "running":
             _say(chat, key, new, "finish")
-    elif old["state"] == "running" and new["state"] != "running":
+        return True
+    if old["state"] == "running" and new["state"] != "running":
         old.update(state=new["state"], error=new["error"], ended=new["ended"], where=new["where"] or old["where"])
         _say(chat, key, old, "finish")
+        return True
+    return False
+
+
+# ── the guide of one chat ──
+_LABELS = {"shell": "Command", "turn": "Turn", "monitor": "Watch", "mcp": "MCP call", "schedule": "Scheduled job"}
+
+
+def _iso(t: float) -> str:
+    return datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
+
+
+def _relative(chat: _Chat, path: str | Path) -> str:
+    """*path* as the chat's folder names it, "" when it is not a file in there."""
+    p = Path(path)
+    return p.relative_to(chat.folder).as_posix() if path and p.is_file() and chat.folder in p.parents else ""
+
+
+def _background(chat: _Chat, hidden: bool) -> list[dict[str, Any]]:
+    out = []
+    for rec in sorted(chat.rows.values(), key=lambda r: r["started"]):
+        state = rec["state"]
+        if rec["error"] == CLOSED:
+            state = CLOSED
+        elif rec["error"] and not hidden:
+            state = f"{state}: {rec['error']}"
+        item = {"id": rec["id"], "kind": rec["kind"], "what": "" if hidden else rec["title"],
+                "command": "" if hidden else rec["command"], "started": _iso(rec["started"]),
+                "ended": _iso(rec["ended"]) if rec["ended"] else "", "state": state,
+                "took": age(rec["ended"] - rec["started"]) if rec["ended"] else "", "output": _relative(chat, rec["where"])}
+        if rec["kind"] == "agent":
+            steps = _relative(chat, chat.folder / "subagents" / f"{str(rec['id']).rpartition('#')[2]}.jsonl")
+            item["transcript"] = steps if steps != item["output"] else ""
+        out.append(item)
+    return out
+
+
+def _tasks(chat: _Chat, hidden: bool) -> list[dict[str, Any]]:
+    try:
+        raw = json.loads((chat.folder / "todos.json").read_text(encoding="utf-8"))
+        rows = [r for r in raw if isinstance(r, dict) and r.get("content")]
+    except (OSError, ValueError, TypeError):
+        return []
+    done = {str(r.get("id")) for r in rows if r.get("status") == "completed"}
+    return [{"id": str(r.get("id", "")), "text": "" if hidden else one_line(r["content"], 160), "state": str(r.get("status") or "pending"),
+             "waits_for": [str(x) for x in r.get("blockedBy") or [] if str(x) not in done],
+             "done_by": one_line(r.get("owner") or "", 40)} for r in rows]
+
+
+def _outputs(chat: _Chat, hidden: bool) -> list[dict[str, str]]:
+    """The newest saved outputs, each with what it is."""
+    try:
+        files = sorted((p for p in (chat.folder / "outputs").iterdir() if p.is_file()), key=lambda p: (p.stat().st_mtime, p.name))
+    except OSError:
+        return []
+    shells = {Path(r["where"]).name: r["command"] or r["title"] for r in chat.rows.values() if r["kind"] == "shell" and r["where"]}
+    out = []
+    for p in files[-OUTPUTS_SHOWN:]:
+        if p.name in shells:
+            what = f"output of the background command: {shells[p.name]}"
+        elif chat.outputs.get(p.name):
+            what = f"full output of: {chat.outputs[p.name]}"
+        else:
+            what = "full output of a tool call"
+        out.append({"file": f"outputs/{p.name}", "what": "" if hidden else one_line(what, 160)})
+    return out
+
+
+def _view(chat: _Chat, main: Any) -> dict[str, Any]:
+    """The facts of one chat, or {} while it has no message."""
+    prompts = chat.typed + chat.asked
+    if not prompts:
+        return {}
+    hidden = encrypted()
+    title = "" if hidden else one_line(getattr(main, "session_title", "") or chat.title or prompts[0][1], 80)
+    first = max(1, len(prompts) - PROMPTS_SHOWN + 1)
+    return {"title": title, "project": chat.name, "folder": str(chat.workspace), "started": _iso(chat.started or prompts[0][0]),
+            "last_message": _iso(prompts[-1][0]), "open_again": f"axon --resume {chat.sid}",
+            "messages": [{"number": n, "at": _iso(t), "text": "" if hidden else _said(text)}
+                         for n, (t, text) in enumerate(prompts[first - 1:], first)],
+            "background": _background(chat, hidden), "tasks": _tasks(chat, hidden), "outputs": _outputs(chat, hidden)}
+
+
+def md(text: Any) -> str:
+    """Somebody's words inside Markdown: they cannot make a link, a heading, a table cell or HTML."""
+    return re.sub(r"([\\`*_\[\]|#~])", r"\\\1", str(text)).replace("<", "&lt;").replace(">", "&gt;")
+
+
+def code(text: str) -> str:
+    """*text* as inline code that it cannot end, also inside a table."""
+    fence = "`" * (max((len(run) for run in re.findall("`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}".replace("|", "\\|")
+
+
+def _clock(iso: str, started: str) -> str:
+    t = datetime.fromisoformat(iso)
+    return f"{t:%H:%M}" if iso[:10] == started[:10] else f"{t.day} {t:%b %H:%M}"
+
+
+def _date(iso: str) -> str:
+    t = datetime.fromisoformat(iso)
+    return f"{t.day} {t:%b %Y, %H:%M}"
+
+
+def _link(label: str, path: str) -> str:
+    return f"[{label}]({quote(path)})"
+
+
+def _render(view: dict[str, Any], chat: _Chat) -> str:
+    hidden, started = encrypted(), view["started"]
+    out = [f"# {'Encrypted chat' if hidden else md(view['title'])}", ""]
+    if hidden:
+        out += [ENCRYPTED, ""]
+    out += [f"- Project: {md(view['project'])} ({code(view['folder'])})",
+            f"- Started: {_date(started)} · last message: {_date(view['last_message'])}",
+            f"- Open it again: `{view['open_again']}`", "", "## What you asked", ""]
+    out += [f"{m['number']}. {_clock(m['at'], started)}" + (f" · {md(m['text'])}" if m["text"] else "") for m in view["messages"]]
+    if view["background"]:
+        out += ["", "## In the background", "", "| Started | What | State | Took | Look at |", "|---|---|---|---|---|"]
+        for b in view["background"]:
+            if b["kind"] == "agent":
+                what = f"Agent {b['id'].removeprefix('agent ')}"
+            else:
+                what = f"{_LABELS.get(b['kind'], 'Task')} {b['id'] if b['kind'] != 'schedule' else ''}".rstrip()   # ids are Axon's
+            if b["command"] and b["command"] == b["what"]:
+                what = f"{what}: {code(b['command'])}"
+            elif b["what"]:
+                what = f"{what}: {md(b['what'])}" + (f" ({code(b['command'])})" if b["command"] else "")
+            links = [_link("report" if b.get("transcript") else "every step" if b["kind"] == "agent" else "output", b["output"])] if b["output"] else []
+            links += [_link("every step", b["transcript"])] if b.get("transcript") else []
+            out.append(f"| {_clock(b['started'], started)} | {what} | {md(b['state'])} | {b['took']} | {' · '.join(links)} |")
+    if view["tasks"]:
+        out += ["", "## Tasks", ""]
+        for t in view["tasks"]:
+            notes = (["in progress"] if t["state"] == "in_progress" else []) + ([f"waits for {', '.join(t['waits_for'])}"] if t["waits_for"] else [])
+            text = md(t["text"]) or f"task {md(t['id'])}"
+            out.append(f"- [{'x' if t['state'] == 'completed' else ' '}] {text}" + (f" ({md('; '.join(notes))})" if notes else ""))
+    rows = []
+    with contextlib.suppress(OSError):
+        for p in sorted(chat.folder.iterdir()):
+            if p.name == "README.md" or p.name.startswith("."):
+                continue
+            if p.name == "outputs" and p.is_dir():
+                if hidden:
+                    rows.append(("outputs/", storage.SESSION_ENTRIES["outputs"]))
+                rows += [] if hidden else [(o["file"], o["what"]) for o in view["outputs"]]
+            else:
+                rows.append((p.name + ("/" if p.is_dir() else ""), storage.SESSION_ENTRIES.get(p.name, "")))
+    if rows:
+        out += ["", "## Files in this folder", "", "| File | What it is |", "|---|---|"]
+        out += [f"| {code(name)} | {md(what)} |" for name, what in rows]
+    return "\n".join(out) + "\n"
+
+
+def _write(chat: _Chat, main: Any) -> None:
+    from axon.session.layout import write_if_changed
+    if not chat.folder.is_dir():
+        return
+    _read(chat)
+    view = _view(chat, main)
+    if view:
+        write_if_changed(chat.folder / "README.md", _render(view, chat))
 
 
 def _current(agent: Any) -> tuple[Any, str]:
@@ -223,20 +446,27 @@ def _chat_of(main: Any, sid: str) -> _Chat | None:
 
 
 def note(agent: Any, rows: list[Any] | None = None) -> None:
-    """Something may have started or ended. Cheap when nothing did. Never raises."""
+    """Something may have happened. Without *rows* (the end of a batch or a turn) the chat's guide is brought up to
+    date too; with them (the idle prompt, once a second) only when something started or ended. Never raises."""
     try:
         main, sid = _current(agent)
+        full = rows is None
         if rows is None:
             from axon.ui.agent_panel import task_rows
             rows = task_rows(main)
-        if not rows:
+        if not sid and not rows:
             return
         with _LOCK:
+            opened = (str(storage.axon_home()), str(main.settings.workspace), sid) not in _CHATS
+            current = _chat_of(main, sid) if sid else None
+            changed = full or opened
             for row in rows:
                 source = next((getattr(row, a) for a in ("shell", "watch", "task", "job") if hasattr(row, a)), None)
                 chat = _chat_of(main, str(getattr(source, "session_id", "") or sid))     # it may belong to an earlier chat
-                if chat is not None:
-                    _take(chat, row)
+                if chat is not None and _take(chat, row) and chat is current:
+                    changed = True
+            if current is not None and changed:
+                _write(current, main)
     except Exception:  # noqa: BLE001 - a view for a person must never disturb a turn
         pass
 
@@ -255,5 +485,7 @@ def close() -> None:
                     if rec["state"] == "running":
                         rec.update(state="stopped", error=CLOSED, ended=time.time())
                         _say(chat, key, rec, "finish")
+                if agent is not None and _current(agent)[1] == chat.sid:
+                    _write(chat, agent)
     except Exception:  # noqa: BLE001
         pass
