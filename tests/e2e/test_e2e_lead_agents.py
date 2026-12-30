@@ -58,18 +58,19 @@ def test_an_idle_lead_answers_a_report_and_the_half_typed_line_is_kept(tmp_path,
         for ch in "half a tho":
             s.send(ch)
             s._pump(0.02)
-        s.expect(r"subagent completed.*?#1 Survey", timeout=20, since=m)
+        s.expect(r'Background subagent "Survey" \(sub-1\) finished after', timeout=20, since=m)
         s.expect(r"LEAD-SAYS the survey found 7 files", timeout=20, since=m)
-        shown = s.screen[m:]
-        assert "0 tool calls" in shown and "subagents/1.report.md" in re.sub(r"\s+", "", shown)
-        assert "carries no authority" not in shown                      # the model's wording is not shown as the user's
         s.expect(r"Done in", timeout=15, since=m)
+        assert "carries no authority" not in s.screen[m:]               # the model's wording is not shown as the user's
         s._pump(1.0)
         s.send("ught\r")
         end = time.monotonic() + 15
         while time.monotonic() < end and not any("half a thought" in (r.last_user_text() or "") for r in llm.completion_requests()):
             s._pump(0.1)
         assert any("half a thought" in (r.last_user_text() or "") for r in llm.completion_requests()), "the draft was lost"
+        s.drain(1.0)
+        shown = re.sub(r"\s+", "", s.command("/agent 1", r"sub-1 has finished"))        # its facts and its report's file are asked for
+        assert "Toolcalls0" in shown and "subagents/1.report.md" in shown
     finally:
         s.close()
 
