@@ -1,12 +1,13 @@
 """
-Spec-compliant MCP client session (protocol 2025-06-18, negotiates 2025-03-26 / 2024-11-05).
+Spec-compliant MCP client session (protocol 2025-06-18, negotiates 2025-11-25 / 2025-03-26 / 2024-11-05).
 
 JSON-RPC 2.0 over any :mod:`axon.mcp.transports` transport: monotonically increasing
 request ids, pending-request futures resolved by the transport's reader, per-request
 timeouts with ``notifications/cancelled`` (a hard wall-clock limit plus an idle limit that
 progress notifications keep alive), server-initiated requests (ping, roots/list, elicitation in
 form and URL mode when a handler is installed; sampling is rejected) and notifications
-(list_changed, progress, logging). Discovery requests retry transient failures.
+(list_changed, progress, logging). Discovery requests retry transient failures. A server of protocol 2026-07-28
+(Google's) asks inside its answer to a call instead: see :meth:`MCPClient._call`.
 """
 from __future__ import annotations
 
@@ -21,10 +22,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from axon import interruptible
-from axon.mcp.transports import SessionExpired, Transport, TransportError, log_path_for
+from axon.mcp.transports import PROTOCOL_KEY, SessionExpired, Transport, TransportError, log_path_for
 
 LATEST_PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+PER_REQUEST_VERSION = "2026-07-28"   # no handshake: each request says itself what Axon can do
+MAX_ROUNDS = 10                      # how often one call may come back with another question
 MAX_PAGES = 100
 DISCOVERY_RETRY_DELAYS = (0.25, 0.5, 1.0)   # up to three retries after a transient network/server error
 
@@ -35,6 +38,7 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 REQUEST_TIMEOUT = -32001
+MISSING_CAPABILITY = -32021
 
 
 def _client_version() -> str:
@@ -52,6 +56,15 @@ class MCPError(Exception):
         super().__init__(message)
         self.code = code
         self.data = data
+
+
+def _as_error(err: Any) -> MCPError:
+    err = err if isinstance(err, dict) else {"message": str(err)}
+    try:   # a server sending a non-numeric code must still fail the request, not leave it waiting
+        code = int(err.get("code", INTERNAL_ERROR) or INTERNAL_ERROR)
+    except (TypeError, ValueError):
+        code = INTERNAL_ERROR
+    return MCPError(str(err.get("message") or "the server gave no reason"), code, err.get("data"))
 
 
 class MCPTimeout(MCPError):
@@ -80,6 +93,7 @@ class MCPClient:
         self.on_prompts_changed: Callable[["MCPClient"], None] | None = None
         self.on_resources_changed: Callable[["MCPClient"], None] | None = None
         self.protocol_version: str | None = None
+        self.per_request = False                          # the server wants protocol 2026-07-28 for calls
         self.server_info: dict[str, Any] = {}
         self.capabilities: dict[str, Any] = {}
         self.instructions: str = ""
@@ -116,7 +130,7 @@ class MCPClient:
         result = self.request("initialize", {
             "protocolVersion": LATEST_PROTOCOL_VERSION,
             "capabilities": self._client_capabilities(),
-            "clientInfo": {"name": "axon", "title": "Axon", "version": _client_version()},
+            "clientInfo": self._client_info(),
         }, timeout=timeout)
         version = str(result.get("protocolVersion") or "")
         if version not in SUPPORTED_PROTOCOL_VERSIONS:
@@ -134,6 +148,10 @@ class MCPClient:
         except Exception:
             pass
         return result
+
+    @staticmethod
+    def _client_info() -> dict[str, str]:
+        return {"name": "axon", "title": "Axon", "version": _client_version()}
 
     def _client_capabilities(self) -> dict[str, Any]:
         caps: dict[str, Any] = {"roots": {"listChanged": True}}
@@ -245,7 +263,8 @@ class MCPClient:
         except TransportError as e:
             with self._lock:
                 self._pending.pop(req_id, None)
-            raise MCPError(f"{self.name}: {e}") from e
+            said = _as_error(e.rpc_error())
+            raise MCPError(f"{self.name}: {e}", said.code, said.data) from e
         wait = self.timeout if timeout is None else timeout
         start = time.monotonic()
         deadline = start + wait
@@ -360,12 +379,7 @@ class MCPClient:
             if fut is None or fut.done():
                 return  # late reply to a cancelled/timed-out request
             if "error" in msg and msg["error"] is not None:
-                err = msg["error"] if isinstance(msg["error"], dict) else {"message": str(msg["error"])}
-                try:   # a server sending a non-numeric code must still fail the request, not leave it waiting
-                    code = int(err.get("code", INTERNAL_ERROR) or INTERNAL_ERROR)
-                except (TypeError, ValueError):
-                    code = INTERNAL_ERROR
-                fut.set_exception(MCPError(str(err.get("message") or "the server gave no reason"), code, err.get("data")))
+                fut.set_exception(_as_error(msg["error"]))
             else:
                 fut.set_result(msg.get("result"))
             return
@@ -381,25 +395,27 @@ class MCPClient:
             self._handle_notification(method, msg.get("params") or {})
 
     def _handle_server_request(self, req_id: Any, method: str, params: dict[str, Any]) -> None:
-        if method == "ping":
-            self._respond(req_id, {})
-        elif method == "roots/list":
-            self._respond(req_id, {"roots": self.roots()})
-        elif method == "elicitation/create" and self.elicitation_handler is not None:
+        try:
+            self._respond(req_id, {} if method == "ping" else self._answer(method, params)[0])
+        except MCPError as e:
+            self._respond(req_id, error=(e.code, str(e)))
+
+    def _answer(self, method: str, params: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        """What the server asked for, and whether nobody could be asked."""
+        if method == "roots/list":
+            return {"roots": self.roots()}, False
+        if method == "elicitation/create" and self.elicitation_handler is not None:
             try:
                 answer = self.elicitation_handler(self.name, params)
             except Exception as e:  # a broken dialog must not wedge the server's request
                 self._log(f"elicitation failed: {e}")
                 answer = {"action": "cancel"}
-            action = answer.get("action") if isinstance(answer, dict) else None
-            if action not in ("accept", "decline", "cancel"):
+            if not isinstance(answer, dict) or answer.get("action") not in ("accept", "decline", "cancel"):
                 answer = {"action": "cancel"}
-            self._respond(req_id, answer)
-        elif method in ("sampling/createMessage", "elicitation/create"):
-            self._respond(req_id, error=(METHOD_NOT_FOUND,
-                                         f"Axon does not support '{method}'; the request was declined."))
-        else:
-            self._respond(req_id, error=(METHOD_NOT_FOUND, f"Method not found: {method}"))
+            return {k: v for k, v in answer.items() if k != "nobody"}, bool(answer.get("nobody"))
+        if method in ("sampling/createMessage", "elicitation/create"):
+            raise MCPError(f"Axon does not support '{method}'; the request was declined.", METHOD_NOT_FOUND)
+        raise MCPError(f"Method not found: {method}", METHOD_NOT_FOUND)
 
     def _handle_notification(self, method: str, params: dict[str, Any]) -> None:
         if method == "notifications/tools/list_changed":
@@ -436,6 +452,41 @@ class MCPClient:
         except Exception as e:
             self._log(f"tools refresh failed: {e}")
 
+    # ── calls that need your answer first (protocol 2026-07-28) ────────
+    def _call(self, method: str, params: dict[str, Any], **limits: Any) -> dict[str, Any]:
+        """Send a request that the server may answer with a question: may this mail go out? It gets the same request again,
+        with the answer. The server refuses such a call when the request does not say that Axon can ask; nothing has run
+        then, so it is sent again in the newer form, and so is every later one on this connection."""
+        answers: dict[str, Any] = {}
+        for _ in range(MAX_ROUNDS):
+            newer = self.per_request                       # as it was for this request: calls run side by side
+            meta = {"_meta": {PROTOCOL_KEY: PER_REQUEST_VERSION, "io.modelcontextprotocol/clientInfo": self._client_info(),
+                              "io.modelcontextprotocol/clientCapabilities": self._client_capabilities()}} if newer else {}
+            try:
+                result = self.request(method, {**params, **meta}, **limits)
+            except MCPError as e:
+                if e.code != MISSING_CAPABILITY or newer:
+                    raise
+                self.per_request = True
+                continue
+            kind = result.get("resultType") or "complete"
+            asked = result.get("inputRequests") or {}
+            if kind == "complete" or not newer and kind != "input_required":
+                return result
+            if kind != "input_required" or not isinstance(asked, dict) or not all(isinstance(a, dict) for a in asked.values()):
+                raise MCPError(f"{self.name} sent an answer Axon does not understand")
+            self.per_request = True
+            for key, wanted in asked.items():
+                wants = wanted.get("params")
+                answers[key], nobody = self._answer(str(wanted.get("method")), wants if isinstance(wants, dict) else {})
+                if nobody:
+                    raise MCPError("the server needs your answer first, and nobody can be asked here, so the call was stopped. "
+                                   "Do it in an Axon session in the terminal or on the page (axon dash)")
+            params = {k: v for k, v in params.items() if k not in ("inputResponses", "requestState")}
+            params |= {"inputResponses": answers} if answers else {}
+            params |= {"requestState": result["requestState"]} if "requestState" in result else {}
+        raise MCPError(f"{self.name} kept asking for more, so Axon stopped")
+
     # ── MCP features ───────────────────────────────────────────────────
     def _paginate(self, method: str, key: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
@@ -460,9 +511,8 @@ class MCPClient:
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None,
                   timeout: float | None = None, idle_timeout: float | None = None) -> dict[str, Any]:
-        return self.request("tools/call", {"name": name, "arguments": arguments or {}}, timeout=timeout,
-                            idle_timeout=self.idle_timeout if idle_timeout is None else idle_timeout,
-                            track_progress=True)
+        return self._call("tools/call", {"name": name, "arguments": arguments or {}}, timeout=timeout,
+                          idle_timeout=self.idle_timeout if idle_timeout is None else idle_timeout, track_progress=True)
 
     def list_resources(self, refresh: bool = False) -> list[dict[str, Any]]:
         if self._resource_cache is None or refresh or "resources" in self._stale:
@@ -486,7 +536,7 @@ class MCPClient:
             raise
 
     def read_resource(self, uri: str) -> dict[str, Any]:
-        return self.request("resources/read", {"uri": uri})
+        return self._call("resources/read", {"uri": uri})
 
     def list_prompts(self, refresh: bool = False) -> list[dict[str, Any]]:
         if self._prompt_cache is None or refresh or "prompts" in self._stale:
@@ -502,7 +552,7 @@ class MCPClient:
         params: dict[str, Any] = {"name": name}
         if arguments:
             params["arguments"] = {k: str(v) for k, v in arguments.items()}
-        return self.request("prompts/get", params)
+        return self._call("prompts/get", params)
 
     def ping(self, timeout: float = 10.0) -> bool:
         try:

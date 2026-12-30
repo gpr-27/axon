@@ -30,7 +30,8 @@ def _provider(spec: ServerSpec) -> str:
 
 def partners(spec: ServerSpec, workspace: Path) -> list[ServerSpec]:
     """The other installed connectors that can use one sign-in together with ``spec``."""
-    provider, found = _provider(spec), {}
+    provider = _provider(spec)
+    found: dict[str, ServerSpec] = {}
     for other in MCPConfig(workspace).load_specs().values():
         other = other.resolved(workspace)
         if provider and _provider(other) == provider and other.oauth["clientId"] == spec.oauth["clientId"] \

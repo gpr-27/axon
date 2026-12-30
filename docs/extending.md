@@ -217,9 +217,10 @@ refresh a server's tools; a failed refresh keeps the previous ones.
   (arguments split on whitespace; `key=value` also works). A server named `anthropic-skills` is hidden.
 * **Resources.** `@server:uri` in a prompt inlines the resource; the `@` menu lists them. MCP Apps UI
   resources (`ui://` or `text/html;profile=mcp-app`) are not offered.
-* **Elicitation.** In an interactive session a server can ask you for input (a form, or a link to open);
-  `-p` runs do not advertise the capability. `roots/list` answers with the project and every `--add-dir`
-  directory.
+* **Elicitation.** A server can ask you something during a call: a form, a choice, a link to open, or your approval, as
+  Google's tools do before a mail goes out. The question appears in the terminal or on the page, and the server finishes or drops
+  the call depending on your answer. In `-p` runs and scripts nobody can answer: unless an `Elicitation` hook does, the call stops
+  and says why. `roots/list` answers with the project and every `--add-dir` directory.
 
 ### Managed MCP and allow / deny lists
 
@@ -253,8 +254,9 @@ server on its first connection waits up to 10 seconds.
 ### Not implemented
 
 claude.ai connectors and Anthropic-hosted OAuth (account features), Claude Desktop/Remote Control/VS Code
-surfaces, MCP tasks and protocol revision 2026-07-28 (beta, flag-gated), the discovery cache, automatic
-backgrounding of long MCP calls, and `--channels` message pushing.
+surfaces, MCP tasks, the discovery cache, automatic backgrounding of long MCP calls, and `--channels` message pushing.
+Of protocol revision 2026-07-28 Axon uses the calls that wait for your answer (`input_required`), with servers that ask for them;
+it still connects with the handshake of 2025-11-25 and older, so a server that speaks only the new revision does not connect.
 
 ## Hooks
 

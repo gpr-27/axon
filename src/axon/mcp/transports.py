@@ -7,6 +7,7 @@ message; ``close()`` releases every resource. Transports never interpret message
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -65,6 +66,15 @@ class TransportError(Exception):
         self.headers = headers or {}        # response headers (e.g. WWW-Authenticate) when there were any
         self.body = body                    # the start of the answer, when there was one
 
+    def rpc_error(self) -> dict[str, Any]:
+        """The JSON-RPC error that came with an HTTP error status, or {}."""
+        try:
+            data = json.loads(self.body)
+        except ValueError:
+            return {}
+        error = data.get("error") if isinstance(data, dict) else None
+        return error if isinstance(error, dict) else {}
+
     def reason(self) -> str:
         """Why the server says it refused: the message of a JSON error, or a short line of plain text."""
         try:
@@ -89,6 +99,24 @@ def log_path_for(name: str) -> Path:
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name) or "server"
     from axon.storage import logs_dir
     return logs_dir() / f"mcp-{safe}.log"
+
+
+PROTOCOL_KEY = "io.modelcontextprotocol/protocolVersion"      # in the _meta of a request that carries its own version
+
+
+def _request_headers(message: dict[str, Any]) -> dict[str, str]:
+    """The headers protocol 2026-07-28 wants beside a request that names its version itself (nothing for any other)."""
+    params = message.get("params") or {}
+    version = (params.get("_meta") or {}).get(PROTOCOL_KEY)
+    if not version:
+        return {}
+    # shortcut: arguments a tool marks with x-mcp-header are not copied here, needed once a server that asks for approvals has any
+    headers = {"MCP-Protocol-Version": version, "Mcp-Method": message["method"]}
+    name = params.get("name") or params.get("uri")
+    if name:
+        plain = name.isascii() and name.isprintable() and name == name.strip() and not name.startswith("=?base64?")
+        headers["Mcp-Name"] = name if plain else f"=?base64?{base64.b64encode(name.encode()).decode()}?="
+    return headers
 
 
 def _dispatch(payload: Any, on_message: OnMessage) -> None:
@@ -501,7 +529,7 @@ class StreamableHTTPTransport(Transport):
         self.protocol_version = version
 
     def _post(self, message: dict[str, Any]) -> httpx.Response:
-        headers = self._headers("application/json, text/event-stream")
+        headers = {**self._headers("application/json, text/event-stream"), **_request_headers(message)}
         headers["Content-Type"] = "application/json"
         body = json.dumps(message, ensure_ascii=False).encode("utf-8")
         try:

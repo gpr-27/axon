@@ -101,6 +101,10 @@ lists its tools for anyone. So "connected" means that a call really worked, and 
   include the others that need a sign-in.
 * Installing one Google connector on its own works as before. When another one is already signed in with every permission it needs,
   it uses that sign-in and no browser opens.
+* Google asks for your approval before some calls: a mail to someone else, an event with guests, moving something to the trash. The
+  question comes after Axon's own permission prompt and offers what Google allows for that call, such as once, always for these
+  recipients, or not at all. "Always" is kept by Google, for 90 days: <https://studio.workspace.google.com/settings>. A `-p` run
+  cannot ask you, so such a call stops there and says so.
 * Google ends a sign-in after 7 days when the project's audience is "External" and its status is still "Testing". Sign in again, or
   publish the app in the project's audience settings.
 * Sending in Google Chat also needs a Chat app in the same project: `/marketplace info google-chat`.
