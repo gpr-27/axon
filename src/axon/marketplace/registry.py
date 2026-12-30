@@ -123,7 +123,8 @@ def _active(row: Any) -> bool:
 def connector(row: Any, name: str = "") -> Connector | None:
     """The connector an entry describes. When Axon cannot install it, ``setup.reason`` says why; None without a proper name."""
     server = row.get("server") if isinstance(row, dict) else None
-    full = server.get("name") if isinstance(server, dict) else None
+    server = server if isinstance(server, dict) else {}
+    full = server.get("name")
     if not isinstance(full, str) or len(full) > 200 or not is_full_name(full):
         return None
     repository = server.get("repository")
@@ -190,7 +191,7 @@ def _remote(remote: dict[str, Any], keys: _Keys) -> dict[str, Any]:
 
 
 def _package(package: dict[str, Any], keys: _Keys) -> dict[str, Any]:
-    kind, identifier, version = package.get("registryType"), package.get("identifier"), package.get("version")
+    kind, identifier, version = package.get("registryType"), package.get("identifier"), str(package.get("version") or "")
     if kind not in _RUNNERS:
         raise _Refused(f"It comes as a kind of package Axon does not start ({_text(kind, 20) or 'not named'}).")
     (command, *args), shape, index = _RUNNERS[kind]
@@ -199,7 +200,7 @@ def _package(package: dict[str, Any], keys: _Keys) -> dict[str, Any]:
     if not isinstance(identifier, str) or len(identifier) > 200 or not shape.fullmatch(identifier) \
             or (index and (package.get("registryBaseUrl") or index).rstrip("/") != index):
         raise _Refused("Its package name or the place it comes from is not one Axon uses.")
-    if index and not _VERSION.fullmatch(str(version or "")):
+    if index and not _VERSION.fullmatch(version):
         raise _Refused("It does not say which version to run.")
 
     env: dict[str, str] = {}
