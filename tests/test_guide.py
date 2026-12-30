@@ -8,7 +8,7 @@ import pytest
 
 from axon import storage
 from axon.agent.subagent import SubagentManager
-from axon.session import activity, guide
+from axon.session import activity, guide, layout
 from axon.session.store import SessionStore
 
 
@@ -335,3 +335,29 @@ def test_an_encrypted_chat_has_no_words_in_chat_json(home, tmp_path, monkeypatch
     raw = (agent.session.session_dir / sid / "chat.json").read_text()
     assert "secret" not in raw.lower() and data(agent, sid)["note"] == guide.ENCRYPTED
     assert "secret" not in readme(agent, sid).lower()
+
+
+# ── the project and home guides ──
+
+def test_the_project_and_home_guides_list_chats_and_projects(home, tmp_path):
+    agent, sid = chat(tmp_path, "why does the | build ``` fail?")
+    ws = agent.settings.workspace
+    layout.startup(ws)
+    project = (storage.project_dir(ws) / "README.md").read_text(encoding="utf-8")
+    assert f"[why does the \\| build \\`\\`\\` fail?](sessions/{sid}/) | 1 |" in project
+    text = (home / "README.md").read_text(encoding="utf-8")
+    assert text.startswith("# Your Axon folder") and f"(projects/{storage.project_key(ws)}/README.md)" in text
+    assert [ln for ln in text.splitlines() if ln.startswith("## ")][:6] == [
+        "## Your settings", "## Your chats", "## What ran in the background", "## Keys and sign-ins", "## Memory", "## Everything else"]
+    agent.session.rename_session("Build fix")
+    assert "[Build fix](sessions/" in (storage.project_dir(ws) / "README.md").read_text(encoding="utf-8")
+    agent.session.delete_session(sid)
+    assert sid not in (storage.project_dir(ws) / "README.md").read_text(encoding="utf-8")
+
+
+def test_the_project_guide_has_no_titles_when_encrypted(home, tmp_path, monkeypatch):
+    monkeypatch.setenv("AXON_SESSION_PASSPHRASE", "correct horse battery staple")
+    agent, sid = chat(tmp_path, "my secret plan")
+    layout.refresh_project_readme(agent.settings.workspace)
+    text = (storage.project_dir(agent.settings.workspace) / "README.md").read_text(encoding="utf-8")
+    assert "Encrypted chat" in text and "secret plan" not in text

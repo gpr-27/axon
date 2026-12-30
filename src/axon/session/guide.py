@@ -586,6 +586,11 @@ def _chat_of(main: Any, sid: str) -> _Chat | None:
     return chat
 
 
+def _list_chats(workspace: Path) -> None:
+    from axon.session.layout import refresh_project_readme
+    refresh_project_readme(workspace)
+
+
 def note(agent: Any, rows: list[Any] | None = None, mid_turn: bool = False) -> None:
     """Something may have happened. Without *rows* (the end of a batch or a turn) the chat's guide is brought up to
     date too; with them (the idle prompt, once a second) only when something started or ended. *mid_turn*: more tool
@@ -609,6 +614,8 @@ def note(agent: Any, rows: list[Any] | None = None, mid_turn: bool = False) -> N
                     changed = True
             if current is not None and changed and not (mid_turn and current.took > SLOW):
                 _write(current, main)
+        if current is not None and opened:                 # a chat started (or went on): the one before it has ended
+            _list_chats(current.workspace)
     except Exception:  # noqa: BLE001 - a view for a person must never disturb a turn
         pass
 
@@ -647,5 +654,7 @@ def close() -> None:
                         _say(chat, key, rec, "finish")
                 if agent is not None and _current(agent)[1] == chat.sid:
                     _write(chat, agent)
+            for workspace in {chat.workspace for chat in _CHATS.values() if chat.project.is_dir()}:
+                _list_chats(workspace)
     except Exception:  # noqa: BLE001
         pass
