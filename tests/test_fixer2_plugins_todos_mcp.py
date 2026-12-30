@@ -103,12 +103,13 @@ def test_mcp_argv_list_keeps_spaces(workspace: Path, monkeypatch: pytest.MonkeyP
 
 def test_mcp_menu_default_is_harmless_and_install_needs_confirm(monkeypatch: pytest.MonkeyPatch) -> None:
     from axon.mcp import commands as c
+    from axon.mcp.config import ServerSpec
     from axon.ui import menus
     picked: list[list[str]] = []
     # /mcp in a terminal opens the server browser; Esc (None) leaves without running anything.
     monkeypatch.setattr(menus, "_select", lambda items, *a, **k: (picked.append([i.label for i in items]), None)[1])
-    specs = {"srv": SimpleNamespace(disabled=False, approval="approved", managed=False, scope="user", type="stdio")}
-    menu_ctx = SimpleNamespace(config=SimpleNamespace(load_specs=lambda: specs),
+    specs = {"srv": ServerSpec("srv", command="python")}
+    menu_ctx = SimpleNamespace(config=SimpleNamespace(load_specs=lambda: specs), workspace=Path("."),
                                bridge=SimpleNamespace(connections={}, active_tools=[]))
     monkeypatch.setattr(c.approval, "pending", lambda specs: False)
     c._menu(menu_ctx)
