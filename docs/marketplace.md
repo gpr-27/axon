@@ -30,6 +30,7 @@ Without a terminal (scripts, `axon -p`, CI) every command is non-interactive and
 /marketplace info <id>
 /marketplace categories [tab]
 /marketplace install <id> [--scope user|project|local] [--env NAME=VALUE] [--keep] [--no-check] [--timeout 20]
+/marketplace install google-workspace [gmail google-drive ...]     several connectors, one setup and one sign-in
 /marketplace remove <id>          /marketplace enable <id>          /marketplace disable <id>
 /marketplace add <https://url | command args> --name <name> [--transport http|sse]     a connector
 /marketplace add <git url | owner/repo | path> [--marketplace]     your own marketplace (plugins and/or skills)
@@ -78,6 +79,31 @@ installed](#controlling-what-is-installed); the automatic behaviour is under [Au
    also when the server lists its tools for anyone.
 
 `remove` deletes the entry from your config files and its stored sign-in; keys stay in `~/.axon/.env`.
+
+### Google Workspace
+
+`/marketplace install google-workspace` connects Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Chat and Contacts, or the
+ones you pick, with one OAuth client and one sign-in:
+
+1. Create the client in Google Cloud. `/marketplace info google-workspace` lists the steps and the address. It must be of type
+   Desktop app with "Use this client for an AI-powered agent" selected; without that Google refuses every call.
+2. Run the install. Where it asks for the client ID, enter the path of the JSON file Google offers (`client_secret_....json`; it is
+   only read), or type the ID and then the secret. In a script: `--env GOOGLE_MCP_CLIENT_ID=<ID or path>`.
+3. Your browser opens once. Allow what Axon may use. A connector whose permissions you leave out stays signed out and says which
+   ones are missing; the others work.
+
+After the sign-in Axon calls one harmless, read-only tool where a service has one (Gmail: the list of labels), because Google
+lists its tools for anyone. So "connected" means that a call really worked, and a missing setup step is named at once.
+
+* Each connector keeps its own copy of the sign-in and renews it by itself. `/mcp logout <name>` or removing one leaves the others
+  signed in; signing out of the last one ends the sign-in at Google.
+* `/mcp login google-workspace` signs in to all of them again, for example to give more permissions. `/mcp login gmail` offers to
+  include the others that need a sign-in.
+* Installing one Google connector on its own works as before. When another one is already signed in with every permission it needs,
+  it uses that sign-in and no browser opens.
+* Google ends a sign-in after 7 days when the project's audience is "External" and its status is still "Testing". Sign in again, or
+  publish the app in the project's audience settings.
+* Sending in Google Chat also needs a Chat app in the same project: `/marketplace info google-chat`.
 
 ## Controlling what is installed
 
@@ -257,7 +283,7 @@ out of date: if a server moved, `install` shows the connection error and rolls b
 Some OAuth servers do not accept automatic client registration, so signing in needs a client ID of your own
 (`/mcp add ... --client-id ID`). This applies to the Google Workspace servers (`gmail`, `google-calendar`,
 `google-drive`, `google-docs`, `google-sheets`, `google-slides`, `google-tasks`, `google-chat`, `google-contacts`; each
-one has its own endpoint and tools) and to `slack` (needs a Slack app that is directory-published or
+one has its own endpoint and tools, and [`google-workspace`](#google-workspace) sets them up together) and to `slack` (needs a Slack app that is directory-published or
 internal, plus workspace admin approval). `/marketplace info <id>` lists the steps.
 
 Skills in the catalog are downloaded as a whole folder (see "Skills installed from the marketplace" in

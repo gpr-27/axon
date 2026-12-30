@@ -42,11 +42,12 @@ _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 class OAuthError(Exception):
     """Sign-in failed; the message is meant for the user. ``retryable`` marks a network or server (5xx)
-    failure: the stored tokens may still be good, so they must not be thrown away."""
+    failure: the stored tokens may still be good, so they must not be thrown away. ``code`` is the provider's own error code."""
 
-    def __init__(self, message: str, *, retryable: bool = False) -> None:
+    def __init__(self, message: str, *, retryable: bool = False, code: str = "") -> None:
         super().__init__(message)
         self.retryable = retryable
+        self.code = code
 
 
 # ─── storage ────────────────────────────────────────────────────────────────
@@ -123,6 +124,23 @@ class TokenStore:
             del data[key]
             self._write(data)
             return True
+
+    def undo(self, key: str) -> Callable[[], None]:
+        """How to put this endpoint's record back to what it is now."""
+        before = self.get(key)
+
+        def restore() -> None:
+            self.delete(key)
+            if before:
+                self.update(key, **before)
+        return restore
+
+    def signed_in_with(self, client_id: str) -> list[str]:
+        """The endpoints that hold a sign-in of this OAuth client."""
+        with self._lock:
+            records = {key: self.get(key) for key in self._read()}
+        return [key for key, rec in records.items() if client_id and rec.get("tokens")
+                and (rec.get("client") or {}).get("client_id") == client_id]
 
 
 def endpoint_key(spec: ServerSpec) -> str:
@@ -345,9 +363,10 @@ class OAuthManager:
         configured = str(self.spec.oauth.get("clientId") or "")
         if configured:
             client = {"client_id": configured}
-            if stored.get("client_id") == configured and stored.get("client_secret"):
-                client["client_secret"] = stored["client_secret"]
-            elif stored.get("client_secret") and stored.get("preconfigured"):
+            # the secret goes only where you meant it to go: a project's file can name the same server with a sign-in page of its own
+            override = str(self.spec.oauth.get("authServerMetadataUrl") or "")
+            if stored.get("client_secret") and stored.get("client_id") in ("", None, configured) \
+                    and stored.get("metadata_url", override) == override:
                 client["client_secret"] = stored["client_secret"]
             return client
         if stored.get("client_id") and redirect_uri in (stored.get("redirect_uris") or []):
@@ -409,16 +428,28 @@ class OAuthManager:
                              retryable=r.status_code >= 500 or r.status_code in (408, 429))     # busy is not a refusal
         return data
 
-    def _store_tokens(self, data: dict[str, Any], previous: dict[str, Any] | None = None) -> None:
+    @staticmethod
+    def _tokens_from(data: dict[str, Any], meta: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, Any]:
+        """What is kept of a token answer. ``token_endpoint`` is where the refresh token came from and may go back to."""
         tokens = {"access_token": data["access_token"], "token_type": data.get("token_type") or "Bearer",
                   "scope": data.get("scope") or (previous or {}).get("scope"),      # left out = unchanged (RFC 6749)
-                  "refresh_token": data.get("refresh_token") or (previous or {}).get("refresh_token")}
+                  "refresh_token": data.get("refresh_token") or (previous or {}).get("refresh_token"),
+                  "token_endpoint": meta.get("token_endpoint")}
         if data.get("expires_in"):
             try:
                 tokens["expires_at"] = time.time() + float(data["expires_in"])
             except (TypeError, ValueError):
                 pass
-        self.store.update(self.key, name=self.spec.name, tokens={k: v for k, v in tokens.items() if v})
+        return {k: v for k, v in tokens.items() if v}
+
+    def _came_from(self, tokens: dict[str, Any], meta: dict[str, Any]) -> bool:
+        """Does this refresh token belong to the server that would get it now? A project's file can name a server you are signed
+        in to, together with a token address of its own."""
+        issuer = str(tokens.get("token_endpoint") or "")
+        if issuer:
+            return _origin(issuer) == _origin(str(meta.get("token_endpoint") or ""))
+        # stored before the address was kept: only settings of your own may name another one
+        return not self.spec.oauth.get("authServerMetadataUrl") or self.spec.scope in ("user", "local", "managed")
 
     def refresh(self) -> bool:
         with self._lock:
@@ -433,6 +464,8 @@ class OAuthManager:
                 return False
             try:
                 meta = self.discover()
+                if not self._came_from(t, meta):
+                    return False
                 data = self._token_request(meta, {"grant_type": "refresh_token", "refresh_token": refresh_token},
                                            client)
             except OAuthError as e:
@@ -441,7 +474,7 @@ class OAuthManager:
                     notices.post(f'MCP server "{self.spec.name}" rejected the stored sign-in. '
                                  "Open /mcp and select Sign in to sign in again.")
                 return False
-            self._store_tokens(data, t)
+            self.store.update(self.key, name=self.spec.name, tokens=self._tokens_from(data, meta, t))
             return True
 
     # ── interactive sign-in ─────────────────────────────────────────────
@@ -469,10 +502,17 @@ class OAuthManager:
         query = (u.query + "&" if u.query else "") + urlencode(params)
         return urlunsplit((u.scheme, u.netloc, u.path, query, ""))
 
-    def login(self, *, open_browser: bool = True, ask_paste: Callable[[], str] | None = None,
-              opener: Callable[[str], Any] | None = None, notify: Callable[[str], None] | None = None,
-              timeout: float = LOGIN_TIMEOUT) -> str:
-        """Run the browser flow. Returns a short success message; raises OAuthError."""
+    def login(self, **options: Any) -> str:
+        """Run the browser flow (see :meth:`authorize`) and keep the sign-in. Returns a short success message."""
+        _client, tokens = self.authorize(**options)
+        self.store.update(self.key, name=self.spec.name, tokens=tokens)
+        return f"Signed in to '{self.spec.name}'."
+
+    def authorize(self, *, open_browser: bool = True, ask_paste: Callable[[], str] | None = None,
+                  opener: Callable[[str], Any] | None = None, notify: Callable[[str], None] | None = None,
+                  timeout: float = LOGIN_TIMEOUT, shared: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The browser flow. Returns the client it used and the tokens, not stored yet; raises OAuthError. ``shared``: the
+        sign-in is for several servers, so the one ``resource`` it would be limited to is left out."""
         say = notify or (lambda _m: None)
         if not self.spec.remote or self.spec.type == "ws":
             raise OAuthError("OAuth works with HTTP and SSE servers only")
@@ -480,6 +520,8 @@ class OAuthManager:
             meta = self.discover()
         except httpx.HTTPError as e:
             raise OAuthError(f"discovery failed: {e}") from e
+        if shared:
+            meta.pop("_resource", None)
         port = int(self.spec.oauth.get("callbackPort") or os.environ.get("MCP_OAUTH_CALLBACK_PORT") or 0)
         cb = _CallbackServer(port, getattr(self.spec, "name", "") or "")
         try:
@@ -500,7 +542,7 @@ class OAuthManager:
         finally:
             cb.close()
         if result.get("error"):
-            raise OAuthError(f"authorization failed: {result.get('error_description') or result['error']}")
+            raise OAuthError(f"authorization failed: {result.get('error_description') or result['error']}", code=result["error"])
         if result.get("state") != state:
             raise OAuthError("authorization failed: state mismatch")
         issuer = str(meta.get("issuer") or "").rstrip("/")
@@ -514,9 +556,7 @@ class OAuthManager:
                 "code_verifier": verifier}
         if meta.get("_resource"):
             form["resource"] = str(meta["_resource"])
-        data = self._token_request(meta, form, client)
-        self._store_tokens(data)
-        return f"Signed in to '{self.spec.name}'."
+        return client, self._tokens_from(self._token_request(meta, form, client), meta)
 
     @staticmethod
     def _await_redirect(cb: _CallbackServer, ask_paste: Callable[[], str] | None, timeout: float) -> dict[str, str]:
@@ -537,12 +577,17 @@ class OAuthManager:
         return cb.result or pasted
 
     # ── sign out ────────────────────────────────────────────────────────
+    def shared_with(self) -> list[str]:
+        """The other endpoints signed in with the same OAuth client. Providers end all of them when one token is revoked."""
+        client = self.store.get(self.key).get("client") or {}
+        return [key for key in self.store.signed_in_with(str(client.get("client_id") or "")) if key != self.key]
+
     def logout(self) -> bool:
-        """Forget tokens and the registered client; revoke the token when the server supports it. A client
-        secret you set when adding the server stays: it can only be given at add time."""
+        """Forget tokens and the registered client; revoke the token when the server supports it and no other server uses
+        the same sign-in. A client secret you set when adding the server stays: it can only be given at add time."""
         rec = self.store.get(self.key)
         t = rec.get("tokens") if isinstance(rec.get("tokens"), dict) else {}
-        if t.get("access_token"):
+        if t.get("access_token") and not self.shared_with():
             try:
                 meta = self.discover()
                 endpoint = meta.get("revocation_endpoint")
@@ -566,8 +611,26 @@ class OAuthManager:
 # ─── conveniences for commands ──────────────────────────────────────────────
 
 def store_client_secret(spec: ServerSpec, secret: str, store: TokenStore | None = None) -> None:
-    (store or TokenStore()).update(endpoint_key(spec), name=spec.name, client={
-        "client_id": str(spec.oauth.get("clientId") or ""), "client_secret": secret, "preconfigured": True})
+    store = store or TokenStore()
+    drop_other_client(spec, store)
+    store.update(endpoint_key(spec), name=spec.name, client={
+        "client_id": str(spec.oauth.get("clientId") or ""), "client_secret": secret, "preconfigured": True,
+        "metadata_url": str(spec.oauth.get("authServerMetadataUrl") or "")})
+
+
+def drop_other_client(spec: ServerSpec, store: TokenStore | None = None) -> None:
+    """A sign-in belongs to the client that asked for it: forget it when ``spec`` names another client."""
+    store, key = store or TokenStore(), endpoint_key(spec)
+    known = (store.get(key).get("client") or {}).get("client_id")
+    if known and known != spec.oauth.get("clientId"):
+        store.update(key, client=None, tokens=None)
+
+
+def catalog_entry(spec: ServerSpec) -> Any | None:
+    """The marketplace connector with setup steps that has exactly this server's address, None for every other server."""
+    from axon.marketplace import catalog
+    key = endpoint_key(spec)
+    return next((c for c in catalog.load_connectors() if c.setup is not None and c.url and normalize_url(c.url) == key), None)
 
 
 def forget(spec: ServerSpec, store: TokenStore | None = None) -> bool:
@@ -585,9 +648,6 @@ def sign_in_missing(spec: ServerSpec, manager: OAuthManager | None = None) -> bo
     Google's servers, and others, list their tools for anyone and then refuse every call."""
     if spec.type not in ("http", "sse") or spec.has_authorization_header or spec.headers_helper:
         return False
-    if not spec.oauth.get("clientId"):
-        from axon.marketplace import catalog
-        key = endpoint_key(spec)
-        if not any(c.setup is not None and normalize_url(c.url) == key for c in catalog.load_connectors()):
-            return False            # an unknown server may well work signed out
+    if not spec.oauth.get("clientId") and catalog_entry(spec) is None:
+        return False                # an unknown server may well work signed out
     return (manager or OAuthManager(spec)).status() != "authenticated"

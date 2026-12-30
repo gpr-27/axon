@@ -19,7 +19,7 @@ from axon.ui import menus
 
 GOOGLE = ("gmail", "google-calendar", "google-drive", "google-docs", "google-sheets", "google-slides", "google-tasks", "google-chat",
           "google-contacts")
-NEEDS_SETUP = (*GOOGLE, "slack", "figma", "aws-mcp")
+NEEDS_SETUP = (*GOOGLE, "google-workspace", "slack", "figma", "aws-mcp")
 CLIENT = ["--env", "GOOGLE_MCP_CLIENT_ID=id-1.apps.googleusercontent.com", "--env", "GOOGLE_MCP_CLIENT_SECRET=shh-1"]
 
 
@@ -67,6 +67,9 @@ def test_every_google_service_is_there_at_googles_own_address() -> None:
         scopes = entry(connector_id).setup.oauth["scopes"].split()
         assert scopes and all(s.startswith("https://www.googleapis.com/auth/") for s in scopes) and len(set(scopes)) == len(scopes)
     assert "hangouts-chat" in " ".join(entry("google-chat").setup.steps)           # sending needs a Chat app
+    whole = entry("google-workspace")
+    assert sorted(whole.includes) == sorted(GOOGLE) and not whole.url
+    assert {tuple(v.name for v in entry(i).env_vars) for i in (*GOOGLE, whole.id)} == {("GOOGLE_MCP_CLIENT_ID", "GOOGLE_MCP_CLIENT_SECRET")}
 
 
 @pytest.mark.parametrize("change, problem", [

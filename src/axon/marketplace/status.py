@@ -73,7 +73,7 @@ def connector_row(spec: ServerSpec, live: Any, checked: installer.HealthResult |
     elif checked is not None:
         row.connected = "yes" if checked.status == "connected" else "no"
         row.tools = str(len(checked.tools))
-        row.last_error = "" if checked.status == "connected" else (checked.error or checked.status)
+        row.last_error = checked.error or ("" if checked.status == "connected" else checked.status)
     elif sign_in_missing(spec.resolved()):
         row.connected, row.last_error = "no", sign_in_needed(spec.name)
         row.tools = NOT_KNOWN

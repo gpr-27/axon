@@ -6,6 +6,7 @@ skills and plugins.
     marketplace search <words> [--tab T] [--free] [--category C] [--sort name|category|installed|tokens|updates]
     marketplace info <id>            marketplace categories [tab]
     marketplace install <id> [--scope user|project|local] [--env NAME=VALUE] [--keep] [--no-check] [--timeout S]
+    marketplace install google-workspace [gmail google-drive ...]    several connectors, one setup and one sign-in
     marketplace remove <id>          marketplace enable <id>      marketplace disable <id>
     marketplace add <url|command> --name N [--transport http|sse]    (custom connector)
     marketplace add <git url|owner/repo|path>     add your own marketplace: plugins and/or skill folders
@@ -38,6 +39,7 @@ import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from axon.marketplace import catalog, control, control_cli, installer, plugin_tools, skill_tools, updates
@@ -46,6 +48,7 @@ from axon.marketplace.render import (
     Row, category_lines, discover_lines, info_lines, setup_lines, yours_lines,
 )
 from axon.mcp.oauth import sign_in_missing, sign_in_needed
+from axon.mcp.state import login_command
 
 VALUE_OPTIONS = {
     "scope", "tab", "category", "env", "timeout", "name", "transport", "description",
@@ -164,7 +167,8 @@ class Marketplace:
 
     def installed_ids(self, tab: str) -> set[str]:
         if tab == "connectors":
-            return set(self.connector_specs())
+            mine = set(self.connector_specs())
+            return mine | {e.id for e in self.entries(tab) if e.includes and mine.issuperset(e.includes)}
         if tab == "skills":
             return set(skill_tools.installed_skills(self.workspace))
         plugins = plugin_tools.installed_plugins(self.workspace)
@@ -174,6 +178,12 @@ class Marketplace:
     def connector_specs(self) -> dict[str, Any]:
         specs = installer.installed_names(self.workspace)
         return {name: spec for name, spec in specs.items() if spec.scope != "plugin"}
+
+    def members(self, name: str) -> list[str]:
+        """The installed connectors of a set such as google-workspace; nothing for every other name."""
+        specs = self.connector_specs()
+        entry = None if name in specs else catalog.find_entry(self.entries("connectors"), name)
+        return [i for i in entry.includes if i in specs] if entry else []
 
     def can_ask(self) -> bool:
         return self.ask_line is not None
@@ -195,6 +205,11 @@ class Marketplace:
             "help": self.cmd_help,
         }
         handler = handlers.get(verb)
+        members = self.members(rest[0]) if rest and handler in (self.cmd_remove, self.cmd_enable, self.cmd_disable) else []
+        for member in members:
+            handler(args, [member])
+        if members:
+            return self.outcome
         if handler is not None:
             return handler(args, rest)
         control_handler = control_cli.HANDLERS.get(verb)
@@ -423,7 +438,7 @@ class Marketplace:
 
     def _connector_facts(self, entry: Connector) -> list[tuple[str, str]]:
         target = entry.url if entry.remote else " ".join([entry.command] + entry.args)
-        facts = [("transport", entry.transport), ("target", target), ("auth", entry.auth),
+        facts = [("installs", ", ".join(entry.includes)), ("transport", entry.transport), ("target", target), ("auth", entry.auth),
                  ("cost", entry.free_note or ("free" if entry.free else ""))]
         for var in entry.env_vars:
             if var.target != "env":           # listed with the setup steps
@@ -440,6 +455,8 @@ class Marketplace:
         if found is None:
             return self.fail(f"nothing called '{rest[0]}' in the catalog. Try: /marketplace search {rest[0]}")
         tab, entry = found
+        if tab == "connectors" and entry.includes:
+            return self.install_set(entry, args, rest[1:])
         if tab == "connectors":
             return self.install_connector(entry, args)
         if tab == "skills":
@@ -456,9 +473,8 @@ class Marketplace:
         timeout = parse_timeout(args.option("timeout"))
         given = parse_env_options(args.option_list("env"))
         name = name or args.option("name")
-        if entry.setup is not None and (name or entry.id) not in self.connector_specs():
-            if not entry.setup.values or not all(given.get(v.name) for v in entry.setup.values):
-                self.say(setup_lines(entry.setup))
+        if (name or entry.id) not in self.connector_specs():
+            self.say_setup(entry, given)
         self.say(f"  Installing {entry.name}...")
         result = installer.install_connector(
             entry, self.workspace, scope=args.option("scope", "user"), name=name,
@@ -466,6 +482,63 @@ class Marketplace:
             keep="keep" in args.flags, check="no-check" not in args.flags, timeout=timeout,
             health_check=self.health_check)
         return self.report_install(result)
+
+    def say_setup(self, entry: Connector, given: dict[str, str]) -> None:
+        """What to do before installing, unless every value it is about is known already."""
+        values = entry.setup.values if entry.setup else []
+        if not values or not all(installer.known_value(v, given, self.workspace) for v in values):
+            self.say(setup_lines(entry.setup))
+
+    def install_set(self, entry: Connector, args: Args, chosen: list[str]) -> Outcome:
+        """Several connectors of one provider: the client is entered once and one sign-in serves all of them."""
+        members = [m for i in entry.includes if (m := catalog.find_entry(self.entries("connectors"), i))]
+        unknown = [w for w in chosen if w not in entry.includes]
+        if unknown:
+            return self.fail(f"'{unknown[0]}' is not part of {entry.id}. Choose from: {', '.join(entry.includes)}")
+        given = parse_env_options(args.option_list("env"))
+        self.say_setup(entry, given)
+        picked = [m for m in members if m.id in chosen] if chosen else self.pick(entry, members)
+        if not picked:
+            return self.fail("nothing was chosen, so nothing was installed.")
+        try:
+            values, missing, _fresh = installer.collect_env(entry, given, self.secret_prompt, self.workspace)
+        except ValueError as e:
+            return self.fail(str(e))
+        if missing:
+            return self.fail(f"Missing required value(s): {', '.join(missing)}. Pass them with --env NAME=VALUE.")
+        done = []
+        for member in picked:
+            result = installer.install_connector(member, self.workspace, scope=args.option("scope", "user"), env=values, check=False)
+            if not result.ok:
+                self.fail(f"{member.name}: {result.message}")
+                continue
+            self.say(f"  OK: Installed {member.name}." + (" It uses the sign-in you already have." if result.shared else ""))
+            done.append(result.name)
+        specs = self.connector_specs()
+        signed_out = [n for n in done if sign_in_missing(specs[n].resolved(self.workspace))]
+        if signed_out and self.can_ask() and "no-check" not in args.flags:
+            self.outcome.installed += [n for n in done if n not in signed_out]
+            self.sign_in(signed_out)            # connects them too
+            return self.outcome
+        self.outcome.installed += done
+        if signed_out:
+            self.say(f"      Sign-in needed, once for all of them: run {login_command(entry.id)}")
+        return self.outcome
+
+    def pick(self, entry: Connector, members: list[Connector]) -> list[Connector]:
+        if self.ask_line is None:
+            return members
+        from axon.mcp.commands import chosen_by_number
+        self.say([f"  {entry.name} connectors:"] + [f"    {number}. {m.name}" for number, m in enumerate(members, 1)])
+        return chosen_by_number(self.ask_line("  Install which? Numbers separated by spaces, Enter for all: "), members)
+
+    def sign_in(self, names: list[str]) -> None:
+        """What /mcp login does: in the running session, or on its own from a shell."""
+        from axon.mcp.commands import handle_mcp_command
+        if self.agent is not None:
+            handle_mcp_command(self.agent, "login " + " ".join(names))
+        else:
+            handle_mcp_command(SimpleNamespace(settings=SimpleNamespace(workspace=self.workspace)), ["login", *names])
 
     def report_install(self, result: installer.InstallResult) -> Outcome:
         if not result.ok:

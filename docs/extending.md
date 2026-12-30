@@ -115,7 +115,7 @@ axon mcp serve                        run Axon's own tools as an MCP server over
 /mcp prompts [server]      prompts; each one is also a slash command
 /mcp enable|disable|remove <name>     /mcp logs <name>     /mcp presets
 /mcp reconnect <name|all>  reconnect one server, or every server that failed or needs sign-in
-/mcp login|logout <name>   OAuth sign-in / clear stored authentication
+/mcp login|logout <name>   OAuth sign-in / clear stored authentication (google-workspace: all Google connectors at once)
 /mcp approve [name|all]    /mcp reject <name>    approve or reject .mcp.json servers
 /mcp import                import servers from other tools' configs
 /mcp test <name>           connect once and list the tools (health check)
@@ -164,7 +164,8 @@ a project server is recorded in the same state file, so the shared `.mcp.json` i
   local browser (SSH, no display, `--no-browser`) it prints the URL and you paste the redirect URL back.
   `oauth` accepts `clientId`, `callbackPort` (redirect `http://localhost:PORT/callback`), `scopes` (one
   space-separated string; `offline_access` is added when the server supports it) and `authServerMetadataUrl`
-  (https only). Tokens go only to an https (or localhost) token endpoint. Headers configured for the server
+  (https only). Tokens go only to an https (or localhost) token endpoint, and a stored sign-in only back to the one that
+  issued it, whatever a project's file says. Headers configured for the server
   (except `Authorization`) are also sent on its sign-in requests, for gateways that require them.
 
 ### Time limits, output limits, reconnecting

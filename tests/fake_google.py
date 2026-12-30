@@ -25,6 +25,7 @@ class FakeGoogle:
         self.invalid: set[str] = set()                    # scopes the server answers "invalid_scope" to
         self.forbid: set[str] = set()                     # services that answer 403 although the token is good
         self.dead = False                                 # every refresh token has ended
+        self.no_agent = False                             # the client is not marked for an AI agent: every token is invalid
         self._codes: dict[str, set[str]] = {}
         world = self
 
@@ -127,9 +128,12 @@ class FakeGoogle:
         if msg["method"] == "initialize":
             result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": service, "version": "1"}}
         elif msg["method"] == "tools/list":
-            result = {"tools": [{"name": "read", "description": "r", "inputSchema": {"type": "object"}}]}
+            entry = next((c for c in REAL_CATALOG if c.id == service), None)
+            names = ["read"] + ([entry.setup.try_tool] if entry and entry.setup and entry.setup.try_tool else [])
+            result = {"tools": [{"name": n, "description": "r", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}
+                                for n in names]}
         elif msg["method"] == "tools/call":
-            if token not in self.tokens:
+            if token not in self.tokens or self.no_agent:
                 http.answer(401, {"error": {"code": 401, "message": "Request had invalid authentication credentials."}})
                 return
             if service in self.forbid:

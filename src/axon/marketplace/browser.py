@@ -185,13 +185,13 @@ class Browser:
         self.shop.say(info_lines(row, self.shop.extra_facts(tab, entry)))
         if tab == "connectors":
             self.shop.say(setup_lines(entry.setup))
-        if installed:
+        if installed and not getattr(entry, "includes", None):
             self.item_actions(tab, entry.id, entry)
             return
         actions = [Action("Install", lambda: self.install(tab, entry), "guided"), Action("Back", lambda: None)]
         if not getattr(entry, "usable", True):
             actions = actions[1:]
-        run_action(choose_action(entry.name, actions, subtitle="not installed"))
+        run_action(choose_action(entry.name, actions, subtitle="installed" if installed else "not installed"))
 
     def installed_panel(self, tab: str, row: Any) -> None:
         self.shop.run(["info", row.id, "--tab", tab])
@@ -249,6 +249,9 @@ class Browser:
         scope = choose_value(f"Install {entry.name}: where?", SCOPES, current="user")
         if scope is None:
             return
+        if entry.includes:                  # asks which ones, takes the client once and signs in once
+            self.shop.install_set(entry, make_args(scope=scope), [])
+            return
         env = self.ask_keys(entry)
         if env is None:
             return
@@ -274,6 +277,8 @@ class Browser:
         """Hidden input for each key that is not already known. None when cancelled."""
         values: dict[str, str] = {}
         for var in entry.env_vars:
+            if var.name in values:                      # it came with the client's JSON file
+                continue
             if installer.known_value(var, {}, self.shop.workspace):
                 self.shop.say(f"  {var.name}: already set")
                 continue
@@ -282,7 +287,14 @@ class Browser:
             value = ask_text(label, secret=var.secret)
             if value is None:
                 return None
-            if value:
+            if value and installer.is_client_file(var, value):
+                try:
+                    found = installer.read_client_file(value)
+                except ValueError as e:
+                    self.shop.fail(str(e))
+                    return None
+                values.update({v.name: found[v.target == "client_secret"] for v in entry.env_vars if v.target != "env"})
+            elif value:
                 values[var.name] = value
         return values
 
@@ -326,14 +338,8 @@ class Browser:
     def offer_sign_in(self, name: str) -> None:
         what = choose_value(f"'{name}' needs you to sign in", [
             ("Sign in now", "now", "opens the browser"), ("Later", "later", login_command(name))])
-        if what != "now":
-            return
-        agent = getattr(self.shop, "agent", None)
-        if agent is None:
-            self.shop.say(f"  Run: {login_command(name)}")
-            return
-        from axon.mcp.commands import handle_mcp_command
-        handle_mcp_command(agent, f"login {name}")
+        if what == "now":
+            self.shop.sign_in([name])
 
     def next_steps(self, name: str) -> None:
         actions = [

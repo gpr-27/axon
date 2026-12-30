@@ -197,6 +197,8 @@ def probe_server(workspace: Path, name: str, timeout: float = installer.DEFAULT_
     started = time.monotonic()
     health = health_check(spec, workspace, timeout)
     seconds = time.monotonic() - started
+    if health.status == "connected" and health.error:
+        return failed(f"'{name}' connected, but {health.error}"), health.tools
     if health.status == "connected":
         mcp_health.record_success(name)
         return Done(True, f"'{name}' is healthy: {len(health.tools)} tool(s) in {seconds:.1f}s."), health.tools
