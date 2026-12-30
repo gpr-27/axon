@@ -59,7 +59,7 @@ def test_window_belongs_to_axon_and_the_mouse_is_on_all_the_time(axon_env: AxonE
         s.ask("go")
         s.until("part one")
         assert s.term.state()["mouse"] == [1000, 1002, 1006]
-        assert "type to queue a message" in s.text()          # the prompt box stays during the turn
+        assert "❯ Add a message" in s.text()                  # the prompt box stays during the turn
         s.until("part two")
         s.idle()
         off = s._raw.decode("utf-8", "replace")
@@ -119,9 +119,9 @@ def test_click_opens_and_closes_a_subagent(axon_env: AxonEnv) -> None:
         s.idle()
         s.settle()
         assert "job survey" not in s.text()
-        s.click(r"● Task  ")
+        s.click(r"● Agent  Survey")
         s.until("job survey")                                 # what it was asked to do
-        s.click(r"● Task  ")
+        s.click(r"● Agent  Survey")
         s.until("job survey", gone=True)
     finally:
         s.close()
@@ -358,12 +358,12 @@ def test_a_report_wakes_the_lead_and_the_half_typed_line_stays(axon_env: AxonEnv
         s.ask("start the survey")
         s.until("main idle now", timeout=20)
         s.idle()
-        s.until("1 agent running")
+        s.until("1 background task")
         s.send("half a tho")
         s.until("LEAD-SAYS the survey found 7 files", timeout=20)
         s.until(r"✓ Done in .*\n+ *─+\n *❯ half a tho")         # the turn is over and the line is in the prompt again
         text = s.text()
-        assert text.count("subagent completed") == 1 and "agent running" not in text
+        assert text.count('Background subagent "Survey"') == 1 and "background task" not in text
         assert len(re.findall(r"half a tho", text)) == 1      # one prompt box, nothing left over from the other
         s.send("ught")
         s.until("❯ half a thought")
@@ -390,7 +390,7 @@ def test_a_background_agents_question_is_asked_over_the_idle_prompt(axon_env: Ax
         s.send("y")
         s.until("heard: WROTE", timeout=25)
         s.idle()
-        assert "◆ Permission" not in s.text()
+        assert "Allow Write?" not in s.text()
         assert (axon_env.workspace / "notes.md").exists()
     finally:
         s.close()
@@ -401,7 +401,7 @@ def test_a_note_typed_while_a_subagent_works_reaches_the_lead(axon_env: AxonEnv)
     s = open_full(axon_env)
     try:
         s.ask("start the survey")
-        s.until("Task  Survey", timeout=15)
+        s.until("Agent  Survey", timeout=15)
         s.send("HURRY-NOTE")                                  # in the prompt: the agent is a block of the chat like any other
         s.until("❯ HURRY-NOTE")
         time.sleep(0.1)

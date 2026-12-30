@@ -27,7 +27,8 @@ def test_message_typed_during_a_reply_is_listed_in_the_footer_not_printed_into_t
         session.expect(r"first part", 15)
         session.send("second one")
         session.send("\r")
-        session.expect(r"queued \(1\)", 10)                      # shown in the pinned footer
+        session.expect(r"› second one", 10)                      # shown above the pinned prompt
+        session.expect(r"up edits the last one · /q lists them", 10)
         session.expect(r"LAST-PART", 15)
         session.expect(r"SECOND-OK", 20)
         text = session.screen

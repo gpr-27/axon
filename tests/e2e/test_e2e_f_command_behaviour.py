@@ -265,7 +265,7 @@ def _star_tag(c: Ctx) -> None:
 def _transcript(c: Ctx) -> None:
     out = c.out
     assert "Turn 1" in out and "create seed.py" in out, out
-    assert re.search(r"Write\s+input\s+seed\.py", out) and "BASH-OUT-123" in out, out
+    assert re.search(r"● Write\s+seed\.py", out) and "BASH-OUT-123" in out, out
 
 
 def _terminal_setup(c: Ctx) -> None:
