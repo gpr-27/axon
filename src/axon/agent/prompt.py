@@ -369,7 +369,7 @@ def build_system(
     include_memory: bool = True,
     memory_text: str | None = None,
     repo_map: str | None = None,
-    scratch: str = "",
+    scratch: bool = False,
 ) -> list[dict[str, Any]]:
     """Assemble the system prompt as a stable list of text blocks."""
     style_txt, keep_coding = output_style_block(settings)
@@ -415,11 +415,12 @@ def build_system(
     if mcp_txt:
         blocks.append({"type": "text", "text": mcp_txt})
 
-    # From here on the text differs between chats: what stands above can come from the provider's cache in a new one.
+    # Named, not spelled out: the path is another one in every chat, and no chat could use the cached prompt of the one before.
     if scratch and {"Write", "Bash"} & set(getattr(tools, "tools", {})):
         blocks.append({"type": "text", "text": (
-            f"Put temporary files, helper scripts and downloads in this session's scratch folder, {scratch} "
-            "($AXON_SCRATCH_DIR in shell commands); writing there needs no permission. Files the user asked for go in the project.")})
+            "Put temporary files, helper scripts and downloads in this session's scratch folder, $AXON_SCRATCH_DIR. Use that name in shell "
+            "commands and in the path of a file tool ($AXON_SCRATCH_DIR/check.py); writing there needs no permission. "
+            "Files the user asked for go in the project.")})
 
     git_txt = git_snapshot(settings.workspace) if git_status is None else git_status
     if git_txt:

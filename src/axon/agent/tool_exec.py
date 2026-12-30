@@ -19,6 +19,7 @@ from axon.agent.trace import (
 from axon.tools.base import ToolContext
 from axon.tools.registry import check_args
 from axon.permissions.engine import Decision as _Decision
+from axon.permissions.rules import PATH_ARG_KEYS
 from axon.runtime.asking import asking
 from axon.permissions import netproxy, sandbox
 from axon.providers.base import (
@@ -483,6 +484,9 @@ class ToolExecution:
             return self._error_result(block, str(e))
 
         tool_input: dict[str, Any] = dict(block.input) if isinstance(block.input, dict) else {}
+        for key in PATH_ARG_KEYS:                          # the prompt names the scratch folder, a file tool needs its path
+            if "AXON_SCRATCH_DIR" in str(tool_input.get(key)):
+                tool_input[key] = self.permissions.with_scratch(str(tool_input[key]), str(tool_input[key]))
         hook_perm: str | None = None
         pre_context = ""
         pre = self._hook("PreToolUse", {"tool_name": tool.name, "tool_input": tool_input}, tool_use_id=block.id)

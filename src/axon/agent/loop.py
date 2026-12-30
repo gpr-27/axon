@@ -1134,7 +1134,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             session_context=self._session_context,
             memory_text=self.memory_text(),
             repo_map=self.repo_map_text(),
-            scratch=str(self.scratch_dir() or ""),
+            scratch=self.scratch_dir() is not None,
         )
         self._refresh_recent_files()
         if self._post_compact_context:

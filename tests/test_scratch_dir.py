@@ -13,7 +13,7 @@ from axon.permissions import sandbox
 from axon.permissions.engine import PermissionEngine
 from axon.tools import create_default_registry
 from axon.tools.base import ToolContext
-from tests.fakes import FakeProvider
+from tests.fakes import FakeProvider, scripted
 from tests.test_core_helpers import make_agent
 
 
@@ -37,7 +37,8 @@ def test_path_is_in_the_session_folder_and_in_the_prompt(agent):
     assert path == storage.session_dir(agent.settings.workspace, agent.session.active_session_id, create=False) / "scratch"
     assert not path.exists()
     prompt = "\n".join(b["text"] for b in agent.system_blocks())
-    assert str(path) in prompt and "$AXON_SCRATCH_DIR" in prompt
+    assert "$AXON_SCRATCH_DIR" in prompt
+    assert str(path) not in prompt                                # every chat would have a prompt no cache knows
     assert agent.scratch_dir(create=True).is_dir() and agent.scratch_dir() == path
 
 
@@ -87,6 +88,17 @@ def test_shell_commands_get_the_folder_and_subagents_share_it(agent, workspace):
     child = make_agent(FakeProvider([]), workspace)
     child.parent_agent = agent
     assert child.scratch_dir() == agent.scratch_dir()
+
+
+def test_a_file_tool_finds_the_folder_by_its_name(workspace):
+    agent = make_agent(FakeProvider(scripted(("Write", {"path": "$AXON_SCRATCH_DIR/a.txt", "content": "hi\n"}),
+                                             ("Read", {"file_path": "${AXON_SCRATCH_DIR}/a.txt"}), "done")), workspace)
+    agent.permissions = _engine(agent)
+    agent.settings = agent.settings.model_copy(update={"mode": "default"})          # nobody is there to answer a question
+    agent.run_turn("x")
+    assert (agent.scratch_dir() / "a.txt").read_text() == "hi\n"
+    assert "hi" in str(agent.conversation.messages[-2]["content"])
+    assert not (workspace / "$AXON_SCRATCH_DIR").exists()
 
 
 def test_an_isolated_subagent_may_write_there(agent, workspace, tmp_path):
