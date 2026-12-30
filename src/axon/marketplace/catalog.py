@@ -31,11 +31,18 @@ class EnvVar:
     help: str = ""
     required: bool = True
     target: str = "env"       # env | client_id | client_secret
+    stored: str = ""          # its name in ``.env`` when that is not its own (a server of the public registry)
+    shown: bool = False       # not a secret, such as a region
 
     @property
     def secret(self) -> bool:
         """Typed without being shown."""
-        return self.target != "client_id"
+        return self.target != "client_id" and not self.shown
+
+    @property
+    def reference(self) -> str:
+        """What stands for the value in the MCP config."""
+        return "${" + (self.stored or self.name) + "}"
 
 
 @dataclass
@@ -50,6 +57,11 @@ class Setup:
     oauth: dict[str, Any] = field(default_factory=dict)     # settings for the sign-in: scopes, callbackPort
     usable: bool = True
     reason: str = ""          # why it cannot be used from Axon yet
+    try_tool: str = ""        # a read-only tool without inputs, called once after a sign-in to see that it works
+
+    def page(self) -> str:
+        """Where the setup starts: the first address in its steps."""
+        return next((found[0].rstrip(".,)") for step in self.steps if (found := re.search(r"https://\S+", step))), "")
 
     def note(self) -> str:
         """The same in one line, for lists that show a note (dashboard, side panel)."""
@@ -75,15 +87,23 @@ class Connector:
     args: list[str] = field(default_factory=list)
     env_vars: list[EnvVar] = field(default_factory=list)
     headers: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict)       # fixed variables of a local server
     verified: bool = False
-    free: bool = True
+    free: bool | None = True  # None: not known
     free_note: str = ""
     setup: Setup | None = None
     note: str = ""            # setup in one line; the dashboard and the side panel show it with the description
+    includes: list[str] = field(default_factory=list)       # a set: the connectors it installs with one setup and one sign-in
+    registry: str = ""        # its full name in the public registry; empty for Axon's own catalog
 
     @property
     def usable(self) -> bool:
         return self.setup is None or self.setup.usable
+
+    def asks_for(self, var: EnvVar) -> bool:
+        """Is the person asked for this value at install? A package of the public registry can list twenty optional ones,
+        which are only shown."""
+        return var.required or self.remote or not self.registry
 
     @property
     def remote(self) -> bool:
@@ -188,6 +208,8 @@ def setup_problems(raw: Any) -> list[str]:
             targets.append(item["target"])
     if len(targets) != len(set(targets)) or ("client_secret" in targets and "client_id" not in targets):
         problems.append("setup.values needs one client_id, and at most one client_secret with it")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{0,64}", str(raw.get("try_tool", ""))):
+        problems.append("setup.try_tool must be the name of a tool")
     unknown = set(raw.get("oauth") or {}) - {"scopes", "callbackPort"}
     if unknown:
         problems.append(f"setup.oauth: unknown setting {', '.join(sorted(unknown))}")
@@ -205,7 +227,11 @@ def connector_problems(raw: dict[str, Any]) -> list[str]:
         problems.append(f"auth must be one of {AUTH_KINDS}")
     if raw.get("docs_url"):
         problems.append(_url_problem(raw["docs_url"], "docs_url", must_be_https=True))
-    if transport in ("http", "sse"):
+    if "includes" in raw:
+        members = raw["includes"]
+        if not isinstance(members, list) or not members or not all(isinstance(m, str) and m for m in members) or raw.get("url"):
+            problems.append("'includes' must list connector ids, and such a set has no url of its own")
+    elif transport in ("http", "sse"):
         problems.append(_url_problem(str(raw.get("url", "")), "url", must_be_https=True))
     if transport == "stdio" and not raw.get("command"):
         problems.append("stdio connector needs a 'command'")
@@ -293,14 +319,15 @@ def _connector_from_dict(raw: dict[str, Any]) -> Connector:
         block = raw["setup"]
         values = [EnvVar(v["name"], v["help"], v.get("required", True), v["target"]) for v in block.get("values", [])]
         setup = Setup(block["summary"], list(block["needs"]), list(block["steps"]), block["docs_url"], block["checked"], values,
-                      dict(block.get("oauth") or {}), block["usable"], block.get("reason", ""))
+                      dict(block.get("oauth") or {}), block["usable"], block.get("reason", ""), block.get("try_tool", ""))
         env_vars += values
     return Connector(
         id=raw["id"], name=raw["name"], publisher=raw["publisher"], description=raw["description"],
         category=raw["category"], transport=raw["transport"], auth=raw["auth"], docs_url=raw["docs_url"],
         url=raw.get("url", ""), command=raw.get("command", ""), args=list(raw.get("args", [])),
         env_vars=env_vars, headers=dict(raw.get("headers", {})), verified=raw["verified"],
-        free=raw["free"], free_note=raw.get("free_note", ""), setup=setup, note=setup.note() if setup else "")
+        free=raw["free"], free_note=raw.get("free_note", ""), setup=setup, note=setup.note() if setup else "",
+        includes=list(raw.get("includes", [])))
 
 
 def load_connectors(data_dir: Path = DATA_DIR) -> list[Connector]:

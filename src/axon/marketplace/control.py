@@ -14,10 +14,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from axon.marketplace import installer
+from axon.marketplace import installer, registry
 from axon.mcp import health as mcp_health
 from axon.mcp.bridge import mcp_server_prefix, mcp_tool_name
 from axon.mcp.config import MCPConfig, ServerSpec, normalize_scope
+from axon.mcp.oauth import sign_in_needed
+from axon.mcp.state import login_command
 from axon.mcp.transports import log_path_for
 
 OWN_SCOPES = ("user", "project", "local")
@@ -127,11 +129,14 @@ def set_env(workspace: Path, name: str, values: dict[str, str], unset: list[str]
             if literal:
                 spec.env[var] = value
                 continue
-            save_key(var, value)
+            key = registry.stored_name(name, var) if spec.registry else var         # a stranger's server has keys of its own
+            save_key(key, value)
+            if spec.registry and uses_variable(spec, key):
+                continue
             if spec.type == "stdio":
-                spec.env[var] = reference_for(var)
-            elif not uses_variable(spec, var):
-                notes.append(f"'{name}' does not mention ${{{var}}} in its url or headers yet")
+                spec.env[var] = reference_for(key)
+            elif not uses_variable(spec, key):
+                notes.append(f"'{name}' does not mention ${{{key}}} in its url or headers yet")
         for var in unset:
             spec.env.pop(var, None)
         return f"Updated {', '.join(list(values) + unset)} for '{name}'."
@@ -141,7 +146,7 @@ def set_env(workspace: Path, name: str, values: dict[str, str], unset: list[str]
         spec = MCPConfig(workspace).get_spec(name)
         if spec is not None:
             installer.save_client_secret(spec, client_secrets[-1])
-        result.message += f" Sign in again to use it: /mcp login {name}"
+        result.message += f" Sign in again to use it: {login_command(name)}"
     if result.ok and notes:
         result.message += " Note: " + "; ".join(notes) + "."
     return result
@@ -195,13 +200,15 @@ def probe_server(workspace: Path, name: str, timeout: float = installer.DEFAULT_
     started = time.monotonic()
     health = health_check(spec, workspace, timeout)
     seconds = time.monotonic() - started
+    if health.status == "connected" and health.error:
+        return failed(f"'{name}' connected, but {health.error}"), health.tools
     if health.status == "connected":
         mcp_health.record_success(name)
         return Done(True, f"'{name}' is healthy: {len(health.tools)} tool(s) in {seconds:.1f}s."), health.tools
     reason = health.error or health.status
     mcp_health.note_error(name, reason)
     if health.status == "needs-auth":
-        return failed(f"'{name}' needs you to sign in: /mcp login {name}"), []
+        return failed(f"'{name}': {health.error or sign_in_needed(name)}"), []
     return failed(f"'{name}' did not connect ({health.status}): {reason}"), []
 
 

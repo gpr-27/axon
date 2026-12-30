@@ -14,6 +14,7 @@
     /mcp enable|disable <name>
     /mcp restart|reconnect <name|all>   |   /mcp connect   |   /mcp disconnect [name]
     /mcp login <name> [--no-browser]  |  /mcp logout <name>        OAuth sign-in / sign-out
+          several Google connectors share one sign-in: /mcp login google-workspace, or their names
     /mcp approve [name|all]  |  /mcp reject <name>  |  /mcp reset-project-choices   .mcp.json approvals
     /mcp tools [server]  |  /mcp resources [server]  |  /mcp read <server> <uri>
     /mcp prompts [server] | /mcp get-prompt <server> <prompt> [key=value ...]
@@ -45,7 +46,9 @@ from axon.mcp.config import (
     MCPConfig, ServerSpec, normalize_scope, valid_server_name,
 )
 from axon.mcp.headers import HeadersHelperError, helper_allowed, run_headers_helper
-from axon.mcp.oauth import OAuthError, OAuthManager, forget, store_client_secret
+from axon.mcp.oauth import (
+    OAuthError, OAuthManager, forget, sign_in_missing, sign_in_needed, store_client_secret,
+)
 from axon.mcp.transports import log_path_for
 
 try:
@@ -88,7 +91,7 @@ def status_label(status: str, error: str | None = None) -> str:
         "connected": f"{ok} Connected",
         "connecting": "… Connecting",
         "reconnecting": "… Reconnecting",
-        "needs-auth": f"{bang} Needs authentication",
+        "needs-auth": f"{bang} Sign-in needed",
         "needs-config": f"{bang} Needs configuration",
         "pending-approval": f"{pause} Pending approval (run /mcp approve)",
         "rejected": f"{bad} Rejected (see disabledMcpjsonServers or /mcp reset-project-choices)",
@@ -154,7 +157,9 @@ class _Ctx:
         if registry is not None:
             self.bridge.attach_registry(registry)
 
-    def connect(self, name: str) -> None:
+    def connect(self, name: str, new_sign_in: bool = False) -> None:
+        """Connect one server and say how it went. After a sign-in one harmless call shows whether it really works."""
+        from axon.marketplace.shared_sign_in import test_call
         spec = self.config.get_spec(name)
         if spec is None:
             _err(f"MCP server '{name}' is not configured.")
@@ -165,13 +170,19 @@ class _Ctx:
             return
         _out(f"  {DIM}Connecting to '{name}' ({spec.type})...{RST}")
         conn = self.bridge.connect_server(spec)
-        if conn.connected:
+        refused = test_call(conn) if new_sign_in and conn.connected else ""
+        if refused and not conn.connected:
+            _err(f"'{name}': the server does not accept the sign-in you just made. Usually a setup step is missing: "
+                 f"/marketplace info {name}")
+        elif refused:
+            _err(f"'{name}': {refused}")
+        elif conn.connected:
             n = len([t for t in self.bridge.active_tools if getattr(t, "server_name", None) == name])
             info = conn.client.server_info if conn.client else {}
             label = f"{info.get('name', '')} {info.get('version', '')}".strip()
             _ok(f"'{name}' connected{f' ({label})' if label else ''}: {n} tool(s) registered.")
         else:
-            _err(f"'{name}' {conn.status}: {conn.error}")
+            _err(f"'{name}'{'' if conn.status == 'needs-auth' else ' ' + conn.status}: {conn.error}")
             _out(f"  {DIM}Logs: {log_path_for(name)}{RST}")
 
 
@@ -212,16 +223,16 @@ def _cmd_list(ctx: _Ctx, _args: list[str]) -> None:
         elif spec.approval in ("pending", "rejected"):
             status = "pending-approval" if spec.approval == "pending" else "rejected"
         else:
-            status = row["status"] if row else "not connected"
+            status = row["status"] if row else "needs-auth" if sign_in_missing(spec.resolved(ctx.workspace)) else "not connected"
         transport = row["transport"] if row else spec.type
         tools = row["tools"] if row else 0
         origin = "managed" if spec.managed else spec.scope
         extra = f" · {tools} tools" if status == "connected" else ""
         if status == "connected" and row and row.get("advertises_tools") and tools == 0:
             extra = " · advertises tools but exposes none"
-        detail = ""
+        detail = f": run {state.login_command(name)}" if status == "needs-auth" else ""
         if row and row.get("error") and status not in ("connected", "pending-approval", "rejected", "disabled"):
-            detail = f": {str(row['error'])[:200]}"
+            detail = f": {str(row['error']).removeprefix('sign-in needed: ')[:200]}"
         _out(f"  {_dot(status)} {TEAL}{BOLD}{name}{RST} {SLATE}[{transport} · {origin}]{RST} "
              f"{WHITE}{status_label(status) if status != 'not connected' else status}{detail}{RST}{extra}")
         shown = "ws" if spec.scope == "plugin" and spec.type == "ws" else spec.describe_target()[:100]
@@ -267,9 +278,7 @@ def _cmd_get(ctx: _Ctx, args: list[str]) -> None:
     if ctx.cli and not spec.disabled and spec.approval == "approved":
         ctx.bridge.connect_server(spec, timeout=15.0)
     conn = ctx.bridge.connections.get(name)
-    status = "disabled" if spec.disabled else (
-        "pending-approval" if spec.approval == "pending" else
-        "rejected" if spec.approval == "rejected" else (conn.status if conn else "pending"))
+    status = _server_status(ctx, name, spec)
     _out(f"\n  {TEAL}{BOLD}{name}{RST}:")
     where = "managed by your organization" if spec.managed else (
         f"{spec.scope} ({spec.source})" if spec.source else spec.scope)
@@ -277,6 +286,8 @@ def _cmd_get(ctx: _Ctx, args: list[str]) -> None:
     _out(f"    Status: {status_label(status)}")
     if conn and conn.error and status not in ("connected", "disabled", "pending-approval", "rejected"):
         _out(f"    Issue: {conn.error[:300]}")
+    elif status == "needs-auth":
+        _out(f"    Issue: {sign_in_needed(name)}")
     _out(f"    Type: {spec.type}")
     if spec.type == "stdio":
         redact = spec.scope == "plugin"
@@ -685,9 +696,35 @@ def _oauth_spec(ctx: _Ctx, name: str) -> ServerSpec | None:
     return spec
 
 
+def _members(ctx: _Ctx, names: list[str]) -> list[str]:
+    """A set of the marketplace (google-workspace) stands for those of its connectors that you use."""
+    from axon.marketplace import catalog
+    specs = ctx.config.load_specs()
+    sets = {c.id: [i for i in c.includes if i in specs and not specs[i].disabled] for c in catalog.load_connectors()
+            if c.includes and c.id not in specs}
+    return list(dict.fromkeys(m for n in names for m in (sets.get(n) or [n])))
+
+
+def _sign_in_together(ctx: _Ctx, spec: ServerSpec, names: list[str]) -> list[ServerSpec]:
+    """The connectors that get the same sign-in as ``spec``: the ones you named, or those that need one too."""
+    from axon.marketplace import shared_sign_in
+    partners = shared_sign_in.partners(spec, ctx.workspace)
+    if names:
+        for name in set(names) - {p.name for p in partners}:
+            _out(f"  {GOLD}'{name}' cannot use the same sign-in. Do it separately: {state.login_command(name)}{RST}")
+        return [p for p in partners if p.name in names]
+    others = shared_sign_in.signed_out(partners)
+    if others and _interactive():
+        _out(f"  These need a sign-in too: {', '.join(o.name for o in others)}. One sign-in can cover all of them.")
+        if _confirm(f"Sign in to '{spec.name}' only?"):
+            return []
+    return others
+
+
 def _cmd_login(ctx: _Ctx, args: list[str]) -> None:
+    from axon.marketplace import shared_sign_in
     no_browser = "--no-browser" in args
-    names = [a for a in args if not a.startswith("--")]
+    names = _members(ctx, [a for a in args if not a.startswith("--")])
     if not names:
         _err("usage: /mcp login <name> [--no-browser]")
         return
@@ -709,27 +746,45 @@ def _cmd_login(ctx: _Ctx, args: list[str]) -> None:
     if manual or _interactive():
         paste = lambda: input("  Paste the full redirect URL from your browser's address bar here "  # noqa: E731
                               "(or wait for the browser): ")
-    _out(f"  {DIM}Signing in to '{spec.name}'...{RST}")
+    options = {"open_browser": not manual, "ask_paste": paste if _interactive() else None, "notify": _out}
+    others = _sign_in_together(ctx, mgr.spec, names[1:])
+    everyone = [spec.name, *(o.name for o in others)]
+    _out(f"  {DIM}Signing in to {', '.join(repr(n) for n in everyone)}...{RST}")
+    lacking: dict[str, list[str]] = {}
     try:
-        msg = mgr.login(open_browser=not manual, ask_paste=paste if _interactive() else None, notify=_out)
+        if others:
+            lacking = shared_sign_in.sign_in([mgr.spec, *others], **options)
+            _ok(f"Signed in once for {len(everyone)} connectors.")
+        else:
+            _ok(mgr.login(**options))
     except OAuthError as e:
         _err(str(e))
+        if others:
+            _out(f"  {DIM}Nothing was changed. If the page showed an error about one permission, sign in to one connector "
+                 f"at a time: {state.login_command(spec.name)}{RST}")
         return
-    _ok(msg)
-    ctx.connect(spec.name)
+    for name in everyone:
+        if lacking.get(name):
+            short = ", ".join(p.rsplit("/", 1)[-1] for p in lacking[name])
+            _out(f"  {GOLD}'{name}': these permissions were not given: {short}. To give them: {state.login_command(name)}{RST}")
+        ctx.connect(name, new_sign_in=True)
 
 
 def _cmd_logout(ctx: _Ctx, args: list[str]) -> None:
     if not args:
         _err("usage: /mcp logout <name>")
         return
-    spec = _oauth_spec(ctx, args[0])
-    if spec is None:
-        return
-    removed = OAuthManager(spec.resolved(ctx.workspace)).logout()
-    ctx.bridge.disconnect_server(spec.name)
-    _ok(f"Cleared stored authentication for '{spec.name}'." if removed
-        else f"'{spec.name}' had no stored authentication.")
+    for name in _members(ctx, args):
+        spec = _oauth_spec(ctx, name)
+        if spec is None:
+            continue
+        mgr = OAuthManager(spec.resolved(ctx.workspace))
+        others = len(mgr.shared_with())
+        removed = mgr.logout()
+        ctx.bridge.disconnect_server(spec.name)
+        _ok(f"Cleared stored authentication for '{spec.name}'."
+            + (f" {others} other connector(s) use the same sign-in and stay signed in." if others else "") if removed
+            else f"'{spec.name}' had no stored authentication.")
 
 
 def _cmd_approve(ctx: _Ctx, args: list[str]) -> None:
@@ -786,6 +841,14 @@ def _cmd_serve(ctx: _Ctx, _args: list[str]) -> None:
     serve_stdio(ctx.workspace)
 
 
+def chosen_by_number(answer: str, items: list[Any]) -> list[Any]:
+    """The items picked by typing their numbers ("1 3,4"); an empty answer picks all of them."""
+    if not answer.strip():
+        return list(items)
+    picked = [int(tok) for tok in answer.replace(",", " ").split() if tok.isdigit() and 0 < int(tok) <= len(items)]
+    return [items[n - 1] for n in dict.fromkeys(picked)]
+
+
 def _select_servers(names: list[str]) -> list[str]:
     """Which Claude Desktop servers to import: a checklist in a terminal, all of them otherwise."""
     if not _interactive() or not names:
@@ -797,13 +860,7 @@ def _select_servers(names: list[str]) -> list[str]:
         answer = input("  Import which? Numbers separated by spaces, Enter for all, n for none: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         return []
-    if not answer:
-        return names
-    if answer in ("n", "none"):
-        return []
-    picked = [names[int(tok) - 1] for tok in answer.replace(",", " ").split()
-              if tok.isdigit() and 0 < int(tok) <= len(names)]
-    return list(dict.fromkeys(picked))
+    return chosen_by_number(answer, names)
 
 
 def _cmd_add_from_desktop(ctx: _Ctx, args: list[str]) -> None:
@@ -1106,7 +1163,7 @@ def _server_status(ctx: _Ctx, name: str, spec: ServerSpec) -> str:
     if spec.approval in ("pending", "rejected"):
         return "pending-approval" if spec.approval == "pending" else "rejected"
     conn = ctx.bridge.connections.get(name)
-    return conn.status if conn else "pending"
+    return conn.status if conn else "needs-auth" if sign_in_missing(spec.resolved(ctx.workspace)) else "pending"
 
 
 def _server_rows(ctx: _Ctx) -> list[Any]:
@@ -1276,11 +1333,12 @@ def handle_mcp_command(agent: "Agent", arg: "str | list[str]" = "") -> None:
         before = state._session["interactive"]
         if before is None:  # `axon mcp ...` from a terminal can ask questions like the REPL would
             state.set_interactive(state.terminal_attached())
+        listing = bool(state._session.get("listing"))
         state.set_listing(True)     # with or without a terminal: an unapproved server stays unstarted
         try:
             _dispatch(ctx, [str(a) for a in arg])
         finally:
-            state.set_listing(False)
+            state.set_listing(listing)
             state.set_interactive(before)
             try:  # `axon mcp ...` ends here: do not leave server processes behind
                 ctx.bridge.disconnect_all()

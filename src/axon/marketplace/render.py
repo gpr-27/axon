@@ -27,7 +27,7 @@ class Row:
     description: str
     category: str
     verified: bool = False
-    free: bool = True
+    free: bool | None = True   # None: not known
     installed: bool = False
     type_label: str = ""       # "Web" / "Local" for connectors
     status: str = ""           # shown in the Yours table
@@ -79,7 +79,8 @@ def card_lines(row: Row, width: int) -> list[str]:
     facts = [row.id, row.category]
     if row.type_label:
         facts.append(row.type_label)
-    facts.append("free" if row.free else "account or paid plan needed")
+    if row.free is not None:
+        facts.append("free" if row.free else "account or paid plan needed")
     if row.tokens is not None:
         facts.append(f"~{row.tokens} tokens/turn")
     if row.update:
@@ -89,11 +90,11 @@ def card_lines(row: Row, width: int) -> list[str]:
 
 
 def discover_lines(tab: str, rows: list[Row], total: int, width: int | None = None,
-                   hint: bool = True) -> list[str]:
+                   hint: bool = True, title: str = "") -> list[str]:
     """The Discover view: a heading and one card per entry. ``hint`` adds the "Install with" line
     (left out in a terminal, where /marketplace opens the keyboard browser instead)."""
     width = width or screen_width()
-    title = f"{TAB_TITLES.get(tab, tab)} · Discover"
+    title = title or f"{TAB_TITLES.get(tab, tab)} · Discover"
     lines = ["", f"  {GOLD}{BOLD}{title}{RST}  {DIM}{len(rows)} of {total} shown{RST}", ""]
     if not rows:
         lines.append(f"  {SLATE}Nothing matches. Try a different search or clear the filters.{RST}")

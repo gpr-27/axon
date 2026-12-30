@@ -454,3 +454,30 @@ def test_repl_asks_before_using_a_project_mcp_server(axon_env: AxonEnv) -> None:
         assert "not approved yet" not in s2.screen
         s2.sendline("/exit")
         assert s2.wait(10) == 0, s2.screen[-1500:]
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="pty is POSIX-only")
+@pytest.mark.parametrize("mode", ["inline", "fullscreen"])
+def test_a_server_that_wants_your_yes_asks_on_the_screen(axon_env: AxonEnv, mode: str) -> None:
+    """The way Google's sending tools ask: the choice stands on the screen, takes the keys, and the pick reaches the server."""
+    from fake_google import FakeGoogle
+    from fullscreen_term import FullPty
+
+    google = FakeGoogle()
+    google.tokens["good"] = {"x"}
+    write_file(axon_env.axon_home / "mcp.json", json.dumps({"mcpServers": {"mail": {
+        "type": "http", "url": google.url("mail"), "headers": {"Authorization": "Bearer good"}}}}))
+    axon_env.trust(axon_env.workspace)
+    axon_env.llm.enqueue([{"tool": "mcp__mail__send", "args": {"to": "dana@example.com"}}], [{"text": "ALL-DONE"}])
+    s = FullPty(["--mode", "bypass"], {**axon_env.env, "AXON_NO_TIPS": "1", "AXON_TERMINAL_MODE": mode}, axon_env.workspace)
+    try:
+        s.until("Ask anything", timeout=40)
+        s.ask("mail dana")
+        shown = s.until(r"◆ Allow Axon to use send\?", timeout=30)
+        assert "To: dana@example.com" in shown and "Don't allow" in shown and google.sent == []
+        s.send("1")
+        s.until("ALL-DONE", timeout=30)
+        assert google.sent == [{"to": "dana@example.com"}]
+    finally:
+        s.close()
+        google.close()

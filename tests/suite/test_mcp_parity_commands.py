@@ -135,7 +135,7 @@ def test_list_shows_status_labels_warnings_conflicts_and_blocked(workspace: Path
     assert "Pending approval" in out and "Leading or trailing whitespace in: command" in out
     assert "defined in more than one scope" in out and "'blocked' is not loaded: blocked by enterprise policy" in out
     assert "Skipped 'sdk'" in out
-    assert status_label("needs-auth").endswith("Needs authentication") and "Failed" in status_label("failed")
+    assert status_label("needs-auth").endswith("Sign-in needed") and "Failed" in status_label("failed")
 
 
 def test_axon_mcp_list_health_checks_servers_and_cleans_up(workspace: Path, fake_server: Path, capsys):

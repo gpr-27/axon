@@ -65,6 +65,12 @@ def cli_settings() -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def login_command(name: str) -> str:
+    """What to type to sign in to a server: /mcp has no meaning in a shell or in ``axon -p``."""
+    shell = _session.get("listing") or _session["interactive"] is False
+    return f"{'axon ' if shell else '/'}mcp login {name}"
+
+
 def set_page_mode(flag: bool) -> None:
     """The web app is the interactive surface (approvals and questions appear on the page): same decisions as
     the REPL, but nothing may wait on the terminal's stdin."""

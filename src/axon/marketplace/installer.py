@@ -8,6 +8,7 @@ and nothing you typed is kept, unless the caller asked to keep it.
 """
 from __future__ import annotations
 
+import json
 import os
 from axon import platform
 import threading
@@ -15,9 +16,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from axon.marketplace import shared_sign_in
 from axon.marketplace.catalog import Connector, EnvVar
 from axon.mcp import health as mcp_health
 from axon.mcp.config import MCPConfig, ServerSpec, normalize_scope, valid_server_name
+from axon.mcp.oauth import TokenStore, drop_other_client, endpoint_key, sign_in_missing
+from axon.mcp.state import login_command
 
 DEFAULT_CHECK_TIMEOUT = 20.0
 # After the connection timeout we wait a little longer before giving up on the worker thread.
@@ -41,6 +45,7 @@ class InstallResult:
     tools: list[str] = field(default_factory=list)
     already_installed: bool = False
     needs_login: bool = False
+    shared: bool = False      # it uses the sign-in of another connector, so none was asked for
     rolled_back: bool = False
     saved_env: list[str] = field(default_factory=list)
     changes: "Changes | None" = None      # set when a failed install was kept: ``undo()`` takes it back
@@ -69,10 +74,16 @@ SecretPrompt = Callable[[EnvVar], str]
 def build_server_dict(entry: Connector, provided_env: list[str], values: dict[str, str] | None = None) -> dict:
     """Make the mcp.json entry for a connector. Secrets are written as ${VAR} references; the ID of your own OAuth
     client (in ``values``) is not a secret and is written as it is, its secret is not written at all."""
+    left_out = [v.reference for v in entry.env_vars if not v.required and v.name not in provided_env]
+
+    def complete(texts: dict[str, str]) -> dict[str, str]:       # without what needs a value you did not give
+        return {name: text for name, text in texts.items() if not any(ref in text for ref in left_out)}
+    origin = {"registry": entry.registry} if entry.registry else {}
     if entry.remote:
-        raw: dict = {"type": entry.transport, "url": entry.url}
-        if entry.headers:
-            raw["headers"] = dict(entry.headers)
+        raw: dict = {"type": entry.transport, "url": entry.url, **origin}
+        headers = complete(entry.headers)
+        if headers:
+            raw["headers"] = headers
         oauth = dict(entry.setup.oauth) if entry.setup else {}
         for var in entry.env_vars:
             if var.target == "client_id" and (values or {}).get(var.name):
@@ -80,11 +91,12 @@ def build_server_dict(entry: Connector, provided_env: list[str], values: dict[st
         if oauth:
             raw["oauth"] = oauth
         return raw
-    raw = {"command": entry.command, "args": list(entry.args)}
-    env = {}
+    raw = {"command": entry.command, "args": list(entry.args), **origin}
+    env = complete(entry.env)
+    elsewhere = " ".join([*entry.args, *entry.env.values()])
     for var in entry.env_vars:
-        if var.name in provided_env:
-            env[var.name] = "${" + var.name + "}"
+        if var.name in provided_env and var.reference not in elsewhere:
+            env[var.name] = var.reference
     if env:
         raw["env"] = env
     return raw
@@ -113,6 +125,8 @@ def known_value(var: EnvVar, given: dict[str, str], workspace: Path | None = Non
     ``workspace``) entered before for another connector of the same provider."""
     if given.get(var.name):
         return given[var.name]
+    if var.stored:              # a server of the public registry gets what you give it, not what you have for others
+        return ""
     if var.target != "env" and workspace is not None and not os.environ.get(var.name):
         shared = _shared_client(var, workspace)
         if shared:
@@ -126,8 +140,7 @@ def known_value(var: EnvVar, given: dict[str, str], workspace: Path | None = Non
         return ""
 
 
-def _client_store(spec: ServerSpec) -> tuple[object, str]:
-    from axon.mcp.oauth import TokenStore, endpoint_key
+def _client_store(spec: ServerSpec) -> tuple[TokenStore, str]:
     return TokenStore(), endpoint_key(spec)
 
 
@@ -137,7 +150,8 @@ def _shared_client(var: EnvVar, workspace: Path) -> str:
     installed = installed_names(workspace)
     for entry in catalog.load_connectors():
         spec = installed.get(entry.id)
-        if spec is None or spec.url != entry.url or not spec.oauth.get("clientId") or var.name not in (v.name for v in entry.env_vars):
+        if spec is None or spec.url != entry.url or not spec.oauth.get("clientId") or var.name not in (v.name for v in entry.env_vars) \
+                or spec.approval != "approved":         # a project's file does not choose the client you sign in with
             continue
         if var.target == "client_id":
             return str(spec.oauth["clientId"])
@@ -160,17 +174,47 @@ def save_client_secret(spec: ServerSpec, secret: str) -> Callable[[], object]:
     """Keep the secret of your own OAuth client in the owner-only sign-in store. Returns how to take it back."""
     from axon.mcp.oauth import store_client_secret
     store, key = _client_store(spec)
-    before = store.get(key)
+    undo = store.undo(key)
     store_client_secret(spec, secret)
-    if not before:
-        return lambda: store.delete(key)
-    return lambda: store.update(key, name=before.get("name"), client=before.get("client"))
+    return undo
+
+
+def read_client_file(text: str) -> tuple[str, str]:
+    """The ID and secret from the JSON file Google offers when you create an OAuth client. The file is only read.
+    Raises ValueError with a text for the user."""
+    path = Path(os.path.expanduser(text))
+    if not path.is_file():                      # a file dragged into a terminal comes quoted, or with "\\ " for a space
+        try:
+            words = platform.split_words(text)
+        except ValueError:
+            words = []
+        path = Path(os.path.expanduser(words[0])) if len(words) == 1 else path
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        raise ValueError(f"Cannot read {path}. Check the path of the JSON file you downloaded.") from None
+    except ValueError:
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    if "web" in data and "installed" not in data:
+        raise ValueError(f"{path.name} is for a client of type Web application. Create one of type Desktop app and use its file.")
+    client = data.get("installed") if isinstance(data.get("installed"), dict) else {}
+    found = client.get("client_id"), client.get("client_secret")
+    if not all(isinstance(v, str) and v for v in found):
+        raise ValueError(f"{path.name} is not the file of an OAuth client. Download it again from Google Cloud (client_secret_....json).")
+    return found
+
+
+def is_client_file(var: EnvVar, value: str) -> bool:
+    """Was a path typed where the client ID belongs?"""
+    return var.target == "client_id" and value.strip("'\" ").lower().endswith(".json")
 
 
 def collect_env(entry: Connector, given: dict[str, str],
                 prompt: SecretPrompt | None, workspace: Path | None = None) -> tuple[dict[str, str], list[str], list[str]]:
-    """Gather values for the connector's variables.
+    """Gather values for the connector's variables. The path of the provider's JSON file may stand for an OAuth client.
     Returns (values, names still missing, names that are new and should be saved)."""
+    given = dict(given)
     values: dict[str, str] = {}
     missing: list[str] = []
     fresh: list[str] = []
@@ -182,6 +226,9 @@ def collect_env(entry: Connector, given: dict[str, str],
             value = prompt(var).strip()
             if value:
                 fresh.append(var.name)
+        if value and is_client_file(var, value):
+            value, secret = read_client_file(value)
+            given.update({v.name: secret for v in entry.env_vars if v.target == "client_secret"})
         if value:
             values[var.name] = value
         elif var.required:
@@ -253,13 +300,15 @@ def check_server(spec: ServerSpec, workspace: Path, timeout: float) -> HealthRes
 
 def _connect_and_list(spec: ServerSpec, workspace: Path, timeout: float) -> HealthResult:
     from axon.mcp.bridge import MCPToolBridge
+    from axon.ui.approve import _clean
     bridge = MCPToolBridge(workspace)
     try:
         conn = bridge.connect_server(spec, timeout=timeout)
-        names = [str(t.get("name", "")) for t in conn.tools]
-        return HealthResult(conn.status, conn.error or "", names)
+        names = [_clean(t.get("name", "")) for t in conn.tools]             # the server chose them, and they are printed
+        refused = shared_sign_in.test_call(conn) if conn.connected else ""
+        return HealthResult(conn.status, _clean(conn.error or refused), names)      # a refused call may have changed the status
     except Exception as e:  # noqa: BLE001 - report any failure as text
-        return HealthResult("failed", f"{type(e).__name__}: {e}")
+        return HealthResult("failed", _clean(f"{type(e).__name__}: {e}"))
     finally:
         bridge.disconnect_all(timeout=3.0)
 
@@ -280,8 +329,8 @@ def installed_names(workspace: Path) -> dict[str, ServerSpec]:
     return MCPConfig(workspace).load_specs()
 
 
-def _same_endpoint(existing: ServerSpec, wanted: ServerSpec) -> bool:
-    return existing.endpoint_key() == wanted.endpoint_key()
+def same_server(existing: ServerSpec, entry: Connector) -> bool:
+    return existing.endpoint_key() == ServerSpec.from_dict(entry.id, build_server_dict(entry, [])).endpoint_key()
 
 
 def install_connector(entry: Connector, workspace: Path, *, scope: str = "user", name: str = "",
@@ -303,7 +352,10 @@ def install_connector(entry: Connector, workspace: Path, *, scope: str = "user",
     existing = config.load_specs().get(name)
     adding_client = False
     if existing is not None:
-        if not _same_endpoint(existing, ServerSpec.from_dict(name, build_server_dict(entry, []), scope)):
+        if not same_server(existing, entry):
+            if entry.registry and entry.registry == existing.registry:
+                return InstallResult(False, f"'{name}' is already installed in another version. To change it, remove it first: "
+                                            f"/marketplace remove {name}", name)
             return InstallResult(False, f"A different server named '{name}' already exists. "
                                         f"Use --name to pick another name or remove it first.", name)
         # installed before Axon asked for the OAuth client, or a new client was given now: add it to that copy
@@ -316,9 +368,12 @@ def install_connector(entry: Connector, workspace: Path, *, scope: str = "user",
     if not entry.usable:
         return InstallResult(False, f"{entry.name} cannot be used from Axon yet. {entry.setup.reason} More: {entry.setup.docs_url}", name)
 
-    values, missing, fresh = collect_env(entry, given, prompt, workspace)
+    try:
+        values, missing, fresh = collect_env(entry, given, prompt, workspace)
+    except ValueError as e:
+        return InstallResult(False, str(e), name)
     if missing:
-        hint = "Pass them with --env NAME=VALUE or export them first."
+        hint = "Pass them with --env NAME=VALUE" + ("." if entry.registry else " or export them first.")
         return InstallResult(False, f"Missing required value(s): {', '.join(missing)}. {hint}", name)
 
     raw = build_server_dict(entry, list(values), values)
@@ -333,7 +388,7 @@ def install_connector(entry: Connector, workspace: Path, *, scope: str = "user",
     changes = Changes()
     done = InstallResult(True, "", name)
     try:
-        in_env = {v.name: values[v.name] for v in entry.env_vars if v.target == "env" and v.name in values}
+        in_env = {v.stored or v.name: values[v.name] for v in entry.env_vars if v.target == "env" and v.name in values}
         changes.then(_export_for_check(in_env))
         changes.then((lambda: config.save_spec(ServerSpec.from_dict(name, before, scope), scope)) if before is not None
                      else (lambda: config.remove_server(name, scope)))
@@ -343,6 +398,11 @@ def install_connector(entry: Connector, workspace: Path, *, scope: str = "user",
             choice = mcp_state.project_choice(workspace, name)
             changes.then(lambda: mcp_state.set_project_choice(workspace, name, choice))
             mcp_state.set_project_choice(workspace, name, "approved")
+        if spec.oauth.get("clientId"):
+            changes.then(TokenStore().undo(endpoint_key(spec)))
+            drop_other_client(spec)
+            if shared_sign_in.reuse(spec, workspace):
+                done.shared = True
         done.message = (f"Added your OAuth client to '{name}' in {done.path}." if adding_client
                         else f"Installed '{name}' in {done.path}.")
         if check:
@@ -350,7 +410,7 @@ def install_connector(entry: Connector, workspace: Path, *, scope: str = "user",
         else:
             done.message += " Health check skipped."
         if done.ok or keep:
-            new = [n for n in fresh if n in in_env]
+            new = [n for v in entry.env_vars if v.name in fresh and (n := v.stored or v.name) in in_env]
             changes.then(_env_file_state(new))
             done.saved_env = save_secrets(in_env, new)
             secret = next((values[v.name] for v in client_vars if v.target == "client_secret" and v.name in values), "")
@@ -363,9 +423,8 @@ def install_connector(entry: Connector, workspace: Path, *, scope: str = "user",
         changes.undo()
         raise
     if done.ok:
-        if entry.setup is not None and not done.needs_login:
-            done.needs_login = True
-            done.message += f" It lists its tools without a sign-in, but using them needs one: /mcp login {name}"
+        if not check and sign_in_missing(spec):
+            _needs_sign_in(done)
     elif keep:
         done.changes = changes
     else:
@@ -379,17 +438,22 @@ def _health_check(entry: Connector, spec: ServerSpec, result: InstallResult, kee
                   health_check: HealthCheck, workspace: Path) -> None:
     """Connect once and write the outcome into ``result``."""
     health = health_check(spec, workspace, timeout)
-    result.tools = health.tools
-    if health.status == "connected":
-        result.message += f" Connected: {len(health.tools)} tool(s) discovered."
-    elif health.status == "needs-auth":
-        result.needs_login = True
-        result.message += f" Sign in to finish: /mcp login {spec.name}"
+    if health.status == "needs-auth" or (health.status == "connected" and sign_in_missing(spec)):
+        _needs_sign_in(result)
+    elif health.status == "connected":
+        result.tools = health.tools
+        shared = " It uses the sign-in you already have." if result.shared else ""
+        result.message += f"{shared} Connected: {len(health.tools)} tool(s) discovered." + (f" But {health.error}" if health.error else "")
     else:
         result.ok = False
         result.message = friendly_error(entry, health)
         if keep:
             result.message += " The config was kept (--keep); fix the problem and run /mcp reconnect " + spec.name + "."
+
+
+def _needs_sign_in(result: InstallResult) -> None:
+    result.needs_login = True
+    result.message += f" Sign-in needed: run {login_command(result.name)}"
 
 
 def remove_connector(name: str, workspace: Path, scope: str | None = None) -> InstallResult:

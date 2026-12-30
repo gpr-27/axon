@@ -153,6 +153,7 @@ class ServerSpec:
     approval: str = "approved"               # approved | pending | rejected (project .mcp.json servers)
     managed: bool = False                    # provided by the organization (managed settings / managed-mcp.json)
     disabled_by: str = ""                    # "" | "file" | "project" (where the off switch lives)
+    registry: str = ""                       # its name in the public MCP registry, when it was installed from there
 
     @classmethod
     def from_dict(cls, name: str, raw: dict[str, Any], scope: str = "user",
@@ -211,6 +212,7 @@ class ServerSpec:
             pin_tools=bool(raw.get("pinTools", raw.get("pin_tools", False))),
             timeout_explicit=explicit and timeout > 0,
             disabled_by="file" if raw.get("disabled") else "",
+            registry=str(raw.get("registry") or ""),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -239,6 +241,8 @@ class ServerSpec:
             out["deniedTools"] = list(self.deny_tools)
         if self.pin_tools:
             out["pinTools"] = True
+        if self.registry:
+            out["registry"] = self.registry
         if self.timeout != DEFAULT_TIMEOUT or self.timeout_explicit:
             out["timeout"] = self.timeout
         if self.disabled and self.disabled_by != "project":
@@ -294,7 +298,7 @@ class ServerSpec:
             headers_helper=self.headers_helper, oauth=dict(self.oauth), always_load=self.always_load,
             allow_tools=list(self.allow_tools), deny_tools=list(self.deny_tools), pin_tools=self.pin_tools,
             timeout_explicit=self.timeout_explicit, approval=self.approval, managed=self.managed,
-            disabled_by=self.disabled_by,
+            disabled_by=self.disabled_by, registry=self.registry,
         )
         return out
 

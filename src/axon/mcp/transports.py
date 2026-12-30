@@ -7,6 +7,7 @@ message; ``close()`` releases every resource. Transports never interpret message
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -58,10 +59,32 @@ def missing_variable_hint(said: str, passed: dict[str, str]) -> str:
 class TransportError(Exception):
     """Raised when a message cannot be delivered."""
 
-    def __init__(self, message: str, status: int | None = None, headers: dict[str, str] | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, headers: dict[str, str] | None = None,
+                 body: str = "") -> None:
         super().__init__(message)
         self.status = status
         self.headers = headers or {}        # response headers (e.g. WWW-Authenticate) when there were any
+        self.body = body                    # the start of the answer, when there was one
+
+    def rpc_error(self) -> dict[str, Any]:
+        """The JSON-RPC error that came with an HTTP error status, or {}."""
+        try:
+            data = json.loads(self.body)
+        except ValueError:
+            return {}
+        error = data.get("error") if isinstance(data, dict) else None
+        return error if isinstance(error, dict) else {}
+
+    def reason(self) -> str:
+        """Why the server says it refused: the message of a JSON error, or a short line of plain text."""
+        try:
+            data = json.loads(self.body)
+        except ValueError:
+            return "" if "<" in self.body else " ".join(self.body.split())[:200]
+        error = data.get("error") if isinstance(data, dict) else None
+        found = error.get("message") if isinstance(error, dict) else \
+            (data.get("error_description") or data.get("message") or error) if isinstance(data, dict) else ""
+        return " ".join(found.split())[:200] if isinstance(found, str) else ""
 
 
 class ResponseTooLarge(TransportError):
@@ -76,6 +99,24 @@ def log_path_for(name: str) -> Path:
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name) or "server"
     from axon.storage import logs_dir
     return logs_dir() / f"mcp-{safe}.log"
+
+
+PROTOCOL_KEY = "io.modelcontextprotocol/protocolVersion"      # in the _meta of a request that carries its own version
+
+
+def _request_headers(message: dict[str, Any]) -> dict[str, str]:
+    """The headers protocol 2026-07-28 wants beside a request that names its version itself (nothing for any other)."""
+    params = message.get("params") or {}
+    version = (params.get("_meta") or {}).get(PROTOCOL_KEY)
+    if not version:
+        return {}
+    # shortcut: arguments a tool marks with x-mcp-header are not copied here, needed once a server that asks for approvals has any
+    headers = {"MCP-Protocol-Version": version, "Mcp-Method": message["method"]}
+    name = params.get("name") or params.get("uri")
+    if name:
+        plain = name.isascii() and name.isprintable() and name == name.strip() and not name.startswith("=?base64?")
+        headers["Mcp-Name"] = name if plain else f"=?base64?{base64.b64encode(name.encode()).decode()}?="
+    return headers
 
 
 def _dispatch(payload: Any, on_message: OnMessage) -> None:
@@ -488,7 +529,7 @@ class StreamableHTTPTransport(Transport):
         self.protocol_version = version
 
     def _post(self, message: dict[str, Any]) -> httpx.Response:
-        headers = self._headers("application/json, text/event-stream")
+        headers = {**self._headers("application/json, text/event-stream"), **_request_headers(message)}
         headers["Content-Type"] = "application/json"
         body = json.dumps(message, ensure_ascii=False).encode("utf-8")
         try:
@@ -519,12 +560,12 @@ class StreamableHTTPTransport(Transport):
             raise SessionExpired("MCP session expired", status=404)
         if resp.status_code >= 400:
             try:
-                detail = resp.read().decode("utf-8", "replace")[:300]
+                detail = _read_bounded(resp).decode("utf-8", "replace")
             except Exception:
                 detail = ""
             resp.close()
-            raise TransportError(f"HTTP {resp.status_code} from {self.url}: {detail}".strip(),
-                                 status=resp.status_code, headers=dict(resp.headers))
+            raise TransportError(f"HTTP {resp.status_code} from {self.url}: {detail[:300]}".strip(),
+                                 status=resp.status_code, headers=dict(resp.headers), body=detail)
         ctype = resp.headers.get("content-type", "").lower()
         on_message = self._on_message
 

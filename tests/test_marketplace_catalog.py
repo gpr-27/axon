@@ -30,8 +30,11 @@ def test_connector_ids_are_unique() -> None:
 
 
 def test_http_and_sse_connectors_use_https() -> None:
+    ids = {raw["id"] for raw in raw_connectors()}
     for raw in raw_connectors():
-        if raw["transport"] in ("http", "sse"):
+        if "includes" in raw:                       # a set has no address of its own
+            assert set(raw["includes"]) <= ids, raw["id"]
+        elif raw["transport"] in ("http", "sse"):
             assert raw["url"].startswith("https://"), raw["id"]
         else:
             assert raw["command"], raw["id"]

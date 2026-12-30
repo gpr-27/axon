@@ -144,6 +144,7 @@ def _plain(lines: list[str]) -> str:
         if not line or re.match(r"^(Installing|Removing)\b.*\.\.\.$", line):
             continue
         for sentence in re.split(r"(?<=[.!?])\s+", line):
+            sentence = re.sub(r"(?:axon |/)mcp login (\S+)$", r"axon mcp login \1 in a terminal", sentence)       # no button for this
             if re.search(r"(?:^|\s)--[a-z]|(?:^|\s)/(?:mcp|marketplace|plugin)\b|\bexport them\b", sentence):
                 continue
             kept.append(sentence)

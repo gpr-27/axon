@@ -16,20 +16,22 @@ servers started on your machine) and status.
 
 ## Using it
 
-Run `/marketplace` in a terminal to open the browser. Type `c`, `s` or `p` to change tab, `y` or `d` for
-Yours or Discover, `/text` to search, `g <category>` to filter, `f` to show only free entries,
-`i <id>` to install, `r <id>` to remove, `v <id>` for details, `a` to add a custom connector, `n` to
-create a skill or plugin, and `q` to leave.
+Run `/marketplace` in a terminal to open the browser. `←` `→` change the tab, `y` switches between Yours and Discover, `/`
+filters as you type, `Enter` opens an entry with its details and what you can do with it, `Esc` goes back and `q` leaves. The
+category, "free only" and the actions for the whole list (search the [public registry](#the-public-registry), add a custom connector,
+status, automation, export, import) are rows at the end of the list.
 
 Without a terminal (scripts, `axon -p`, CI) every command is non-interactive and prints plain text.
 
 ```text
 /marketplace list [connectors|skills|plugins] [--installed|--discover] [--free] [--category C]
                   [--sort name|category|installed|tokens|updates] [--json]
-/marketplace search <words> [--tab skills] [--category C] [--sort ...]
+/marketplace search <words> [--tab skills] [--category C] [--sort ...]     connectors: the public registry too
 /marketplace info <id>
 /marketplace categories [tab]
 /marketplace install <id> [--scope user|project|local] [--env NAME=VALUE] [--keep] [--no-check] [--timeout 20]
+/marketplace install google-workspace [gmail google-drive ...]     several connectors, one setup and one sign-in
+/marketplace install <publisher/name> [--name N] [--yes]     a server of the public registry
 /marketplace remove <id>          /marketplace enable <id>          /marketplace disable <id>
 /marketplace add <https://url | command args> --name <name> [--transport http|sse]     a connector
 /marketplace add <git url | owner/repo | path> [--marketplace]     your own marketplace (plugins and/or skills)
@@ -73,9 +75,68 @@ installed](#controlling-what-is-installed); the automatic behaviour is under [Au
    change with `--timeout`), so an install never hangs.
 4. If the server cannot be reached, the message says which URL or command failed and the config
    is rolled back. Pass `--keep` to keep the entry anyway. Otherwise nothing you typed is kept.
-5. Servers that use OAuth finish installing and tell you to run `/mcp login <id>`.
+5. Servers that need a sign-in finish installing and say `Sign-in needed` with the command to run
+   (`/mcp login <id>`, or `axon mcp login <id>` in a shell). They are shown as connected only once that sign-in works,
+   also when the server lists its tools for anyone.
 
 `remove` deletes the entry from your config files and its stored sign-in; keys stay in `~/.axon/.env`.
+
+### The public registry
+
+`/marketplace search <words>` also looks in the [official MCP registry](https://registry.modelcontextprotocol.io), where thousands
+of servers are published. In the browser, "Search the public registry" does the same for the words of your filter. Anyone can
+publish there and Axon has not checked any of it, so every result is marked "public registry, not checked by Axon".
+
+```text
+/marketplace search weather
+/marketplace info io.github.someone/weather
+/marketplace install io.github.someone/weather
+```
+
+* Before anything happens Axon shows the publisher, the exact address or command, and the values the server wants, and asks you. A
+  script has to add `--yes`; without a terminal and without it nothing is installed. The registry makes sure that a publisher owns the
+  GitHub account or the domain in its name. That tells you who it is, not that the server is safe.
+* A server gets only the keys you give it yourself, typed at the install or with `--env NAME=VALUE`. A key you already have in your
+  environment or in `~/.axon/.env` is not used, even when the server asks for it by name. What you enter is kept in that file as
+  `MCP_<CONNECTOR>__<NAME>`; change it, or add an optional one later, with `/marketplace env <connector> NAME=VALUE`.
+* The connector gets the server's short name (`weather`). If that is the name of a connector in Axon's catalog, the publisher is put
+  in front (`someone-github`). If you have another connector with that name, nothing is replaced: pick a name with `--name`.
+* Axon installs `https` addresses, and packages from npm, PyPI and the public container registries in the version the entry names. It
+  starts them with `npx`, `uvx` or `docker`, which must be on your computer. It does not update them: for a newer version, remove the
+  connector and install it again. An entry that wants more, such as a folder of yours in a container, another package index or a
+  variable that changes which program runs, is shown with the reason why it cannot be installed from here.
+* The registry looks for one word of at least 3 letters, in names only; Axon matches your other words itself. It knows no prices or
+  categories, so with `--free`, `--category` or `--installed` only Axon's catalog is searched. Without a network the catalog
+  still is.
+
+### Google Workspace
+
+`/marketplace install google-workspace` connects Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Chat and Contacts, or the
+ones you pick, with one OAuth client and one sign-in:
+
+1. Create the client in Google Cloud. `/marketplace info google-workspace` lists the steps and the address. It must be of type
+   Desktop app with "Use this client for an AI-powered agent" selected; without that Google refuses every call.
+2. Run the install. Where it asks for the client ID, enter the path of the JSON file Google offers (`client_secret_....json`; it is
+   only read), or type the ID and then the secret. In a script: `--env GOOGLE_MCP_CLIENT_ID=<ID or path>`.
+3. Your browser opens once. Allow what Axon may use. A connector whose permissions you leave out stays signed out and says which
+   ones are missing; the others work.
+
+After the sign-in Axon calls one harmless, read-only tool where a service has one (Gmail: the list of labels), because Google
+lists its tools for anyone. So "connected" means that a call really worked, and a missing setup step is named at once.
+
+* Each connector keeps its own copy of the sign-in and renews it by itself. `/mcp logout <name>` or removing one leaves the others
+  signed in; signing out of the last one ends the sign-in at Google.
+* `/mcp login google-workspace` signs in to all of them again, for example to give more permissions. `/mcp login gmail` offers to
+  include the others that need a sign-in.
+* Installing one Google connector on its own works as before. When another one is already signed in with every permission it needs,
+  it uses that sign-in and no browser opens.
+* Google asks for your approval before some calls: a mail to someone else, an event with guests, moving something to the trash. The
+  question comes after Axon's own permission prompt and offers what Google allows for that call, such as once, always for these
+  recipients, or not at all. "Always" is kept by Google, for 90 days: <https://studio.workspace.google.com/settings>. A `-p` run
+  cannot ask you, so such a call stops there and says so.
+* Google ends a sign-in after 7 days when the project's audience is "External" and its status is still "Testing". Sign in again, or
+  publish the app in the project's audience settings.
+* Sending in Google Chat also needs a Chat app in the same project: `/marketplace info google-chat`.
 
 ## Controlling what is installed
 
@@ -111,12 +172,13 @@ by the next prompt.
 **status** prints one table with a row for every connector, skill and plugin: whether it is enabled,
 whether it is connected, how many tools it offers, the last error and the scope it lives in. Inside a
 session the connected and tools columns come from the live connections. Outside a session nothing is
-running, so they show `-`; add `--check` to connect to every enabled connector once (with a time limit).
+running, so they show `-`, or `no` with the command to run when a sign-in is missing; add `--check` to connect to
+every enabled connector once (with a time limit; servers of a project's `.mcp.json` that you have not approved are not started).
 `--json` prints the same rows as JSON. The built-in skills are left out unless you add `--all`.
 
 **test** connects once, lists the tools and tells you how long it took. A failed test records the error
 (shown by `status`) but is not counted as a failed connection for [auto-disable](#automation). For a
-server that needs you to sign in it says `/mcp login <id>`.
+server that needs you to sign in it names the command.
 
 **env** sets variables and keys of a connector. A name that looks like a secret (`KEY`, `TOKEN`,
 `SECRET`, `PASSWORD`, ...) is saved in `~/.axon/.env` with owner-only permissions, and the connector config
@@ -253,9 +315,9 @@ out of date: if a server moved, `install` shows the connection error and rolls b
 
 Some OAuth servers do not accept automatic client registration, so signing in needs a client ID of your own
 (`/mcp add ... --client-id ID`). This applies to the Google Workspace servers (`gmail`, `google-calendar`,
-`google-drive`, `google-docs`, `google-sheets`, `google-slides`; Google lists them as a Developer Preview and
-each one has its own endpoint and tools) and to `slack` (needs a Slack app that is directory-published or
-internal, plus workspace admin approval). Each entry's `free_note` says what is needed.
+`google-drive`, `google-docs`, `google-sheets`, `google-slides`, `google-tasks`, `google-chat`, `google-contacts`; each
+one has its own endpoint and tools, and [`google-workspace`](#google-workspace) sets them up together) and to `slack` (needs a Slack app that is directory-published or
+internal, plus workspace admin approval). `/marketplace info <id>` lists the steps.
 
 Skills in the catalog are downloaded as a whole folder (see "Skills installed from the marketplace" in
 [extending.md](extending.md)). Catalog plugins are fetched from their git source, at the pinned commit, into the plugins folder.

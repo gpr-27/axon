@@ -214,7 +214,10 @@ class Selector:
         if self.filter_fn is not None:
             self.items = list(self.filter_fn(self.query))
         elif self.query:
-            self.items = [it for it in self._base if it.matches(self.query)]
+            found = [it for it in self._base if it.matches(self.query)]
+            words, groups = self.query.lower().split(), list(dict.fromkeys(it.group for it in found))
+            # within each group, what has the words in its name comes before what only mentions them
+            self.items = sorted(found, key=lambda it: (groups.index(it.group), not all(w in it.label.lower() for w in words)))
         else:
             self.items = list(self._base)
         if not keep_index:

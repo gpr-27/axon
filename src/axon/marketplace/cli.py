@@ -5,7 +5,10 @@ skills and plugins.
     marketplace list [connectors|skills|plugins] [--installed|--discover] [--free] [--category C] [--json]
     marketplace search <words> [--tab T] [--free] [--category C] [--sort name|category|installed|tokens|updates]
     marketplace info <id>            marketplace categories [tab]
+    marketplace install <publisher/name> [--name N] [--yes]    a server of the public MCP registry that search showed:
+                                     not checked by Axon, so it shows what it runs and asks first
     marketplace install <id> [--scope user|project|local] [--env NAME=VALUE] [--keep] [--no-check] [--timeout S]
+    marketplace install google-workspace [gmail google-drive ...]    several connectors, one setup and one sign-in
     marketplace remove <id>          marketplace enable <id>      marketplace disable <id>
     marketplace add <url|command> --name N [--transport http|sse]    (custom connector)
     marketplace add <git url|owner/repo|path>     add your own marketplace: plugins and/or skill folders
@@ -32,25 +35,30 @@ With no arguments, a terminal gets an interactive browser and anything else gets
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import getpass
 import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
-from axon.marketplace import catalog, control, control_cli, installer, plugin_tools, skill_tools, updates
+from axon.marketplace import catalog, control, control_cli, installer, plugin_tools, registry, skill_tools, updates
 from axon.marketplace.catalog import Connector, EnvVar, PluginEntry, SkillEntry
 from axon.marketplace.render import (
     Row, category_lines, discover_lines, info_lines, setup_lines, yours_lines,
 )
+from axon.mcp.oauth import sign_in_missing, sign_in_needed
+from axon.mcp.state import login_command
 
 VALUE_OPTIONS = {
     "scope", "tab", "category", "env", "timeout", "name", "transport", "description",
     "trigger", "instructions", "instructions-file", "script", "unset", "from", "sort",
 }
 SORTS = ("name", "category", "installed", "tokens", "updates")
+PUBLIC_SHOWN = 20         # servers of the public registry in the text list; a common word finds a hundred
 TAB_ALIASES = {
     "connector": "connectors", "connectors": "connectors", "mcp": "connectors",
     "skill": "skills", "skills": "skills",
@@ -163,7 +171,8 @@ class Marketplace:
 
     def installed_ids(self, tab: str) -> set[str]:
         if tab == "connectors":
-            return set(self.connector_specs())
+            mine = set(self.connector_specs())
+            return mine | {e.id for e in self.entries(tab) if e.includes and mine.issuperset(e.includes)}
         if tab == "skills":
             return set(skill_tools.installed_skills(self.workspace))
         plugins = plugin_tools.installed_plugins(self.workspace)
@@ -173,6 +182,12 @@ class Marketplace:
     def connector_specs(self) -> dict[str, Any]:
         specs = installer.installed_names(self.workspace)
         return {name: spec for name, spec in specs.items() if spec.scope != "plugin"}
+
+    def members(self, name: str) -> list[str]:
+        """The installed connectors of a set such as google-workspace; nothing for every other name."""
+        specs = self.connector_specs()
+        entry = None if name in specs else catalog.find_entry(self.entries("connectors"), name)
+        return [i for i in entry.includes if i in specs] if entry else []
 
     def can_ask(self) -> bool:
         return self.ask_line is not None
@@ -194,6 +209,11 @@ class Marketplace:
             "help": self.cmd_help,
         }
         handler = handlers.get(verb)
+        members = self.members(rest[0]) if rest and handler in (self.cmd_remove, self.cmd_enable, self.cmd_disable) else []
+        for member in members:
+            handler(args, [member])
+        if members:
+            return self.outcome
         if handler is not None:
             return handler(args, rest)
         control_handler = control_cli.HANDLERS.get(verb)
@@ -207,11 +227,11 @@ class Marketplace:
 
     # ── rows ─────────────────────────────────────────────────────────────────
     def rows_for(self, tab: str, entries: list[Any]) -> list[Row]:
+        if entries and getattr(entries[0], "registry", ""):       # another server may have the name one of these would get
+            specs = self.connector_specs()
+            return [self._row(tab, e, e.id in specs and installer.same_server(specs[e.id], e)) for e in entries]
         installed = self.installed_ids(tab)
-        rows = []
-        for entry in entries:
-            rows.append(self._row(tab, entry, entry.id in installed))
-        return rows
+        return [self._row(tab, e, e.id in installed) for e in entries]
 
     def _row(self, tab: str, entry: Any, installed: bool) -> Row:
         row = Row(id=entry.id, name=entry.name, publisher=entry.publisher, description=entry.description,
@@ -227,6 +247,7 @@ class Marketplace:
         elif tab == "plugins" and installed:
             row.update = self.plugin_has_update(entry)
         if tab == "connectors":
+            row.id = entry.registry or entry.id
             row.type_label = entry.type_label
             row.note = entry.free_note
         return row
@@ -280,7 +301,7 @@ class Marketplace:
             entry = known.get(name)
             type_label = "Local" if spec.type == "stdio" else "Web"
             title = entry.name if entry else name
-            status = "disabled" if spec.disabled else "enabled"
+            status = "disabled" if spec.disabled else sign_in_needed(name) if sign_in_missing(spec.resolved()) else "enabled"
             rows.append(Row(id=name, name=title, publisher="", description="", category="",
                             type_label=type_label, status=status))
         return rows
@@ -302,9 +323,41 @@ class Marketplace:
         tab, words = self.tab_from(args, rest)
         if not words:
             return self.fail("usage: /marketplace search <words> [--tab connectors|skills|plugins]")
-        return self.show_tab(tab, args, " ".join(words))
+        query = " ".join(words)
+        if tab != "connectors" or args.flags & {"free", "installed", "yours"} or args.option("category"):
+            return self.show_tab(tab, args, query)            # what the public registry does not know about its servers
+        as_json = "json" in args.flags
+        if not as_json and self.show_tab(tab, args, query).code:
+            return self.outcome
+        found: list[Connector] = []
+        more, problem = False, ""
+        try:
+            found, more = self.search_public(query)
+        except registry.RegistryError as e:
+            problem = str(e)
+        if as_json:
+            if problem:
+                print(f"  {problem}", file=sys.stderr)        # the list on stdout stays JSON
+            return self.show_tab(tab, args, query, found)
+        self.say(self.public_lines(found, more) if not problem else f"  {problem}")
+        return self.outcome
 
-    def show_tab(self, tab: str, args: Args, query: str) -> Outcome:
+    def search_public(self, query: str) -> tuple[list[Connector], bool]:
+        if not self.can_ask():
+            return registry.search(query)
+        from axon.ui.menus import run_with_spinner
+        return run_with_spinner("Searching the public registry...", lambda: registry.search(query))
+
+    def public_lines(self, found: list[Connector], more: bool) -> list[str]:
+        lines = discover_lines("connectors", self.rows_for("connectors", found[:PUBLIC_SHOWN]), len(found), hint=False,
+                               title=registry.MARK[0].upper() + registry.MARK[1:])
+        if more or len(found) > PUBLIC_SHOWN:
+            lines.insert(-1, "  There are more: a longer or second word narrows it down.")
+        if found:
+            lines.insert(-1, "  /marketplace install <publisher/name> shows what one runs and asks for, and asks you first.")
+        return lines
+
+    def show_tab(self, tab: str, args: Args, query: str, public: list[Connector] | None = None) -> Outcome:
         entries = self.entries(tab)
         installed = self.installed_ids(tab)
         wants_yours = "installed" in args.flags or "yours" in args.flags
@@ -317,7 +370,7 @@ class Marketplace:
             return self.fail(f"--sort must be one of: {', '.join(SORTS)}")
         shown = self.sorted_entries(tab, shown, sort, installed)
         if "json" in args.flags:
-            self.say(json.dumps([dataclasses.asdict(e) for e in shown], indent=2))
+            self.say(json.dumps([dataclasses.asdict(e) for e in [*shown, *(public or [])]], indent=2))
             return self.outcome
         if wants_yours:
             self.say(yours_lines(tab, self._filter_yours(tab, shown)))
@@ -368,14 +421,23 @@ class Marketplace:
             return None
         return hits[0] if hits else None
 
+    def is_public(self, args: Args, name: str) -> bool:
+        """Does this name a server of the public registry (publisher/name)?"""
+        return registry.is_full_name(name) and self.tab_from(args, [])[0] == "connectors"
+
     def cmd_info(self, args: Args, rest: list[str]) -> Outcome:
         if not rest:
             return self.fail("usage: /marketplace info <id>")
         found = self.find(args, rest[0])
+        if found is None and self.is_public(args, rest[0]):
+            try:
+                found = "connectors", registry.lookup(rest[0], args.option("name"))
+            except registry.RegistryError as e:
+                return self.fail(str(e))
         if found is None:
             return self.info_for_installed(rest[0])
         tab, entry = found
-        row = self._row(tab, entry, entry.id in self.installed_ids(tab))
+        row = self.rows_for(tab, [entry])[0]
         self.say(info_lines(row, self.extra_facts(tab, entry)))
         if tab == "connectors":
             self.say(setup_lines(entry.setup))
@@ -398,6 +460,8 @@ class Marketplace:
         lines = ["", "  Installed:", f"    scope     {spec.scope}   ({spec.source or 'managed'})",
                  f"    target    {spec.describe_target()}", f"    enabled   {'no' if spec.disabled else 'yes'}",
                  f"    timeout   {spec.timeout:g}s"]
+        if not spec.disabled and sign_in_missing(spec.resolved()):
+            lines.append(f"    status    {sign_in_needed(name)}")
         if spec.env:
             lines.append("    env       " + ", ".join(sorted(spec.env)))
         for kind, rule, _source in control.tool_policies(self.workspace, name, self.permissions):
@@ -420,13 +484,17 @@ class Marketplace:
 
     def _connector_facts(self, entry: Connector) -> list[tuple[str, str]]:
         target = entry.url if entry.remote else " ".join([entry.command] + entry.args)
-        facts = [("transport", entry.transport), ("target", target), ("auth", entry.auth),
+        facts = [("installs", ", ".join(entry.includes)), ("transport", entry.transport), ("target", target), ("auth", entry.auth),
                  ("cost", entry.free_note or ("free" if entry.free else ""))]
+        if entry.registry:
+            facts = [("connects to" if entry.remote else "runs", registry.runs(entry)), ("installs as", entry.id if entry.usable else "")]
         for var in entry.env_vars:
             if var.target != "env":           # listed with the setup steps
                 continue
             need = "required" if var.required else "optional"
             facts.append(("needs", f"{var.name} ({need}) {var.help}".strip()))
+        if not all(entry.asks_for(var) for var in entry.env_vars):
+            facts.append(("", f"Optional ones: --env NAME=VALUE with the install, or later /marketplace env {entry.id} NAME=VALUE"))
         return facts
 
     # ── install ──────────────────────────────────────────────────────────────
@@ -434,14 +502,36 @@ class Marketplace:
         if not rest:
             return self.fail("usage: /marketplace install <id>")
         found = self.find(args, rest[0])
+        if found is None and self.is_public(args, rest[0]):
+            return self.install_public(rest[0], args)
         if found is None:
             return self.fail(f"nothing called '{rest[0]}' in the catalog. Try: /marketplace search {rest[0]}")
         tab, entry = found
+        if tab == "connectors" and entry.includes:
+            return self.install_set(entry, args, rest[1:])
         if tab == "connectors":
             return self.install_connector(entry, args)
         if tab == "skills":
             return self.install_skill(entry, args)
         return self.install_plugin(entry, args)
+
+    def install_public(self, full: str, args: Args) -> Outcome:
+        """A server of the public registry: show what it runs, who published it and what it wants, then ask."""
+        try:
+            entry = registry.lookup(full, args.option("name"))
+        except registry.RegistryError as e:
+            return self.fail(str(e))
+        row = self.rows_for("connectors", [entry])[0]
+        self.say(info_lines(row, self.extra_facts("connectors", entry)))
+        if not entry.usable:
+            return self.fail(f"{entry.name} cannot be installed from here. {entry.setup.reason}")
+        if not row.installed and "yes" not in args.flags:
+            if not self.can_ask():
+                return self.fail("Nothing was installed. Axon has not checked this server: add --yes to install it as shown above.")
+            if not self.confirm(registry.question(entry)):
+                self.say("  Cancelled. Nothing was installed.")
+                return self.outcome
+        return self.install_connector(entry, args)
 
     def secret_prompt(self, var: EnvVar) -> str:
         ask = self.ask_secret if var.secret else self.ask_line
@@ -453,16 +543,80 @@ class Marketplace:
         timeout = parse_timeout(args.option("timeout"))
         given = parse_env_options(args.option_list("env"))
         name = name or args.option("name")
-        if entry.setup is not None and (name or entry.id) not in self.connector_specs():
-            if not entry.setup.values or not all(given.get(v.name) for v in entry.setup.values):
-                self.say(setup_lines(entry.setup))
+        if (name or entry.id) not in self.connector_specs():
+            self.say_setup(entry, given)
         self.say(f"  Installing {entry.name}...")
         result = installer.install_connector(
             entry, self.workspace, scope=args.option("scope", "user"), name=name,
-            env=given, prompt=self.secret_prompt,
+            env=given, prompt=lambda var: self.secret_prompt(var) if entry.asks_for(var) else "",
             keep="keep" in args.flags, check="no-check" not in args.flags, timeout=timeout,
             health_check=self.health_check)
         return self.report_install(result)
+
+    def say_setup(self, entry: Connector, given: dict[str, str]) -> None:
+        """What to do before installing, unless every value it is about is known already."""
+        values = entry.setup.values if entry.setup else []
+        if not values or not all(installer.known_value(v, given, self.workspace) for v in values):
+            self.say(setup_lines(entry.setup))
+            if values and self.can_ask() and entry.setup.page() and self.confirm("Open the page of step 1 in your browser now?"):
+                self.open_page(entry.setup.page())
+
+    def open_page(self, url: str) -> None:
+        import webbrowser
+        with contextlib.suppress(Exception):          # the address stands in the text above
+            webbrowser.open(url)
+
+    def install_set(self, entry: Connector, args: Args, chosen: list[str], told: bool = False) -> Outcome:
+        """Several connectors of one provider: the client is entered once and one sign-in serves all of them."""
+        members = [m for i in entry.includes if (m := catalog.find_entry(self.entries("connectors"), i))]
+        unknown = [w for w in chosen if w not in entry.includes]
+        if unknown:
+            return self.fail(f"'{unknown[0]}' is not part of {entry.id}. Choose from: {', '.join(entry.includes)}")
+        given = parse_env_options(args.option_list("env"))
+        if not told:
+            self.say_setup(entry, given)
+        picked = [m for m in members if m.id in chosen] if chosen else self.pick(entry, members)
+        if not picked:
+            return self.fail("nothing was chosen, so nothing was installed.")
+        try:
+            values, missing, _fresh = installer.collect_env(entry, given, self.secret_prompt, self.workspace)
+        except ValueError as e:
+            return self.fail(str(e))
+        if missing:
+            return self.fail(f"Missing required value(s): {', '.join(missing)}. Pass them with --env NAME=VALUE.")
+        done = []
+        for member in picked:
+            result = installer.install_connector(member, self.workspace, scope=args.option("scope", "user"), env=values, check=False)
+            if not result.ok:
+                self.fail(f"{member.name}: {result.message}")
+                continue
+            self.say(f"  OK: Installed {member.name}." + (" It uses the sign-in you already have." if result.shared else ""))
+            done.append(result.name)
+        specs = self.connector_specs()
+        signed_out = [n for n in done if sign_in_missing(specs[n].resolved(self.workspace))]
+        if signed_out and self.can_ask() and "no-check" not in args.flags:
+            self.outcome.installed += [n for n in done if n not in signed_out]
+            self.sign_in(signed_out)            # connects them too
+            return self.outcome
+        self.outcome.installed += done
+        if signed_out:
+            self.say(f"      Sign-in needed, once for all of them: run {login_command(entry.id)}")
+        return self.outcome
+
+    def pick(self, entry: Connector, members: list[Connector]) -> list[Connector]:
+        if self.ask_line is None:
+            return members
+        from axon.mcp.commands import chosen_by_number
+        self.say([f"  {entry.name} connectors:"] + [f"    {number}. {m.name}" for number, m in enumerate(members, 1)])
+        return chosen_by_number(self.ask_line("  Install which? Numbers separated by spaces, Enter for all: "), members)
+
+    def sign_in(self, names: list[str]) -> None:
+        """What /mcp login does: in the running session, or on its own from a shell."""
+        from axon.mcp.commands import handle_mcp_command
+        if self.agent is not None:
+            handle_mcp_command(self.agent, "login " + " ".join(names))
+        else:
+            handle_mcp_command(SimpleNamespace(settings=SimpleNamespace(workspace=self.workspace)), ["login", *names])
 
     def report_install(self, result: installer.InstallResult) -> Outcome:
         if not result.ok:
@@ -803,5 +957,11 @@ def run_command(tokens: list[str], workspace: Path, *, interactive: bool | None 
 
 
 def main(argv: list[str]) -> int:
-    """``axon marketplace ...`` entry point."""
-    return run_command(list(argv), Path.cwd()).code
+    """``axon marketplace ...`` entry point: a shell, as for ``axon mcp``, so commands are named for a shell and a
+    project's servers wait for your approval."""
+    from axon.mcp import state
+    state.set_listing(True)
+    try:
+        return run_command(list(argv), Path.cwd()).code
+    finally:
+        state.set_listing(False)

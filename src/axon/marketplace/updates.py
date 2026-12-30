@@ -22,6 +22,7 @@ from typing import Callable
 from axon.commands.plugins import Plugin
 from axon.marketplace import catalog, installer, plugin_tools, skill_tools
 from axon.mcp.config import MCPConfig
+from axon.mcp.state import login_command
 from axon.storage import read_state, write_state
 
 STATE_NAME = "update-check"
@@ -315,7 +316,7 @@ def update_connector(workspace: Path, name: str, review: Callable[[list[str]], b
             return f"Updated connector '{name}'. It is switched off, so it was not checked."
         health = health_check(after, workspace, timeout)
         if health.status == "needs-auth":
-            return f"Updated connector '{name}'. Sign in to finish: /mcp login {name}"
+            return f"Updated connector '{name}'. Sign-in needed: run {login_command(name)}"
         if health.status != "connected":
             raise ValueError(f"{installer.friendly_error(entry, health)} The old address was put back.")
     except BaseException:

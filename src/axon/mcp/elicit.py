@@ -7,14 +7,18 @@ MCP elicitation in the terminal: a server can ask you for structured input mid-t
   the link.
 
 Dialogs only appear in an interactive session. In ``-p`` and SDK runs an ``Elicitation`` hook can still answer;
-without one the request is cancelled.
+without one the request is cancelled. The texts come from the server (and from mails and events of other people): they are
+shown without control characters, and nothing typed before the question appeared can answer it.
 """
 from __future__ import annotations
 
+import contextlib
+import re
 import sys
 import threading
+import time
 import webbrowser
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 _dialog_lock = threading.Lock()
 MAX_URL_CHARS = 8000   # Claude Code's cap on a URL passed to the system URL handler (escaped, 4x for specials)
@@ -26,11 +30,39 @@ def dialog_open() -> bool:
 
 def no_terminal_elicitation(server: str, params: dict[str, Any]) -> dict[str, Any]:
     """Nobody can answer here (``-p``, SDK): reached only when no Elicitation hook answered."""
-    return {"action": "cancel"}
+    return {"action": "cancel", "nobody": True}
 
 
 def _ask(prompt: str) -> str:
-    return input(prompt)
+    """One typed line. A terminal is read key by key: Ctrl-C then ends the question and not only the turn behind it."""
+    from axon import platform as plat
+    if not plat.is_interactive():
+        return input(prompt)
+    from axon.ui.fullscreen import Screen
+    return Screen.read_line(None, prompt)  # type: ignore[arg-type]  # it reads the line without the screen object
+
+
+@contextlib.contextmanager
+def _keyboard() -> Iterator[None]:
+    """The spinner and the box for the next message stop while the question is open, as for a permission prompt."""
+    from axon.ui import live_status
+    from axon.ui.in_flight import paused
+    from axon.ui.render import pause_spinners
+    with pause_spinners(), paused(), live_status.waiting("user", what="your answer"):
+        yield
+
+
+def _plain(text: Any) -> str:
+    """The server's words without anything that could move, hide or colour what stands on the screen."""
+    from axon.ui.approve import _clean
+    return _clean(text)
+
+
+def _pick(label: str, options: list[str], optional: bool) -> str | None:
+    """One of the options with the arrow keys: the option, "" for none of them, None when cancelled."""
+    from axon.ui.picker import choose
+    rows = [(" ".join(_plain(o).split()), o) for o in options]
+    return choose([*rows, *([("(leave empty)", "")] if optional else [])], title=label)
 
 
 def _coerce(field: dict[str, Any], raw: str) -> Any:
@@ -61,19 +93,25 @@ def terminal_elicitation(server: str, params: dict[str, Any], *, ask: Callable[[
                          opener: Callable[[str], Any] | None = None,
                          out: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Answer one ``elicitation/create`` request. Returns {"action": accept|decline|cancel, "content": {...}}."""
+    from axon import platform as plat
+    from axon.ui.approve import _SETTLE_SECONDS
+    live = ask is None and plat.is_interactive()          # a person at the keyboard, and not a test or a pipe
     ask = ask or _ask
     say = out or (lambda m: print(m, file=sys.stderr if not sys.stdout.isatty() else sys.stdout))
     mode = params.get("mode") or "form"
-    message = str(params.get("message") or "")
-    with _dialog_lock:
+    message = re.sub(r"\*\*(.+?)\*\*", r"\1", _plain(params.get("message") or ""))
+    with _dialog_lock, _keyboard() if live else contextlib.nullcontext():
         try:
             say(f"\n  MCP server '{server}' asks for input:")
-            if message:
-                say(f"  {message}")
+            for line in message.splitlines():
+                say(f"  {line.rstrip()}")
+            if live:                                      # what was typed for the next message must not answer this
+                time.sleep(_SETTLE_SECONDS)
+                plat.flush_input()
             if mode == "url":
                 url = str(params.get("url") or "")
-                say(f"  {url}")
-                if not url.startswith(("http://", "https://")):
+                say(f"  {_plain(url)}")
+                if not url.startswith(("http://", "https://")) or url != _plain(url):
                     return {"action": "decline"}
                 if _escaped_len(url) > MAX_URL_CHARS:
                     say("  (that link is too long to open from here; declining)")
@@ -94,11 +132,22 @@ def terminal_elicitation(server: str, params: dict[str, Any], *, ask: Callable[[
             content: dict[str, Any] = {}
             for key, field in (props or {}).items():
                 field = field if isinstance(field, dict) else {}
-                label = str(field.get("title") or key)
-                hint = f" ({field['description']})" if field.get("description") else ""
-                opts = f" [{'/'.join(str(e) for e in field['enum'])}]" if field.get("enum") else ""
+                label = " ".join(_plain(field.get("title") or key).split())
+                hint = f" ({' '.join(_plain(field['description']).split())})" if field.get("description") else ""
+                options = [str(e) for e in field.get("enum") or []]
+                opts = f" [{_plain('/'.join(options))}]" if options else ""
                 default = field.get("default")
-                suffix = f" [default: {default}]" if default is not None else ("" if key in required else " (optional)")
+                suffix = f" [default: {_plain(default)}]" if default is not None else ("" if key in required else " (optional)")
+                if options and live:
+                    picked = _pick(label + hint + suffix, options, key not in required)
+                    if picked is None:
+                        return {"action": "cancel"}
+                    if picked:
+                        content[key] = picked
+                        say(f"  {label} {_plain(picked)}")
+                    if len(props or {}) == 1:             # one choice is the whole answer: no second question about it
+                        return {"action": "accept", "content": content}
+                    continue
                 while True:
                     raw = ask(f"  {label}{hint}{opts}{suffix}: ").strip()
                     if raw.lower() in ("/cancel", "cancel"):
@@ -124,6 +173,36 @@ def terminal_elicitation(server: str, params: dict[str, Any], *, ask: Callable[[
             return {"action": "accept", "content": content}
         except (EOFError, KeyboardInterrupt):
             return {"action": "cancel"}
+        finally:
+            if live:
+                say("")                                       # what happens next is a block of its own
+
+
+def _choices(field: dict[str, Any]) -> dict[str, Any]:
+    """The fixed choices of a field: {what the server calls it: the value it wants back}."""
+    titled = [o for o in field.get("oneOf") or [] if isinstance(o, dict) and "const" in o]
+    values = [o["const"] for o in titled] or list(field.get("enum") or [])
+    names = [str(n) for n in ([o.get("title") or o["const"] for o in titled] or field.get("enumNames") or [])]
+    if len(names) != len(values) or len(set(names)) != len(names):      # two choices with one name: show the values
+        names = [str(v) for v in values]
+    return dict(zip(names, values))
+
+
+def _in_words(handler: Callable[[str, dict[str, Any]], dict[str, Any]], server: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Ask with the names of the choices ("Allow once") and answer with the values behind them ("ALLOW_ONCE")."""
+    schema = params.get("requestedSchema")
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(schema, dict) or not isinstance(props, dict):
+        return handler(server, params)
+    choices = {key: found for key, field in props.items() if isinstance(field, dict) and (found := _choices(field))}
+    shown = {key: {**field, "enum": list(choices[key])} if key in choices else field for key, field in props.items()}
+    for key, found in choices.items():
+        if "default" in shown[key]:
+            shown[key]["default"] = next((n for n, v in found.items() if v == shown[key]["default"]), None)
+    answer = handler(server, {**params, "requestedSchema": {**schema, "properties": shown}})
+    if isinstance(answer.get("content"), dict):
+        answer = {**answer, "content": {k: choices[k].get(str(v), v) if k in choices else v for k, v in answer["content"].items()}}
+    return answer
 
 
 def with_hooks(handler: Callable[[str, dict[str, Any]], dict[str, Any]]) -> Callable[[str, dict[str, Any]], dict[str, Any]]:
@@ -142,7 +221,7 @@ def with_hooks(handler: Callable[[str, dict[str, Any]], dict[str, Any]]) -> Call
             if pre.content is not None and answer["action"] == "accept":
                 answer["content"] = pre.content
         else:
-            answer = handler(server, params)
+            answer = _in_words(handler, server, params)
         post = fire("ElicitationResult", {**payload, "action": answer.get("action"), "content": answer.get("content")})
         if post is not None:
             if post.blocked:

@@ -62,7 +62,8 @@ as one of your own counts once, and the same name with different endpoints in se
 Each server spec accepts `type` (`stdio`, `http`, `sse`, `ws`; `streamable-http` is an alias for `http`),
 `command`, `args`, `env`, `cwd`, `url`, `headers`, `headersHelper`, `oauth`, `alwaysLoad`, `timeout` and
 `disabled`. An entry with a `url` and no `type` is read as `http`. An entry with `"type": "sdk"` is skipped
-(only an SDK host can register those).
+(only an SDK host can register those). `/marketplace` writes these entries for you: for the connectors in Axon's catalog and for any
+server of the [public MCP registry](marketplace.md#the-public-registry).
 
 ### Environment variables
 
@@ -98,7 +99,7 @@ retried as legacy SSE.
 ### Managing servers
 
 ```text
-axon mcp list                         health of every server (connects each one: Connected, Needs authentication, ...)
+axon mcp list                         health of every server (connects each one: Connected, Sign-in needed, ...)
 axon mcp get <name>                   scope, status, endpoint, headers, OAuth state, warnings
 axon mcp remove <name> [--scope S]    also deletes stored OAuth tokens; ambiguous names need --scope
 axon mcp login <name> [--no-browser]  OAuth sign-in    axon mcp logout <name>
@@ -115,7 +116,7 @@ axon mcp serve                        run Axon's own tools as an MCP server over
 /mcp prompts [server]      prompts; each one is also a slash command
 /mcp enable|disable|remove <name>     /mcp logs <name>     /mcp presets
 /mcp reconnect <name|all>  reconnect one server, or every server that failed or needs sign-in
-/mcp login|logout <name>   OAuth sign-in / clear stored authentication
+/mcp login|logout <name>   OAuth sign-in / clear stored authentication (google-workspace: all Google connectors at once)
 /mcp approve [name|all]    /mcp reject <name>    approve or reject .mcp.json servers
 /mcp import                import servers from other tools' configs
 /mcp test <name>           connect once and list the tools (health check)
@@ -155,13 +156,17 @@ a project server is recorded in the same state file, so the shared `.mcp.json` i
   environment has `CLAUDE_CODE_MCP_SERVER_NAME` / `CLAUDE_CODE_MCP_SERVER_URL` (and `AXON_MCP_SERVER_*`).
   Helpers from a project `.mcp.json` or a plugin run without credential-looking environment variables.
 * OAuth 2.0 (HTTP and SSE): a server that answers `401`/`403` with no configured `Authorization` shows
-  `Needs authentication`. Sign in with `/mcp login <name>` or `axon mcp login <name>`; Axon discovers the
+  `Sign-in needed`. So does a server that lists its tools for anyone but needs a sign-in to use them (one with an
+  `oauth.clientId`, or a marketplace connector with setup steps, such as Google's): it is never shown as connected
+  while there is no sign-in that works. When you are signed in and the server still refuses a call, the message says
+  so and gives the server's reason. Sign in with `/mcp login <name>` or `axon mcp login <name>`; Axon discovers the
   authorization server (RFC 9728 / RFC 8414), registers itself (Dynamic Client Registration) unless you
   gave `oauth.clientId`, runs the PKCE flow in your browser and refreshes the token automatically. Without a
   local browser (SSH, no display, `--no-browser`) it prints the URL and you paste the redirect URL back.
   `oauth` accepts `clientId`, `callbackPort` (redirect `http://localhost:PORT/callback`), `scopes` (one
   space-separated string; `offline_access` is added when the server supports it) and `authServerMetadataUrl`
-  (https only). Tokens go only to an https (or localhost) token endpoint. Headers configured for the server
+  (https only). Tokens go only to an https (or localhost) token endpoint, and a stored sign-in only back to the one that
+  issued it, whatever a project's file says. Headers configured for the server
   (except `Authorization`) are also sent on its sign-in requests, for gateways that require them.
 
 ### Time limits, output limits, reconnecting
@@ -214,9 +219,10 @@ refresh a server's tools; a failed refresh keeps the previous ones.
   (arguments split on whitespace; `key=value` also works). A server named `anthropic-skills` is hidden.
 * **Resources.** `@server:uri` in a prompt inlines the resource; the `@` menu lists them. MCP Apps UI
   resources (`ui://` or `text/html;profile=mcp-app`) are not offered.
-* **Elicitation.** In an interactive session a server can ask you for input (a form, or a link to open);
-  `-p` runs do not advertise the capability. `roots/list` answers with the project and every `--add-dir`
-  directory.
+* **Elicitation.** A server can ask you something during a call: a form, a choice, a link to open, or your approval, as
+  Google's tools do before a mail goes out. The question appears in the terminal or on the page, and the server finishes or drops
+  the call depending on your answer. In `-p` runs and scripts nobody can answer: unless an `Elicitation` hook does, the call stops
+  and says why. `roots/list` answers with the project and every `--add-dir` directory.
 
 ### Managed MCP and allow / deny lists
 
@@ -250,8 +256,9 @@ server on its first connection waits up to 10 seconds.
 ### Not implemented
 
 claude.ai connectors and Anthropic-hosted OAuth (account features), Claude Desktop/Remote Control/VS Code
-surfaces, MCP tasks and protocol revision 2026-07-28 (beta, flag-gated), the discovery cache, automatic
-backgrounding of long MCP calls, and `--channels` message pushing.
+surfaces, MCP tasks, the discovery cache, automatic backgrounding of long MCP calls, and `--channels` message pushing.
+Of protocol revision 2026-07-28 Axon uses the calls that wait for your answer (`input_required`), with servers that ask for them;
+it still connects with the handshake of 2025-11-25 and older, so a server that speaks only the new revision does not connect.
 
 ## Hooks
 
