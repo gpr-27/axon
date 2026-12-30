@@ -723,6 +723,7 @@ SESSION_ENTRIES: dict[str, str] = {
     "todos.json": "todo list", "exports": "/export files", "debug.log": "--debug log",
     "legacy": "files kept by relayout when names clashed",
     "README.md": "generated guide to this chat",
+    "chat.json": "the same facts as the guide, for programs",
     "children": "commands of this chat that are still running, so they can be stopped after a crash",
     "web-events.jsonl": "what the app showed, to show it again", "web-events-blobs": "large parts of web-events.jsonl",
     "agent_pins.json": "which version of a subagent this chat uses",

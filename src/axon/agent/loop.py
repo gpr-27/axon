@@ -2083,7 +2083,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                         for tu in tool_uses
                     ]
 
-            guide.note(self)
+            guide.note(self, mid_turn=True)
             batch_stop = self._hook_stop
             if not cut_by:          # nothing ran, so there is no batch to report
                 calls = []

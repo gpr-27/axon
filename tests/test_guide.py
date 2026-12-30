@@ -272,3 +272,66 @@ def test_an_update_of_a_long_chat_is_fast(home, tmp_path):
         took.append(time.perf_counter() - t)
     print(f"\nupdate of a 500-message chat: {sorted(took)[2] * 1000:.1f} ms")
     assert sorted(took)[0] < 0.2
+
+
+# ── chat.json ──
+
+def data(agent, sid) -> dict:
+    return json.loads((agent.session.session_dir / sid / "chat.json").read_text(encoding="utf-8"))
+
+
+def test_chat_json_holds_the_same_facts_in_a_set_order(home, tmp_path):
+    from axon.agent import attachments
+    from axon.features import memory_history
+    from axon.session.checkpoint import CheckpointManager
+    agent, sid = chat(tmp_path)
+    ws = agent.settings.workspace
+    folder = agent.session.session_dir / sid
+    (ws / "a.py").write_text("old\n")
+    (ws / "gone.py").write_text("x\n")
+    (ws / "same.py").write_text("y\n")
+    points = CheckpointManager(ws, sid)
+    for name in ("a.py", "gone.py", "new.py", "same.py"):
+        points.capture_before_edit(ws / name)
+    points.commit_turn_snapshot()
+    (ws / "a.py").write_text("new\n")
+    (ws / "gone.py").unlink()
+    (ws / "new.py").write_text("n\n")
+    activity.record("turn_start", {"asked": "why does the build fail?", "model": "m-1"}, agent=agent)
+    activity.record("turn_end", {"input_tokens": 10, "output_tokens": 5, "cost_usd": 0.25}, agent=agent)
+    attachments.keep("mention", "", "a.py", came_from=str(ws / "a.py"), size=4, chip="@a.py")
+    with memory_history.writing_as("auto-capture", sid):
+        memory_history.record(ws, "project-notes/build.md", None, "- uses make\n", "write")
+    activity.record("memory", {"scope": "project", "text": "tests need a key"}, agent=agent)
+    agent.subagents.register("Find the failing tests")
+    guide.note(agent)
+    view = data(agent, sid)
+    assert list(view) == ["title", "project", "folder", "started", "last_message", "open_again", "model", "messages",
+                          "uploads", "background", "memories", "files_changed", "tokens", "cost"]
+    assert list(view["messages"][0]) == ["number", "at", "text"]
+    assert list(view["uploads"][0])[:5] == ["number", "kind", "name", "file", "sent_with"]
+    assert list(view["background"][0]) == ["id", "kind", "what", "started", "ended", "state", "took", "output"]
+    assert {(f["path"], f["how"]) for f in view["files_changed"]} == {("a.py", "edited"), ("gone.py", "deleted"), ("new.py", "created")}
+    assert [(m["action"], m["text"], m["file"]) for m in view["memories"]] == [
+        ("saved", "uses make", "project-notes/build.md"), ("saved", "tests need a key", "project memory")]
+    assert view["model"] == "m-1" and view["tokens"] == {"input": 10, "output": 5} and view["cost"] == 0.25
+    text = readme(agent, sid)
+    assert "## What you uploaded" in text and "| @file: a.py | not sent |" in text
+    assert "## Memories from this chat" in text and "saved in project-notes/build.md: uses make" in text
+    with memory_history.writing_as("auto-capture", sid):
+        memory_history.record(ws, "project-notes/build.md", "- uses make\n", "", "forget")
+    guide.note(agent)
+    assert data(agent, sid)["memories"][-1] == {**data(agent, sid)["memories"][-1], "action": "forgot", "text": ""}
+
+
+def test_an_encrypted_chat_has_no_words_in_chat_json(home, tmp_path, monkeypatch):
+    monkeypatch.setenv("AXON_SESSION_PASSPHRASE", "correct horse battery staple")
+    from axon.agent import attachments
+    agent, sid = chat(tmp_path, "my secret plan")
+    say(agent, "Secret question")
+    attachments.keep("mention", "", "Secretfile.py", came_from="/x/Secretfile.py", size=4)
+    activity.record("memory", {"scope": "project", "text": "Secret note"}, agent=agent)
+    guide.note(agent)
+    raw = (agent.session.session_dir / sid / "chat.json").read_text()
+    assert "secret" not in raw.lower() and data(agent, sid)["note"] == guide.ENCRYPTED
+    assert "secret" not in readme(agent, sid).lower()

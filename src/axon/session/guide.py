@@ -3,8 +3,9 @@ Readable views of what Axon knows, for a person looking into ``~/.axon``. Axon n
 deleted or edited without harm.
 
 * ``logs/background.log``: one line when something beside the conversation starts and one when it ends, all projects.
-* ``sessions/<id>/README.md``: what a chat was about, what ran beside it and what its files are. Only the chat that is
-  running is written: the age of a folder's newest file decides about clean-up.
+* ``sessions/<id>/chat.json`` and ``README.md``: what a chat was about, what was uploaded, what ran beside it, what it
+  remembered and changed. Both come from one dict, for a program and for a person. Only the chat that is running is
+  written: the age of a folder's newest file decides about clean-up.
 
 :func:`note` is called wherever something may have happened. It compares with what it wrote before and does nothing
 when nothing changed. Every start and end is also a ``background`` entry of the project's journal. A chat that is
@@ -33,6 +34,7 @@ CLOSED = "ended when Axon closed"
 ENCRYPTED = "This chat is encrypted: its text is only in session.jsonl."
 
 PROMPTS_SHOWN, OUTPUTS_SHOWN = 50, 30
+SLOW = 0.02                     # seconds: a guide that takes longer is not written between the tool calls of a turn
 
 _SINCE = time.time()                  # what ended before this process started is history, not news
 _LOCK = threading.RLock()
@@ -55,6 +57,15 @@ class _Chat:
         self.has_asked = False
         self.title = ""
         self.outputs: dict[str, str] = {}              # saved output -> the command or path it came from
+        self.model = ""
+        self.noted: list[tuple[float, str, str]] = []  # "#" memory notes: when, text, scope
+        self.tokens = [0, 0]                           # in, out: the chat and its subagents
+        self.cost = 0.0
+        self.took = 0.0                                # how long the last write was
+        # files read once, again only when they change
+        self.manifests: dict[str, tuple[int, float, list[tuple[str, Path | None]]]] = {}
+        self.compared: dict[tuple[str, Path], tuple[tuple[int, int], bool]] = {}
+        self.histories: dict[str, tuple[int, list[Any]]] = {}
 
 
 _CHATS: dict[tuple[str, str, str], _Chat] = {}
@@ -126,9 +137,17 @@ def _read(chat: _Chat) -> list[dict[str, Any]]:
         data = data if isinstance(data, dict) else {}
         if kind == "tool" and data.get("full_output"):      # a subagent's output is saved in this chat's folder too
             chat.outputs[Path(str(data["full_output"])).name] = str(data.get("target") or data.get("name") or "")
+        if kind == "turn_end":                               # subagents' turns cost money too
+            chat.tokens[0] += int(data.get("input_tokens") or 0)
+            chat.tokens[1] += int(data.get("output_tokens") or 0)
+            chat.cost += float(data.get("cost_usd") or 0)
         if entry.get("session_id") != chat.sid:
             continue
         chat.started = chat.started or t
+        if kind == "turn_start":
+            chat.model = str(data.get("model") or chat.model)
+        if kind == "memory" and data.get("success") is not False:
+            chat.noted.append((t, str(data.get("text") or ""), str(data.get("scope") or "")))
         if kind == "turn_start" and "asked" in data:
             if not chat.has_asked and chat.typed and chat.typed[-1][1] == data["asked"]:
                 chat.typed.pop()                             # the same message, noted twice
@@ -264,9 +283,11 @@ def _take(chat: _Chat, row: Any) -> bool:
 
 
 # ── the guide of one chat ──
+_UPLOADS = {"image": "Picture", "page": "Picture from the browser", "file": "File", "text": "Pasted text", "mention": "@file"}
 _LABELS = {"shell": "Command", "turn": "Turn", "monitor": "Watch", "mcp": "MCP call", "schedule": "Scheduled job"}
 
 
+@functools.lru_cache(maxsize=4000)
 def _iso(t: float) -> str:
     return datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
 
@@ -285,13 +306,15 @@ def _background(chat: _Chat, hidden: bool) -> list[dict[str, Any]]:
             state = CLOSED
         elif rec["error"] and not hidden:
             state = f"{state}: {rec['error']}"
-        item = {"id": rec["id"], "kind": rec["kind"], "what": "" if hidden else rec["title"],
-                "command": "" if hidden else rec["command"], "started": _iso(rec["started"]),
+        item = {"id": rec["id"], "kind": rec["kind"], "what": "" if hidden else rec["title"], "started": _iso(rec["started"]),
                 "ended": _iso(rec["ended"]) if rec["ended"] else "", "state": state,
                 "took": age(rec["ended"] - rec["started"]) if rec["ended"] else "", "output": _relative(chat, rec["where"])}
+        if rec["command"] and not hidden:
+            item["command"] = rec["command"]
         if rec["kind"] == "agent":
             steps = _relative(chat, chat.folder / "subagents" / f"{str(rec['id']).rpartition('#')[2]}.jsonl")
-            item["transcript"] = steps if steps != item["output"] else ""
+            if steps != item["output"]:
+                item["transcript"] = steps
         out.append(item)
     return out
 
@@ -303,7 +326,7 @@ def _tasks(chat: _Chat, hidden: bool) -> list[dict[str, Any]]:
     except (OSError, ValueError, TypeError):
         return []
     done = {str(r.get("id")) for r in rows if r.get("status") == "completed"}
-    return [{"id": str(r.get("id", "")), "text": "" if hidden else one_line(r["content"], 160), "state": str(r.get("status") or "pending"),
+    return [{"id": str(r.get("id", "")), "text": "" if hidden else _said(str(r["content"])), "state": str(r.get("status") or "pending"),
              "waits_for": [str(x) for x in r.get("blockedBy") or [] if str(x) not in done],
              "done_by": one_line(r.get("owner") or "", 40)} for r in rows]
 
@@ -323,23 +346,125 @@ def _outputs(chat: _Chat, hidden: bool) -> list[dict[str, str]]:
             what = f"full output of: {chat.outputs[p.name]}"
         else:
             what = "full output of a tool call"
-        out.append({"file": f"outputs/{p.name}", "what": "" if hidden else one_line(what, 160)})
+        out.append({"file": f"outputs/{p.name}", "what": "" if hidden else _said(what)})
     return out
 
 
+def _uploads(chat: _Chat, hidden: bool) -> list[dict[str, Any]]:
+    from axon.agent.attachments import load_index
+    out = []
+    for r in load_index(chat.folder):
+        item = {"number": r.get("number"), "kind": r.get("kind"), "name": "" if hidden else r.get("name", ""),
+                "file": "" if hidden else r.get("file", ""), "sent_with": r.get("sent_with"), "added": r.get("added", "")}
+        if not hidden and not r.get("file"):
+            item["came_from"] = r.get("came_from", "")
+        if "sent_with" not in r:                   # noted by an older version: nobody knows
+            del item["sent_with"]
+        out.append(item)
+    return out
+
+
+def _memory_name(key: str) -> str:
+    return f"{key[5:]} instructions" if key.startswith("file-") else key.replace("__", "/")
+
+
+def _memories(chat: _Chat, hidden: bool) -> list[dict[str, str]]:
+    """What this chat saved, changed or forgot: the memory history's entries of this chat, and its "#" notes. The words
+    of something forgotten are not repeated."""
+    from axon.features import memory_history as mh
+    found = [(t, "saved", text, f"{scope} memory") for t, text, scope in chat.noted]
+    for key in mh.all_keys(chat.workspace):
+        try:
+            stamp = mh._log_path(chat.workspace, key).stat().st_mtime_ns
+        except OSError:
+            continue
+        if stamp / 1e9 < chat.started - 1:
+            continue
+        cached = chat.histories.get(key)
+        if cached is None or cached[0] != stamp:
+            cached = chat.histories[key] = (stamp, mh.versions(chat.workspace, key))
+        before: list[str] = []
+        for e in cached[1]:
+            after = [line.strip("-* \t") for line in e.text.splitlines() if line.strip("-* \t") and not line.startswith("#")]
+            if e.session == chat.sid:
+                new, gone = [x for x in after if x not in before], [x for x in before if x not in after]
+                if new or gone:
+                    action = "changed" if new and gone else "saved" if new else "forgot"
+                    found.append((e.ts, action, "; ".join(new), _memory_name(key)))
+            before = after
+    return [{"at": _iso(t), "action": action, "text": "" if hidden or not text else _said(text), "file": name}
+            for t, action, text, name in sorted(found)]
+
+
+def _how(chat: _Chat, path: Path, original: Path | None) -> str:
+    """What became of a file, against the copy taken before the chat first touched it ("" when nothing did)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return "deleted" if original is not None else ""
+    if original is None:
+        return "created"
+    signature = (st.st_mtime_ns, st.st_size)
+    cached = chat.compared.get((str(path), original))
+    if cached is None or cached[0] != signature:
+        try:
+            differs = st.st_size != original.stat().st_size or path.read_bytes() != original.read_bytes()
+        except OSError:
+            differs = True
+        cached = chat.compared[(str(path), original)] = (signature, differs)
+    return "edited" if cached[1] else ""
+
+
+def _files_changed(chat: _Chat, hidden: bool) -> list[dict[str, str]]:
+    """From the rewind points, which hold every file a turn was about to change (edit tools and shell commands)."""
+    if hidden:
+        return []
+    try:
+        turns = sorted((d for d in (chat.folder / "checkpoints").iterdir() if d.name.isdigit()), key=lambda d: int(d.name))
+    except OSError:
+        return []
+    first: dict[str, Path | None] = {}
+    last: dict[str, float] = {}
+    for d in turns:
+        try:
+            stamp = (d / "manifest.json").stat().st_mtime_ns
+            cached = chat.manifests.get(d.name)
+            if cached is None or cached[0] != stamp:
+                meta = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+                files = [(str(e["path"]), d / Path(str(e.get("blob") or f"{i}.bin")).name if e.get("existed") else None)
+                         for i, e in enumerate(meta.get("files") or [])]
+                cached = chat.manifests[d.name] = (stamp, float(meta.get("timestamp") or 0), files)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        for path, original in cached[2]:
+            first.setdefault(path, original)
+            last[path] = cached[1]
+    out = []
+    root = chat.workspace.resolve()
+    for path, original in first.items():
+        how = _how(chat, Path(path), original)
+        if how:
+            shown = Path(path).relative_to(root).as_posix() if root in Path(path).parents else short_path(path)
+            out.append({"path": _said(shown), "how": how, "when": _iso(last[path])})
+    return sorted(out, key=lambda f: (f["when"], f["path"]))
+
+
 def _view(chat: _Chat, main: Any) -> dict[str, Any]:
-    """The facts of one chat, or {} while it has no message."""
+    """The facts of one chat, or {} while it has no message. chat.json is this dict, README.md is made from it."""
     prompts = chat.typed + chat.asked
     if not prompts:
         return {}
     hidden = encrypted()
     title = "" if hidden else one_line(getattr(main, "session_title", "") or chat.title or prompts[0][1], 80)
-    first = max(1, len(prompts) - PROMPTS_SHOWN + 1)
-    return {"title": title, "project": chat.name, "folder": str(chat.workspace), "started": _iso(chat.started or prompts[0][0]),
-            "last_message": _iso(prompts[-1][0]), "open_again": f"axon --resume {chat.sid}",
-            "messages": [{"number": n, "at": _iso(t), "text": "" if hidden else _said(text)}
-                         for n, (t, text) in enumerate(prompts[first - 1:], first)],
-            "background": _background(chat, hidden), "tasks": _tasks(chat, hidden), "outputs": _outputs(chat, hidden)}
+    view = {"title": title, **({"note": ENCRYPTED} if hidden else {}), "project": chat.name, "folder": str(chat.workspace),
+            "started": _iso(chat.started or prompts[0][0]), "last_message": _iso(prompts[-1][0]),
+            "open_again": f"axon --resume {chat.sid}", "model": chat.model or str(getattr(main.settings, "model", "") or ""),
+            "messages": [{"number": n, "at": _iso(t), "text": "" if hidden else _said(text)} for n, (t, text) in enumerate(prompts, 1)],
+            "uploads": _uploads(chat, hidden), "background": _background(chat, hidden), "tasks": _tasks(chat, hidden),
+            "memories": _memories(chat, hidden), "files_changed": _files_changed(chat, hidden), "outputs": _outputs(chat, hidden),
+            "tokens": {"input": chat.tokens[0], "output": chat.tokens[1]} if any(chat.tokens) else {},
+            "cost": round(chat.cost, 6)}
+    return {k: v for k, v in view.items() if v not in ([], {})}
 
 
 def md(text: Any) -> str:
@@ -369,34 +494,47 @@ def _link(label: str, path: str) -> str:
 
 
 def _render(view: dict[str, Any], chat: _Chat) -> str:
-    hidden, started = encrypted(), view["started"]
+    hidden, started = "note" in view, view["started"]
     out = [f"# {'Encrypted chat' if hidden else md(view['title'])}", ""]
     if hidden:
         out += [ENCRYPTED, ""]
     out += [f"- Project: {md(view['project'])} ({code(view['folder'])})",
             f"- Started: {_date(started)} · last message: {_date(view['last_message'])}",
             f"- Open it again: `{view['open_again']}`", "", "## What you asked", ""]
-    out += [f"{m['number']}. {_clock(m['at'], started)}" + (f" · {md(m['text'])}" if m["text"] else "") for m in view["messages"]]
-    if view["background"]:
+    out += [f"{m['number']}. {_clock(m['at'], started)}" + (f" · {md(m['text'])}" if m["text"] else "")
+            for m in view["messages"][-PROMPTS_SHOWN:]]
+    if view.get("uploads"):
+        out += ["", "## What you uploaded", "", "| When | What | Sent with | Look at |", "|---|---|---|---|"]
+        for u in view["uploads"]:
+            what = _UPLOADS.get(u["kind"], "File") + (f": {md(u['name'])}" if u["name"] else "")
+            sent = "" if "sent_with" not in u else "not sent" if u["sent_with"] is None else f"message {u['sent_with']}"
+            look = _link("open", u["file"]) if u["file"] else code(short_path(u["came_from"])) if u.get("came_from") else ""
+            out.append(f"| {_clock(u['added'], started) if u['added'] else ''} | {what} | {sent} | {look} |")
+    if view.get("background"):
         out += ["", "## In the background", "", "| Started | What | State | Took | Look at |", "|---|---|---|---|---|"]
         for b in view["background"]:
             if b["kind"] == "agent":
                 what = f"Agent {b['id'].removeprefix('agent ')}"
             else:
                 what = f"{_LABELS.get(b['kind'], 'Task')} {b['id'] if b['kind'] != 'schedule' else ''}".rstrip()   # ids are Axon's
-            if b["command"] and b["command"] == b["what"]:
-                what = f"{what}: {code(b['command'])}"
+            command = b.get("command", "")
+            if command and command == b["what"]:
+                what = f"{what}: {code(command)}"
             elif b["what"]:
-                what = f"{what}: {md(b['what'])}" + (f" ({code(b['command'])})" if b["command"] else "")
+                what = f"{what}: {md(b['what'])}" + (f" ({code(command)})" if command else "")
             links = [_link("report" if b.get("transcript") else "every step" if b["kind"] == "agent" else "output", b["output"])] if b["output"] else []
             links += [_link("every step", b["transcript"])] if b.get("transcript") else []
             out.append(f"| {_clock(b['started'], started)} | {what} | {md(b['state'])} | {b['took']} | {' · '.join(links)} |")
-    if view["tasks"]:
+    if view.get("tasks"):
         out += ["", "## Tasks", ""]
         for t in view["tasks"]:
             notes = (["in progress"] if t["state"] == "in_progress" else []) + ([f"waits for {', '.join(t['waits_for'])}"] if t["waits_for"] else [])
             text = md(t["text"]) or f"task {md(t['id'])}"
             out.append(f"- [{'x' if t['state'] == 'completed' else ' '}] {text}" + (f" ({md('; '.join(notes))})" if notes else ""))
+    if view.get("memories"):
+        out += ["", "## Memories from this chat", ""]
+        out += [f"- {_clock(m['at'], started)} · {m['action']} in {md(m['file'])}" + (f": {md(m['text'])}" if m["text"] else "")
+                for m in view["memories"]]
     rows = []
     with contextlib.suppress(OSError):
         for p in sorted(chat.folder.iterdir()):
@@ -405,7 +543,7 @@ def _render(view: dict[str, Any], chat: _Chat) -> str:
             if p.name == "outputs" and p.is_dir():
                 if hidden:
                     rows.append(("outputs/", storage.SESSION_ENTRIES["outputs"]))
-                rows += [] if hidden else [(o["file"], o["what"]) for o in view["outputs"]]
+                rows += [] if hidden else [(o["file"], o["what"]) for o in view.get("outputs", [])]
             else:
                 rows.append((p.name + ("/" if p.is_dir() else ""), storage.SESSION_ENTRIES.get(p.name, "")))
     if rows:
@@ -418,10 +556,13 @@ def _write(chat: _Chat, main: Any) -> None:
     from axon.session.layout import write_if_changed
     if not chat.folder.is_dir():
         return
+    started = time.perf_counter()
     _read(chat)
     view = _view(chat, main)
     if view:
+        write_if_changed(chat.folder / "chat.json", json.dumps(view, indent=2, ensure_ascii=False) + "\n")
         write_if_changed(chat.folder / "README.md", _render(view, chat))
+    chat.took = time.perf_counter() - started
 
 
 def _current(agent: Any) -> tuple[Any, str]:
@@ -445,9 +586,10 @@ def _chat_of(main: Any, sid: str) -> _Chat | None:
     return chat
 
 
-def note(agent: Any, rows: list[Any] | None = None) -> None:
+def note(agent: Any, rows: list[Any] | None = None, mid_turn: bool = False) -> None:
     """Something may have happened. Without *rows* (the end of a batch or a turn) the chat's guide is brought up to
-    date too; with them (the idle prompt, once a second) only when something started or ended. Never raises."""
+    date too; with them (the idle prompt, once a second) only when something started or ended. *mid_turn*: more tool
+    calls follow, so a guide that is slow to make waits for the end of the turn. Never raises."""
     try:
         main, sid = _current(agent)
         full = rows is None
@@ -465,7 +607,7 @@ def note(agent: Any, rows: list[Any] | None = None) -> None:
                 chat = _chat_of(main, str(getattr(source, "session_id", "") or sid))     # it may belong to an earlier chat
                 if chat is not None and _take(chat, row) and chat is current:
                     changed = True
-            if current is not None and changed:
+            if current is not None and changed and not (mid_turn and current.took > SLOW):
                 _write(current, main)
     except Exception:  # noqa: BLE001 - a view for a person must never disturb a turn
         pass
