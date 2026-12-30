@@ -674,8 +674,8 @@ def test_bang_shell_mode_runs_command_and_model_responds(axon_env: AxonEnv) -> N
     axon_env.llm.enqueue([{"text": "It printed hi-shell-mode."}])
     with open_repl(axon_env) as s:
         out = s.command("!echo hi-shell-mode", r"✓ Done")
-        assert "Shell: echo hi-shell-mode" in out
-        assert re.search(r"^hi-shell-mode$", out, re.M), out[-800:]
+        assert " ! echo hi-shell-mode" in out             # what was typed, then its output under it
+        assert re.search(r"^ *⎿  hi-shell-mode$", out, re.M), out[-800:]
         assert "It printed hi-shell-mode." in out
         assert "<bash-input>" not in out                 # the turn header shows the instruction, not raw context
     req = axon_env.llm.completion_requests()[0].all_text()
@@ -686,7 +686,7 @@ def test_bang_shell_output_reaches_next_prompt(axon_env: AxonEnv) -> None:
     """With respond_to_bash_commands off, `!` output is added to the context of the next model request."""
     axon_env.llm.enqueue([{"text": "seen"}])
     with open_repl(axon_env, extra_env={"AXON_RESPOND_TO_BASH_COMMANDS": "0"}) as s:
-        s.command("!echo SHELL-CTX-777", r"output added to context")
+        s.command("!echo SHELL-CTX-777", r"added to the context of your next message")
         s.ready()
         s.turn("what did it print?")
     assert "SHELL-CTX-777" in axon_env.llm.completion_requests()[0].all_text()
@@ -1185,18 +1185,16 @@ def test_ctrl_l_redraws(idle) -> None:
 @pytest.mark.parametrize("level,first", [("normal", "● "), ("detailed", "┌ Turn")])
 def test_narrow_pty_turn_fits_width(axon_env: AxonEnv, level: str, first: str) -> None:
     """In a 60-column terminal the blocks of a turn (in detail: its rail lines) stay within 60 columns."""
-    from axon.ui.theme import display_width
+    from axon.ui.theme import display_width, strip_ansi
     axon_env.llm.enqueue(*tool_turn())
     with open_repl(axon_env, ("--mode", "bypass", "--trace", level), cols=60) as s:
-        out = s.turn("go")
-        i = out.find(first)
-        assert i >= 0, out[-2000:]
-        body = out[i:out.find("✓ Done", i) + 80]
-        # A spinner frame can be captured just before its erase code, glued to the next row: measure the row after it.
-        # (The spinner row itself is kept narrower than the window by Renderer._live_rows.)
+        start = len(s._raw)
+        s.turn("go")
         # The pinned prompt is drawn between "save cursor" and "restore cursor", at its own place on the screen: it is not
-        # part of the row that the cursor returns to.
-        body = re.sub(r"\x1b7.*?\x1b8", "", body, flags=re.S)
-        rows = [ln.split("esc to interrupt")[-1] for ln in body.splitlines()]
-        too_wide = [ln for ln in rows if display_width(ln) > 60]
+        # part of the row that the cursor returns to. A live row is erased before the next one is drawn over it.
+        raw = re.sub(r"\x1b7.*?\x1b8", "", s.raw_since(start), flags=re.S)
+        rows = [strip_ansi(ln) for ln in re.split(r"[\r\n]|\x1b\[[\d;]*[HJK]", raw)]
+        i = next(n for n, ln in enumerate(rows) if first in ln)
+        body = rows[i:next(n for n, ln in enumerate(rows) if n > i and "✓ Done" in ln) + 1]
+        too_wide = [ln for ln in body if display_width(ln) > 60]
         assert not too_wide, too_wide

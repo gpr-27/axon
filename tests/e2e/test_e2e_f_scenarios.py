@@ -169,7 +169,7 @@ def test_bang_shell_side_effect_model_reply_and_followup_context(axon_env: AxonE
     axon_env.llm.enqueue([{"text": "The listing shows bang.txt."}], [{"text": "FOLLOW-UP-OK"}])
     with open_repl(axon_env) as s:
         out = s.command("!echo BANG-77 > bang.txt && cat bang.txt", r"✓ Done", timeout=20)
-        assert re.search(r"^BANG-77$", out, re.M), out[-800:]
+        assert re.search(r"^ *⎿  BANG-77$", out, re.M), out[-800:]
         assert "The listing shows bang.txt." in out
         s.ready()
         s.turn("and now?")
