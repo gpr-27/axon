@@ -93,12 +93,10 @@ def connected(spec, workspace, timeout):
 
 # ─── /mcp ───────────────────────────────────────────────────────────────────
 
-def _spec(**extra: Any) -> SimpleNamespace:
-    base = dict(disabled=False, approval="approved", managed=False, scope="user", type="stdio",
-                has_authorization_header=False, url="", describe_target=lambda: "python server.py",
-                config_warnings=lambda: [])
-    base.update(extra)
-    return SimpleNamespace(**base)
+def _spec(**extra: Any) -> Any:
+    from axon.mcp.config import ServerSpec
+    where = {"url": "https://srv.example.com/mcp"} if extra.get("type") == "http" else {"command": "python", "args": ["server.py"]}
+    return ServerSpec("srv", **where, **extra)
 
 
 def _mcp_ctx(specs: dict[str, Any], tools: list[Any] | None = None) -> SimpleNamespace:
