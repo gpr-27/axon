@@ -132,6 +132,20 @@ as they were.
 
 `axon --daemon` refuses a running daemon that was started with another passphrase setting: run `axon daemon stop` first.
 
+## What is kept, and where
+
+Everything is under `~/.axon` (or `AXON_HOME`). Start with `~/.axon/README.md`.
+
+- Each project's `README.md` lists its newest chats by title.
+- Each chat's folder has a `README.md` and a `chat.json` with the same facts: what you asked, what you uploaded,
+  what ran in the background, tasks, memories, changed files and cost. Axon writes them for you to read and never
+  reads them back.
+- Everything you give a chat (pictures, files, large pastes, `@file` mentions) is listed in
+  `attachments/index.json`, with where it came from and the message it was sent with.
+- `logs/background.log` has one line when background work starts and one when it ends.
+
+With `AXON_SESSION_PASSPHRASE` set, these files hold kinds, times and states, not your words or titles.
+
 ## Permission mode at start
 
 With nothing set, the terminal starts in `bypass`: Axon runs commands and changes files without asking first.

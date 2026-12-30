@@ -1671,7 +1671,7 @@ The reference above is generated from the code. These notes cover behaviour it d
   `ExitPlanMode`, and nothing is edited or run until you approve.
 
 **Files.** Files dropped into the prompt are copied into the session at drop time; `/files` (alias `/attachments`)
-lists them with the saved paths. See [architecture](architecture.md#large-input-and-attachments).
+lists them, pictures, large pastes and `@file` mentions too, with the saved paths. See [architecture](architecture.md#large-input-and-attachments).
 
 **Safety.** `/sandbox [on|off|status]` runs Bash under an OS sandbox. The always-on shell guard reads command text
 only and cannot see what a script does, so the sandbox is the stronger control; see
