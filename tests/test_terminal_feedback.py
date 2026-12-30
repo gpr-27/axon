@@ -5,28 +5,41 @@ from types import SimpleNamespace
 
 from axon import cli
 from axon.permissions.engine import PermissionEngine
+from axon.providers.base import ToolExecutionStart
 from axon.ui import approve, input as ui_input
 from axon.ui.keybindings import default_bindings
 from axon.ui.render import Renderer, error_lines
 from axon.ui.theme import strip_ansi
-from axon.ui.tool_cards import CardCall, _bash_output, exit_text
+from axon.ui.tool_cards import CardCall, call_rows, exit_text
 
 
 def test_the_last_rows_of_a_running_command_are_shown():
-    r = Renderer()
-    r._active_tools["c1"] = {"name": "Bash", "input": {}, "idx": 1, "t0": 0.0}
-    r.on_tool_output("gone", "not shown\n")
-    r.on_tool_output("c1", "".join(f"row {i}\n" for i in range(8)) + "10%\r")
-    r.on_tool_output("c1", "20%")
-    rows = [strip_ansi(x) for x in r._output_tail(60, 30)]
-    assert [x.split()[-1] for x in rows] == ["4", "5", "6", "7", "20%"]
-    assert r._output_tail(60, 10) == []                      # a low window keeps its rows
+    for level in ("normal", "detailed"):
+        r = Renderer(trace_level=level)
+        r.on_event(ToolExecutionStart(id="c1", name="Bash", input={"command": "make"}))
+        r.on_tool_output("gone", "not shown\n")
+        r.on_tool_output("c1", "".join(f"row {i}\n" for i in range(8)) + "10%\r")
+        r.on_tool_output("c1", "20%")
+        if level == "normal":                                   # in the block of the call itself
+            rows = [strip_ansi(row) for row, _uid in r._live_calls(60, 30)][-4:]
+            assert [x.split()[-1] for x in rows] == ["5", "6", "7", "20%"]
+        else:                                                   # under the status line, as before
+            assert [strip_ansi(x).split()[-1] for x in r._output_tail(60, 30)] == ["4", "5", "6", "7", "20%"]
+            assert r._output_tail(60, 10) == []                 # a low window keeps its rows
 
 
 def test_a_failed_command_without_output_says_only_that():
-    call = CardCall(number=1, name="Bash", content="Command exited with non-zero code 3 and no output.", is_error=True, state="done")
-    assert [strip_ansi(x) for x in _bash_output(call, 60)] == ["(no output)"]
+    call = CardCall("Bash", {"command": "make"}, content="Command exited with non-zero code 3 and no output.", is_error=True)
+    assert [strip_ansi(x) for x in call_rows(call, 60)] == ["● Bash  $ make  failed · exit 3"]
     assert exit_text(-9) == "killed by SIGKILL" and exit_text(3) == "exit 3"
+
+
+def test_a_failed_command_shows_the_problem_and_its_last_line():
+    short = CardCall("Bash", {"command": "pytest"}, content="Command exited with non-zero code 1.\nOutput:\nE   assert 1 == 2\n1 failed in 0.1s")
+    assert [strip_ansi(x) for x in call_rows(short, 60)][1:] == ["  ⎿  E   assert 1 == 2", "     1 failed in 0.1s"]
+    text = "Command exited with non-zero code 1.\nOutput:\n" + "\n".join(["collecting", "test_a.py .F", "E   assert 1 == 2", "more", "1 failed, 1 passed in 0.1s"])
+    rows = [strip_ansi(x) for x in call_rows(CardCall("Bash", {"command": "pytest"}, content=text, hint="/output 4"), 60)]
+    assert rows[1:] == ["  ⎿  E   assert 1 == 2", "     … +3 more lines · /output 4", "     1 failed, 1 passed in 0.1s"]
 
 
 def test_the_session_answer_names_what_it_covers(monkeypatch):

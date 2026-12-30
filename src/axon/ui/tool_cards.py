@@ -291,13 +291,19 @@ def first_error_line(lines: list[str]) -> str:
 
 
 def _error_output(c: CardCall, lines: list[str], width: int) -> list[str]:
-    first = first_error_line(lines) or "tool failed"
-    first = re.sub(r"^(?:error|Error|ERROR)\s*:\s*", "", first) or "tool failed"
-    rows = _wrap(f"{ERROR}{first}{RST}", width, 2)
-    others = len([l for l in lines if l.strip()]) - 1
-    if others > 0:
-        rows = rows[:OUTPUT_ROWS - 1] + [_pointer(others, c.hint, " lines")]
-    return rows
+    """All of a short message; of a long one the line that names the problem, how much more there is and, for a shell
+    command, its last line (a test run ends with its count)."""
+    lines = [line.strip() for line in lines if line.strip()] or ["tool failed"]
+    named = lines.index(first_error_line(lines))
+
+    def row(i: int, max_rows: int) -> list[str]:
+        text = re.sub(r"^(?:error|Error|ERROR)\s*:\s*", "", lines[i]) or "tool failed"
+        return _wrap(f"{ERROR}{text}{RST}" if i == named else f"{MUTED}{lines[i]}{RST}", width, max_rows)
+
+    if len(lines) <= OUTPUT_ROWS:
+        return [r for i in range(len(lines)) for r in row(i, 2 if i == named else 1)][:OUTPUT_ROWS + 1]
+    end = row(len(lines) - 1, 1) if c.name in _BASH_TOOLS and named != len(lines) - 1 else []
+    return row(named, 2) + [_pointer(len(lines) - 1 - len(end), c.hint, " lines")] + end
 
 
 def _names_row(names: list[str], width: int, hint: str) -> str:
@@ -434,6 +440,27 @@ def _generic_output(c: CardCall, width: int) -> list[str]:
     return _preview([f"{TEXT}{l}{RST}" for l in lines], c.hint, width)
 
 
+def _answers(c: CardCall) -> list[tuple[str, str]]:
+    """(question, answer) of an AskUserQuestion that was answered."""
+    return re.findall(r'^- "(.*)" -> (.*)$', sanitize(c.content or ""), re.M) if c.name == "AskUserQuestion" and c.state == "done" else []
+
+
+def _question_rows(c: CardCall, width: int) -> list[str]:
+    """The opened block of a question: each one, what could be chosen, and what was."""
+    picked, rows = dict(_answers(c)), []
+    for q in (c.inp.get("questions") or []) if isinstance(c.inp, dict) else []:
+        text = " ".join(sanitize(str(q.get("question") or "")).split()) if isinstance(q, dict) else ""
+        if not text:
+            continue
+        rows += _wrap(f"{TEXT}{text}{RST}", width, 100)
+        for option in q.get("options") or []:
+            label, about = (option.get("label"), option.get("description")) if isinstance(option, dict) else (option, "")
+            rows += _wrap(f"  {SUBTLE}{glyph('dot')}{RST} {MUTED}{sanitize(str(label))}{f': {sanitize(str(about))}' if about else ''}{RST}", width, 3)
+        if text in picked:
+            rows += _wrap(f"{SUCCESS}{glyph('arrow')}{RST} {TEXT}{picked[text]}{RST}", width, 100)
+    return rows
+
+
 def output_rows(c: CardCall, width: int) -> list[str]:
     """The result preview: at most OUTPUT_ROWS rows (a diff card: its header and DIFF_BODY_ROWS changed lines)."""
     if c.state != "done":
@@ -454,9 +481,7 @@ def output_rows(c: CardCall, width: int) -> list[str]:
         return _diff_preview(c, width)[1]
     lines = _text_lines(text)
     if name == "AskUserQuestion":
-        picked = re.findall(r'^- "(.*)" -> (.*)$', text, re.M)       # one question is on the input row already
-        return [r for q, a in picked for r in _wrap(f"{MUTED}{q} {glyph('arrow')}{RST} {TEXT}{a}{RST}" if len(picked) > 1
-                                                    else f"{TEXT}{a}{RST}", width, ANSWER_ROWS)] or _generic_output(c, width)
+        return [r for q, a in _answers(c) for r in _wrap(f"{MUTED}{q} {glyph('arrow')}{RST} {TEXT}{a}{RST}", width, ANSWER_ROWS)] or _generic_output(c, width)
     if name in _LS_TOOLS:
         names = _ls_names(lines)
         return [_names_row(names, width, c.hint)] if names else [f"{MUTED}(empty directory){RST}"]
@@ -626,7 +651,9 @@ def _header(c: CardCall, width: int, what: str, options: list[str], fact: str) -
     room = width - used - 2 - (display_width(tail) + 2 if tail else 0)
     if what and room > 0:
         shown = _fit_target(what, room)
-        head += f"  {MUTED if c.state == 'queued' else TEXT}{shown}{RST}"
+        path = str(c.inp.get("path") or c.inp.get("file_path") or "") if c.name in _DIFF_TOOLS | _READ_TOOLS and isinstance(c.inp, dict) else ""
+        linked = _render().make_clickable_custom(shown, path) if path and "\n" not in path else shown      # cmd/ctrl+click opens the file
+        head += f"  {MUTED if c.state == 'queued' else TEXT}{linked}{RST}"
         extra = "  ".join(options)
         if extra and display_width(shown) + 2 + display_width(extra) <= room:
             head += f"  {MUTED}{extra}{RST}"
@@ -685,6 +712,8 @@ def _full_body(c: CardCall, width: int, command: list[str]) -> list[str]:
     inp = c.inp if isinstance(c.inp, dict) else {}
     shell, diff = c.name in _BASH_TOOLS, c.name in _DIFF_TOOLS
     shown = {k: v for k, v in inp.items() if not (diff and k in render._BODY_KEYS)}      # the diff has them
+    if c.name == "AskUserQuestion" and not c.is_error and (rows := _question_rows(c, width)):
+        return rows
     rows = command if shell else _task_rows(inp, width) if c.name in _SUBAGENT_TOOLS else render.tool_input_rows(c.name, shown, width, 3)
     out: list[str] = []
     lines: list[str] = []
@@ -724,6 +753,8 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
     failed, shell, diff = is_failed(c), c.name in _BASH_TOOLS, c.name in _DIFF_TOOLS
     what = _current_item(inp) if c.name == "TodoWrite" else tidy_paths(_render().tool_target(c.name, inp), c.workspace)
     command: list[str] = []
+    if preview and _answers(c):
+        what = ""                      # each question stands in front of its answer
     if shell:
         what = " ".join(sanitize(strip_ansi(str(inp.get("description") or ""))).split())
         lines = _command_lines(c)
@@ -749,7 +780,7 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
             out = _one_row(out, body_w, c.hint)
     body = _full_body(c, body_w, command) if full else command + (out if preview or failed else [])
     body += [r for line in (c.notes if full else c.notes[:2]) if full or "blocked" in line or glyph("warn") in line
-             for r in _wrap(f"{MUTED}{line}{RST}", body_w, 1)]
+             for r in _wrap(f"{MUTED}{sanitize(strip_ansi(line))}{RST}", body_w, 1)]
     options = input_options(c.name, inp) if width >= SHOW_OPTIONS_FROM and c.name not in _SUBAGENT_TOOLS and not full else []
     mark = f"  {SUBTLE}{glyph('result')}{RST}" + " " * (GUTTER - 2 - display_width(glyph("result")))
     return [_header(c, width, what, options, fact)] + [(mark if i == 0 else " " * GUTTER) + r for i, r in enumerate(body)]

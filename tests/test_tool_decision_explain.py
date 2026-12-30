@@ -160,22 +160,13 @@ def test_live_tool_row_explains_the_decision(capsys, monkeypatch):
     assert "result #1 [g] (14 B, ~3 tokens) goes to the model in step 3" in out
 
 
-def test_normal_level_card_has_the_four_phases_and_names_the_model_once(capsys, monkeypatch):
+def test_normal_level_shows_the_call_and_keeps_the_explanation_in_the_transcript(capsys, monkeypatch):
     import axon.ui.render as render_mod
     monkeypatch.setattr(render_mod, "term_width", lambda: 160)
-    out = _live_turn(capsys)
-    rows = out.splitlines()
-    labels = [next(i for i, r in enumerate(rows) if f"  {name} " in r and "│ " in r)
-              for name in ("choose", "input", "run", "output")]
-    assert labels == sorted(labels)                                              # choose, input, run, output in order
-    assert "choose  Test 2 next: Glob." in out and "input   pyproject.toml" in out
-    assert "run     ✓ " in out and "▣ TOOLS · 1 call · allowed: bypass mode" in out and "output  pyproject.toml" in out
-    assert "allowed (bypass mode)" not in out                                    # said once, in the section header
-    assert "chosen by" not in out and "from 22 tools" not in out and "call 1 of 1" not in out
-    assert "model said" not in out and "exact call" not in out
-    with_model = [r for r in rows if "claude-haiku-5-5" in r]
-    assert len(with_model) == 2 and with_model[0].startswith("┌ Turn") and with_model[1].startswith("│ ◆ Step 2")
-    assert "→ 1 result (14 B, ~3 tokens) goes to step 3" in out
+    assert _live_turn(capsys) == "● Glob  pyproject.toml  1 file\n  ⎿  pyproject.toml\n"
+    entry = render_mod.get_transcript()[-1]
+    assert entry.why == "Test 2 next: Glob." and entry.allowed == "allowed: bypass mode is on"
+    assert "chosen by claude-haiku-5-5" in entry.chosen and "(14 B, ~3 tokens)" in entry.then
 
 
 def test_compact_level_stays_one_line_per_call(capsys):
@@ -207,8 +198,7 @@ def test_restored_history_shows_the_same_explanation(tmp_path):
     path = tmp_path / "s.jsonl"
     path.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
     normal = "\n".join(strip_ansi(r) for r in format_session_history(path, width=120))
-    assert "choose  Test 2 next: Glob." in normal and "allowed: bypass mode" in normal and "chosen by" not in normal
-    assert "→ 1 result (14 B, ~3 tokens) goes to step 2" in normal
+    assert "● Glob  pyproject.toml" in normal and "allowed" not in normal and "chosen by" not in normal and "goes to" not in normal
     out = "\n".join(strip_ansi(r) for r in format_session_history(path, width=120, trace_level="detailed"))
     assert "chosen by claude-haiku-5-5 (Anthropic) in step 1 · call 1 of 1 · from 22 tools" in out
     assert 'model said: "Test 2 next: Glob."' in out
@@ -216,7 +206,7 @@ def test_restored_history_shows_the_same_explanation(tmp_path):
     assert "result (14 B, ~3 tokens) goes to the model in step 2" in out
     assert "final answer written in step 2 by claude-haiku-5-5" in out
     assert "Read  a.py" in out
-    assert "Read" in normal and "input   a.py" in normal
+    assert "● Read  a.py" in normal
 
 
 def test_inspect_trace_reads_stored_why_dicts():
@@ -230,11 +220,10 @@ def test_inspect_trace_reads_stored_why_dicts():
                                   "permission": {"outcome": "allow", "source": "mode", "reason": "Bypass mode active."},
                                   "bytes": 10, "est_tokens": 3, "result_preview": "x = 1"}},
     ]}
-    card = strip_ansi(format_trace(trace, "normal"))
-    assert "choose  I need to read a.py first." in card and "allowed: bypass mode" in card and "chosen by" not in card
+    normal = strip_ansi(format_trace(trace, "normal"))                 # /inspect explains at every level
+    assert "chosen by m (anthropic) in step 1" in normal and 'model said: "I need to read a.py first."' in normal
     out = strip_ansi(format_trace(trace, "detailed"))
     assert "chosen by m (anthropic) in step 1 · call 1 of 1 · from 7 tools" in out
     assert 'model said: "I need to read a.py first."' in out and "{'text'" not in out
     assert "allowed: bypass mode is on" in out
     assert "result (10 B, ~3 tokens) goes to the model in step 2" in out
-    assert "→ 1 result (10 B, ~3 tokens) goes to step 2" in card

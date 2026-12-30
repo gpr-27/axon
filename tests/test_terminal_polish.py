@@ -136,11 +136,10 @@ def test_a_restored_card_shows_the_output_without_the_marks_for_the_model(tmp_pa
                                     "tool_uses": [{"id": "t1", "name": "Bash", "input": {"command": "echo hello"}}]})
     store.append("tool_results", [{"tool_use_id": "t1", "content": marked, "is_error": False}])
     out = strip_ansi("\n".join(format_session_history(store._file(sid), width=90)))
-    assert "untrusted" not in out and "hello" in out
-    assert "(5 B" in out                        # the size the live view gave
+    assert "● Bash  $ echo hello\n  ⎿  hello\n" in out and "untrusted" not in out
 
 
-def test_every_turn_labels_its_answer(capsys):
+def test_every_turn_marks_its_answer(capsys):
     from axon.providers.base import LLMCallStart, TextDelta, TurnComplete, Usage
     r = render.Renderer(trace_level="normal")
     for n in (1, 2):
@@ -149,7 +148,7 @@ def test_every_turn_labels_its_answer(capsys):
         r.on_event(TextDelta(text=f"reply {n}"))
         r.on_event(TurnComplete(stop_reason="end_turn", usage=Usage(input=1, output=1)))
     out = strip_ansi(capsys.readouterr().out)
-    assert "reply 2" in out and out.count("ANSWER") == 2
+    assert "● reply 1" in out and "● reply 2" in out
 
 
 def test_storage_knows_the_files_axon_creates():
@@ -228,30 +227,27 @@ def test_the_queue_note_says_queued_once_and_goes_when_the_message_is_taken_back
 
 def _card(name: str, inp: dict, content: str = "", width: int = 80, **kw) -> list[str]:
     from axon.ui import tool_cards
-    call = tool_cards.CardCall(number=1, name=name, inp=inp, content=content, state="done", hint="/output 7", **kw)
-    return [strip_ansi(r) for r in tool_cards.card_rows(call, width)]
+    call = tool_cards.CardCall(name, inp, content=content, hint="/output 7", duration=0.1)
+    return [strip_ansi(r) for r in tool_cards.call_rows(call, width, **kw)]
 
 
-def test_the_sentence_above_a_single_card_is_not_repeated_in_it():
-    kw = {"why": "The sum is wrong.", "why_source": "model-text", "duration": 0.1, "is_error": False}
-    assert not any("The sum is wrong" in r for r in _card("Read", {"path": "a.py"}, "1\tx", said="The sum is wrong.", **kw))
-    assert any("The sum is wrong" in r for r in _card("Read", {"path": "a.py"}, "1\tx", said="Something else.", **kw))
-
-
-def test_a_narrow_card_keeps_the_change_and_says_what_it_leaves_out():
-    kw = {"why": "", "why_source": "", "duration": 0.1, "is_error": False}
-    edit = _card("Edit", {"file_path": "a.py", "old_string": "a - b", "new_string": "a + b"}, "Edited a.py", width=42, **kw)
+def test_a_narrow_block_keeps_the_change_and_says_what_it_leaves_out():
+    edit = _card("Edit", {"file_path": "a.py", "old_string": "a - b", "new_string": "a + b"}, "Edited a.py", width=42)
     assert any("a - b" in r for r in edit) and any("a + b" in r for r in edit)
-    hits = _card("Grep", {"pattern": "x"}, "a.py:1:x = 1\nb.py:2:x = 2", width=42, **kw)
+    hits = _card("Grep", {"pattern": "x"}, "a.py:1:x = 1\nb.py:2:x = 2", width=42)
     assert any("a.py" in r and "+1" in r and "/output 7" in r for r in hits)
 
 
-def test_a_question_card_shows_the_question_and_the_whole_answer():
+def test_a_question_block_shows_the_question_and_the_whole_answer():
     q = "Which database should the project use for its long term storage?"
-    rows = _card("AskUserQuestion", {"questions": [{"question": q, "options": []}]},
-                 f'The user answered:\n- "{q}" -> Postgres', why="", why_source="", duration=1.0, is_error=False)
-    text = " ".join(" ".join(rows).split())
-    assert q in text and text.endswith("output Postgres") and "no arguments" not in text
+    call = ("AskUserQuestion", {"questions": [{"question": q, "options": [{"label": "Postgres"}, {"label": "SQLite", "description": "one file"}]}]},
+            f'The user answered:\n- "{q}" -> Postgres')
+    assert _card(*call) == ["● AskUserQuestion", f"  ⎿  {q} → Postgres"]
+    assert " ".join(" ".join(_card(*call, width=40)).split()).endswith(f"{q} → Postgres")
+    opened = "\n".join(_card(*call, full=True))
+    assert opened.count(q) == 1 and "· SQLite: one file" in opened and opened.endswith("→ Postgres")
+    waiting = _card(call[0], call[1], "User declined this action.")
+    assert waiting[0].startswith("● AskUserQuestion  Which database should")          # nothing was answered: the header has the question
 
 
 def _renderer(*, name="Bash", inp=None):
@@ -292,7 +288,7 @@ def test_the_time_you_took_to_answer_is_not_the_run_time(capsys, monkeypatch):
     r = _renderer()
     _answer(r, monkeypatch, "allow", "ok", 45.5)
     out = strip_ansi(capsys.readouterr().out)
-    assert "✓ 0.00s" in out and "45.5" not in out
+    assert "sleep 60" in out and "45" not in out
 
 
 def test_a_plain_no_does_not_claim_a_next_step_or_a_run_time(capsys, monkeypatch):
@@ -300,7 +296,7 @@ def test_a_plain_no_does_not_claim_a_next_step_or_a_run_time(capsys, monkeypatch
     _answer(r, monkeypatch, "deny", "User declined this action.", 45.5)
     _close(r, "declined", 1)
     out = strip_ansi(capsys.readouterr().out)
-    assert "not run" in out and "45.5" not in out and "goes to step" not in out
+    assert "● Bash  $ sleep 60  declined by you\n" in out and "45" not in out and "goes to step" not in out
 
 
 def test_a_long_command_is_cut_in_the_live_row_not_dropped():
@@ -501,7 +497,7 @@ def test_a_message_added_mid_turn_is_not_shown_as_tool_output(tmp_path):
     store.append("tool_results", [{"tool_use_id": "t1", "is_error": False,
                                    "content": f"hello\n\n{STEER_PREFIX} also this\n{STEER_PREFIX} and that"}])
     out = strip_ansi("\n".join(format_session_history(store._file(sid), width=90)))
-    assert STEER_PREFIX[:12] not in out and "(5 B" in out
+    assert STEER_PREFIX[:12] not in out and "⎿  hello\n" in out
     assert out.count("also this") == out.count("and that") == 1
 
 

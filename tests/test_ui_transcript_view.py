@@ -163,14 +163,14 @@ def test_entries_updated_in_place_are_picked_up_on_refresh() -> None:
 # ─── live elapsed time ─────────────────────────────────────────────────────
 
 def test_running_entries_tick_their_elapsed_time() -> None:
-    e = E("tool", 1, 1, title="Bash  sleep 10", status="running", started_at=NOW - 3.3)
+    e = E("tool", 1, 1, title="Bash  sleep 10", detail='{"command": "sleep 10"}', status="running", started_at=NOW - 3.3)
     assert elapsed_text(e, NOW) == "3.3s"
     assert elapsed_text(e, NOW + 2) == "5.3s"
     clock = [NOW]
     v = TranscriptViewer([E("turn", 1, title="Turn 1", status="running", started_at=NOW - 1), e], width=90, height=20,
                          clock=lambda: clock[0])
     assert v.any_running()
-    assert "3.3s" in _screen(v)
+    assert "Bash  $ sleep 10  3s" in _screen(v)      # whole seconds: a calm row
     clock[0] += 61
     assert "1m 04s" in _screen(v)
     assert v.refresh() is True  # running: redraw on every tick
@@ -203,7 +203,7 @@ def test_ascii_mode_has_no_unicode_box_glyphs(monkeypatch: pytest.MonkeyPatch) -
 
 def test_tool_rows_show_purpose_status_and_line_count() -> None:
     scr = _screen(_view())
-    assert "input   pytest -q" in scr and "0.42s" in scr           # the collapsed entry is the phased card
+    assert "● Bash  " in scr and "pytest -q" in scr           # a closed entry is the block the timeline shows
     assert "3 passed" in scr or "out line 1" in scr and "more lines" in scr
 
 

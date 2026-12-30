@@ -59,7 +59,7 @@ def test_overwrite_shows_a_diff_against_the_old_content(tmp_path, monkeypatch, c
     (tmp_path / "m.py").write_text(new, encoding="utf-8")        # the tool runs between start and result
     r.on_event(ToolExecutionResult(id="w", name="Write", input={}, content="Successfully wrote ... Overwrote file."))
     out = strip_ansi(capsys.readouterr().out)
-    assert "⟳ Overwrote m.py · +1 −1" in out
+    assert "● Write  m.py  overwrote +1 −1" in out
     assert "2 - b = 2" in out and "2 + b = 20" in out
     # no old content known (restored history): labelled, shown as a code card
     rows = _plain(tool_result_rows("Write", {"path": "m.py", "content": new}, "Overwrote file.", width=80))
@@ -301,17 +301,17 @@ def test_result_rows_link_to_full_output_and_card_paths_to_the_file(monkeypatch,
     monkeypatch.setenv("AXON_HYPERLINKS", "1")
     r = Renderer(trace_level="normal")
     r.on_event(ToolExecutionStart(id="b", name="Bash", input={"command": "ls"}))
-    r.on_event(ToolExecutionResult(id="b", name="Bash", input={}, content="a\nb\nc\nd\ne"))
+    r.on_event(ToolExecutionResult(id="b", name="Bash", input={}, content="\n".join("abcdefgh")))
     out = capsys.readouterr().out
     summary = next(l for l in out.splitlines() if "/output" in l)
     m = re.search(r"\x1b\]8;;(file://[^\x1b]+)\x1b\\", summary)
     assert m and "axon-outputs-" in m.group(1)                    # the '+N more · /output K' pointer opens the full output
-    assert strip_ansi(summary).strip().endswith("… +3 more lines · /output 1") or "more lines · /output" in strip_ansi(summary)
+    assert "more lines · /output" in strip_ansi(summary)
     r.on_event(ToolExecutionStart(id="w", name="Write", input={"path": "new.py", "content": "x = 1\n"}))
     r.on_event(ToolExecutionResult(id="w", name="Write", input={}, content="Created file."))
     out = capsys.readouterr().out
-    header = next(l for l in out.splitlines() if "Created" in l)
-    assert (tmp_path / "new.py").resolve().as_uri() in header      # the card header opens the file itself
+    header = next(l for l in out.splitlines() if "new.py" in l)
+    assert (tmp_path / "new.py").resolve().as_uri() in header      # the header row opens the file itself
     assert "axon-outputs-" not in header
 
 
@@ -336,23 +336,22 @@ def test_failed_turn_footer_says_continue_or_retry(capsys):
 def test_turn_and_step_headers_name_the_provider(capsys, monkeypatch):
     monkeypatch.setattr(theme, "term_width", lambda: 120)
     monkeypatch.setattr(render, "term_width", lambda: 120)
-    r = Renderer(trace_level="normal")
-    r._agent = SimpleNamespace(settings=SimpleNamespace(base_url="https://agentrouter.org/v1", provider=None))
-    r.on_event(LLMCallStart(iteration=1, max_iterations=5, model="claude-opus-5-5", message_count=1,
-                            user_prompt="hi", mode="bypass"))
-    out = strip_ansi(capsys.readouterr().out)
-    assert "claude-opus-5-5 via AgentRouter · bypass mode" in out                  # the turn header names the provider once
-    assert "◆ Step 1 · claude-opus-5-5 · 1 message" in out and "(AgentRouter)" not in out      # normal: not again per step
+    n = Renderer(trace_level="normal")                                     # no headers: the status line names the model
+    n._agent = SimpleNamespace(settings=SimpleNamespace(base_url="https://agentrouter.org/v1", provider=None))
+    n.on_event(LLMCallStart(iteration=1, max_iterations=5, model="claude-opus-5-5", message_count=1, user_prompt="hi", mode="bypass"))
+    assert capsys.readouterr().out == ""
     d = Renderer(trace_level="detailed")
-    d._agent = r._agent
+    d._agent = n._agent
     d.on_event(LLMCallStart(iteration=1, max_iterations=5, model="claude-opus-5-5", message_count=1,
                             user_prompt="hi", mode="bypass"))
-    assert "◆ Step 1  LLM call · claude-opus-5-5 (AgentRouter) · reads 1 message" in strip_ansi(capsys.readouterr().out)
-    r2 = Renderer(trace_level="normal")
+    out = strip_ansi(capsys.readouterr().out)
+    assert "claude-opus-5-5 via AgentRouter · bypass mode" in out
+    assert "◆ Step 1  LLM call · claude-opus-5-5 (AgentRouter) · reads 1 message" in out
+    r2 = Renderer(trace_level="detailed")
     r2._agent = SimpleNamespace(settings=SimpleNamespace(base_url="", provider="anthropic"))
     r2.on_event(LLMCallStart(iteration=1, max_iterations=5, model="claude-opus-5-5", message_count=1, user_prompt="x"))
     assert "claude-opus-5-5 via Anthropic" in strip_ansi(capsys.readouterr().out)
-    r3 = Renderer(trace_level="normal")                                    # no agent attached: no provider label
+    r3 = Renderer(trace_level="detailed")                                  # no agent attached: no provider label
     r3.on_event(LLMCallStart(iteration=1, max_iterations=5, model="m", message_count=1, user_prompt="x"))
     assert " via " not in strip_ansi(capsys.readouterr().out)
 
@@ -366,10 +365,6 @@ def test_step_header_drops_provider_when_narrow(capsys, monkeypatch):
                             tokens_in=12_000, user_prompt="hi"))
     out = strip_ansi(capsys.readouterr().out)
     assert "(AgentRouter)" not in out and "LLM call · claude-opus-5-5 · reads 12 messages" in out
-    n = Renderer(trace_level="normal")
-    n.on_event(LLMCallStart(iteration=1, max_iterations=5, model="claude-opus-5-5", message_count=12,
-                            tokens_in=12_000, user_prompt="hi"))
-    assert "◆ Step 1 · claude-opus-5-5 · 12 messages · ~12.0k tokens" in strip_ansi(capsys.readouterr().out)
 
 
 # ─── history looks like live ───────────────────────────────────────────────
@@ -382,7 +377,7 @@ def test_replay_and_transcript_use_the_same_cards():
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "w1", "content": "Created file."}]},
     ]
     rows = [strip_ansi(r) for r in render.format_conversation_replay(msgs, width=80)]
-    assert any("✚ Created k.py · ■ Python · 2 lines" in r for r in rows)
+    assert "● Write  k.py  created" in rows
     assert any(r.rstrip().endswith("1 + a = 1") for r in rows)
     card = render.transcript_card_rows("Write", '{"path": "k.py", "content": "a = 1\\nb = 2\\n"}', "Created file.", 70)
     assert card and strip_ansi(card[0]).startswith("✚ Created k.py") and strip_ansi(card[2]).strip() == "2 + b = 2"
