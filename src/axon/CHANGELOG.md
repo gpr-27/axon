@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Terminal: full screen is the default, and everything that happens is one block. It shows the command or file and the first rows of its output while it runs; a click opens the rest and closes it again. The wheel scrolls, dragging copies, a double-click copies a word. `/fullscreen off` goes back to plain scrolling. Inside tmux without mouse support Axon starts that way.
-- Terminal: the prompt stays at the bottom, looks and works the same while Axon works, and grows while you type. The `/`, `@` and history menus open under it at any time. A sent message is shown in full, a queued one stands above the prompt, and pictures, files and pasted blocks are chips you can delete as one.
+- Terminal: the prompt stays at the bottom, looks and works the same while Axon works or a command runs, and grows while you type. The `/`, `@` and history menus open under it at any time. A sent message is shown in full, a queued one stands above the prompt, and pictures, files and pasted blocks are chips you can delete as one.
 - Terminal: under the prompt is a row for the main chat and one for each subagent, background command, monitor, MCP call and scheduled job. Click a row, or press `↓` and `Enter`, to watch it and write to it, then go back.
 - Terminal: at `normal` the turn and step headers, the reasons for a tool and the hand-off rows are gone; `/trace detailed` shows them. `compact` is one row per call.
 - Tasks: the model keeps its task list with `TaskCreate`, `TaskUpdate`, `TaskGet` and `TaskList`, with owners and dependencies, shared with its subagents. The list is live under the spinner; `Ctrl+T` hides it. Hooks `TaskCreated` and `TaskCompleted` see each change.
@@ -11,8 +11,12 @@
 - Temporary files: each chat has a scratch folder (`$AXON_SCRATCH_DIR`) that needs no permission question. It is kept and deleted with the chat.
 - `~/.axon` is written for you to read: `README.md` starts with your projects and chats, each chat has a `README.md` and a `chat.json` (what you asked, uploaded, what ran beside it, what was remembered, which files changed), every upload is listed in `attachments/index.json`, and `logs/background.log` has one line per start and end. Axon's own bookkeeping moved to `state/`. Restart Axon windows that were open during the update: an older one does not see your paired phones.
 - Memory: `~/.axon/MEMORIES.md` and `/memory all` show everything Axon remembers in every project, with the day, who saved it and the chat it came from. `/memory` shows the text of the selected memory, and search the lines that match. Two rules typed in one line are two memories.
+- Google: `/marketplace install google-workspace` sets up Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Chat and Contacts (or the ones you pick) with one OAuth client of your own, typed or as the path of its JSON file, and one sign-in. Each connector renews it by itself.
+- Connectors: `/marketplace search` also looks in the public MCP registry. Those servers are marked as not checked by Axon; an install shows who published one, what it runs and which keys it wants, and asks first (`--yes` in a script).
+- MCP: a server that needs your answer in the middle of a call, such as Google's before it sends a mail, asks on the screen and the call goes on. With `-p` the call stops and says why. A server that lists its tools for anyone but needs a sign-in to run them now says "Sign-in needed" and the command for it.
 - Chats are named after what you typed, not after an attached file.
-- Fixed: a paste too large to send could not be opened by the model, a dot inside a name cut the title of a `#` note, and the memories of a chat were listed with their file header.
+- Fixed: a paste too large to send could not be opened by the model, a dot inside a name cut the title of a `#` note, the memories of a chat were listed with their file header, and `/library` showed no saved outputs, file history or task lists.
+- Fixed: connectors that renewed their sign-in at the same moment could lose one, and a project's own files could name another address for a sign-in you made.
 
 ## 0.35.2
 

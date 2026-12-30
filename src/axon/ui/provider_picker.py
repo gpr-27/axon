@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import SecretStr
 
 from axon import platform as plat
-from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, is_provider_linked
+from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, grouped_presets, is_provider_linked
 from axon.ui.picker import SelectItem, Selector, pick
 from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE, shorten_path
 
@@ -214,7 +214,7 @@ def choose_model_option(preset: ProviderPreset, option: str) -> str | None:
 
 def _provider_items(agent: Agent) -> list[SelectItem]:
     items: list[SelectItem] = []
-    for p in PROVIDER_PRESETS:
+    for p in grouped_presets():
         try:
             linked = is_provider_linked(p, agent)
         except Exception:
@@ -237,7 +237,8 @@ def run_provider_picker(agent: Agent) -> bool:
             return False
         return _fallback_provider_picker(agent)
     items = _provider_items(agent)
-    start = next((i for i, it in enumerate(items) if is_active_preset(agent.settings, it.value)), 0)
+    values = [it.value for it in items]
+    start = next((i for i, p in enumerate(values) if is_active_preset(agent.settings, p)), values.index(PROVIDER_PRESETS[0]))
     chosen = Selector(items, title="Connect a provider", index=start, filterable=True,
                       placeholder="type to search providers and models", max_visible=14).run()
     if not isinstance(chosen, SelectItem):

@@ -99,9 +99,9 @@ def _fit(left: str, right: str, width: int) -> str:
     return left + " " * max(2, width - display_width(left) - rw) + right
 
 
-def _status_mark(entry: Any, now: float) -> str:
+def _status_mark(entry: Any, now: float, timed: bool = True) -> str:
     st = getattr(entry, "status", "ok")
-    el = elapsed_text(entry, now)
+    el = elapsed_text(entry, now) if timed or st == "running" else ""
     if st == "running":
         return f"{T.WARNING}{_spinner(now)}{T.RST} {T.MUTED}{el or 'running'}{T.RST}"
     if st == "error":
@@ -408,9 +408,10 @@ class Layout:
             extra = f" {T.SUBTLE}({hidden} hidden){R}" if folded and hidden else ""
             if kind == "turn":
                 left = f"{T.MUTED}{mark}{R} {T.PRIMARY}{T.BOLD}{_one_line(e.title, 200)}{R}{extra}"
-                right = f"{T.MUTED}{_one_line(e.summary, 120)}{R}  {_status_mark(e, now)}" if e.summary else _status_mark(e, now)
+                state = _status_mark(e, now, timed=not e.summary)           # "Done in 0.4s" has the time already
+                right = f"{T.MUTED}{_one_line(e.summary, 120)}{R}  {state}" if e.summary else state
                 if display_width(left) + display_width(right) + 2 > avail and e.summary:
-                    return [_fit(left, _status_mark(e, now), avail),
+                    return [_fit(left, state, avail),
                             truncate(f"    {T.MUTED}{_one_line(e.summary, 300)}{R}", avail)]
                 return [_fit(left, right, avail)]
             title = _one_line(e.title, 200)

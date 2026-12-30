@@ -315,10 +315,10 @@ def environment_summary(settings: Any = None, workspace: Path | None = None) -> 
 
 
 def _provider_choices(env_keys: dict[str, tuple[str, str]], local: dict[str, list[str]]) -> tuple[list[Choice], int]:
-    from axon.providers.catalog import PROVIDER_PRESETS
+    from axon.providers.catalog import PROVIDER_PRESETS, grouped_presets
     choices: list[Choice] = []
     default = -1
-    for p in PROVIDER_PRESETS:
+    for p in grouped_presets():
         badge, hint = "", p.description
         if p.id in env_keys:
             var, where = env_keys[p.id]
@@ -337,7 +337,7 @@ def _provider_choices(env_keys: dict[str, tuple[str, str]], local: dict[str, lis
         choices.append(Choice(label=p.name, value=p.id, hint=hint, badge=badge, group=p.category))
     choices.append(Choice(label="Custom endpoint", value=CUSTOM_ENDPOINT, group="Custom",
                           hint="any OpenAI- or Anthropic-compatible URL (proxy, gateway, self-hosted server)"))
-    return choices, max(default, 0)
+    return choices, default if default >= 0 else [c.value for c in choices].index(PROVIDER_PRESETS[0].id)
 
 
 def _verify(verify_fn: Callable[..., tuple[bool, str]], preset: Any, key: str, base_url: str, model: str) -> tuple[bool, str, float]:

@@ -445,3 +445,11 @@ def test_braces_move_between_prompts_and_stop_at_the_ends():
     v.sel = 1
     v.jump_turn(-1)
     assert v.sel == 1 and "first prompt" in v.message
+
+
+def test_a_turn_says_its_time_once() -> None:
+    scr = _screen(_view())
+    turn = next(line for line in scr.splitlines() if "fix the test" in line)
+    assert turn.rstrip().endswith("✓") and turn.count("6.4") == 1 and "LLM calls" in turn
+    running = _screen(_view([E("turn", 1, title="Turn 1", summary="gpt-4o", status="running", started_at=NOW - 3.3)]))
+    assert "3.3s" in running

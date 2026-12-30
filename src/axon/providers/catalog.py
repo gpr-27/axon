@@ -376,6 +376,11 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
 ]
 
 
+def grouped_presets() -> list[ProviderPreset]:
+    """The presets for a list with headings: every heading once, first the local ones, your own last."""
+    return sorted(PROVIDER_PRESETS, key=lambda p: (p.category == "Custom", p.category))
+
+
 # ─── API key discovery / persistence ───────────────────────────────────────
 _INVALID_KEYS = {"", "none", "null", "local", "skip", "sk-placeholder", "your_api_key_here", "your-api-key-here", "replace_me"}
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")

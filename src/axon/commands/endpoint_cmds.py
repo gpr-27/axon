@@ -46,8 +46,8 @@ def _ws(agent: Any, workspace: Path | str | None) -> Path:
 
 
 def _presets() -> list[Any]:
-    from axon.providers.catalog import PROVIDER_PRESETS
-    return list(PROVIDER_PRESETS)
+    from axon.providers.catalog import grouped_presets
+    return grouped_presets()
 
 
 def _find(token: str) -> Any:

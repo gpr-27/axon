@@ -210,3 +210,16 @@ def test_scripted_setup_keeps_configured_mode_and_trace(axon_home: Path, monkeyp
     data = tomllib.loads((axon_home / "config.toml").read_text(encoding="utf-8"))
     assert data["mode"] == "plan" and data["trace_level"] == "detailed"
     assert res.mode == "plan" and res.trace_level == "detailed"
+
+
+def test_every_provider_heading_stands_once_and_the_default_is_still_chosen() -> None:
+    from itertools import groupby
+
+    from axon.features.onboarding import _provider_choices
+    from axon.providers.catalog import PROVIDER_PRESETS
+    choices, default = _provider_choices({}, {})
+    headings = [g for g, _ in groupby(c.group for c in choices)]
+    assert len(headings) == len(set(headings)) and headings[-1] == "Custom" and len(choices) == len(PROVIDER_PRESETS) + 1
+    assert choices[default].value == PROVIDER_PRESETS[0].id
+    choices, default = _provider_choices({}, {"ollama": ["qwen"]})
+    assert choices[default].value == "ollama"
