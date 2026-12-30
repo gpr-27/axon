@@ -730,6 +730,7 @@ class QueuedMessage:
     stored: bool = False  # kept by the runtime's own input store, so the queue file does not keep it too
     remote: bool = False  # written or changed by a web or phone client: a message, never a terminal command or shell line
     echo: str = ""        # how the terminal shows it when that is not the text: a pasted block as its chip
+    draft: tuple[str, dict[int, str]] | None = None   # the prompt it was sent from, with pasted blocks: Up puts it back as it was
 
 
 _CLIENT = threading.local()
@@ -973,7 +974,7 @@ class MessageQueue:
             item = self._mine(item_id)
             if item is None or not text.strip():
                 return False
-            item.text, item.echo = text.strip(), ""
+            item.text, item.echo, item.draft = text.strip(), "", None
             item.remote = item.remote or serving_client()
             if getattr(item, "typed_text", None) is not None:
                 item.typed_text = item.text

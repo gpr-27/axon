@@ -30,7 +30,7 @@ def _plain(text: object) -> str:
 
 
 _SAVE, _RESTORE = "\0337", "\0338"
-HINT = "Type to add a message · it is read between two steps · / commands · esc stops the turn"
+HINT = "Add a message · read between two steps · / commands · esc stops the turn"
 _QUEUE_ROWS = 6                       # of the waiting messages, above the input
 _QUEUE_BUTTONS = ("now", "edit", "up", "drop")
 
@@ -153,7 +153,8 @@ class PinnedFooter:
         for it in shown:
             lead = f"  {glyph('chevron')} " + ("(held, /q send) " if getattr(it, "held", False) else "")
             room = max(8, w - display_width(lead) - (len(buttons) + 2 if buttons else 0))
-            text = layout_rows("\n".join(map(_plain, _redacted(getattr(it, "echo", "") or it.text).splitlines())), room, 0)[0]
+            words = (getattr(it, "draft", None) or (it.text,))[0]            # as it stood in the prompt: a pasted block is a chip
+            text = layout_rows("\n".join(map(_plain, _redacted(words).splitlines())), room, 0)[0]
             most = max(1, _QUEUE_ROWS // len(shown))
             if len(text) > most:
                 text = [*text[:most - 1], truncate(text[most - 1], room - 2) + " " + glyph("ellipsis")]

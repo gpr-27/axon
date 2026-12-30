@@ -1389,9 +1389,9 @@ def render_popup(pop: Popup, cols: int, max_rows: int) -> list[str]:
             name, kind, cat, desc, _args = pop.items[i]
             name_s = plat.pad_to(name, 16)
             name_s = f"{BOLD}{WHITE}{name_s}{RST}" if sel else f"{CYAN}{name_s}{RST}"
-            tag = (f"{GOLD}◇{RST}" if kind == "custom" else (f"{PURPLE}◆{RST}" if kind in ("ext", "mcp")
-                   else f"{DARK_SLATE}·{RST}"))
-            body = f"{tag} {name_s} {(WHITE if sel else SLATE)}{desc}{RST}"
+            if not sel and kind in ("custom", "ext", "mcp"):          # not one of Axon's own
+                mark = f"{GOLD}◇{RST}" if kind == "custom" else f"{PURPLE}◆{RST}"
+            body = f"{name_s} {(WHITE if sel else SLATE)}{desc}{RST}"
             if cols >= 100:
                 body += f"  {DARK_SLATE}{cat}{RST}"
         else:

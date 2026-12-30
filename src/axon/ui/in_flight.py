@@ -383,8 +383,9 @@ class InFlightInputListener:
         with self._lock:
             if prompt.clean_invisible(self._ed):
                 return
+            draft = (self._ed.buf, dict(self._ed.pastes)) if self._ed.pastes else None
             text, shown = self._take_text()
-        self._submit_line(text, echo=shown)
+        self._submit_line(text, echo=shown, draft=draft)
 
     def _take_text(self) -> tuple[str, str]:
         return prompt.take_text(self._ed, self.agent, str(getattr(getattr(self.agent, "session", None), "active_session_id", "") or ""))
@@ -445,11 +446,16 @@ class InFlightInputListener:
         item = take() if callable(take) else None
         if item is None:
             return False
-        self._ed.set_text(getattr(item, "text", "") or "")
+        self._put_back(item)
         self._ed.dismissed = True
         if self._footer is not None:
             self._footer.notice("", 0.0)            # "#1 queued" is over
         return True
+
+    def _put_back(self, item: Any) -> None:
+        text, pastes = getattr(item, "draft", None) or (getattr(item, "text", "") or "", {})
+        self._ed.set_text(text)
+        self._ed.pastes = dict(pastes)
 
     def _edit_queued(self, item_id: int) -> None:
         """Take a waiting message back into the editor (a click on "edit"); a draft in progress is not overwritten."""
@@ -463,7 +469,7 @@ class InFlightInputListener:
                     self._footer.notice("send or clear what you are typing first", 3.0)
                 return
             if queue.remove(item_id):
-                self._ed.set_text(item.text)
+                self._put_back(item)
 
     def _send_now(self) -> None:
         """Queue the draft (if any) and interrupt the turn so the queue runs immediately."""
@@ -513,7 +519,7 @@ class InFlightInputListener:
                 _say(f"\n  {ROSE}⏹ Interrupting…{RST}\n")
 
     # ── submissions ────────────────────────────────────────────────────────
-    def _submit_line(self, line: str, steer: bool = True, echo: str = "") -> None:
+    def _submit_line(self, line: str, steer: bool = True, echo: str = "", draft: tuple[str, dict[int, str]] | None = None) -> None:
         """Route a completed line: side question, queue command, or a queued prompt that the
         agent loop delivers to the model between tool rounds (``steer=True``)."""
         if not line:
@@ -548,7 +554,7 @@ class InFlightInputListener:
         if queue is not None:
             item = push_queued(queue, line, steer=steer)
             item.typed_text = line              # typed by a person: automatic memory may read it
-            item.echo = echo if echo != line else ""
+            item.echo, item.draft = echo if echo != line else "", draft
             if footer is not None and footer.height():
                 footer.poke()       # it lists what waits, above the prompt; the turn echoes the message when the model reads it
             else:
