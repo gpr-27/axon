@@ -292,15 +292,15 @@ and `httpHookAllowedEnvVars` restrict HTTP hooks.
 `InstructionsLoaded`, `CwdChanged`, `DirectoryAdded`, `WorktreeCreate`, `WorktreeRemove`, `MessageDisplay`, `PreCompact`,
 `PostCompact`, `PreModelSwitch`, `PostModelSwitch` (`/model`) and `SessionEnd`. These also fire:
 
-`TaskCreated` and `TaskCompleted` also run for the model's task list (`task_type` is `todo`). A hook that blocks
-`TaskCompleted` keeps the task open, and its message goes to the model.
-
 | Event | When it fires |
 |---|---|
 | `Setup` (`trigger: "init"`) | once per folder, the first time Axon starts in it, just before that session's `SessionStart` hooks (marker: `~/.axon/state/setup-done.json`). There is no `--init-only` / `--maintenance` flag. |
 | `FileChanged` | the matcher lists literal file names (`.envrc\|.env`, relative to the working directory). They are compared by modification time when a prompt is submitted, after each tool and at session start; `file_name`, `file_path` and `event` (`add`, `change`, `unlink`) are in the payload. There is no background watcher, so a change is seen at the next of those moments. |
 | `ConfigChange` | before Axon writes a settings or MCP file (`enabledPlugins`, skill overrides, `/mcp add` ...). `source` is `user_settings`, `project_settings`, `local_settings` or `mcp_config`. Exit 2 blocks the write. Edits you make by hand in an editor are not seen. |
 | `Elicitation` / `ElicitationResult` | around an MCP server's request for input (interactive sessions only). `Elicitation` may answer by itself (`action`, `content`) or block, which declines without a dialog; `ElicitationResult` sees the answer and may change it. |
+
+`TaskCreated` and `TaskCompleted` also run for the model's task list (`task_type` is `todo`). A hook that blocks
+`TaskCompleted` keeps the task open, and its message goes to the model.
 
 | `Interrupt` | once when you stop a turn (Esc, Ctrl+C or Stop); `last_assistant_message` holds what was written so far. It cannot block. Not fired for subagents or for a message you add while a turn runs. |
 | `PreSkillShellCommand` (matcher: `skill_name`) | before each `!` command of a skill or custom command runs (`command`, `skill_name`; a custom command has an empty name), ahead of the permission check. Exit 2 or `permissionDecision: "deny"` stops the command, and the skill is not sent. If the hooks cannot be evaluated, the command does not run. |
