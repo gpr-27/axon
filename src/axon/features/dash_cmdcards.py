@@ -455,10 +455,9 @@ def b_theme(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] |
 def b_trace(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] | None:
     if arg.strip():
         return None
+    from axon.config import TRACE_LEVEL_SAYS
     from axon.commands.model_cmds import current_trace_level
-    levels = (("compact", "one line per tool plus a footer"), ("normal", "step timeline with arguments, results, permissions"),
-              ("detailed", "adds full tool input, result heads, prompt breakdown"), ("debug", "adds the raw request and usage"))
-    return card("Trace level", pick("How much each turn shows", current_trace_level(c.agent), [(a, a, b) for a, b in levels], "/trace "),
+    return card("Trace level", pick("How much each turn shows in the terminal", current_trace_level(c.agent), [(a, a, b) for a, b in TRACE_LEVEL_SAYS.items()], "/trace "),
                 actions=[act("Inspect the last turn", "/trace last")])
 
 

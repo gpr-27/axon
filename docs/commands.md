@@ -610,7 +610,7 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 | `/security-review` |  | Security review of the branch's changes vs its base |
 | `/simplify` |  | Simplify the changed code (reuse, dead code, efficiency) and apply fixes |
 | `/test` | `/tests` | Detect and run the project's test suite |
-| `/todos` | `/todo` | Show the task list with owners and what is waiting; `/todos clear` empties it (asks first while tasks are unfinished) |
+| `/todos` | `/todo` | Show the agent's task list (/todos clear empties it) |
 | `/transcript` | `/tr` `/scrollback` | Full-screen transcript: click or Enter expands a tool call's full output (Ctrl+O) |
 | `/worktree` | `/wt` `/worktrees` | Git worktrees: list with changes, switch, create, remove |
 
@@ -754,7 +754,7 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 | `/stop` |  | Stop running subagents (their transcripts are kept) |
 | `/subagents` | `/sub` `/subagent` | List subagents, open their live transcripts, message and stop them |
 | `/subtask` |  | Fork the conversation into a background subagent; the result comes back here |
-| `/tasks` | `/bashes` `/jobs` | Everything that runs (shells, turns, monitors, MCP calls, scheduled jobs, subagents), and what ran earlier |
+| `/tasks` | `/bashes` `/jobs` | Everything that runs, and what ran earlier |
 | `/tell` | `/msg` | Send a message to a subagent: a running one reads it before its next step, a finished one resumes |
 | `/tools` | `/tool` | Tools the model can use and their permission |
 | `/trust` |  | Trust this folder: its hooks, servers, allow rules and settings |
@@ -1101,7 +1101,7 @@ Tasks run only while Axon is open (this terminal or the app).
 | `/doctor` |  | Diagnose installation, keys, tools and environment |
 | `/env` | `/environment` | OS, Python, shell, paths and toolchains |
 | `/focus` |  | Focus view: only prompts, one-line tool summaries and answers |
-| `/fullscreen` |  | Full-screen mode with a clickable timeline, or the normal inline mode |
+| `/fullscreen` |  | Full screen with blocks you can click (the default), or plain scrolling |
 | `/help` |  | Browse every command with the arrow keys (or list them as text) |
 | `/keybindings` | `/shortcuts` `/kb` | Keyboard shortcuts in effect (remap in ~/.axon/keybindings.json) |
 | `/notify` |  | Desktop notifications: when they fire (important/all/off), or send a test |
@@ -1112,7 +1112,7 @@ Tasks run only while Axon is open (this terminal or the app).
 | `/status` |  | Version, model, mode, trace, session, cost, storage |
 | `/statusbar` |  | Show the live status bar, or toggle it |
 | `/statusline` |  | Custom status line command under the prompt |
-| `/storage` |  | Show everything Axon stores in ~/.axon under the headings of its README, with sizes, chat titles and leftovers |
+| `/storage` |  | Show what Axon keeps in ~/.axon, grouped, with sizes and chat titles |
 | `/suggestions` |  | Show a guess of your next message as ghost text in the empty prompt (Tab accepts it) |
 | `/terminal-setup` |  | Set up Shift+Enter for newlines in your terminal |
 | `/theme` |  | Colour theme: auto \| axon \| axon-light \| dark \| light \| high-contrast \| mono |
@@ -1705,12 +1705,14 @@ background, and `dark` and `light` are the older palettes.
 | `# note` / `#~ note` | Save a project memory, or a memory for all projects |
 | `Shift+Tab` | Cycle permission mode |
 | `Ctrl+O` | Open the full transcript (also `Ctrl+F`) |
+| Click a block | Open or close it (`Ctrl+O` with the keys); the wheel scrolls, dragging copies, `F2` turns the mouse off |
+| `↓`, `Enter` or a click under the prompt | Go to a running subagent, command or other background task, read it and write to it; `Esc` or `main` goes back |
 | `Alt+L` | Cycle trace level |
 | `Ctrl+B` | Move the running turn to the background (`/tasks`) |
 | `Ctrl+G` | Edit the prompt in `$EDITOR` |
 | `Ctrl+R` | Reverse-search prompt history |
 | `Esc Esc` | Clear the draft, or open `/rewind` |
-| Typing during a turn | Steers the running turn: the message is delivered with the next tool results |
+| Typing during a turn | Steers the running turn: the message is delivered with the next tool results. `/`, `!` and `#` lines run when the turn ends; menus and completion work meanwhile |
 
 ## Command line
 

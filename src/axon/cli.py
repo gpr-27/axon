@@ -1909,13 +1909,8 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
                 agent.settings = agent.settings.model_copy(update={"trace_level": level})
             except Exception:
                 pass
-            what = {
-                "compact": "one tidy row per tool call with a short preview",
-                "normal": "each step: model, thinking summary, tools and results, timing and cost",
-                "detailed": "adds full tool inputs, result previews, what is sent to the model, cost split",
-                "debug": "adds raw request and usage fields of every event",
-            }.get(level, "")
-            print(f"  {SLATE}Trace level {WHITE}{level}{RST}{SLATE}: {what} (alt+l for the next level){RST}")
+            from axon.config import TRACE_LEVEL_SAYS
+            print(f"  {SLATE}Trace level {WHITE}{level}{RST}{SLATE}: {TRACE_LEVEL_SAYS.get(level, '')} (alt+l for the next level){RST}")
         return True
     if line == "__REWIND__":
         line = "/rewind"

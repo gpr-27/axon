@@ -14,7 +14,7 @@ See every step: every LLM call, tool, token, cache hit and cent.
 [![CI](https://github.com/gpr-27/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/gpr-27/axon/actions/workflows/ci.yml)
 
 <!-- BEGIN GENERATED: counts -->
-155 slash commands · 33 built-in tools · 17 provider presets
+155 slash commands · 36 built-in tools · 17 provider presets
 <!-- END GENERATED: counts -->
 
 </div>
@@ -22,15 +22,16 @@ See every step: every LLM call, tool, token, cache hit and cent.
 ---
 
 Axon is an agentic coding assistant that reads, searches, edits and runs code in your repository,
-much like Claude Code. The difference is that **nothing is hidden**. Each turn is drawn as a
-numbered timeline: the model that was called and why, the tokens it consumed, how much of the prompt
-came from cache, which tools ran with which arguments, what each one fed back to the model, who
-approved it and which hooks fired. `/cost` shows what it all cost, to four decimal places.
+much like Claude Code. The difference is that **nothing is hidden**. Every command, edit, question and
+subagent is a block that shows what it does while it does it, and a click opens all of it. For the whole
+story, `/trace detailed` draws each turn as a numbered timeline: which model was called and what it read, why
+a tool was chosen, who approved it, which hooks fired and what went back to the model. `/cost` shows what it all
+cost, to four decimal places.
 
 Use it in the terminal, in a web page on your computer, from your phone, or in Chrome. See
 [Terminal, web, phone and Chrome](#terminal-web-phone-and-chrome).
 
-<p align="center"><img src="https://raw.githubusercontent.com/gpr-27/axon/main/docs/assets/demo.svg" alt="Axon rendering a turn as a step-by-step timeline" width="860"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/gpr-27/axon/main/docs/assets/demo.svg" alt="A turn in Axon: what the model says, the commands and edits it makes, and the answer" width="860"></p>
 
 <details>
 <summary>The same turn as plain text (<code>NO_COLOR=1</code>)</summary>
@@ -39,58 +40,34 @@ Use it in the terminal, in a web page on your computer, from your phone, or in C
 ```text
 > fix the failing test in tests/test_cart.py
 
-┌ Turn 1 · "fix the failing test in tests/test_cart.py"
-│ ◆ Step 1 · claude-sonnet-4-5 · 1 message · ~11.8k tokens
-│ ▍ ANSWER
-│ ▎ I'll look at the test and the code it exercises.
-│ 
-│ ▣ TOOLS · 2 calls · in parallel · allowed: read-only
-│    1 Read  input   tests/test_cart.py
-│            run     ✓ 0.01s · 48 lines · 375 B
-│            output   1  line 1
-│                     2  line 2
-│                    … +46 more lines · /output 1
-│    2 Grep  input   "def total" in src/
-│            run     ✓ 0.04s · 1 match in 1 file
-│            output  src/shop/cart.py:31  def total(self) -> Decimal:
-│   → 2 results (857 B, ~204 tokens) go to step 2
-│ 
-│ ◆ Step 2 · claude-sonnet-4-5 · 4 messages · ~12.5k tokens
-│ ▣ TOOLS · 1 call · allowed: rule Bash(pytest *)
-│   Bash  input   pytest -q tests/test_cart.py
-│         run     ✓ 1.80s
-│         output  F....
-│                 FAILED tests/test_cart.py::test_discount_rounding - assert Decimal('9.99') =…
-│                 1 failed, 4 passed in 0.21s
-│   → 1 result (128 B, ~34 tokens) goes to step 3
-│ 
-│ ◆ Step 3 · claude-sonnet-4-5 · 6 messages · ~12.7k tokens
-│ ▍ ANSWER
-│ ▎ The discount is truncated instead of rounded. Fixing `total()`.
-│ 
-│ ▣ TOOLS · 1 call · allowed
-│   Edit  input   src/shop/cart.py
-│         run     ✓ 0.03s
-│         output  ✎ Edited src/shop/cart.py · +1 −1
-│                     -         return (subtotal * rate).quantize(CENTS, ROUND_DOWN)
-│                     +         return (subtotal * rate).quantize(CENTS, ROUND_HALF_UP)
-│         note    › hook PostToolUse ran (1 command)
-│   → 1 result (39 B, ~10 tokens) goes to step 4
-│ 
-│ ◆ Step 4 · claude-sonnet-4-5 · 8 messages · ~12.9k tokens
-│ ▣ TOOLS · 1 call · allowed: rule Bash(pytest *)
-│   Bash  input   pytest -q tests/test_cart.py
-│         run     ✓ 1.70s
-│         output  .....
-│                 5 passed in 0.19s
-│   → 1 result (23 B, ~6 tokens) goes to step 5
-│ 
-│ ◆ Step 5 · claude-sonnet-4-5 · 10 messages · ~13.0k tokens
-│ ▍ ANSWER
-│ ▎ Fixed. `Cart.total()` now rounds the discount with `ROUND_HALF_UP`, so 9.995
-│ ▎ becomes 10.00. All 5 cart tests pass.
-│   → final answer written in step 5 by claude-sonnet-4-5
-└ ✓ Done in 10.6s
+● I'll look at the test and the code it exercises.
+
+● Read  tests/test_cart.py  48 lines
+
+● Grep  "def total" in src/  1 match in 1 file
+  ⎿  src/shop/cart.py:31  def total(self) -> Decimal:
+
+● Bash  Run the cart tests  1.8s
+  ⎿  $ pytest -q tests/test_cart.py
+     F....
+     FAILED tests/test_cart.py::test_discount_rounding - assert Decimal('9.99') == Decimal('10…
+     1 failed, 4 passed in 0.21s
+
+● The discount is truncated instead of rounded. Fixing `total()`.
+
+● Edit  src/shop/cart.py  +1 −1
+  ⎿      -         return (subtotal * rate).quantize(CENTS, ROUND_DOWN)
+         +         return (subtotal * rate).quantize(CENTS, ROUND_HALF_UP)
+
+● Bash  Re-run the cart tests  1.7s
+  ⎿  $ pytest -q tests/test_cart.py
+     .....
+     5 passed in 0.19s
+
+● Fixed. `Cart.total()` now rounds the discount with `ROUND_HALF_UP`, so 9.995 becomes
+  10.00. All 5 cart tests pass.
+
+  ✓ Done in 10.6s
 ```
 <!-- END GENERATED: demo -->
 
@@ -309,47 +286,58 @@ axon -w feature-x                                    # work in a separate git wo
 Turn totals and dollar figures are off by default. To show them after each turn, set `"usageSummary": true` in your settings
 or `AXON_USAGE_SUMMARY=1`.
 
-Every turn is drawn as a timeline. Each kind of row has its own mark, so you can always tell what the
-model *thought*, what it *did* and what it *said*:
+Axon opens in full screen. Everything that happens is one block:
 
 ```text
  › fix the failing test
 
-┌ Turn 3 · "fix the failing test"                       deepseek-v4-flash · bypass mode
-│ ◆ Step 1  LLM call · deepseek-v4-flash · reads 5 messages (~9.3k tokens)
-│   ✻ Thinking
-│   ┊ The test fails on rounding. Let me run it first.
-│   ✻ thought for 1.2s
-│   ↪ replied in 3.8s · 9.1k in · 287 out · $0.0398 · context █░░░░░░░ 1% of 1M
-│   ● Bash  pytest -q tests/test_cart.py
-│       runs a shell command · why: Let me run it first.
-│     ⎿  exit code 1 · 3 lines of output · 1.80s
-│        FAILED tests/test_cart.py::test_discount_rounding
-│        1 failed, 4 passed in 0.21s
-│
-│ ◆ Step 2  LLM call · deepseek-v4-flash · reads 8 messages (~10.4k tokens)
-│   → includes 1 tool result from step 1 (128 B · ~32 tokens)
-│ ▎ The discount is truncated instead of rounded. Fixing it.
-│   ↪ replied in 2.5s · 10.4k in (89% cached) · 128 out · $0.0093
-└ ✓ Done in 6.4s · 2 LLM calls · 1 tool call · 19.5k in · 415 out · $0.0491
+✻ Thinking
+  The test fails on rounding. Let me run it first.
+
+● I'll run the failing test first.
+
+● Bash  Run the cart tests  1.8s  failed · exit 1
+  ⎿  $ pytest -q tests/test_cart.py
+     FAILED tests/test_cart.py::test_discount_rounding
+     1 failed, 4 passed in 0.21s
+
+● Edit  src/shop/cart.py  +1 −1
+  ⎿  31 -  return (subtotal * rate).quantize(CENTS, ROUND_DOWN)
+     31 +  return (subtotal * rate).quantize(CENTS, ROUND_HALF_UP)
+
+● Fixed. The discount is rounded now, and all 5 cart tests pass.
+
+✓ Done in 6.4s
+────────────────────────────────────────────────────────────────────────────
+❯ Ask anything · / commands · @ files · ! shell · # memory · ? shortcuts
+────────────────────────────────────────────────────────────────────────────
+▸▸ auto-accept edits on · 2 background tasks
+deepseek-v4-flash · ctx 1%
+
+● main                                         click a row, or down and enter
+○ general-purpose  Survey the parser · Read lexer.py  1m 12s · ↓ 4.1k tokens
+○ shell            Start the dev server · request 28 served           3m 05s
 ```
 
-| Mark | Meaning |
+| What you see | What it means |
 |---|---|
-| `┌ Turn` … `└ ✓ Done` | One prompt and everything it caused, closed by the totals for the turn |
-| `◆ Step N  LLM call` | One request to the model: which model, and how much it reads |
-| `✻ Thinking`, `┊` | The model's reasoning. `/thinking` switches between the full text and a one-line summary |
-| `↪ replied in …` | That call's time, tokens (and how many came from cache), cost and context use |
-| `→ runs 3 tools …` | Several tool calls at once: in parallel when all are read-only, otherwise one after another |
-| `● Tool  target` | A tool call, followed by what the tool does and why the model called it |
-| `⎿` | The tool's result: a summary, a short preview, and `/output n` for everything |
-| `→ includes …` | Which tool results the next LLM call receives |
-| `▎` | Text written by the model |
-| `⚠`, `✗` | Retries, warnings and failures |
+| `› …` | Your message, in full |
+| `●` | What the model says, or a call: green when it worked, red when it failed, blinking while it runs |
+| `✻ Thinking` | The model's reasoning. `/thinking` switches between the full text and one line |
+| `⎿` | What came back: the command, then the first rows of the output |
+| `… +13 more lines` | Click the block for all of it, or type `/output n` |
+| The rows under the prompt | The main chat and everything that runs beside it. Click one, or press `↓` and `Enter`, to watch it and write to it; `Esc` or a click on `main` goes back |
 
-While Axon works, the bottom of the screen shows a spinner with a **live timer** for the current tool
-or step, the tokens streamed so far, and a tip underneath. `Ctrl+O` (or `/transcript`) opens the whole session
-full-screen, where every block can be expanded or collapsed with a click.
+| Do this | To |
+|---|---|
+| Click a block | Open or close it. Without a mouse: `Ctrl+O`, then the arrow keys and `Enter` |
+| Turn the wheel, `PgUp`, `PgDn` | Scroll. `End` jumps to the latest |
+| Drag, double-click, triple-click | Copy a passage, a word or a row |
+| Type while Axon works | Add to the running turn. `/` commands and `!` shell lines run right after it |
+| `/fullscreen off` | Go back to plain scrolling in the terminal's own window (also inside tmux without mouse support) |
+
+`Alt+L` or `/trace detailed` adds the timeline around the blocks: a header for every turn and model call with what it
+read, why each tool was called, who allowed it and what went back to the model.
 
 ## Update or uninstall
 
@@ -410,10 +398,10 @@ is not used; Axon's model comes from `/model`.
 
 | | |
 |---|---|
-| **Readable timeline** | Thinking, LLM calls, tool calls (with what each tool does and why it was called) and the model's answer each have their own mark; live timers while tools run; previews of every result; resumed sessions are redrawn the same way. |
+| **Clear blocks** | One block per call: what it does, its command, the first rows of its output, live while it runs. Click it to open everything. Subagents and background tasks have their own rows under the prompt; click one to go there and back. |
 | **Smart shell** | `!cmd` runs a command and the model responds to its output. Type while it works to queue messages; `/btw` asks a side question. |
 | **Tips that fit** | Usage tips are written by the model from what you are doing, checked against the real command list, and shown under the spinner and after turns. |
-| **Full trace** | Four trace levels, from one line per tool up to the raw request. `/inspect` replays any stored turn, `/explain` summarises one without an LLM call, and `/payload` shows the exact prompt that was sent. |
+| **Full trace** | Four trace levels, from one line per tool over a numbered timeline up to the raw request. `/inspect` replays any stored turn, `/explain` summarises one without an LLM call, and `/payload` shows the exact prompt that was sent. |
 | **Cost you can audit** | Per-call pricing including cache reads and writes, `/cost` by source and model, cache hit rate and savings, a cache-miss explanation, budget guards, and an HTML usage report. |
 | **Any model** | Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, xAI, Groq, Mistral, Together, Fireworks, Cerebras, Azure, AgentRouter, plus local Ollama and LM Studio. Fallback chains handle 429, 5xx and overload errors. |
 | **Claude Code compatible** | Reads `CLAUDE.md`, `.claude/settings.json`, `.claude/commands`, `.claude/agents`, `.claude/skills` and `.mcp.json`, and uses the same hook protocol, so an existing setup works as-is. |
@@ -456,13 +444,13 @@ see per-model token prices and `/keys` to check which keys are configured.
 ## Tracing
 
 Every turn is recorded as a structured trace and rendered live at one of four levels. Set the level
-with `--trace`, `/trace`, `Alt+L` / `Ctrl+X L`, or `trace_level` in settings. The default is `normal`: every step is shown, with thinking, each tool call's input and result, and the answer set apart. `compact` is the quiet one-row-per-tool view.
+with `--trace`, `/trace`, `Alt+L` / `Ctrl+X L`, or `trace_level` in settings. The default is `normal`: every step is shown as a block you can open. `compact` is the quiet one-row-per-call view.
 
 | Level | Shows |
 |---|---|
-| `compact` | The answer, one tidy row per tool call with a short preview (failures always show their error), and a one-line footer |
-| `normal` | The step timeline described in [Reading a turn](#reading-a-turn): every LLM call with its tokens, cache, time, cost and context gauge; the thinking; every tool call with what it does, why, a result preview and its timing; what each step feeds back; permission denials, hooks, retries and compaction |
-| `detailed` | Adds full tool input JSON, longer result previews, the exact bytes and tokens sent back to the model, the prompt breakdown, cache-miss causes, the cost split and stop reasons |
+| `compact` | One row per call (a failure shows its error), what the model says, and a one-line footer |
+| `normal` | The blocks described in [Reading a turn](#reading-a-turn): thinking, what the model says, every call with its command or file and the first rows of its result; permission denials, retries and compaction |
+| `detailed` | The timeline around them: a header for every turn and LLM call, full tool input, why a tool was called and who allowed it, hooks, longer result previews, the bytes and tokens sent back to the model, the prompt breakdown, cache-miss causes, the cost split and stop reasons |
 | `debug` | Adds the raw request and usage fields of every event |
 
 Related commands:
@@ -534,7 +522,10 @@ Subcommands run outside the REPL: `axon setup`, `axon doctor`, `axon mcp …`, `
 | `LSP` | allow | Code intelligence from a language server on PATH (pyright, typescript-language-server, gopls, rust-analyzer, clangd). |
 | `CheckpointList` | allow | List the file-edit checkpoints of this session, newest first (1 = most recent turn's edits), with the files each one changed. |
 | `CheckpointUndo` | ask | Undo your own file edits: restore the files changed in the newest `steps` checkpoints to their earlier content (files you created are deleted). |
-| `TaskCreate`, `TaskUpdate`, `TaskGet`, `TaskList` | allow | The visible task list for multi-step work, with owners and dependencies, shared with subagents. A rule for `TodoWrite` covers them too. |
+| `TaskCreate` | allow | Add one task to the visible task list and get its id. |
+| `TaskUpdate` | allow | Change one task. |
+| `TaskGet` | allow | Everything about one task: description, status, owner, what it waits for and what waits for it. |
+| `TaskList` | allow | Every task, one line each: id, status, subject, owner and what still blocks it. |
 | `WebFetch` | ask | Fetch a URL (http/https) and return its content as readable text: HTML is converted to markdown-like text (headings, lists, code blocks, links), JSON is pretty-printed, a PDF gives its text. |
 | `WebSearch` | ask | Search the web for current information: documentation, error messages, release notes, library versions. |
 | `Task` | allow | Delegate a task to a subagent with its own isolated context and returns only its final report (also known as the Agent tool). |
@@ -661,7 +652,7 @@ restrict, and some settings are always yours alone.
 | `provider`, `base_url` | `https://agentrouter.org` | Provider preset and endpoint |
 | `mode` | `bypass` (`default` in a folder you have not trusted) | `default`, `acceptEdits`, `plan` or `bypass` |
 | `effort`, `thinking` | `quantum`, `true` | Reasoning effort tier and extended thinking |
-| `trace_level` | `compact` | `compact`, `normal`, `detailed` or `debug` |
+| `trace_level` | `normal` | `compact`, `normal`, `detailed` or `debug` |
 | `budget_session_usd`, `budget_turn_usd`, `budget_action` | none, none, `stop` | Live budget guard (`warn`, `stop` or `downgrade`) |
 | `fallback_model` | none | Failover chain for 429, 5xx and overload errors |
 | `context_limit` | `128000` | How much of the model's context window Axon uses: 128k, 256k or 1M (`0` = the model's maximum). Change it with `/context limit` or `--context-limit 256k` |

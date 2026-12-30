@@ -30,6 +30,13 @@ from axon.project_policy import NOW, STRICT_MODES, TIGHTEN, TRUST, USER, env_cla
 
 Mode = Literal["default", "acceptEdits", "plan", "dontAsk", "auto", "bypass"]
 TraceLevel = Literal["compact", "normal", "detailed", "debug"]
+# what each level shows, as every menu says it
+TRACE_LEVEL_SAYS: dict[str, str] = {
+    "compact": "one row per call, then the answer",
+    "normal": "each call with its command and the first rows of its output; a click opens all of it",
+    "detailed": "the whole timeline too: every model call, why a tool was chosen, permissions, what goes back to the model",
+    "debug": "all of that with the raw request and usage of every event",
+}
 Effort = Literal["reflex", "balanced", "synapse", "quantum", "low", "medium", "high", "xhigh", "max", "hyper"]
 
 PROVIDER_KEY_ENV_VARS: tuple[str, ...] = (

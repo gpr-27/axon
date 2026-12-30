@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from axon.config import TRACE_LEVEL_SAYS
 from axon.features import FeatureCommand
 from axon.ui.theme import BOLD, DIM, GOLD, MINT, ROSE, RST, SLATE, TEAL, WHITE, glyph, safe_text
 
@@ -43,12 +44,8 @@ PERMISSION_MODES: tuple[tuple[str, str], ...] = (
     ("plan", "Read-only planning: no edits or commands until you approve a plan"),
     ("bypass", "Never ask (fastest; only for trusted repos / sandboxes)"),
 )
-TRACE_LEVELS: tuple[tuple[str, str], ...] = (
-    ("compact", "One tidy row per tool call + a footer"),
-    ("normal", "Every step shown: thinking, LLM calls, tools with input and result, permissions, cost (recommended)"),
-    ("detailed", "Also full tool inputs, result previews, prompt token breakdown"),
-    ("debug", "Also raw provider request summaries and usage"),
-)
+TRACE_LEVELS: tuple[tuple[str, str], ...] = tuple(
+    (level, f"{says[0].upper()}{says[1:]}{' (recommended)' if level == 'normal' else ''}") for level, says in TRACE_LEVEL_SAYS.items())
 LOCAL_PORTS: dict[str, int] = {"ollama": 11434, "lmstudio": 1234}
 CUSTOM_ENDPOINT = "__custom_endpoint__"
 _PLACEHOLDER_KEYS = {"", "local", "none", "null", "skip", "sk-placeholder", "your_api_key_here",

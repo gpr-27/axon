@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Terminal: full screen is the default, and everything that happens is one block. It shows the command or file and the first rows of its output while it runs; a click opens the rest and closes it again. The wheel scrolls, dragging copies, a double-click copies a word. `/fullscreen off` goes back to plain scrolling. Inside tmux without mouse support Axon starts that way.
+- Terminal: the prompt stays at the bottom, looks and works the same while Axon works, and grows while you type. The `/`, `@` and history menus open under it at any time. A sent message is shown in full, a queued one stands above the prompt, and pictures, files and pasted blocks are chips you can delete as one.
+- Terminal: under the prompt is a row for the main chat and one for each subagent, background command, monitor, MCP call and scheduled job. Click a row, or press `↓` and `Enter`, to watch it and write to it, then go back.
+- Terminal: at `normal` the turn and step headers, the reasons for a tool and the hand-off rows are gone; `/trace detailed` shows them. `compact` is one row per call.
+- Tasks: the model keeps its task list with `TaskCreate`, `TaskUpdate`, `TaskGet` and `TaskList`, with owners and dependencies, shared with its subagents. The list is live under the spinner; `Ctrl+T` hides it. Hooks `TaskCreated` and `TaskCompleted` see each change.
+- Background work: `/tasks` lists everything that runs and what ran earlier. An MCP call that takes over two minutes goes on in the background.
+- Temporary files: each chat has a scratch folder (`$AXON_SCRATCH_DIR`) that needs no permission question. It is kept and deleted with the chat.
+- `~/.axon` is written for you to read: `README.md` starts with your projects and chats, each chat has a `README.md` and a `chat.json` (what you asked, uploaded, what ran beside it, what was remembered, which files changed), every upload is listed in `attachments/index.json`, and `logs/background.log` has one line per start and end. Axon's own bookkeeping moved to `state/`. Restart Axon windows that were open during the update: an older one does not see your paired phones.
+- Memory: `~/.axon/MEMORIES.md` and `/memory all` show everything Axon remembers in every project, with the day, who saved it and the chat it came from. `/memory` shows the text of the selected memory, and search the lines that match. Two rules typed in one line are two memories.
+- Chats are named after what you typed, not after an attached file.
+- Fixed: a paste too large to send could not be opened by the model, a dot inside a name cut the title of a `#` note, and the memories of a chat were listed with their file header.
+
 ## 0.35.2
 
 - Terminal: code, file names and quoted paths use the Turn and Step colour instead of orange.
