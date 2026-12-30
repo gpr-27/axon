@@ -1,6 +1,8 @@
 """File-change rendering: gap rows, notes, deleted / renamed rows, the approval preview."""
+from pathlib import Path
+
 from axon.agent.filechanges import FileChange
-from axon.ui import cards, diff_view
+from axon.ui import cards, diff_view, render
 from axon.ui.theme import display_width, strip_ansi
 
 
@@ -65,3 +67,19 @@ def test_approval_preview_matches_card_diff(tmp_path, monkeypatch):
     new = _plain(diff_view.approval_rows("Write", {"path": "n.py", "content": "x\n" * 30}, 60, indent=""))
     assert "Create" in new[0] and len(new) <= 1 + diff_view.CREATE_PREVIEW_ROWS + 1
     assert diff_view.approval_rows("Bash", {"command": "ls"}, 80) == []
+
+
+def test_a_file_of_the_chat_is_named_by_its_place_in_the_chat(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    chat = tmp_path / ".axon/projects/-Users-me-app/sessions/session_20261231_043908_app_e9babc"
+    plan = chat / "scratch/plan.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("# Plan\n\n- read\n- change the parser\n")
+    name = lambda p: render.tool_target("Edit", {"file_path": str(p)})  # noqa: E731
+    assert name(plan) == "…/scratch/plan.md" and name(chat / "outputs/0003-bash.txt") == "…/outputs/0003-bash.txt"
+    assert name(chat / "session.jsonl").startswith("~/.axon/projects/…/sessions/session_2026")
+    assert name(Path.cwd() / "scratch/plan.md") == "scratch/plan.md"
+    # the shorter name is only shown: the row numbers and the link come from the file itself
+    head, *rows = render._summarize_tool_result("Edit", {"file_path": str(plan), "old_string": "- change", "new_string": "- change the parser"},
+                                                "ok", False, 100, 2)
+    assert [strip_ansi(r).split()[0] for r in rows] == ["4", "4"] and "~/.axon/…/scratch/plan.md" in strip_ansi(head)

@@ -999,7 +999,7 @@ class PermissionEngine:
             if target == "/dev/null":
                 continue
             target = self.with_scratch(target, cmd)
-            if any(c in target for c in "*?[$") or not self._inside_or_allowlisted(target, "Bash"):
+            if any(c in target for c in "*?[$") or not (self.in_scratch(target) or self._inside_or_allowlisted(target, "Bash")):
                 return True
         return False
 

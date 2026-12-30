@@ -135,7 +135,8 @@ def _path_link(path: str, label: str | None = None) -> str:
 
 def _title_path(path: str, whole: bool) -> str:
     """The path in a card's header row: whole, or short enough to leave the file name and the counts on the row."""
-    return _path_link(path) if whole else _path_link(path, _theme.shorten_path(_safe(path), max(16, _theme.layout_width() - 36)))
+    shown = _safe(_dv.short_path(path))
+    return _path_link(path, shown if whole else _theme.shorten_path(shown, max(16, _theme.layout_width() - 36)))
 
 
 def _with_bg(styled: str, bg: str) -> str:

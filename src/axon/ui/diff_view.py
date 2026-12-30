@@ -142,12 +142,11 @@ def approval_rows(tool_name: str, args: dict[str, Any], width: int, max_rows: in
         return []
     width = max(24, width - len(indent))
     lang = cards.lang_info(path)[0]
-    shown = short_path(path)
     if tool_name in _WRITE_NAMES:
         new = str(args.get("content") if args.get("content") is not None else args.get("CodeContent") or "")
         old = _read_text(path)
         if old is None:
-            head = cards.code_card_header(shown, new, "Create", whole=True)
+            head = cards.code_card_header(path, new, "Create", whole=True)
             body = cards.diff_rows("", new, 1, width, lang, max_rows=CREATE_PREVIEW_ROWS)
             return [indent + r for r in wrap_ansi(head, width) + [truncate(r, width) for r in body]]
         pairs = [(old, new)]
@@ -179,7 +178,7 @@ def approval_rows(tool_name: str, args: dict[str, Any], width: int, max_rows: in
         body += cards.diff_rows(a, b, start, width, lang, max_rows=max(4, max_rows - len(body)), eof_notes=eof)
     if not added and not removed and not any(a != b for a, b in pairs):
         return []
-    head = cards.diff_header(shown, added, removed, verb, f"{len(pairs)} edits" if len(pairs) > 1 else "", whole=True)
+    head = cards.diff_header(path, added, removed, verb, f"{len(pairs)} edits" if len(pairs) > 1 else "", whole=True)
     lang_chip = cards.lang_badge(path)
     if lang_chip:
         head += f" {SUBTLE}{glyph('dot')}{RST} {lang_chip}"

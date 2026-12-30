@@ -229,9 +229,9 @@ def _lang_for(path: str) -> str:
 
 
 def _short_path(p: str) -> str:
-    """Display path relative to cwd when possible."""
+    """Display path relative to cwd when possible; a file of the chat's own is ``…/scratch/plan.md``."""
     from axon.ui.diff_view import short_path
-    return short_path(p)
+    return re.sub(r"^.*\.axon/projects/[^/]+/sessions/[^/]+/(?=(?:scratch|outputs|attachments)(?:/|$))", "…/", short_path(p))
 
 
 def _first(inp: dict[str, Any], *keys: str, default: Any = "") -> Any:
@@ -1721,7 +1721,7 @@ def _summarize_tool_result(name: str, inp: dict[str, Any], content: str, is_erro
     content = sanitize(content or "")
     text = content.strip()
     lines = text.splitlines()
-    path = _short_path(str(_first(inp, "path", "file_path", "AbsolutePath", "TargetFile", "notebook_path")))
+    path = str(_first(inp, "path", "file_path", "AbsolutePath", "TargetFile", "notebook_path"))
     dot = f" {SUBTLE}{glyph('dot')}{RST} "
 
     if is_error and not (name in ("Task", "Agent") and text.startswith("[Subagent #")):
@@ -1764,7 +1764,7 @@ def _summarize_tool_result(name: str, inp: dict[str, Any], content: str, is_erro
                      _locate_line(path, old_s.splitlines()[0] if old_s.strip() else "", 0))   # 0: unknown, no numbers
             body += diff_rows(old_s, new_s, start, width, _lang_for(path), max_rows=max(4, budget - len(body)))
         if not pairs or (not added and not removed):
-            return [text.splitlines()[0] if text else f"Updated {_clean(path)}"]
+            return [text.splitlines()[0] if text else f"Updated {_clean(_short_path(path))}"]
         extra = _plural(len(pairs), "edit") if len(pairs) > 1 else ""
         return [_cards.diff_header(path, added, removed, "Edited", extra)] + body
     if name in WRITE_TOOLS:

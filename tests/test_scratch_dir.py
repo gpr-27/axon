@@ -74,6 +74,9 @@ def test_shell_redirects_into_scratch_fit_an_allow_rule(agent):
     agent.scratch_dir(create=True)
     assert _check(engine, "Bash", command='git diff HEAD > "$AXON_SCRATCH_DIR/d.txt"') == "allow"
     assert _check(engine, "Bash", command="git diff HEAD > $AXON_SCRATCH_DIR/../d.txt") == "ask"
+    engine.add_session_rule("allow", "Bash(wc *)")
+    assert _check(engine, "Bash", command="wc -l < $AXON_SCRATCH_DIR/d.txt") == "allow"
+    assert _check(engine, "Bash", command="wc -l < $AXON_SCRATCH_DIR/../chat.json") == "ask"
     engine.add_session_rule("allow", "Bash(AXON_SCRATCH_DIR=* )")
     assert _check(engine, "Bash", command="AXON_SCRATCH_DIR=/etc git diff HEAD > $AXON_SCRATCH_DIR/d") == "ask"
     engine.seen.note("external", "a page")
