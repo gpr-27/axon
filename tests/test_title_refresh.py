@@ -148,3 +148,14 @@ def test_resume_keeps_a_user_chosen_name(workspace: Path):
     agent.reload_title()
     agent._title_turns = 5
     assert agent.session_title == "My own name" and agent._title_refresh_due() is False
+
+
+@pytest.mark.parametrize("typed,sent", [("look at @app.py", "look at @app.py"), ("/tmp/shot.png what is this", "[Image #1] what is this")])
+def test_the_title_comes_from_the_words_typed(workspace: Path, typed: str, sent: str):
+    agent = make_agent(FakeProvider(scripted("Done.")), workspace)
+    agent.title_provider = FakeProvider(scripted("App Overview"))
+    prompt = sent if typed.startswith("/") else f"{sent}\n\n[File app.py]\ndef secret_function(): ..."
+    agent.run_turn(prompt, typed_text=typed, origin="user")
+    assert _wait(lambda: agent._title == "App Overview")
+    asked = str(agent.title_provider.requests[-1]["messages"])
+    assert sent in asked and "secret_function" not in asked

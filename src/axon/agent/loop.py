@@ -1379,7 +1379,9 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         if str(result.final_text or "").strip():
             self._hook("MessageDisplay", {"message": str(result.final_text)[:4000]})
         self._maybe_suggest(user_input, result)
-        self._after_turn_title(user_input, result)
+        said = (self._typed_text or "").lstrip()
+        # named after the words, not the files an @mention put into them; a dropped path ("/Users/…/a.png what is this?") is no command
+        self._after_turn_title(user_input if said[:1] in ("", "/") else said, result)
 
     # what the agent is doing right now, for steer messages: "streaming" (a model call that has not started a
     # tool call), "tool_call" (the model is writing tool calls), "tools" (tools run) or "idle"
