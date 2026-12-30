@@ -86,17 +86,17 @@ def test_banner_shows_version_model_workspace_and_hints(idle) -> None:
         assert TRACEBACK not in scr
 
 
-def test_banner_shows_permission_mode_and_trace_level(axon_env: AxonEnv) -> None:
-    """The rows under the prompt report the permission mode and the trace level."""
+def test_the_rows_under_the_prompt_name_mode_and_model(axon_env: AxonEnv) -> None:
+    """The rows under the prompt report the permission mode, the model and how full the context is."""
     with open_repl(axon_env, ("--mode", "plan")) as s:
         assert "plan mode on" in s.screen
-        assert re.search(r"gpt-4o · ctx 0%\s", s.screen), s.screen[-800:]
+        assert re.search(r"gpt-4o · ctx 0%(\s|$)", s.screen), s.screen[-800:]
 
 
 def test_status_line_initial_model_ctx(idle) -> None:
     """Before any turn the status line reads `<model> · ctx 0%` (no cost unless usage_summary is on)."""
     with _shared(idle) as s:
-        assert re.search(r"gpt-4o · ctx 0%\s", s.screen), s.screen[-800:]
+        assert re.search(r"gpt-4o · ctx 0%(\s|$)", s.screen), s.screen[-800:]
 
 
 def test_status_line_updates_ctx_and_cost_after_turn(axon_env: AxonEnv) -> None:
@@ -231,7 +231,7 @@ def test_trace_command_sets_level_and_filters_elements(axon_env: AxonEnv, level:
     with open_repl(axon_env, ("--mode", "bypass")) as s:
         s.command(f"/trace {level}", f"Trace level: {level}")
         s.ready()
-        assert f"trace {level}" in s.screen[-400:]
+        assert (f"trace {level}" in s.screen[-400:]) == (level != "normal")      # the row under the prompt names a level you chose
         out = s.turn("go")
         want, avoid = TRACE_MARKERS[level]
         for w in want:
@@ -255,7 +255,7 @@ def test_trace_invalid_level_shows_usage(idle) -> None:
         out = s.command("/trace bogus", r"/trace \[compact")
         assert "Trace level: bogus" not in out
         s.ready()
-        assert "trace normal" in s.screen[-400:]
+        assert "trace " not in s.screen[-400:]            # still normal, which goes without saying
 
 
 def test_alt_l_cycles_through_all_trace_levels(idle) -> None:
@@ -265,7 +265,8 @@ def test_alt_l_cycles_through_all_trace_levels(idle) -> None:
             m = s.mark()
             s.send(ALT_L)
             s.expect(f"Trace level {lv}:", timeout=8, since=m)
-            s.expect(f"trace {lv}", timeout=8, since=m)
+            if lv != "normal":
+                s.expect(f"trace {lv}", timeout=8, since=m)
             s.drain(0.3)
 
 
