@@ -196,7 +196,7 @@ def format_user_prompt_banner(text: str, subagent_label: str | None = "", is_bas
     return "\n".join(out)
 
 
-# name, kind ("core"/"ext"/"custom"), category, description, takes_args
+# name, kind ("core": Axon's own, "custom": all others), category, description, takes_args
 ALL_SLASH_COMMANDS: list[tuple[str, str, str, str, bool]] = [
     ("/model", "core", "Core & Models", "Switch active LLM (Claude, GPT, DeepSeek)", True),
     ("/keys", "core", "Core & Models", "API keys: add/replace (verified), test, remove, where stored", True),
@@ -217,7 +217,7 @@ ALL_SLASH_COMMANDS: list[tuple[str, str, str, str, bool]] = [
     ("/analytics", "core", "Context & Tokens", "Lifetime workspace analytics and tool insights", False),
     ("/window", "core", "Context & Tokens", "Adjust sliding context window size (e.g. /window 10)", True),
     ("/cost", "core", "Context & Tokens", "Session cost ledger and prompt cache hits", False),
-    ("/compare", "ext", "Context & Tokens", "Ask 2 to 4 models the same question at once (read-only), with time, tokens and cost", True),
+    ("/compare", "core", "Context & Tokens", "Ask 2 to 4 models the same question at once (read-only), with time, tokens and cost", True),
     ("/pricing", "core", "Context & Tokens", "Model pricing matrix & cache discounts", False),
     ("/payload", "core", "Context & Tokens", "Inspect exact prompt payload and tool results", True),
     ("/history", "core", "History & Diff", "View all messages in the conversation", False),
@@ -233,9 +233,9 @@ ALL_SLASH_COMMANDS: list[tuple[str, str, str, str, bool]] = [
     ("/todos", "core", "Multi-Agent", "View active multi-step task checklist", False),
     ("/q", "core", "Multi-Agent", "Prompt queue (/q <text>, /q drop <id>, /q clear)", True),
     ("/skills", "core", "Multi-Agent", "Browse skills and create new ones", True),
-    ("/mcp", "ext", "Multi-Agent", "Model Context Protocol servers and tools", True),
-    ("/plugin", "ext", "Multi-Agent", "Installed plugins and extension manifests", True),
-    ("/hooks", "ext", "Multi-Agent", "Lifecycle and tool hooks", True),
+    ("/mcp", "core", "Multi-Agent", "Model Context Protocol servers and tools", True),
+    ("/plugin", "core", "Multi-Agent", "Installed plugins and extension manifests", True),
+    ("/hooks", "core", "Multi-Agent", "Lifecycle and tool hooks", True),
     ("/memory", "core", "Multi-Agent", "Manage memory (list, add, delete, view, clear)", True),
     ("/learn", "core", "Multi-Agent", "Teach a new convention to persistent memory", True),
     ("/prompt", "core", "Prompt Engineering", "Optimize rough prompts or load agent templates", True),
@@ -256,7 +256,7 @@ ALL_SLASH_COMMANDS: list[tuple[str, str, str, str, bool]] = [
     ("/notify", "core", "Sessions & Root", "Send a test desktop notification", True),
     ("/tools", "core", "Sessions & Root", "List agent tools, schemas and permissions", False),
     ("/doctor", "core", "Sessions & Root", "Local diagnostics & environment health check", False),
-    ("/init", "ext", "Sessions & Root", "Create an AGENTS.md conventions file in the workspace", False),
+    ("/init", "core", "Sessions & Root", "Create an AGENTS.md conventions file in the workspace", False),
     ("/faq", "core", "Session Control", "FAQs & error troubleshooting (/faq 402, 400, pricing)", True),
     ("/btw", "core", "Session Control", "Side question with zero context pollution (/btw <q>)", True),
     ("/voice", "core", "Session Control", "Toggle voice input mode", False),
@@ -448,16 +448,14 @@ def registered_slash_commands(cwd: Path | None = None) -> list[tuple[str, str, s
         return hit[1]
     out: list[tuple[str, str, str, str, bool]] = []
     try:
-        try:
-            from axon.commands import list_command_names
-        except ImportError:
-            from axon.commands.registry import list_command_names  # type: ignore[no-redef]
+        from axon.commands.registry import list_command_names, resolve_builtin
         known = {c[0] for c in ALL_SLASH_COMMANDS}
         for name, desc in list_command_names(Path(key)):
             if name not in known:
                 known.add(name)
-                kind = "mcp" if name.startswith("/mcp__") else "custom"
-                out.append((name, kind, "Custom & Skills", str(desc or "custom command")[:90], True))
+                own = resolve_builtin(name)
+                out.append((name, "core" if own else "custom", own.category if own else "Custom & Skills",
+                            str(desc or "custom command")[:90], True))
     except Exception:
         out = []
     _dyn_cache[key] = (time.monotonic(), out)
@@ -1371,6 +1369,7 @@ def render_popup(pop: Popup, cols: int, max_rows: int) -> list[str]:
     visible = max(1, min(8, max_rows, n))
     start = max(0, min(pop.index - visible // 2, n - visible))
     lines: list[str] = []
+    name_w = max([16] + [min(plat.str_width(item[0]), cols // 3) for item in pop.items[start:start + visible]]) if pop.kind == "slash" else 0
     for i in range(start, start + visible):
         sel = i == pop.index and pop.highlighted
         mark = f"{MINT}{BOLD}❯{RST}" if sel else " "
@@ -1382,14 +1381,12 @@ def render_popup(pop: Popup, cols: int, max_rows: int) -> list[str]:
             leaf = path.rstrip("/").rpartition("/")[2] + ("/" if path.endswith("/") else "")
             body = f"{BOLD}{WHITE}{leaf}{RST}" if sel else f"{CYAN if path.endswith('/') else WHITE}{leaf}{RST}"
         elif pop.kind == "slash":
-            name, kind, cat, desc, _args = pop.items[i]
-            name_s = plat.pad_to(name, 16)
+            name, kind, _cat, desc, _args = pop.items[i]
+            name_s = plat.pad_to(plat.truncate_ansi(name, name_w), name_w)
             name_s = f"{BOLD}{WHITE}{name_s}{RST}" if sel else f"{CYAN}{name_s}{RST}"
-            if not sel and kind in ("custom", "ext", "mcp"):          # not one of Axon's own
-                mark = f"{GOLD}◇{RST}" if kind == "custom" else f"{PURPLE}◆{RST}"
+            if not sel and kind == "custom":          # a skill, a command file, a plugin or a server's prompt: not Axon's own
+                mark = f"{GOLD}◇{RST}"
             body = f"{name_s} {(WHITE if sel else SLATE)}{desc}{RST}"
-            if cols >= 100:
-                body += f"  {DARK_SLATE}{cat}{RST}"
         else:
             path = pop.items[i]
             if is_resource_mention(path):
@@ -2407,6 +2404,10 @@ def read_input(
                     if kind == "submit":
                         reader = work.reader()
                         if clean_invisible(st) or reader is not None and not st.buf.strip():
+                            draw()
+                            continue
+                        if st.buf.strip() == "/main" and work.back():
+                            st.set_text("")
                             draw()
                             continue
                         if reader is not None and not for_axon(st.buf.strip()):

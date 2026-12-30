@@ -44,7 +44,7 @@ class Turn:
         return [(it.text, it.steer) for it in self.agent.message_queue.items]
 
 
-KEYS = {"enter", "esc", "tab", "up", "down", "left", "right", "shift-tab", "backspace", "ctrl-d", "ctrl-c", "ctrl-r", "ctrl-x", "ctrl-s", "alt-p"}
+KEYS = {"ctrl-j", "home", "end", "enter", "esc", "tab", "up", "down", "left", "right", "shift-tab", "backspace", "ctrl-d", "ctrl-c", "ctrl-r", "ctrl-x", "ctrl-s", "alt-p"}
 
 
 @pytest.fixture
@@ -116,6 +116,20 @@ def test_a_long_paste_is_a_chip_and_goes_out_whole(turn):
     assert "[Pasted text #1 +" in "\n".join(turn.rows()) and not turn.queued
     turn.press("enter")
     assert "line 39" in turn.queued[0][0]
+
+
+def test_new_lines_and_the_keys_of_a_line_work_as_between_turns(turn):
+    turn.press("one", "ctrl-j", "two\\", "enter", "three", "home", ">", "end", "!", "enter")
+    assert turn.queued == [("one\ntwo\n>three!", True)]
+
+
+def test_main_typed_in_a_subagents_conversation_only_goes_back(turn, monkeypatch):
+    from axon.ui.work_list import WorkList
+    opened = ["sub-1"]
+    monkeypatch.setattr(WorkList, "back", lambda self: bool(opened and opened.pop()))
+    assert turn.press("/main", "esc", "enter").queued == [] and not opened
+    turn.press("/main", "esc", "enter")
+    assert turn.queued == [("/main", False)]              # nothing was open: the command itself
 
 
 def test_what_is_for_axon_waits_and_what_is_for_the_model_does_not(turn):

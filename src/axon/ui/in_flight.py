@@ -535,6 +535,9 @@ class InFlightInputListener:
             self._handle_queue_command(line)
             return
         footer = self._footer
+        if head == "/main" and footer is not None and footer.work.back():
+            footer.poke()
+            return
         target = footer.reply_to if footer is not None and not prompt.for_axon(line) else None
         mgr = getattr(self.agent, "subagents", None)
         if target and mgr is not None and hasattr(mgr, "send"):

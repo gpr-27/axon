@@ -1668,13 +1668,14 @@ class PromptGate:
 
 
 def _carry_draft(listener: Any) -> None:
-    """A line the user was typing when a turn started by itself goes on in the box under that turn, not after it."""
+    """What the user was typing when a turn started by itself goes on in the prompt under that turn, not after it."""
     from axon.ui import input as prompt
     draft = prompt._RESIZE_DRAFT
-    if draft is None or draft[2] or not hasattr(listener, "_ed") or not sys.stdin.isatty():
-        return                                      # pasted blocks stay with the prompt, which can expand them
+    if draft is None or not hasattr(listener, "_ed") or not sys.stdin.isatty():
+        return
     prompt._RESIZE_DRAFT = None
     listener._ed.set_text(draft[0], draft[1])
+    listener._ed.pastes = dict(draft[2])
 
 
 def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, typed_text: str | None = None) -> None:
@@ -1685,8 +1686,7 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
     except Exception:
         import contextlib
         listener = contextlib.nullcontext()
-    if agent.__dict__.get("_turn_origin") == "agent":       # any other turn leaves the draft to the next prompt
-        _carry_draft(listener)
+    _carry_draft(listener)
     t0 = time.time()
     agent._turn_seconds = None
     try:

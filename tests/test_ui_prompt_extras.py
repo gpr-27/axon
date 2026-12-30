@@ -118,13 +118,26 @@ def test_no_bridge_means_no_resources(monkeypatch):
 
 
 def test_slash_autocomplete_from_command_registry(monkeypatch, tmp_path):
-    import axon.commands as commands
-    monkeypatch.setattr(commands, "list_command_names",
-                        lambda ws=None: [("/model", "dup"), ("/deploy", "Ship it"), ("/mcp__gh__pr", "MCP prompt")])
+    from axon.commands import registry
+    monkeypatch.setattr(registry, "list_command_names",
+                        lambda ws=None: [("/model", "dup"), ("/deploy", "Ship it"), ("/gh:pr", "MCP prompt"), ("/mode", "Permission mode")])
     names = {c[0]: c for c in ui_input.registered_slash_commands(tmp_path)}
     assert "/deploy" in names and "/model" not in names
-    assert names["/mcp__gh__pr"][1] == "mcp"
+    assert names["/gh:pr"][1] == names["/deploy"][1] == "custom" and names["/mode"][1] == "core"
     assert ui_input.match_slash_commands("depl", tmp_path)[0][0] == "/deploy"
+
+
+def test_the_menu_marks_what_is_not_axons_own_and_lines_up_long_names(monkeypatch, tmp_path):
+    from axon.commands import registry
+    monkeypatch.setattr(registry, "list_command_names", lambda ws=None: [
+        ("/mode", "Permission mode"), ("/mode-of-a-very-long-name-that-goes-on", "Mine"), ("/mode-check-prompts", "Also mine")])
+    st = EditorState(cwd=tmp_path)
+    st.set_text("/mode")
+    rows = [plat.strip_ansi(r) for r in ui_input.render_popup(st.popup(), 90, 8)]
+    starts = {r.index(text) for r in rows for text in ("Permission mode", "Mine", "Also mine") if text in r}
+    assert len(starts) == 1, rows
+    assert [r.split()[0] for r in rows if r.endswith("ine")] == ["◇", "◇"]
+    assert not any("◇" in r for r in rows if "Permission mode" in r)
 
 
 # ── history per directory ───────────────────────────────────────────────────
