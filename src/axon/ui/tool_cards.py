@@ -68,6 +68,9 @@ _LS_TOOLS = {"Ls", "list_dir"}
 _GREP_TOOLS = {"Grep", "grep_search"}
 _READ_TOOLS = {"Read", "ReadFile", "view_file", "read_file"}
 _SUBAGENT_TOOLS = {"Task", "Agent"}
+_LIST_TOOLS = {"TodoWrite", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList"}        # the task list, not subagents
+_NAMES = {**dict.fromkeys(_SUBAGENT_TOOLS, "Agent"), **dict.fromkeys(_LIST_TOOLS, "Tasks"), "AskUserQuestion": "Question",
+          "ExitPlanMode": "Plan"}        # tools whose name says nothing to a person
 
 _NUMBERED_RE = re.compile(r"^\s*(\d+)→(.*)$")
 _GREP_HIT_RE = re.compile(r"^(.+?):(\d+)[:-](.*)$")
@@ -472,7 +475,7 @@ def output_rows(c: CardCall, width: int) -> list[str]:
         return ["Plan approved"]             # the question just showed the plan itself
     if name in _SUBAGENT_TOOLS or name == "ExitPlanMode":
         return _generic_output(c, width) if not c.is_error else _error_output(c, _text_lines(text), width)
-    if name == "TodoWrite" and not c.is_error:
+    if name in _LIST_TOOLS and not c.is_error:
         return []                            # the list itself is under the spinner; a click opens the plan of this step
     if name in _BASH_TOOLS:
         return _bash_output(c, width)
@@ -639,7 +642,7 @@ def _call_dot(c: CardCall) -> str:
 
 def _header(c: CardCall, width: int, what: str, options: list[str], fact: str) -> str:
     """'● Bash  Run the tests  failed · exit 1 · 3.4s' on one row of *width* columns."""
-    label = "Agent" if c.name in _SUBAGENT_TOOLS else _render().tool_label(c.name)      # "Task" is also an item of the task list
+    label = _NAMES.get(c.name) or _render().tool_label(c.name)
     if display_width(label) > max(10, width // 3):
         label = truncate(label, max(10, width // 3))
     head = f"{_call_dot(c)} {BOLD}{TEXT}{label}{RST}"
@@ -673,6 +676,19 @@ def _current_item(inp: dict[str, Any]) -> str:
     items = [i for i in inp.get("todos") or [] if isinstance(i, dict)]
     now = next((i for i in items if i.get("status") == "in_progress"), None)
     return " ".join(sanitize(str(now.get("content") or "")).split()) if now else _render()._plural(len(items), "item")
+
+
+def _list_change(c: CardCall, inp: dict[str, Any]) -> tuple[str, str]:
+    """(task, what happened to it) of a call that adds, changes or reads single tasks."""
+    lines = _text_lines(sanitize(c.content or "")) if c.state == "done" and not c.is_error else []
+    if c.name == "TaskList":
+        return "", _render()._plural(len([line for line in lines if line.startswith("#")]), "task") if lines else ""
+    known = re.search(r"#(\S+?):? (?:\[\w+\] )?(.+)", lines[0]) if lines else None
+    task = " ".join(sanitize(str(inp.get("subject") or "")).split()) or (known[2] if known else f"#{sanitize(str(inp.get('taskId') or ''))}")
+    if not lines or c.name == "TaskGet":
+        return task, ""
+    done = {"in_progress": "started", "completed": "done", "deleted": "deleted", "pending": "put back"}
+    return task, "added" if c.name == "TaskCreate" else done.get(str(inp.get("status") or ""), "changed")
 
 
 def _agent_rows(agent: Any, width: int, limit: int = 0) -> list[str]:
@@ -755,7 +771,10 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
     failed, shell, diff = is_failed(c), c.name in _BASH_TOOLS, c.name in _DIFF_TOOLS
     what = _current_item(inp) if c.name == "TodoWrite" else tidy_paths(_render().tool_target(c.name, inp), c.workspace)
     command: list[str] = []
-    if preview and _answers(c):
+    answers = _answers(c)
+    if len(answers) == 1 and display_width("".join(answers[0])) <= width - 24:
+        what = f"{answers[0][0]} {glyph('arrow')} {answers[0][1]}"
+    elif preview and answers:
         what = ""                      # each question stands in front of its answer
     if shell:
         what = " ".join(sanitize(strip_ansi(str(inp.get("description") or ""))).split())
@@ -766,6 +785,9 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
         if not whole and (preview or full):
             command = _command_rows(c, body_w, 0 if full else COMMAND_ROWS)
     fact, out = "", []
+    change = ""
+    if c.name in _LIST_TOOLS - {"TodoWrite"}:
+        what, change = _list_change(c, inp)
     if c.state in ("running", "stopped"):
         out = _agent_rows(c.agent, body_w, live_rows) if c.agent is not None else _live_rows(c, body_w, live_rows)
     elif c.state == "done" and not _plain_decline(c) and (c.content or not c.background):
@@ -776,14 +798,14 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
         if not failed and not diff:
             if len(out) == 1 and strip_ansi(out[0]).strip() in _EMPTY_NOTES:
                 fact, out = strip_ansi(out[0]).strip().strip("()"), []
-            fact = _agent_facts(c.agent) if c.agent is not None else result_summary(c).split(f" {glyph('dot')} ")[0] or fact
-            out = [] if c.name in _READ_TOOLS else [_quiet(r) for r in out]      # the header says how much was read
-        if width < SHOW_PREVIEW_FROM and not diff and not _answers(c):
+            fact = change or (_agent_facts(c.agent) if c.agent is not None else result_summary(c).split(f" {glyph('dot')} ")[0] or fact)
+            out = [] if c.name in _READ_TOOLS or answers and what else [_quiet(r) for r in out]      # the header says it
+        if width < SHOW_PREVIEW_FROM and not diff and not answers:
             out = _one_row(out, body_w, c.hint)
     body = _full_body(c, body_w, command) if full else command + (out if preview or failed else [])
     body += [r for line in (c.notes if full else c.notes[:2]) if full or "blocked" in line or glyph("warn") in line
              for r in _wrap(f"{MUTED}{sanitize(strip_ansi(line))}{RST}", body_w, 1)]
-    options = input_options(c.name, inp) if width >= SHOW_OPTIONS_FROM and c.name not in _SUBAGENT_TOOLS and not full else []
+    options = input_options(c.name, inp) if width >= SHOW_OPTIONS_FROM and c.name not in _SUBAGENT_TOOLS | _LIST_TOOLS and not full else []
     mark = f"  {SUBTLE}{glyph('result')}{RST}" + " " * (GUTTER - 2 - display_width(glyph("result")))
     return [_header(c, width, what, options, fact)] + [(mark if i == 0 else " " * GUTTER) + r for i, r in enumerate(body)]
 

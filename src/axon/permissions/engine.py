@@ -53,6 +53,7 @@ PLAN_MODE_ALLOWED = frozenset({"TodoWrite", "TaskCreate", "TaskUpdate", "Task", 
 PLAN_MODE_ASK = frozenset({"WebFetch", "WebSearch"})  # network reads: allowed to ask in plan mode
 READONLY_GIT = frozenset({"status", "diff", "log", "show", "branch", "blame", "remote", "describe", "rev-parse", "ls-files", "shortlog", "tag"})
 LOCAL_SETTINGS = Path(".axon") / "settings.local.json"
+MODE_ASKS = "This mode asks before it runs commands or changes files."
 _SCRATCH_REF = re.compile(r"\$\{AXON_SCRATCH_DIR\}|\$AXON_SCRATCH_DIR(?![A-Za-z0-9_])")
 # git branch flags that change something even without a branch name (they act on the current branch).
 _BRANCH_WRITE_FLAGS = frozenset({"-u", "--set-upstream-to", "--unset-upstream", "--edit-description", "-c", "-C", "--copy",
@@ -971,7 +972,7 @@ class PermissionEngine:
             return Decision("allow", f"'{name}' is allowed by default.")
         if mode == "acceptEdits":
             return Decision("ask", "acceptEdits requires confirmation for shell/network commands.")
-        return Decision("ask", "This mode asks before it runs commands or changes files.")
+        return Decision("ask", MODE_ASKS)
 
     def _redirects_outside(self, rule: Rule, args: dict[str, Any]) -> bool:
         """True when a prefix/glob allow rule matched a command that redirects its output to a file outside the

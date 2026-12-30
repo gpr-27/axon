@@ -539,9 +539,9 @@ def current_why(tool_name: str) -> str:
 
 
 def explainers_enabled() -> bool:
-    """False when the user switched live status off (settings key liveStatus)."""
+    """False at the compact and normal trace levels, and when the user switched live status off (settings key liveStatus)."""
     live = _CURRENT
     try:
-        return live.enabled() if live is not None else True
+        return live.enabled() and live.detail_of() if live is not None else True
     except Exception:
         return True

@@ -115,8 +115,7 @@ def test_approval_says_each_thing_once(workspace, capsys, monkeypatch) -> None:
     print(prompt)
     assert prompt.count("touch made.txt") == 1 and prompt.count("Make a file") == 1
     assert prompt.count("[y]") == 1 and prompt.count("[n]") == 1
-    assert "Answers:" not in prompt and "Keys:" not in prompt and "Why asked:" not in prompt
-    assert "What: Bash runs this command in your shell; it can run programs" in prompt
+    assert not any(x in prompt for x in ("What:", "Model said", "Why asked:", "Keys:", "This mode asks", "runs in "))
 
 
 def test_plain_no_is_said_once(workspace, capsys, monkeypatch) -> None:

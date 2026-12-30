@@ -2831,7 +2831,7 @@ class Renderer:
     # ── banner / user message / errors ────────────────────────────────────
     def print_banner(self, version: str = "", model: str = "", effort: str = "", workspace: str = "",
                      mode: str = "", base_url: str = "") -> None:
-        """Welcome banner: logo, version, model, provider, workspace, mode and tips (width-adaptive)."""
+        """Welcome banner: logo, version, model, provider, workspace, where it is saved and a tip (width-adaptive)."""
         self._out(self.banner_text(version, model, effort, workspace, mode, base_url) + "\n")
 
     def banner_text(self, version: str = "", model: str = "", effort: str = "", workspace: str = "",
@@ -2863,23 +2863,19 @@ class Renderer:
             pass
         lw = max(display_width(x) for x in logo)
         text_w = max(8, inner - lw - 2)
-        project, data_row = "", ""
-        try:   # which project this is and where its data (sessions, memory, logs) is kept
+        kept: list[str] = []                       # where this project's chats and memory are, and what is loaded of them
+        try:
             from axon.session.layout import project_info
+            from axon.storage import axon_home
             info = project_info(Path(workspace) if workspace else Path.cwd())
             name = str(info["name"])
             path_room = max(8, text_w - display_width(name) - 3)
             project = f"{TEXT}{name}{RST} {MUTED}{dot} {shorten_path(w_path, path_room)}{RST}"
-            shown = shorten_path(str(info["data_dir_display"]), max(8, inner - len("project data: ")))
-            data = hyperlink(Path(info["data_dir"]).as_uri(), shown)
-            data_row = f"{MUTED}project data: {data}{RST}"
-            try:     # what memory is loaded: "memory: 2 files + 5 notes"
-                from axon.features.memory_hub import summary as _mem_summary
-                mem = _mem_summary(Path(workspace) if workspace else Path.cwd())
-                if mem and display_width(f"project data: {shown} {dot} {mem}") <= inner:
-                    data_row += f" {MUTED}{dot} {mem}{RST}"
-            except Exception:
-                pass
+            home = shorten_path(_tilde(str(axon_home())), max(8, inner - len("saved in  (/storage)")))
+            kept.append(f"{MUTED}saved in {hyperlink(Path(info['data_dir']).as_uri(), home)} (/storage){RST}")
+            from axon.features.memory_hub import summary as _mem_summary
+            if mem := _mem_summary(Path(workspace) if workspace else Path.cwd()):
+                kept.append(f"{MUTED}{mem} (/memory){RST}")
         except Exception:
             project = f"{MUTED}{shorten_path(w_path, text_w)}{RST}"
         lines = [
@@ -2887,9 +2883,6 @@ class Renderer:
             (logo[1], [f"{TEXT}{model}{RST}"] + ([f"{MUTED}{effort} effort{RST}"] if effort else []) + [f"{MUTED}{provider}{RST}"]),
             (logo[2], project),
         ]
-        mode_s = f"{WARNING}{mode}{RST} {MUTED}mode{RST}" if mode else ""
-        trace_s = f"{MUTED}trace {self.trace_level} (alt+l){RST}"
-
         def between(pieces: list[str], room: int, trail: str = "") -> list[str]:
             """'a · b · c' in rows of *room* columns, broken between the pieces and never inside one."""
             sep, out, cur = f" {MUTED}{dot}{RST} ", [], ""
@@ -2913,17 +2906,12 @@ class Renderer:
             beside += parts
         # the logo's three rows stay together whatever wraps beside them
         rows: list[str] = [f"{logo[i] if i < len(logo) else ' ' * lw}  {r}" for i, r in enumerate(beside)]
-        if data_row:
-            rows.append(data_row)
-        rows.append("")
-        rows.append(f"{mode_s}{f' {MUTED}{dot}{RST} ' if mode_s else ''}{trace_s}")
-        hints = [["/help commands", "! shell", "@ files", "? shortcuts"],
-                 ["type while Axon works to queue a message", "esc interrupts", "/btw side question"]]
+        # the keys, the mode and the commands stand at the prompt: here only what it does not say
         if _click_expand_on(getattr(getattr(self, "_agent", None), "settings", None)):
             sel = "⌥/shift+drag" if glyph("dot") == "·" else "alt/shift+drag"
-            hints.append(["click a block to expand", f"{sel} selects text"])
-        for hint in hints:
-            rows += between([f"{MUTED}{h}{RST}" for h in hint], inner)
+            kept += [f"{MUTED}click a block to expand{RST}", f"{MUTED}{sel} selects text{RST}"]
+        if kept:
+            rows += ["", *between(kept, inner)]
         tip = ""
         if not os.environ.get("AXON_NO_TIPS"):
             try:

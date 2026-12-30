@@ -1337,13 +1337,9 @@ def status_line(mode: str, chrome: PromptChrome, width: int, vim_label: str = ""
         badges.append(f"{CYAN}{chrome.subagent_label}{RST} {DARK_SLATE}/main to return{RST}")
     if badges:
         left += "  " + "  ".join(badges)
-    right_opts = [f"{SLATE}○ {chrome.effort}{RST} {DARK_SLATE}· / commands · @ files · ! shell · ? help{RST}",
-                  f"{SLATE}○ {chrome.effort}{RST} {DARK_SLATE}· / commands{RST}", f"{SLATE}○ {chrome.effort}{RST}", ""]
-    for right in right_opts:
-        gap = width - plat.str_width(left) - plat.str_width(right)
-        if gap >= 2 or not right:
-            return f"  {left}{' ' * max(2, gap)}{right}" if right else f"  {left}"
-    return f"  {left}"
+    right = f"{SLATE}○ {chrome.effort}{RST}"
+    gap = width - plat.str_width(left) - plat.str_width(right)
+    return f"  {left}{' ' * gap}{right}" if gap >= 2 else f"  {left}"
 
 
 def _search_rows(st: EditorState, cols: int, max_rows: int) -> list[str]:
@@ -1548,7 +1544,8 @@ def build_frame(st: EditorState, chrome: PromptChrome, size: tuple[int, int] | N
 
 def _plain_input(mode: str, chrome: PromptChrome) -> tuple[str, str | None, int]:
     width = max(40, term_width() - 4)
-    sys.stdout.write(f"  {DARK_SLATE}{'─' * width}{RST}\n{status_line(mode, chrome, width)}\n")
+    sys.stdout.write(f"  {DARK_SLATE}{'─' * width}{RST}\n{status_line(mode, chrome, width)}\n"
+                     f"  {DARK_SLATE}/help lists the commands{RST}\n")
     sys.stdout.flush()
     label = f"  {CYAN}[{chrome.subagent_label}]{RST} › " if chrome.subagent_label else "  › "
     try:

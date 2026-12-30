@@ -132,8 +132,8 @@ def test_usage_command_prints_plain_text_without_a_terminal(workspace, axon_home
     assert "== Status ==" not in capsys.readouterr().out
 
 
-def test_welcome_box_keeps_the_logo_together_and_breaks_hints_between_items(monkeypatch, workspace) -> None:
-    """At 60 columns the model line wraps: the logo got a gap in the middle and a hint was cut after 'esc'."""
+def test_welcome_box_keeps_the_logo_together_and_says_where_things_are_kept(monkeypatch, workspace, axon_home) -> None:  # noqa: F811
+    """At 60 columns the model line wraps: the logo got a gap in the middle. What stands at the prompt is not said here."""
     from axon.ui import render
     monkeypatch.setattr(render, "term_width", lambda: 60)
     monkeypatch.setenv("AXON_NO_TIPS", "1")
@@ -143,5 +143,6 @@ def test_welcome_box_keeps_the_logo_together_and_breaks_hints_between_items(monk
     assert any("local inference" in r and "gpt-4o" not in r for r in rows)          # the model line did wrap
     logo = [i for i, r in enumerate(rows) if "╲│╱" in r or "●" in r or "╱│╲" in r]
     assert logo == [0, 1, 2], rows
-    assert any("esc interrupts" in r for r in rows), rows
+    assert any("saved in " in r and "(/storage)" in r for r in rows), rows
+    assert not any("bypass" in r or "/help" in r or "trace" in r for r in rows), rows
     assert not any(r.rstrip().endswith(" ·") for r in rows[3:]), rows
