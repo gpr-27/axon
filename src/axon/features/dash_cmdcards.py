@@ -604,6 +604,12 @@ def b_tasks(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] |
     if turns:
         blocks += [h("Background turns"), items([{"mark": "run" if str(getattr(r, "status", "")) == "running" else "ok", "text": str(getattr(r, "prompt", ""))[:90],
                                                  "detail": f"{tid}  ·  {getattr(r, 'status', '?')}"} for tid, r in turns.items()])]
+    from axon.ui.agent_panel import LIVE, ended_at, other_rows
+    others = sorted(other_rows(c.agent), key=lambda r: (r.status not in LIVE, -ended_at(r)))
+    if others:
+        blocks += [h("Monitors, MCP calls and scheduled jobs"), items([
+            {"mark": "run" if r.status in LIVE else ("ok" if r.status == "completed" else "bad"), "text": r.title[:90],
+             "detail": f"{r.id}  ·  {r.state}"} for r in others])]
     if subs:
         blocks += [h("Subagent tasks"), items([{"mark": {"running": "run", "completed": "ok"}.get(str(getattr(t, "status", "")), "bad"),
                                                "text": str(getattr(t, "description", "") or getattr(t, "prompt", "") or getattr(t, "id", ""))[:90],

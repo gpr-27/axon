@@ -2,10 +2,11 @@
 Automatic backgrounding of long MCP tool calls.
 
 A call from the main conversation that is still running after two minutes moves to a background task instead of
-blocking the session: the model gets the task id at once and the result arrives as a task notification with the
-next prompt. ``/tasks`` lists these tasks with the latest progress the server reported and can stop them.
+blocking the session: the model gets the task id at once and the result arrives as a notice that wakes it, as the
+end of a background command does. ``/tasks`` lists these tasks with the latest progress the server reported and can
+stop them.
 
-``CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS`` changes the threshold (0 = never). ``CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1``
+``CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS`` (or ``AXON_MCP_AUTO_BACKGROUND_MS``) changes the threshold (0 = never). ``CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1``
 turns it off too. Subagent calls never move, and neither do calls in a non-interactive run unless
 ``CLAUDE_AUTO_BACKGROUND_TASKS=1``. A call waiting on an open elicitation dialog does not move until it closes.
 The per-call limits (wall clock, idle) keep applying in the background. Tasks do not survive exiting the session.
@@ -19,10 +20,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from axon import storage, untrusted
+from axon.agent import shell_notices
 from axon.errors import ToolError
 from axon.mcp import output as mcp_output
 
-DEFAULT_THRESHOLD_MS = 0   # off; AXON_MCP_AUTO_BACKGROUND_MS (or CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS) turns it on
+DEFAULT_THRESHOLD_MS = 120_000
 _ids = itertools.count(1)
 _tasks: dict[str, "McpBackgroundTask"] = {}
 _lock = threading.Lock()
@@ -38,6 +41,8 @@ class McpBackgroundTask:
     started: float = field(default_factory=time.time)
     status: str = "running"                # running | completed | failed | stopped
     result: str = ""
+    session_id: str = ""
+    ended_at: float = 0.0
     deliver: Callable[["McpBackgroundTask"], None] | None = None
 
     def latest_progress(self) -> str:
@@ -80,7 +85,7 @@ def stop(task_id: str) -> McpBackgroundTask | None:
     task = get(task_id)
     if task is None or task.status != "running":
         return task
-    task.status = "stopped"
+    task.status, task.ended_at = "stopped", time.time()
     client = getattr(task.connection, "client", None)
     if client is not None:
         client.cancel_thread_call(task.thread_id, "stopped by the user")
@@ -92,14 +97,17 @@ def stop(task_id: str) -> McpBackgroundTask | None:
 def _notify(agent: Any, task: McpBackgroundTask) -> None:
     from axon import notices
     label = f"{task.server}/{task.tool}"
+    head = f"[Background MCP call {task.id} ({label}) {task.status}]"
     if task.status == "stopped":
-        body = f"MCP tool call {label} (task {task.id}) was stopped. No result is coming; the server may still " \
-               "have done some of the work."
-    else:
-        body = f"MCP tool call {label} (task {task.id}) {task.status}:\n{task.result}"
-    pending = getattr(agent, "_pending_context", None)
-    if isinstance(pending, list):
-        pending.append(f"<task-notification>\n{body}\n</task-notification>")
+        body = "It was stopped. No result is coming; the server may still have done some of the work."
+    else:   # text from a server: marked as outside text, and unable to end Axon's own notice
+        body = untrusted.mark(agent, f"mcp__{task.server}__{task.tool}", {}, shell_notices.defused(task.result), task.server)
+    lead = shell_notices.lead_of(agent)
+    if lead is not None:
+        if shell_notices.session_id(lead) == task.session_id:     # not into a conversation started since
+            shell_notices.deliver(agent, lead, f"{head}\n{body}", task.id, quiet=task.status == "stopped")
+    elif isinstance(pending := getattr(agent, "_pending_context", None), list):
+        pending.append(f"{head}\n{body}")
     notices.post(f"MCP task {task.id} ({label}) {task.status}")
 
 
@@ -112,10 +120,13 @@ def run_call(connection: Any, tool: str, call: Callable[[], str], ctx: Any) -> s
     done = threading.Event()
     task = McpBackgroundTask(id=f"mcp_{next(_ids)}", server=connection.name, tool=tool, connection=connection)
     agent = getattr(ctx, "agent", None)
+    task.session_id = shell_notices.session_id(agent)
+    where = storage._active()      # what the call saves belongs to the caller's chat, on the new thread too
 
     def work() -> None:
         try:
-            box["text"] = call()
+            with storage.for_session(*where):
+                box["text"] = call()
         except BaseException as e:  # noqa: BLE001 - handed to whichever thread is still waiting
             box["error"] = e
         done.set()
@@ -123,6 +134,7 @@ def run_call(connection: Any, tool: str, call: Callable[[], str], ctx: Any) -> s
             error = box.get("error")
             task.status = "failed" if error is not None else "completed"
             task.result = str(error) if error is not None else str(box.get("text", ""))
+            task.ended_at = time.time()
             task.deliver(task)
 
     worker = threading.Thread(target=work, daemon=True, name=f"mcp-call-{connection.name}")

@@ -18,8 +18,7 @@ from axon.commands.common import (
     typed_only,
 )
 from axon.commands.registry import CommandResult, command
-from axon.tools.base import plural
-from axon.ui.theme import BOLD, CYAN, DARK_SLATE, GOLD, MINT, PURPLE, ROSE, RST, SLATE, TEAL, WHITE
+from axon.ui.theme import BOLD, CYAN, DARK_SLATE, GOLD, MINT, PURPLE, ROSE, RST, SLATE, TEAL, WHITE, sanitize, strip_ansi
 
 CAT = "Agents, Skills & Tools"
 
@@ -774,14 +773,14 @@ def _tail(text: str, n: int = 15) -> list[str]:
     return [ln for ln in text.splitlines() if ln.strip()][-n:]
 
 
-TASKS_USAGE = """/tasks                   background shells, background turns (Ctrl+B) and subagents together:
-                         ↑↓ select, ⏎ open, x stop, esc back
-/tasks log <id|name|n>   last output lines of a shell (bash_1), a background turn or a subagent's transcript
-/tasks kill <id|name|n>  stop a background shell or a subagent
+TASKS_USAGE = """/tasks                   everything that runs: background shells and turns (Ctrl+B), monitors, MCP calls,
+                         scheduled jobs and subagents, then what ended earlier. ↑↓ select, ⏎ open, x stop, esc back
+/tasks log <id|name|n>   last output lines of a row (bash_1, watch_1, mcp_1 ...) or a subagent's transcript
+/tasks kill <id|name|n>  stop whatever that row is
 /tasks send <name|n> <text>   message a subagent"""
 
 
-@command("tasks", category=CAT, description="Background shells, background turns and subagent tasks",
+@command("tasks", category=CAT, description="Everything that runs, and what ran earlier",
          aliases=("bashes", "jobs"), usage=TASKS_USAGE)
 def handle_tasks(agent: Any, arg: str) -> CommandResult:
     words = arg.split()
@@ -793,15 +792,22 @@ def handle_tasks(agent: Any, arg: str) -> CommandResult:
     has_mgr = mgr is not None and hasattr(mgr, "get_task") and hasattr(mgr, "all_tasks")
     if sub == "send" and len(words) > 2:
         return _subagent_send(agent, words[1], arg.split(maxsplit=2)[2])
-    from axon.mcp import background as mcp_background
-    if sub in ("kill", "stop") and len(words) > 1 and mcp_background.get(words[1]) is not None:
-        task = mcp_background.stop(words[1])
-        ok(f"Stopped {words[1]} ({task.server}/{task.tool}); the server may still finish the work.")
+    from axon.ui.agent_panel import LIVE, other_rows, task_rows
+    others = {r.id: r for r in other_rows(agent)}
+    if sub in ("kill", "stop") and len(words) > 1 and words[1] in others:
+        row = others[words[1]]
+        if row.status not in LIVE:
+            info(f"{row.id} has already ended.")
+        else:
+            row.stop()
+            ok(f"Stopped {row.id} ({clip(row.title, 60)})" + ("; the server may still finish the work." if row.kind == "mcp" else ""))
         return CommandResult(handled=True)
-    if sub in ("log", "logs", "tail", "output") and len(words) > 1 and mcp_background.get(words[1]) is not None:
-        task = mcp_background.get(words[1])
-        header(f"{task.id} · {task.status}", f"{task.server}/{task.tool}")
-        print(f"    {SLATE}{task.result or task.latest_progress() or '(no progress reported yet)'}{RST}\n")
+    if sub in ("log", "logs", "tail", "output") and len(words) > 1 and words[1] in others:
+        row = others[words[1]]
+        header(f"{row.id} · {row.state}", clip(row.title, 70))
+        for ln in row.transcript()[-40:] or ["(no output yet)"]:
+            print(f"    {SLATE}{sanitize(strip_ansi(str(ln)))}{RST}")
+        print()
         return CommandResult(handled=True)
     if sub in ("kill", "stop") and len(words) > 1:
         sid = words[1]
@@ -845,51 +851,34 @@ def handle_tasks(agent: Any, arg: str) -> CommandResult:
         usage(TASKS_USAGE)
         return CommandResult(handled=True)
 
-    tasks = mgr.all_tasks() if mgr is not None and hasattr(mgr, "all_tasks") else []
-    mcp_calls = mcp_background.tasks()
-    if mcp_calls:
-        section("MCP tool calls", TEAL)
-        for task in mcp_calls:
-            note = task.latest_progress() if task.status == "running" else ""
-            print(f"    {WHITE}{task.id}{RST} {task.status} {SLATE}{task.server}/{task.tool} {note}{RST}")
-        print()
-    if (shells or turns or tasks) and not mcp_calls:
+    rows = task_rows(agent, list(shells.values()))
+    if rows:
         from axon.ui.agent_panel import open_console
         if open_console(agent, everything=True):
             return CommandResult(handled=True)
-    header("Tasks", f"{plural(len(shells), 'shell')} · {plural(len(turns), 'background turn')} · {plural(len(tasks), 'subagent task')}")
-    colors = {"running": GOLD, "completed": MINT, "error": ROSE, "exhausted": ROSE, "pending": SLATE, "queued": SLATE, "interrupted": ROSE}
-    if shells:
-        section("Background shells", TEAL)
-        rows = []
-        for sh in shells.values():
-            st = sh.status
-            c = GOLD if st == "running" else (MINT if st.endswith("code 0") else ROSE)
-            with sh.stream.lock:
-                last = (_tail(sh.stream.buf, 1) or [""])[0]
-            rows.append([f"{WHITE}{sh.id}{RST}", f"{c}{st}{RST}", clip(sh.command, 40), f"{time.time() - sh.started:.0f}s",
-                         f"{DARK_SLATE}{clip(last, 40)}{RST}"])
-        table(rows, ["Id", "Status", "Command", "Age", "Last output"])
-    if turns:
-        section("Background turns (Ctrl+B)", PURPLE)
-        rows = []
-        for tid, rec in turns.items():
-            st = str(getattr(rec, "status", "?"))
-            rows.append([f"{WHITE}{tid}{RST}", f"{colors.get(st, WHITE)}{st}{RST}", clip(getattr(rec, "prompt", ""), 50),
-                         f"{float(getattr(rec, 'elapsed_s', 0.0) or 0.0):.1f}s"])
-        table(rows, ["Id", "Status", "Prompt", "Time"])
-    if tasks:
-        section("Subagent tasks", CYAN)
-        rows = []
-        for t in tasks:
-            elapsed = getattr(t, "elapsed_s", 0.0) or ((time.time() - t.start_time) if getattr(t, "start_time", 0) and t.status == "running" else 0.0)
-            c = colors.get(t.status, WHITE)
-            rows.append([f"#{t.index}", f"{c}{t.status}{RST}", f"{WHITE}{t.title[:40]}{RST}", getattr(t, "agent_type", ""),
-                         f"{t.steps} steps", fmt_tokens(getattr(t, "input_tokens", 0) + getattr(t, "output_tokens", 0)), f"{elapsed:.1f}s"])
-        table(rows, ["#", "Status", "Title", "Agent", "Steps", "Tokens", "Time"])
-    if not (shells or turns or tasks):
+    live = [r for r in rows if r.status in LIVE]
+    header("Tasks", f"{len(live)} running or waiting · {len(rows) - len(live)} earlier")
+    if not rows:
         print(f"    {SLATE}No background work. Shells start with Bash run_in_background; Ctrl+B backgrounds a turn.{typed_only(' Checklist: /todos')}{RST}\n")
         return CommandResult(handled=True)
+    from axon.ui.subagent_monitor import _doing, _elapsed
+    colors = {"running": GOLD, "completed": MINT, "error": ROSE, "exhausted": ROSE, "cancelled": ROSE, "pending": SLATE, "queued": SLATE}
+    now = time.time()
+    for title, group in (("Running and waiting", live), ("Earlier in this session", [r for r in rows if r.status not in LIVE])):
+        if not group:
+            continue
+        section(title, TEAL)
+        cells = []
+        for r in group:
+            agent_row = getattr(r, "kind", "agent") == "agent"
+            doing = _doing(r)[0]
+            if agent_row:
+                tokens = getattr(r, "input_tokens", 0) + getattr(r, "output_tokens", 0)
+                doing = f"{r.steps} steps · {fmt_tokens(tokens)} tokens · {doing}"
+            cells.append([f"{WHITE}{'#' + str(r.index) if agent_row else r.id}{RST}", getattr(r, "agent_type", ""),
+                          f"{colors.get(r.status, WHITE)}{getattr(r, 'state', '') or r.status}{RST}", clip(r.title, 40),
+                          f"{_elapsed(r, now):.0f}s", f"{DARK_SLATE}{clip(doing, 40)}{RST}"])
+        table(cells, ["Id", "Kind", "Status", "What", "Time", "Latest"])
     typed_hint("\n    /tasks log <id> · /tasks kill <id> · /tasks send <name|n> <text> · /subagents <n> opens a subagent transcript")
     print()
     return CommandResult(handled=True)

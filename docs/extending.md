@@ -173,6 +173,7 @@ a project server is recorded in the same state file, so the shared `.mcp.json` i
 | `MCP_TOOL_TIMEOUT` (ms) | the same limit for servers without their own `timeout` (default about 28 h) |
 | `AXON_MCP_ALLOWLIST_ENV` | a stdio server gets the basic variables (PATH, HOME, locale, proxy, certificates) and the ones in its `env`; `0` passes your whole environment except Axon's own keys, tokens and passphrases |
 | `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` (ms, 0 = off) | abort a call with no response and no progress for this long (default 5 min remote, 30 min stdio; never shorter than the server's `timeout`) |
+| `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` (ms, 0 = off; `AXON_MCP_AUTO_BACKGROUND_MS` also works) | in an interactive session, a call from the main conversation still running after this long (default 2 min) moves to the background: the model keeps working, the result arrives as a notice that wakes it, and `/tasks` can stop the call |
 | `MAX_MCP_OUTPUT_TOKENS` | a result over this many tokens (default 25,000), or over 50,000 characters, is saved to a file in the session's `outputs` folder and replaced by a message naming it |
 | `anthropic/maxResultSizeChars` (tool `_meta`) | a tool's own threshold, up to 500,000 characters, replacing both |
 | `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` | cap for tool descriptions and server instructions (default 4,096 upfront, 16,384 behind ToolSearch) |

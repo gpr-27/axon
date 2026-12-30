@@ -138,7 +138,8 @@ def _stats(t: Any, now: float) -> str:
         step_txt = f"{MUTED}step{RST} {TEXT}{steps}{RST} {MUTED}· limit {max_steps}{RST}"
     else:
         step_txt = f"{TEXT}{steps}{RST} {MUTED}step{'s' if steps != 1 else ''}{RST}"
-    parts = [step_txt, f"{TEXT}{_clock(_elapsed(t, now))}{RST}"]
+    parts = [step_txt] if getattr(t, "kind", "agent") == "agent" else []
+    parts.append(f"{TEXT}{_clock(_elapsed(t, now))}{RST}")
     retries, resumes = int(getattr(t, "retries", 0) or 0), int(getattr(t, "resumes", 0) or 0)
     runs = int(getattr(t, "runs", 1) or 1)
     if runs > 1:
@@ -335,7 +336,10 @@ def agent_table(tasks: list[Any], width: int, selected: int | None = None, now: 
         fit = max(1, ((max_rows or 2) - 2) // per)      # one line says how many are hidden
         first = min(max(0, (selected or 0) - fit // 2), len(tasks) - fit)
     lines = [_table_head(lay, width, noun, axis)]
+    split = next((i for i, t in enumerate(tasks) if getattr(t, "status", "") not in ("running", "pending", "queued")), None)
     for i, t in enumerate(tasks[first:first + fit], start=first):
+        if noun == "task" and i == split:      # /tasks: what ended is listed apart, newest first
+            lines.append(_fit(f"    {SUBTLE}Earlier in this session{RST}", width))
         lines += _table_row(t, lay, width, i == selected, now, axis)
     hidden = len(tasks) - fit
     if hidden > 0:
@@ -708,7 +712,8 @@ def build_monitor_frame(view: Any, tasks: list[Any], agent: Any, buf: str, width
             why = _one_line(getattr(sel, "error_msg", "")) if getattr(sel, "status", "") == "error" else ""
             reason = _wrap(why, width - 8) if plat.str_width(why) > shown else []
             reason = reason[:max(0, min(4, room - 6))]
-            lines += agent_table(tasks, width, selected, now, max_rows=max(2, room - len(lines) - len(reason)),
+            lines += agent_table(tasks, width, selected, now,
+                                 max_rows=max(2, room - len(lines) - len(reason) - (title == "Tasks")),
                                  noun="task" if title == "Tasks" else "agent", bars=True)
             lines += [_fit(f"      {ERROR}{'✗' if i == 0 else ' '} {r}{RST}", width) for i, r in enumerate(reason)]
     elif view == "Q":
@@ -876,10 +881,17 @@ class MonitorKeys:
         self._total = 0
         self._max_scroll = 0
         self._page = 10
+        self._at: tuple[int, int] | None = None     # (cursor, row under it) as last drawn
+
+    def _follow(self, tasks: list[Any]) -> None:
+        """Keep the cursor on the row it was on when rows move (one that ended goes below the running ones)."""
+        if self._at and self._at[0] == self.selected:
+            self.selected = next((i for i, t in enumerate(tasks) if t.index == self._at[1]), self.selected)
 
     def frame(self, tasks: list[Any], agent: Any, width: int, height: int) -> list[str]:
         """Draw, and keep the scroll position on the same lines while new ones arrive at the end."""
         info: dict[str, Any] = {}
+        self._follow(tasks)
         if self.selected >= len(tasks):
             self.selected = max(0, len(tasks) - 1)
         lines = build_monitor_frame(self.view, tasks, agent, self.buf, width, self.notice, selected=self.selected, height=height,
@@ -892,6 +904,7 @@ class MonitorKeys:
                 lines = build_monitor_frame(self.view, tasks, agent, self.buf, width, self.notice, selected=self.selected, height=height,
                                             scroll=self.scroll, expanded=self.expanded, console=self.console, title=self.title)
             self.scroll = min(self.scroll, self._max_scroll)
+        self._at = (self.selected, tasks[self.selected].index) if self.selected < len(tasks) else None
         return lines
 
     def _open(self, view: Any) -> None:
@@ -900,6 +913,7 @@ class MonitorKeys:
     def handle(self, key: str, tasks: list[Any]) -> str | None:
         if key == "resize":
             return None
+        self._follow(tasks)
         if self.notice and (len(key) == 1 or key in ("backspace", "enter", "ctrl-j", "ctrl-u")
                             or key.startswith(plat.PASTE_PREFIX)):
             self.notice = ""                 # a status message lasts until the next edit
@@ -1001,7 +1015,8 @@ class MonitorKeys:
             return
         for t in live:
             self._stop_or_clear(t, clear=False)
-        self.notice = f"✓ Stopping {len(live)} subagent{'s' if len(live) != 1 else ''} · the main agent continues"
+        noun = "task" if self.title == "Tasks" else "subagent"
+        self.notice = f"✓ Stopping {len(live)} {noun}{'s' if len(live) != 1 else ''} · the main agent continues"
 
     def _stop_or_clear(self, task: Any, clear: bool = True) -> None:
         who = _label(task)
