@@ -266,8 +266,8 @@ def test_the_listener_follows_the_computer_to_another_network_and_back(srv, monk
     wait_until(lambda: srv.phone.status()["here"])
     assert srv.phone.url == home and srv.phone.pairing.code == code and phone.ask("GET", "/api/info")[0] == 200
     mine, now = {"::1"}, "::1"                                # the hotspot
-    wait_until(lambda: srv.phone.ip == "::1")
-    assert srv.phone.pairing.code == "" and "::1" in srv.phone.cert.names and srv.phone.status()["here"]
+    wait_until(lambda: srv.phone.ip == "::1" and not srv.phone.pairing.code)      # the old code goes a moment after the move
+    assert "::1" in srv.phone.cert.names and srv.phone.status()["here"]
     assert Phone(srv, "::1").pair("Hotspot phone").ask("GET", "/api/info")[0] == 200
     mine, now = {"127.0.0.1"}, "127.0.0.1"                    # home again: the same link, and the phone is still paired
     wait_until(lambda: srv.phone.url == home)
