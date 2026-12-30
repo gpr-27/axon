@@ -385,10 +385,6 @@ def build_system(
         {"type": "text", "text": tool_policy(tools)},
         {"type": "text", "text": env_preamble(settings)},
     ]
-    if scratch and {"Write", "Bash"} & set(getattr(tools, "tools", {})):
-        blocks.append({"type": "text", "text": (
-            f"Put temporary files, helper scripts and downloads in this session's scratch folder, {scratch} "
-            "($AXON_SCRATCH_DIR in shell commands); writing there needs no permission. Files the user asked for go in the project.")})
 
     if include_memory:
         memory_ctx = discover_memory_context(settings.workspace) if memory_text is None else memory_text
@@ -418,6 +414,12 @@ def build_system(
     mcp_txt = mcp_instructions_block()
     if mcp_txt:
         blocks.append({"type": "text", "text": mcp_txt})
+
+    # From here on the text differs between chats: what stands above can come from the provider's cache in a new one.
+    if scratch and {"Write", "Bash"} & set(getattr(tools, "tools", {})):
+        blocks.append({"type": "text", "text": (
+            f"Put temporary files, helper scripts and downloads in this session's scratch folder, {scratch} "
+            "($AXON_SCRATCH_DIR in shell commands); writing there needs no permission. Files the user asked for go in the project.")})
 
     git_txt = git_snapshot(settings.workspace) if git_status is None else git_status
     if git_txt:

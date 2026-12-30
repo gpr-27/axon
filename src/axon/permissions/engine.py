@@ -554,9 +554,10 @@ class PermissionEngine:
         return is_within(root, p if p.is_absolute() else self.workspace / p)
 
     def with_scratch(self, text: str, command: str) -> str:
-        """*text* with ``$AXON_SCRATCH_DIR`` filled in, unless *command* does anything else with that name (sets it)."""
+        """*text* with ``$AXON_SCRATCH_DIR`` filled in, unless *command* does anything else with that name (sets it, also
+        with quotes inside the name)."""
         root = self.scratch() if callable(self.scratch) else None
-        if root is None or "AXON_SCRATCH_DIR" in _SCRATCH_REF.sub("", command):
+        if root is None or "AXON_SCRATCH_DIR" in re.sub(r"""["'\\]""", "", _SCRATCH_REF.sub("", command)):
             return text
         return _SCRATCH_REF.sub(lambda _m: str(root), text)
 

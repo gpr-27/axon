@@ -439,7 +439,8 @@ def save_full_output(workspace: Path, session_id: str, name: str, text: str) -> 
         base = _readable(name)
         with _NUMBERING:
             n = 1 + max((int(m.group(1)) for p in d.iterdir() if (m := re.match(r"(\d+)-", p.name))), default=0)
-            path = d / f"{n:03d}-{base}.txt"
+            while (path := d / f"{n:03d}-{base}.txt").exists():       # another process took the number
+                n += 1
             with open(path, "x", encoding="utf-8", errors="replace", newline="", opener=private_opener) as f:
                 f.write(text)
                 f.flush()

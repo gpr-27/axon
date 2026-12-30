@@ -622,8 +622,8 @@ class SubagentTask:
     retries: int = 0          # provider retries (a request was rejected and sent again)
     resumes: int = 0          # turn-level resumes after a provider error (work kept, run continued)
     live_agent: Any = field(default=None, repr=False, compare=False)   # the running sub-Agent (None once finished)
-    name: str = ""
-    owner: str = ""                  # the name it owns tasks under in the shared list            # addressable name given by the delegating agent (SendMessage `to`)
+    name: str = ""            # addressable name given by the delegating agent (SendMessage `to`)
+    owner: str = ""           # the name it owns tasks under in the shared list
     background: bool = False  # started with run_in_background (its report arrives as a message)
     stopped: bool = False     # stopped before it finished
     stopped_by: str = ""      # user | lead | axon (its session was closed): one the user stopped only the user resumes

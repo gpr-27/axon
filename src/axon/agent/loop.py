@@ -84,7 +84,6 @@ from axon.agent.turn_hooks import TurnHooks, _stop_hook_cap, classify_stop_failu
 
 MAX_THRASH_COMPACTIONS = 2      # compactions in a row that freed too little before the turn stops
 STEER_PREFIX = "[User added while you were working]:"
-# The one state line the user sees under a message typed while the agent works (terminal, web and subagent views).
 SHOWN_CHARS = 8000        # of a message in the event that shows it
 
 
@@ -92,6 +91,7 @@ def _as_shown(items: list[Any]) -> tuple[str, ...]:
     return tuple((getattr(it, "echo", "") or it.text)[:SHOWN_CHARS] for it in items)
 
 
+# The one state line the user sees under a message typed while the agent works (terminal, web and subagent views).
 STEER_STATE_TEXT = {
     "interrupt": "interrupting the current answer to include it",
     "tool": "queued \u2014 read when the current tool finishes",
