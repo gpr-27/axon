@@ -151,8 +151,13 @@ def test_remove_and_toggle(private_home: Path, workspace: Path) -> None:
     assert user_config(private_home)["mcpServers"]["memory"]["disabled"] is True
     assert installer.set_connector_enabled("memory", workspace, True).ok
     assert "disabled" not in user_config(private_home)["mcpServers"]["memory"]
-    assert installer.remove_connector("memory", workspace).ok
+    assert installer.remove_connector("memory", workspace).message == "Removed 'memory'."
     assert not installer.remove_connector("memory", workspace).ok
+
+
+def test_removing_names_the_keys_that_stay(private_home: Path, workspace: Path) -> None:
+    installer.install_connector(connector("brave-search"), workspace, env={"BRAVE_API_KEY": "b-1"}, health_check=healthy)
+    assert installer.remove_connector("brave-search", workspace).message.endswith("Still saved in ~/.axon/.env: BRAVE_API_KEY.")
 
 
 def test_invalid_name_and_scope_are_rejected(workspace: Path) -> None:

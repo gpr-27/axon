@@ -19,7 +19,7 @@ from typing import Callable
 from axon.marketplace import shared_sign_in
 from axon.marketplace.catalog import Connector, EnvVar
 from axon.mcp import health as mcp_health
-from axon.mcp.config import MCPConfig, ServerSpec, normalize_scope, valid_server_name
+from axon.mcp.config import MCPConfig, ServerSpec, missing_vars, normalize_scope, valid_server_name
 from axon.mcp.oauth import TokenStore, drop_other_client, endpoint_key, sign_in_missing
 from axon.mcp.state import login_command
 
@@ -470,7 +470,10 @@ def remove_connector(name: str, workspace: Path, scope: str | None = None) -> In
     if spec.remote and (left is None or left.endpoint_key() != spec.endpoint_key()):
         from axon.mcp.oauth import forget
         forget(spec.resolved(workspace))
-    return InstallResult(True, f"Removed '{name}'. Saved API keys were left in ~/.axon/.env.", name)
+    from axon.commands.common import read_env_file
+    saved = read_env_file()
+    keys = [k for k in dict.fromkeys(missing_vars(json.dumps(spec.to_dict()), {})) if saved.get(k)]
+    return InstallResult(True, f"Removed '{name}'." + (f" Still saved in ~/.axon/.env: {', '.join(keys)}." if keys else ""), name)
 
 
 def set_connector_enabled(name: str, workspace: Path, enabled: bool) -> InstallResult:

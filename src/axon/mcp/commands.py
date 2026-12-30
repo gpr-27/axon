@@ -37,7 +37,7 @@ import os
 import re
 import shlex
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from axon.mcp import approval, state
 from axon.mcp.bridge import MCPToolBridge, get_bridge
@@ -194,6 +194,16 @@ def _health_check(ctx: _Ctx, specs: dict[str, ServerSpec], timeout: float = 15.0
     if todo:
         ctx.bridge.connect_all(todo, timeout=timeout)
         ctx.bridge.wait_until_settled(0.1)
+
+
+def _connected(handler: Callable[[_Ctx, list[str]], None]) -> Callable[[_Ctx, list[str]], None]:
+    """For what only a running server can tell: from a shell (`axon mcp tools`) nothing is connected yet."""
+    def run(ctx: _Ctx, args: list[str]) -> None:
+        if ctx.cli:
+            specs = ctx.config.load_specs()
+            _health_check(ctx, {args[0]: specs[args[0]]} if args and args[0] in specs else specs)
+        handler(ctx, args)
+    return run
 
 
 def _cmd_list(ctx: _Ctx, _args: list[str]) -> None:
@@ -926,6 +936,10 @@ def _cmd_tools(ctx: _Ctx, args: list[str]) -> None:
              if server is None or getattr(t, "server_name", None) == server]
     if not tools:
         _out(f"  {SLATE}No MCP tools{f' from {server!r}' if server else ''} are registered.{RST}")
+        for row in ctx.bridge.status_rows():
+            if row["status"] != "connected" and server in (None, row["name"]):
+                why = str(row.get("error") or "").removeprefix("sign-in needed: ")[:200]
+                _out(f"  {row['name']}: {status_label(row['status'])}{f': {why}' if why else ''}")
         return
     _out(f"\n  {GOLD}{BOLD}MCP tools ({len(tools)}){RST}")
     for t in sorted(tools, key=lambda x: x.name):
@@ -1308,9 +1322,9 @@ _COMMANDS = {
     "restart": _cmd_restart, "reconnect": _cmd_restart,
     "connect": _cmd_connect, "start": _cmd_connect,
     "disconnect": _cmd_disconnect, "stop": _cmd_disconnect,
-    "tools": _cmd_tools, "bridge": _cmd_tools, "live": _cmd_tools,
-    "resources": _cmd_resources, "read": _cmd_read, "read-resource": _cmd_read,
-    "prompts": _cmd_prompts, "get-prompt": _cmd_get_prompt, "prompt": _cmd_get_prompt,
+    **dict.fromkeys(("tools", "bridge", "live"), _connected(_cmd_tools)),
+    "resources": _connected(_cmd_resources), **dict.fromkeys(("read", "read-resource"), _connected(_cmd_read)),
+    "prompts": _connected(_cmd_prompts), **dict.fromkeys(("get-prompt", "prompt"), _connected(_cmd_get_prompt)),
     "logs": _cmd_logs, "log": _cmd_logs,
     "import": _cmd_import, "presets": _cmd_presets, "catalog": _cmd_presets,
     "install": _cmd_install, "help": _cmd_help, "-h": _cmd_help, "--help": _cmd_help,

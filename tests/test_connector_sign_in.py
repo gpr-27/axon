@@ -411,3 +411,15 @@ def test_a_new_client_ends_the_sign_in_of_the_old_one(google, workspace: Path, p
     text = person("install", "gmail", "--env", "GOOGLE_MCP_CLIENT_ID=id-2", "--env", "GOOGLE_MCP_CLIENT_SECRET=s2")
     assert "Sign-in needed" in text and OAuthManager(specs(workspace)["gmail"]).status() == "not authenticated"
     assert TokenStore().get(endpoint_key(specs(workspace)["gmail"]))["client"]["client_secret"] == "s2"
+
+
+def test_from_a_shell_the_tools_are_those_of_the_configured_servers(google, workspace: Path, capsys) -> None:
+    google.tokens["good"] = {"x"}
+    config = MCPConfig(workspace)
+    config.save_spec(ServerSpec.from_dict("mail", {"type": "http", "url": google.url("mail"), "headers": {"Authorization": "Bearer good"}}), "user")
+    commands.handle_mcp_command(shell(workspace), ["tools", "mail"])
+    assert "mcp__mail__send" in capsys.readouterr().out
+    config.save_spec(ServerSpec.from_dict("gone", {"type": "http", "url": "http://127.0.0.1:9/mcp"}), "user")
+    commands.handle_mcp_command(shell(workspace), ["tools", "gone"])
+    said = capsys.readouterr().out
+    assert "No MCP tools from 'gone'" in said and "gone: " in said and "mail" not in said
