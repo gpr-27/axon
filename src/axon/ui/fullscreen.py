@@ -705,7 +705,7 @@ class Screen:
                 rows = self.task_view.rows(max(20, self.cols - 1), self.toggled)
             else:
                 rows = self._page_rows()
-            return [*rows, Row("", None, rows[-1].line)] if rows and self.height >= 16 and self.focus() != "menu" else rows
+            return [*rows, Row("", None, rows[-1].line)] if rows and self.height >= 16 else rows
 
     def _page_rows(self) -> list[Row]:
         """Every row of the timeline as it is shown now. Rows far above the end do not change any more, so they are
@@ -1044,6 +1044,8 @@ class Screen:
             panel, cursor = self._panel_rows()
             rows = self.rows()
             body_h = max(1, h - 1 - len(panel))
+            if len(rows) < body_h and self.focus() == "menu" and getattr(self.agent, "busy", False):
+                body_h = max(1, len(rows))       # a new chat: the choices stand right under the question, not at the far end
             self.top = self._place(rows, body_h)
             self._rows, self._body_h = rows, body_h
             printed = self.task_view.grown if self._placed and self.task_view is not None else self.page.dropped + len(self.page.lines)
@@ -1063,6 +1065,7 @@ class Screen:
             offset = len(out)
             out += panel
             out.append(hint)
+            out += [""] * (h - len(out))
             out = [T.truncate(r, w) if plat.str_width(r) > w else r for r in out[:h]]
             if cursor is None or self.browsing or offset + cursor[0] >= h:
                 return out, None

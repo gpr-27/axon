@@ -314,8 +314,21 @@ def test_a_plan_is_one_row_with_the_step_being_done():
     todos = [{"content": "Read it", "status": "completed"}, {"content": "Fix it", "status": "in_progress"}, {"content": "Test it", "status": "pending"}]
     content = "Updated todos\n[x] 1. Read it\n[~] 2. Fix it\n[ ] 3. Test it"
     rows = _rows("TodoWrite", content, {"todos": todos})
-    assert len(rows) == 1 and rows[0].startswith("● TodoWrite  Fix it")
-    assert _rows("TodoWrite", "ok", {"todos": [{"content": "a", "status": "pending"}]})[0].startswith("● TodoWrite  1 item")
+    assert len(rows) == 1 and rows[0].startswith("● Tasks  Fix it")
+    assert _rows("TodoWrite", "ok", {"todos": [{"content": "a", "status": "pending"}]})[0].startswith("● Tasks  1 item")
+
+
+@pytest.mark.parametrize("name, inp, content, row", [
+    ("TaskCreate", {"subject": "Add a test", "description": "for it"}, "Created task #3: Add a test", "● Tasks  Add a test  added"),
+    ("TaskUpdate", {"taskId": "3", "status": "in_progress"}, "Updated task #3 [in_progress] Add a test", "● Tasks  Add a test  started"),
+    ("TaskUpdate", {"taskId": "3", "status": "completed"}, "Updated task #3 [completed] Add a test\nNow free to start: #4", "● Tasks  Add a test  done"),
+    ("TaskUpdate", {"taskId": "3", "owner": "ann"}, "Updated task #3 [pending] Add a test (owner: ann)", "● Tasks  Add a test (owner: ann)  changed"),
+    ("TaskGet", {"taskId": "3"}, "#3 Add a test\nStatus: pending", "● Tasks  Add a test"),
+    ("TaskList", {}, "#1 [completed] a\n#2 [pending] b", "● Tasks  2 tasks"),
+])
+def test_a_call_on_the_task_list_is_one_row_with_the_task_and_what_happened_to_it(name, inp, content, row) -> None:
+    rows = _rows(name, content, inp)
+    assert len(rows) == 1 and rows[0].startswith(row), rows
 
 
 # ─── running, queued and opened ────────────────────────────────────────────

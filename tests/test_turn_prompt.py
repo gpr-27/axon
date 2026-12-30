@@ -112,6 +112,10 @@ def test_a_long_paste_is_a_chip_and_goes_out_whole(turn):
     assert "[Pasted text #1 +40 lines]" in "\n".join(turn.rows())
     assert turn.press("enter").queued == [(f"look: {pasted}", True)]
     assert prompt._SESSION_HISTORY[-1] == "look: [Pasted text #1 +40 lines]"
+    turn.press("up")                                     # taken back: one chip again, not forty rows
+    assert "[Pasted text #1 +" in "\n".join(turn.rows()) and not turn.queued
+    turn.press("enter")
+    assert "line 39" in turn.queued[0][0]
 
 
 def test_what_is_for_axon_waits_and_what_is_for_the_model_does_not(turn):

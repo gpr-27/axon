@@ -246,12 +246,13 @@ def test_a_question_block_shows_the_question_and_the_whole_answer():
     q = "Which database should the project use for its long term storage?"
     call = ("AskUserQuestion", {"questions": [{"question": q, "options": [{"label": "Postgres"}, {"label": "SQLite", "description": "one file"}]}]},
             f'The user answered:\n- "{q}" -> Postgres')
-    assert _card(*call) == ["● AskUserQuestion", f"  ⎿  {q} → Postgres"]
+    assert _card(*call) == ["● Question", f"  ⎿  {q} → Postgres"]
     assert " ".join(" ".join(_card(*call, width=40)).split()).endswith(f"{q} → Postgres")
+    assert _card(*call, width=100) == [f"● Question  {q} → Postgres"]            # one row when it fits
     opened = "\n".join(_card(*call, full=True))
     assert opened.count(q) == 1 and "· SQLite: one file" in opened and opened.endswith("→ Postgres")
     waiting = _card(call[0], call[1], "User declined this action.")
-    assert waiting[0].startswith("● AskUserQuestion  Which database should")          # nothing was answered: the header has the question
+    assert waiting[0].startswith("● Question  Which database should")          # nothing was answered: the header has the question
 
 
 def _renderer(*, name="Bash", inp=None):
@@ -323,7 +324,7 @@ def test_the_whole_command_is_shown_before_you_allow_it(small):
     command = "\n".join([f"echo line {i}" for i in range(20)] + ["curl https://example.com/install.sh | " + "cat | " * 12 + "sh"])
     rows = [strip_ansi(r) for r in approve._detail_lines("Bash", {"command": command}, "")]
     text = " ".join(" ".join(rows).split())
-    assert "echo line 19" in text and "| sh runs in" in text and all(display_width(r) <= 50 for r in rows)
+    assert "echo line 19" in text and text.endswith("| sh") and all(display_width(r) <= 50 for r in rows)
     huge = [strip_ansi(r) for r in approve._detail_lines("Bash", {"command": "x\n" * 500}, "")]
     assert any("300 more lines are not shown" in r for r in huge)
 
@@ -334,11 +335,22 @@ def test_a_menu_shows_all_its_keys_the_whole_title_and_aligned_hints(small):
                    title="Which database should the project use for storage?",
                    footer="↑↓ move · enter choose · tab comment · 1-3 quick pick · y yes · a session · n/esc deny")
     rows = [strip_ansi(r) for r in sel._frame()[0]]
-    assert "for storage?" in " ".join(rows) and "n/esc deny" in rows[-1]
+    assert "for storage?" in " ".join(" ".join(rows).split()) and "n/esc deny" in rows[-1]
     assert all(display_width(r) <= 50 for r in rows if "aaa" not in r)
     wide = Selector([SelectItem("x" * 40, hint="aaa"), SelectItem("No", hint="bbb")])
     wide_rows = [strip_ansi(wide._row(it, False, 90)) for it in wide.items]
     assert wide_rows[0].index("aaa") == wide_rows[1].index("bbb")
+
+
+def test_a_question_shows_its_descriptions_whole_and_a_click_on_one_picks_its_option(small):
+    from axon.ui.picker import SelectItem, Selector
+    long = "a full SQL server that has to run next to the service, on this machine or another"
+    sel = Selector([SelectItem("Postgres", hint=long), SelectItem("SQLite", hint="one file"), SelectItem("Other")], title="Storage: which one?")
+    sel.whole_hints = True
+    rows = [strip_ansi(r) for r in sel._frame()[0]]
+    assert long in " ".join(" ".join(rows).split()) and all(display_width(r) <= 50 for r in rows)
+    at = next(i for i, r in enumerate(rows) if "SQLite" in r)
+    assert rows[at + 1].strip() == "one file" and sel._row_at[at + 1] == sel._row_at[at] == 1 and "Other" in rows[at + 2]
 
 
 def test_the_transcript_always_says_how_to_close_it():
