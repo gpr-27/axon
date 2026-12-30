@@ -10,7 +10,7 @@ import pytest
 from axon.agent.state import LEAD_NOTE, Conversation, MessageQueue
 from axon.agent.subagent import SubagentManager
 from axon.context.messages import STEER_PREFIX
-from axon.ui import fullscreen
+from axon.ui import fullscreen, screen_log
 from axon.ui import theme as T
 from axon.ui.task_view import TaskView
 from axon.ui.transcript_view import Layout
@@ -170,6 +170,7 @@ def test_a_command_is_shown_with_all_it_printed():
 def screen(team, monkeypatch):
     r, w = os.pipe()
     monkeypatch.setattr(fullscreen, "_size", lambda fd: (80, 24))
+    screen_log.set_tag(None)                  # a block an earlier test left open would take these rows
     s = fullscreen.Screen(team.agent, fd=w)
     monkeypatch.setattr(fullscreen, "_SCREEN", s)
     yield s
