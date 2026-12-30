@@ -26,7 +26,7 @@ from axon import platform as plat
 from axon.ui.picker import LiveFrame as _LiveFrame
 from axon.ui.theme import (
     AMBER, BOLD, CYAN, DARK_SLATE, GOLD, GRAY_BG, MINT, PURPLE, ROSE, RST, SLATE, TEAL, UNDER, WHITE,
-    glyph, term_width,
+    glyph, term_width, whole_parts,
     PRIMARY,
 )
 
@@ -1505,7 +1505,7 @@ def build_frame(st: EditorState, chrome: PromptChrome, size: tuple[int, int] | N
     elif not body:
         hint = ("shell mode · run a command, then Axon responds to its output (esc to leave)" if bash
                 else chrome.hint or "Ask anything · / commands · @ files · ! shell · # memory · ? shortcuts")
-        lines.append(f"  {prefix}{DARK_SLATE}{plat.truncate_ansi(hint, text_w)}{RST}")
+        lines.append(f"  {prefix}{DARK_SLATE}{whole_parts(hint, text_w)}{RST}")
     else:
         for i, row in enumerate(shown):
             lead = prefix if (first + i) == 0 else " " * pw

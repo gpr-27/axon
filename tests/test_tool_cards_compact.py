@@ -517,3 +517,10 @@ def test_the_restored_view_at_detailed_level_keeps_the_explainer(tmp_path):
     assert "chosen by claude-haiku-5-5 (Anthropic) in step 1 · call 1 of 2 · from 25 tools" in history
     assert "exact call · Bash" in history and "exact result sent to the model" in history
     assert "LLM call" in history
+
+
+def test_a_subagent_keeps_its_name_when_its_kind_has_no_room():
+    from axon.ui.tool_cards import CardCall, call_rows
+    call = CardCall(name="Task", inp={"description": "Count the lines", "subagent_type": "general-purpose"}, state="running", duration=2.0)
+    assert "Count the lines · general-purpose" in strip_ansi(call_rows(call, 80)[0])
+    assert "Count the lines  2s" in strip_ansi(call_rows(call, 40)[0])

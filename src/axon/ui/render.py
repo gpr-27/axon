@@ -1196,7 +1196,7 @@ def render_status_line(model: str, mode: str = "", context_pct: float | None = N
             parts.append(f"{MUTED}cache cold{RST}")
     if session_cost is not None and USAGE_SUMMARY:
         parts.append(f"{WARNING}${float(session_cost):.4f}{RST}")
-    if trace_level:
+    if trace_level and trace_level != DEFAULT_TRACE_LEVEL:
         parts.append(f"{MUTED}trace {trace_level}{RST}")
     return truncate("  " + dot.join(parts), (width or term_width()) - 1)
 

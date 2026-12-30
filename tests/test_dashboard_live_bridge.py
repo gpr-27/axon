@@ -91,7 +91,9 @@ def test_a_page_turn_does_not_draw_over_the_prompt_and_keeps_the_draft(rig):
     shown = s.screen[mark:]
     assert "From the web page" in shown
     between = shown[shown.index("From the web page"):shown.index("PAGE-REPLY")]
-    assert "Ask anything" not in between and "half typed draft" not in between   # the prompt stepped aside first
+    assert "Ask anything" not in between                             # the prompt that waited stepped aside first ...
+    assert "half typed draft" in between                             # ... and the draft goes on in the one under the turn,
+    assert "half typed draft" not in re.sub(r"\x1b7.*?\x1b8", "", between, flags=re.S)      # which is drawn at the bottom
     llm.enqueue([{"text": "DRAFT-REPLY"}])
     mark = s.mark()
     s.send("\r")

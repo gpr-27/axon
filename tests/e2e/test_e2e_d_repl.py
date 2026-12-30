@@ -90,13 +90,13 @@ def test_banner_shows_permission_mode_and_trace_level(axon_env: AxonEnv) -> None
     """The rows under the prompt report the permission mode and the trace level."""
     with open_repl(axon_env, ("--mode", "plan")) as s:
         assert "plan mode on" in s.screen
-        assert re.search(r"gpt-4o · ctx 0% · trace normal", s.screen), s.screen[-800:]
+        assert re.search(r"gpt-4o · ctx 0%\s", s.screen), s.screen[-800:]
 
 
 def test_status_line_initial_model_ctx(idle) -> None:
-    """Before any turn the status line reads `<model> · ctx 0% · trace normal` (no cost unless usage_summary is on)."""
+    """Before any turn the status line reads `<model> · ctx 0%` (no cost unless usage_summary is on)."""
     with _shared(idle) as s:
-        assert re.search(r"gpt-4o · ctx 0% · trace normal", s.screen), s.screen[-800:]
+        assert re.search(r"gpt-4o · ctx 0%\s", s.screen), s.screen[-800:]
 
 
 def test_status_line_updates_ctx_and_cost_after_turn(axon_env: AxonEnv) -> None:

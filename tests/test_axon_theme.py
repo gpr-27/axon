@@ -144,3 +144,11 @@ def test_code_and_typed_paths_use_the_turn_colour_not_orange(monkeypatch):
         monkeypatch.undo()
         theme.set_theme("mono")
         theme.set_theme("axon")
+
+
+def test_a_hint_that_does_not_fit_loses_whole_parts():
+    from axon.ui.theme import whole_parts
+    hint = "click opens a block · drag copies · f2 mouse off"
+    assert whole_parts(hint, 60) == hint
+    assert whole_parts(hint, 40) == "click opens a block · drag copies"
+    assert whole_parts(hint, 10) == "click ope…"

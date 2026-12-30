@@ -654,6 +654,8 @@ def _header(c: CardCall, width: int, what: str, options: list[str], fact: str) -
             tail = option
             break
     room = width - used - 2 - (display_width(tail) + 2 if tail else 0)
+    if c.name in _SUBAGENT_TOOLS and display_width(what) > room:
+        what = what.rsplit(f" {glyph('dot')} ", 1)[0]          # its kind goes before its name is cut
     if what and room > 0:
         shown = _fit_target(what, room)
         path = str(c.inp.get("path") or c.inp.get("file_path") or "") if c.name in _DIFF_TOOLS | _READ_TOOLS and isinstance(c.inp, dict) else ""

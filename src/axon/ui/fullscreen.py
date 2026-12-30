@@ -246,6 +246,23 @@ class ScreenFooter(PinnedFooter):
             _SCREEN.set_footer(None)
 
 
+def typed(keys: list[str]) -> str:
+    """The text that keys make which no editor has read yet."""
+    out = ""
+    for key in keys:
+        if key.startswith(plat.PASTE_PREFIX):
+            out += T.sanitize(key[len(plat.PASTE_PREFIX):])
+        elif key in ("enter", "ctrl-j"):
+            out += "\n"
+        elif key == "backspace":
+            out = out[:-1]
+        elif key == "ctrl-u":
+            out = ""
+        elif len(key) == 1 and key >= " ":
+            out += key
+    return out
+
+
 class Panel(NamedTuple):
     owner: Any
     rows: list[str]
@@ -283,6 +300,9 @@ class Screen:
         self.panel: Panel | None = None
         self.footer: tuple[list[str], tuple[int, int] | None] | None = None      # the prompt under a running turn
         self._linger: tuple[list[str], float] = ([], 0.0)
+        self._idle_prompt = PinnedFooter(agent, lambda: typed(list(self._kept)))
+        self._resting: tuple[list[str], tuple[int, int]] | None = None           # the prompt while a command runs
+        self._rest_key: tuple[int, int] = (0, 0)
         self.browsing = False
         self.sel: int | None = None
         self.selecting = False                   # the mouse is the terminal's for a moment
@@ -550,6 +570,7 @@ class Screen:
     # ── the panel ──────────────────────────────────────────────────────
     def show_frame(self, owner: Any, rows: list[str], cursor: tuple[int, int] | None) -> None:
         with self.lock:
+            self._resting = None
             before, self.panel = self.panel, Panel(owner, rows, cursor)
             if (before is None or before.owner is not owner) and not self._is_prompt(self.panel):
                 self._place_view()
@@ -598,6 +619,22 @@ class Screen:
         if rows is None and self.footer:
             self._linger = (self.footer[0], time.monotonic() + 0.3)
         self.footer = (rows, cursor) if rows is not None else None
+        self._resting = None
+        self._dirty.set()
+
+    def _rest(self) -> None:
+        """A command runs and nothing reads keys: the prompt stays at the bottom, with what is typed for later in it."""
+        if self.panel is not None or self.footer is not None or not self._linger[0]:
+            return
+        ran = time.monotonic() - self._last_read             # since the prompt or a menu took its last key
+        key = (len(self._kept), int(ran))
+        if self._resting is not None and key == self._rest_key:
+            return
+        prompt = self._idle_prompt
+        if self._resting is None:
+            prompt._read_status()
+        prompt.hint = f"Running{f' for {int(ran)}s' if ran >= 2 else ''} {T.glyph('dot')} what you type now is read when it is done"
+        self._rest_key, self._resting = key, (prompt.build(self.cols), prompt.cursor)
         self._dirty.set()
 
     @staticmethod
@@ -619,6 +656,8 @@ class Screen:
             rows, cursor = footer
         elif time.monotonic() < self._linger[1]:
             rows = self._linger[0]
+        elif self._resting is not None:
+            rows, cursor = self._resting
         else:
             rows = []
         room = max(1, self.height - 2)
@@ -1032,10 +1071,8 @@ class Screen:
             return f"  {T.PRIMARY}{what}{T.RST} {T.MUTED}{d} {key}click here to jump to the latest{T.RST}"
         if self._opened:
             return ""
-        if self.cols < 100:
-            return f"  {T.SUBTLE}click opens {d} ctrl+o keys {d} wheel scrolls {d} drag copies {d} f2 mouse off{T.RST}"
-        return (f"  {T.SUBTLE}click opens a block {d} ctrl+o with the keys {d} wheel scrolls {d} drag copies {d} "
-                f"f2 mouse off{T.RST}")
+        what = f"click opens a block {d} ctrl+o with the keys {d} wheel scrolls {d} drag copies {d} f2 mouse off"
+        return f"  {T.SUBTLE}{T.whole_parts(what, self.cols - 3, d)}{T.RST}"
 
     def compose(self) -> tuple[list[str], tuple[int, int] | None]:
         """The whole window as rows, and where the cursor goes (0-based) or None."""
@@ -1137,13 +1174,14 @@ class Screen:
         while not self._stop.wait(0.05):
             if self._readers or not self._on or time.monotonic() - self._last_read < 0.1:
                 continue
+            with contextlib.suppress(Exception):         # a prompt that cannot be drawn must not take the keys with it
+                self._rest()
             if not self._read_lock.acquire(blocking=False):
                 continue
             try:
-                key = self._real_read(0.05, False) if self._on else None
-                kept = self.filter_key(key) if key else None
-                if kept:
-                    self._kept.append(kept)
+                while self._on and not self._readers and (key := self._real_read(0.05, False)):
+                    if kept := self.filter_key(key):
+                        self._kept.append(kept)
             except EOFError:
                 return
             except Exception:  # noqa: BLE001 - a key that fails here is dropped, the pump goes on

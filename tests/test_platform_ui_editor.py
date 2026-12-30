@@ -39,6 +39,7 @@ def keys(monkeypatch):
 @pytest.fixture(autouse=True)
 def _isolate_history(monkeypatch):
     monkeypatch.setattr(ui_input, "_SESSION_HISTORY", [])
+    monkeypatch.setattr(ui_input, "_VIM_ENABLED", False)          # an earlier test may have turned it on
     monkeypatch.setattr(ui_input, "registered_slash_commands", lambda cwd=None: [])
     ui_input.set_prompt_agent(None)     # an agent left by an earlier test would bring its own project, with its own history
 

@@ -242,3 +242,22 @@ def test_the_list_switches_the_window(team, screen):
     assert work.click(0) and screen.viewing == ""
     assert work.nav("down", True) and work.nav("enter", True) and screen.viewing == team.task.id
     assert work.nav("esc", True) and screen.viewing == ""
+
+
+def test_the_prompt_stays_while_a_command_runs_and_shows_what_is_typed_for_later(team, screen, monkeypatch):
+    screen._idle_prompt._read_status = lambda: None
+    screen._rest()
+    assert screen._resting is None                                   # no prompt was there yet
+    prompt = N(is_prompt=True)
+    screen.show_frame(prompt, ["  ❯ /compact"], (0, 4))
+    screen.drop_frame(prompt)
+    screen._kept.extend([*"nexx", "backspace", "t", "enter", *"then"])
+    screen._rest()
+    monkeypatch.setattr(screen, "_linger", (screen._linger[0], 0.0))
+    rows = T.strip_ansi("\n".join(screen._panel_rows()[0]))
+    assert "❯ next\n    then" in rows and "/compact" not in rows
+    screen._kept.clear()
+    screen._rest()
+    assert "what you type now is read when it is done" in shown(screen)
+    screen.show_frame(prompt, ["  ❯ next"], (0, 4))
+    assert screen._resting is None and "read when it is done" not in shown(screen)

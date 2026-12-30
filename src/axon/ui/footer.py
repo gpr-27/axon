@@ -115,6 +115,7 @@ class PinnedFooter:
     def height(self) -> int:
         return self._height
 
+    hint = HINT                                        # what stands in the prompt while nothing is typed
     clickable = False                                  # full screen: the queue rows, the prompt and the list take clicks
     queue_hits: dict[int, tuple[int, list[tuple[int, int, str]]]] = {}     # row -> (message id, [(from, to, action)])
     # set by the listener that reads the keys: "edit" on a waiting message, a click on the prompt, the prompt drawn
@@ -255,7 +256,7 @@ class PinnedFooter:
                 self.work.hits = {}
         except Exception:
             pass
-        chrome.hint = chrome.hint or HINT
+        chrome.hint = chrome.hint or self.hint
         lines, cursor = (self.frame or self._draft_frame)(chrome, self._status[1], size)
         self._at, self._work_at, self.cursor = len(above), chrome.work_at, (len(above) + cursor[0], cursor[1])
         return [truncate(r, w) for r in [*above, *lines]][:room]
