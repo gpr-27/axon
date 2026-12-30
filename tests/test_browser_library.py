@@ -60,6 +60,14 @@ def test_install_without_the_needed_key_says_what_is_missing(server):
     assert "Error:" not in data["message"] and "--env" not in data["message"]
 
 
+def test_a_connector_that_still_needs_a_sign_in_says_so_with_the_command(server, tmp_path, monkeypatch):
+    monkeypatch.setenv("AXON_HOME", str(tmp_path / "axon-home"))
+    env = {"GOOGLE_MCP_CLIENT_ID": "1-a.apps.googleusercontent.com", "GOOGLE_MCP_CLIENT_SECRET": "s3cret"}
+    _, data = _call(server, "/browser/library/install", {"tab": "connectors", "id": "google-workspace", "env": env})
+    assert data["ok"] is True and "gmail" in data["installed"] and "s3cret" not in data["message"]
+    assert data["message"].endswith("Sign-in needed, once for all of them: run axon mcp login google-workspace in a terminal")
+
+
 def test_requires_the_token(server):
     r = urllib.request.Request(server.url + "/browser/library?tab=skills", headers={"Authorization": "Bearer nope"})
     with pytest.raises(urllib.error.HTTPError) as e:
