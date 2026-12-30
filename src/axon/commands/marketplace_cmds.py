@@ -12,6 +12,7 @@ USAGE = """/marketplace                          browse (terminal) or list the c
 /marketplace list|search|info|categories      find connectors, skills and plugins
 /marketplace install|remove <id> · add <url|command> · create-skill · create-plugin
 /marketplace install google-workspace         Gmail, Calendar, Drive and more: one setup, one sign-in
+/marketplace install <publisher/name>         from the public MCP registry, which search looks in too (not checked by Axon)
 /marketplace enable|disable <id>     switch a connector, skill or plugin on or off
 /marketplace status [--check] [--all]  everything installed: enabled, connected, tools, last error, scope
 /marketplace test <id> · reconnect <id|all> · logs <id> [lines]

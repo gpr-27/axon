@@ -7,8 +7,8 @@ Keyboard browser for ``/marketplace`` in a terminal.
     Enter         open an item (details + the actions valid for it)
     Esc / q       back / quit
 
-Category and "free only" are rows of the list, and so are the list-wide actions (add a custom
-connector, new skill, new plugin, status, automation, export, import). Every action calls the same
+Category and "free only" are rows of the list, and so are the list-wide actions (search the public registry, add a
+custom connector, new skill, new plugin, status, automation, export, import). Every action calls the same
 :class:`axon.marketplace.cli.Marketplace` method the typed subcommand uses; this module only asks
 the questions (guided steps) and passes the answers on.
 """
@@ -17,10 +17,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from axon.marketplace import catalog, control, control_cli, installer
+from axon.marketplace import catalog, control, control_cli, installer, registry
 from axon.marketplace.render import TAB_TITLES, info_lines, setup_lines
+from axon.marketplace.status import clip
 from axon.mcp.state import login_command
-from axon.ui.menus import Action, ask_text, choose_action, choose_value, confirm, run_action, run_with_spinner
+from axon.ui.menus import Action, ask_text, choose_action, choose_item, choose_value, confirm, run_action, run_with_spinner
 from axon.ui.picker import SelectItem, Selector
 
 if TYPE_CHECKING:
@@ -49,6 +50,13 @@ class Choice:
     item: Any = None     # catalog entry, Row, option name or Action
 
 
+class PublicRow(SelectItem):
+    """The way to the public registry. A filter that finds nothing in the catalog is when it is needed, so none hides it."""
+
+    def matches(self, query: str) -> bool:
+        return True
+
+
 def make_args(*words: str, **options: str) -> "Args":
     from axon.marketplace.cli import Args
     return Args(words=list(words), options={k: [v] for k, v in options.items() if v})
@@ -60,6 +68,7 @@ class Browser:
     def __init__(self, shop: "Marketplace", tab: str = "connectors") -> None:
         self.shop = shop
         self.state = BrowserState(tab=tab if tab in catalog.TABS else "connectors")
+        self.typed = ""                     # the filter when a row was opened: the first thing to look for in the registry
 
     def run(self) -> None:
         while True:
@@ -84,7 +93,7 @@ class Browser:
                             slash_filter=True, footer=FOOTER, on_key=self.on_key, max_visible=12)
         selector.index = max(0, min(self.state.index, len(selector.items) - 1))
         chosen = selector.run()
-        self.state.index = selector.index
+        self.state.index, self.typed = selector.index, selector.query
         return chosen.value if isinstance(chosen, SelectItem) else None
 
     def on_key(self, selector: Selector, key: str) -> bool:
@@ -99,7 +108,7 @@ class Browser:
     def items_for_tab(self, tab_index: int) -> list[SelectItem]:
         self.state.tab = catalog.TABS[tab_index]
         items = self.yours_items() if self.state.yours else self.discover_items()
-        return items + self.option_items() + self.action_items()
+        return items + self.option_items() + self.public_items() + self.action_items()
 
     def discover_items(self) -> list[SelectItem]:
         tab = self.state.tab
@@ -132,6 +141,12 @@ class Browser:
         free = "on" if self.state.free else "off"
         return [SelectItem(label=f"Category: {category}", value=Choice("option", item="category"), group="Filters"),
                 SelectItem(label=f"Free only: {free}", value=Choice("option", item="free"), group="Filters")]
+
+    def public_items(self) -> list[SelectItem]:
+        if self.state.tab != "connectors":
+            return []
+        search = Action("Search the public registry", self.search_public, "thousands more, not checked by Axon")
+        return [PublicRow(label=search.label, value=Choice("action", item=search), hint=search.hint, group="Actions")]
 
     def action_items(self) -> list[SelectItem]:
         return [SelectItem(label=a.label, value=Choice("action", item=a), hint=a.hint, group="Actions")
@@ -180,8 +195,8 @@ class Browser:
 
     def entry_panel(self, tab: str, entry: Any) -> None:
         """Details of a catalog item, then the actions valid for it."""
-        installed = entry.id in self.shop.installed_ids(tab)
-        row = self.shop._row(tab, entry, installed)
+        row = self.shop.rows_for(tab, [entry])[0]
+        installed = row.installed
         self.shop.say(info_lines(row, self.shop.extra_facts(tab, entry)))
         if tab == "connectors":
             self.shop.say(setup_lines(entry.setup))
@@ -231,7 +246,8 @@ class Browser:
     # ── guided install ───────────────────────────────────────────────────────
     def install(self, tab: str, entry: Any) -> None:
         if tab == "connectors":
-            self.install_connector(entry)
+            if not entry.registry or choose_value(registry.question(entry), [("No", False, "nothing is installed"), ("Yes", True, "")]):
+                self.install_connector(entry)
             return
         if getattr(entry, "kind", "") == "builtin":
             self.new_skill() if tab == "skills" else self.new_plugin()
@@ -277,7 +293,7 @@ class Browser:
         """Hidden input for each key that is not already known. None when cancelled."""
         values: dict[str, str] = {}
         for var in entry.env_vars:
-            if var.name in values:                      # it came with the client's JSON file
+            if var.name in values or not entry.asks_for(var):       # it came with the client's JSON file, or is only shown
                 continue
             if installer.known_value(var, {}, self.shop.workspace):
                 self.shop.say(f"  {var.name}: already set")
@@ -385,6 +401,30 @@ class Browser:
             self.shop.run(["scope", name, target, "--tab", tab])
 
     # ── list-wide actions ────────────────────────────────────────────────────
+    def search_public(self) -> None:
+        words = ask_text("Search the public registry for", default=self.typed)
+        if not words:
+            return
+        try:
+            found, more = self.shop.search_public(words)
+        except registry.RegistryError as e:
+            self.shop.fail(str(e))
+            return
+        if not found:
+            self.shop.say(f"  Nothing in the public registry matches '{words}'.")
+            return
+        index = 0
+        while True:
+            items = [SelectItem(label=clip(row.name, 32), value=entry, badge=mark(row.installed), search=f"{row.id} {row.name}",
+                                hint=f"{row.publisher} · {row.description}")
+                     for row, entry in zip(self.shop.rows_for("connectors", found), found)]
+            chosen = choose_item(items, f"{registry.MARK[0].upper()}{registry.MARK[1:]}",
+                                 f"{words}: {len(found)}{' or more' if more else ''}", index)
+            if chosen is None:
+                return
+            index = items.index(chosen)
+            self.entry_panel("connectors", chosen.value)
+
     def add_custom(self) -> None:
         from axon.marketplace.cli import catalog_name_from
         target = ask_text("URL (https://...) or command (npx -y package)")

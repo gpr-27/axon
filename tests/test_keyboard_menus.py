@@ -267,6 +267,35 @@ def test_marketplace_failed_health_check_offers_retry_keep_cancel(answer, kept, 
     assert ("context7" in installer.installed_names(workspace)) is kept
 
 
+def test_marketplace_a_filter_that_finds_nothing_leads_to_the_public_registry(workspace, axon_home, keys, monkeypatch, capsys) -> None:
+    import httpx
+    from axon.marketplace import installer
+    from axon.tools import _http
+    server = {"name": "io.github.acme/zeppelins", "title": "Zeppelins", "description": "Airship timetables",
+              "remotes": [{"type": "streamable-http", "url": "https://zeppelins.example.com/mcp"}]}
+    answer = {"servers": [{"server": server, "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}}}], "metadata": {}}
+    monkeypatch.setattr(_http, "_TRANSPORT", httpx.MockTransport(lambda request: httpx.Response(200, json=answer)))
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": (asked.append(prompt), "")[1])      # Enter: what was typed as the filter
+
+    def visit(*after: str) -> str:
+        lines: list[str] = []
+        keys(["/", *"zeppelin", "enter",      # nothing in the catalog: the way to the registry is the only row left
+              "enter",                          # the one result
+              "enter",                          # Install
+              *after])
+        _shop(workspace, out=lines).run([])
+        return plain("\n".join(lines))
+    text = visit("enter", "esc", "esc")         # "No" is preselected; back out of the results and the browser
+    assert "[zeppelin]" in asked[0] and "https://zeppelins.example.com/mcp" in text and "by github.com/acme" in text
+    screen = plain(capsys.readouterr().out)
+    assert "Search the public registry" in screen and "Public registry, not checked by Axon" in screen
+    assert "Connect to this server? Axon has not checked it." in screen
+    assert "zeppelins" not in installer.installed_names(workspace)
+    visit("down", "enter", "enter", "esc", "esc", "esc")        # Yes, for every project, no next step
+    assert installer.installed_names(workspace)["zeppelins"].url == "https://zeppelins.example.com/mcp"
+
+
 def _browser_actions(workspace: Path, tab: str, name: str) -> tuple[list[str], list[list[str]]]:
     from axon.marketplace import browser
     shop = _shop(workspace)

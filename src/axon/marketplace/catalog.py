@@ -31,11 +31,18 @@ class EnvVar:
     help: str = ""
     required: bool = True
     target: str = "env"       # env | client_id | client_secret
+    stored: str = ""          # its name in ``.env`` when that is not its own (a server of the public registry)
+    shown: bool = False       # not a secret, such as a region
 
     @property
     def secret(self) -> bool:
         """Typed without being shown."""
-        return self.target != "client_id"
+        return self.target != "client_id" and not self.shown
+
+    @property
+    def reference(self) -> str:
+        """What stands for the value in the MCP config."""
+        return "${" + (self.stored or self.name) + "}"
 
 
 @dataclass
@@ -76,16 +83,23 @@ class Connector:
     args: list[str] = field(default_factory=list)
     env_vars: list[EnvVar] = field(default_factory=list)
     headers: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict)       # fixed variables of a local server
     verified: bool = False
-    free: bool = True
+    free: bool | None = True  # None: not known
     free_note: str = ""
     setup: Setup | None = None
     note: str = ""            # setup in one line; the dashboard and the side panel show it with the description
     includes: list[str] = field(default_factory=list)       # a set: the connectors it installs with one setup and one sign-in
+    registry: str = ""        # its full name in the public registry; empty for Axon's own catalog
 
     @property
     def usable(self) -> bool:
         return self.setup is None or self.setup.usable
+
+    def asks_for(self, var: EnvVar) -> bool:
+        """Is the person asked for this value at install? A package of the public registry can list twenty optional ones,
+        which are only shown."""
+        return var.required or self.remote or not self.registry
 
     @property
     def remote(self) -> bool:

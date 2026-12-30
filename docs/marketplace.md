@@ -16,21 +16,22 @@ servers started on your machine) and status.
 
 ## Using it
 
-Run `/marketplace` in a terminal to open the browser. Type `c`, `s` or `p` to change tab, `y` or `d` for
-Yours or Discover, `/text` to search, `g <category>` to filter, `f` to show only free entries,
-`i <id>` to install, `r <id>` to remove, `v <id>` for details, `a` to add a custom connector, `n` to
-create a skill or plugin, and `q` to leave.
+Run `/marketplace` in a terminal to open the browser. `←` `→` change the tab, `y` switches between Yours and Discover, `/`
+filters as you type, `Enter` opens an entry with its details and what you can do with it, `Esc` goes back and `q` leaves. The
+category, "free only" and the actions for the whole list (search the [public registry](#the-public-registry), add a custom connector,
+status, automation, export, import) are rows at the end of the list.
 
 Without a terminal (scripts, `axon -p`, CI) every command is non-interactive and prints plain text.
 
 ```text
 /marketplace list [connectors|skills|plugins] [--installed|--discover] [--free] [--category C]
                   [--sort name|category|installed|tokens|updates] [--json]
-/marketplace search <words> [--tab skills] [--category C] [--sort ...]
+/marketplace search <words> [--tab skills] [--category C] [--sort ...]     connectors: the public registry too
 /marketplace info <id>
 /marketplace categories [tab]
 /marketplace install <id> [--scope user|project|local] [--env NAME=VALUE] [--keep] [--no-check] [--timeout 20]
 /marketplace install google-workspace [gmail google-drive ...]     several connectors, one setup and one sign-in
+/marketplace install <publisher/name> [--name N] [--yes]     a server of the public registry
 /marketplace remove <id>          /marketplace enable <id>          /marketplace disable <id>
 /marketplace add <https://url | command args> --name <name> [--transport http|sse]     a connector
 /marketplace add <git url | owner/repo | path> [--marketplace]     your own marketplace (plugins and/or skills)
@@ -79,6 +80,34 @@ installed](#controlling-what-is-installed); the automatic behaviour is under [Au
    also when the server lists its tools for anyone.
 
 `remove` deletes the entry from your config files and its stored sign-in; keys stay in `~/.axon/.env`.
+
+### The public registry
+
+`/marketplace search <words>` also looks in the [official MCP registry](https://registry.modelcontextprotocol.io), where thousands
+of servers are published. In the browser, "Search the public registry" does the same for the words of your filter. Anyone can
+publish there and Axon has not checked any of it, so every result is marked "public registry, not checked by Axon".
+
+```text
+/marketplace search weather
+/marketplace info io.github.someone/weather
+/marketplace install io.github.someone/weather
+```
+
+* Before anything happens Axon shows the publisher, the exact address or command, and the values the server wants, and asks you. A
+  script has to add `--yes`; without a terminal and without it nothing is installed. The registry makes sure that a publisher owns the
+  GitHub account or the domain in its name. That tells you who it is, not that the server is safe.
+* A server gets only the keys you give it yourself, typed at the install or with `--env NAME=VALUE`. A key you already have in your
+  environment or in `~/.axon/.env` is not used, even when the server asks for it by name. What you enter is kept in that file as
+  `MCP_<CONNECTOR>__<NAME>`; change it, or add an optional one later, with `/marketplace env <connector> NAME=VALUE`.
+* The connector gets the server's short name (`weather`). If that is the name of a connector in Axon's catalog, the publisher is put
+  in front (`someone-github`). If you have another connector with that name, nothing is replaced: pick a name with `--name`.
+* Axon installs `https` addresses, and packages from npm, PyPI and the public container registries in the version the entry names. It
+  starts them with `npx`, `uvx` or `docker`, which must be on your computer. It does not update them: for a newer version, remove the
+  connector and install it again. An entry that wants more, such as a folder of yours in a container, another package index or a
+  variable that changes which program runs, is shown with the reason why it cannot be installed from here.
+* The registry looks for one word of at least 3 letters, in names only; Axon matches your other words itself. It knows no prices or
+  categories, so with `--free`, `--category` or `--installed` only Axon's catalog is searched. Without a network the catalog
+  still is.
 
 ### Google Workspace
 

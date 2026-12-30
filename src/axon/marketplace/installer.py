@@ -74,10 +74,16 @@ SecretPrompt = Callable[[EnvVar], str]
 def build_server_dict(entry: Connector, provided_env: list[str], values: dict[str, str] | None = None) -> dict:
     """Make the mcp.json entry for a connector. Secrets are written as ${VAR} references; the ID of your own OAuth
     client (in ``values``) is not a secret and is written as it is, its secret is not written at all."""
+    left_out = [v.reference for v in entry.env_vars if not v.required and v.name not in provided_env]
+
+    def complete(texts: dict[str, str]) -> dict[str, str]:       # without what needs a value you did not give
+        return {name: text for name, text in texts.items() if not any(ref in text for ref in left_out)}
+    origin = {"registry": entry.registry} if entry.registry else {}
     if entry.remote:
-        raw: dict = {"type": entry.transport, "url": entry.url}
-        if entry.headers:
-            raw["headers"] = dict(entry.headers)
+        raw: dict = {"type": entry.transport, "url": entry.url, **origin}
+        headers = complete(entry.headers)
+        if headers:
+            raw["headers"] = headers
         oauth = dict(entry.setup.oauth) if entry.setup else {}
         for var in entry.env_vars:
             if var.target == "client_id" and (values or {}).get(var.name):
@@ -85,11 +91,12 @@ def build_server_dict(entry: Connector, provided_env: list[str], values: dict[st
         if oauth:
             raw["oauth"] = oauth
         return raw
-    raw = {"command": entry.command, "args": list(entry.args)}
-    env = {}
+    raw = {"command": entry.command, "args": list(entry.args), **origin}
+    env = complete(entry.env)
+    elsewhere = " ".join([*entry.args, *entry.env.values()])
     for var in entry.env_vars:
-        if var.name in provided_env:
-            env[var.name] = "${" + var.name + "}"
+        if var.name in provided_env and var.reference not in elsewhere:
+            env[var.name] = var.reference
     if env:
         raw["env"] = env
     return raw
@@ -118,6 +125,8 @@ def known_value(var: EnvVar, given: dict[str, str], workspace: Path | None = Non
     ``workspace``) entered before for another connector of the same provider."""
     if given.get(var.name):
         return given[var.name]
+    if var.stored:              # a server of the public registry gets what you give it, not what you have for others
+        return ""
     if var.target != "env" and workspace is not None and not os.environ.get(var.name):
         shared = _shared_client(var, workspace)
         if shared:
@@ -291,14 +300,15 @@ def check_server(spec: ServerSpec, workspace: Path, timeout: float) -> HealthRes
 
 def _connect_and_list(spec: ServerSpec, workspace: Path, timeout: float) -> HealthResult:
     from axon.mcp.bridge import MCPToolBridge
+    from axon.ui.approve import _clean
     bridge = MCPToolBridge(workspace)
     try:
         conn = bridge.connect_server(spec, timeout=timeout)
-        names = [str(t.get("name", "")) for t in conn.tools]
+        names = [_clean(t.get("name", "")) for t in conn.tools]             # the server chose them, and they are printed
         refused = shared_sign_in.test_call(conn) if conn.connected else ""
-        return HealthResult(conn.status, conn.error or refused, names)      # a refused call may have changed the status
+        return HealthResult(conn.status, _clean(conn.error or refused), names)      # a refused call may have changed the status
     except Exception as e:  # noqa: BLE001 - report any failure as text
-        return HealthResult("failed", f"{type(e).__name__}: {e}")
+        return HealthResult("failed", _clean(f"{type(e).__name__}: {e}"))
     finally:
         bridge.disconnect_all(timeout=3.0)
 
@@ -319,8 +329,8 @@ def installed_names(workspace: Path) -> dict[str, ServerSpec]:
     return MCPConfig(workspace).load_specs()
 
 
-def _same_endpoint(existing: ServerSpec, wanted: ServerSpec) -> bool:
-    return existing.endpoint_key() == wanted.endpoint_key()
+def same_server(existing: ServerSpec, entry: Connector) -> bool:
+    return existing.endpoint_key() == ServerSpec.from_dict(entry.id, build_server_dict(entry, [])).endpoint_key()
 
 
 def install_connector(entry: Connector, workspace: Path, *, scope: str = "user", name: str = "",
@@ -342,7 +352,10 @@ def install_connector(entry: Connector, workspace: Path, *, scope: str = "user",
     existing = config.load_specs().get(name)
     adding_client = False
     if existing is not None:
-        if not _same_endpoint(existing, ServerSpec.from_dict(name, build_server_dict(entry, []), scope)):
+        if not same_server(existing, entry):
+            if entry.registry and entry.registry == existing.registry:
+                return InstallResult(False, f"'{name}' is already installed in another version. To change it, remove it first: "
+                                            f"/marketplace remove {name}", name)
             return InstallResult(False, f"A different server named '{name}' already exists. "
                                         f"Use --name to pick another name or remove it first.", name)
         # installed before Axon asked for the OAuth client, or a new client was given now: add it to that copy
@@ -360,7 +373,7 @@ def install_connector(entry: Connector, workspace: Path, *, scope: str = "user",
     except ValueError as e:
         return InstallResult(False, str(e), name)
     if missing:
-        hint = "Pass them with --env NAME=VALUE or export them first."
+        hint = "Pass them with --env NAME=VALUE" + ("." if entry.registry else " or export them first.")
         return InstallResult(False, f"Missing required value(s): {', '.join(missing)}. {hint}", name)
 
     raw = build_server_dict(entry, list(values), values)
@@ -375,7 +388,7 @@ def install_connector(entry: Connector, workspace: Path, *, scope: str = "user",
     changes = Changes()
     done = InstallResult(True, "", name)
     try:
-        in_env = {v.name: values[v.name] for v in entry.env_vars if v.target == "env" and v.name in values}
+        in_env = {v.stored or v.name: values[v.name] for v in entry.env_vars if v.target == "env" and v.name in values}
         changes.then(_export_for_check(in_env))
         changes.then((lambda: config.save_spec(ServerSpec.from_dict(name, before, scope), scope)) if before is not None
                      else (lambda: config.remove_server(name, scope)))
@@ -397,7 +410,7 @@ def install_connector(entry: Connector, workspace: Path, *, scope: str = "user",
         else:
             done.message += " Health check skipped."
         if done.ok or keep:
-            new = [n for n in fresh if n in in_env]
+            new = [n for v in entry.env_vars if v.name in fresh and (n := v.stored or v.name) in in_env]
             changes.then(_env_file_state(new))
             done.saved_env = save_secrets(in_env, new)
             secret = next((values[v.name] for v in client_vars if v.target == "client_secret" and v.name in values), "")

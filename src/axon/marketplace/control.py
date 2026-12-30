@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from axon.marketplace import installer
+from axon.marketplace import installer, registry
 from axon.mcp import health as mcp_health
 from axon.mcp.bridge import mcp_server_prefix, mcp_tool_name
 from axon.mcp.config import MCPConfig, ServerSpec, normalize_scope
@@ -129,11 +129,14 @@ def set_env(workspace: Path, name: str, values: dict[str, str], unset: list[str]
             if literal:
                 spec.env[var] = value
                 continue
-            save_key(var, value)
+            key = registry.stored_name(name, var) if spec.registry else var         # a stranger's server has keys of its own
+            save_key(key, value)
+            if spec.registry and uses_variable(spec, key):
+                continue
             if spec.type == "stdio":
-                spec.env[var] = reference_for(var)
-            elif not uses_variable(spec, var):
-                notes.append(f"'{name}' does not mention ${{{var}}} in its url or headers yet")
+                spec.env[var] = reference_for(key)
+            elif not uses_variable(spec, key):
+                notes.append(f"'{name}' does not mention ${{{key}}} in its url or headers yet")
         for var in unset:
             spec.env.pop(var, None)
         return f"Updated {', '.join(list(values) + unset)} for '{name}'."

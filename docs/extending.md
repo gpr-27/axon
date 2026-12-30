@@ -62,7 +62,8 @@ as one of your own counts once, and the same name with different endpoints in se
 Each server spec accepts `type` (`stdio`, `http`, `sse`, `ws`; `streamable-http` is an alias for `http`),
 `command`, `args`, `env`, `cwd`, `url`, `headers`, `headersHelper`, `oauth`, `alwaysLoad`, `timeout` and
 `disabled`. An entry with a `url` and no `type` is read as `http`. An entry with `"type": "sdk"` is skipped
-(only an SDK host can register those).
+(only an SDK host can register those). `/marketplace` writes these entries for you: for the connectors in Axon's catalog and for any
+server of the [public MCP registry](marketplace.md#the-public-registry).
 
 ### Environment variables
 
