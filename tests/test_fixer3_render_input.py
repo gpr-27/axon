@@ -89,12 +89,12 @@ def test_hard_wrap_ansi_reopens_styles() -> None:
     assert rows[1].startswith("\x1b[31m")
 
 
-def _renderer(monkeypatch, cols: int):
+def _renderer(monkeypatch, cols: int, level: str = "normal"):
     from axon.ui import render
     monkeypatch.setattr(render, "term_width", lambda: cols)
     buf = io.StringIO()
     monkeypatch.setattr(render, "_write", buf.write)
-    r = render.Renderer(trace_level="normal")
+    r = render.Renderer(trace_level=level)
     r._turn_open = True
     return r, buf
 
@@ -121,7 +121,7 @@ def test_atomic_line_wraps_only_at_separators(monkeypatch) -> None:
 
 def test_railed_response_keeps_rail(monkeypatch) -> None:
     from axon.providers.base import TextDelta
-    r, buf = _renderer(monkeypatch, 80)
+    r, buf = _renderer(monkeypatch, 80, "detailed")
     r.level  # noqa: B018 - property exists
     r._on_text(TextDelta(text="I'll look at the files.\n\nSecond paragraph.\n"))
     r._finish_markdown()

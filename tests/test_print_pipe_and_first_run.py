@@ -61,8 +61,8 @@ def test_first_run_names_the_mode_once(workspace, monkeypatch, capsys) -> None:
     capsys.readouterr()
     cli._first_run_mode_notice(agent)
     first = " ".join(strip_ansi(capsys.readouterr().out).split())
-    assert "Permission mode: bypass." in first and "without asking first" in first
-    assert "Shift+Tab" in first and "--mode default" in first
+    assert "Permission mode bypass: Axon runs commands and changes files without asking first." in first
+    assert "Shift+Tab changes it for now" in first and "config.toml for good" in first
     cli._first_run_mode_notice(agent)
     assert capsys.readouterr().out == ""
 

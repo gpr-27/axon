@@ -104,5 +104,5 @@ def test_renderer_preview_uses_the_same_rail_as_final_rows():
 
 def test_renderer_has_no_preview_outside_a_response():
     renderer = render.Renderer.__new__(render.Renderer)
-    renderer._md = None
+    renderer._md, renderer._dot_due = None, True
     assert renderer._stream_preview() == ""

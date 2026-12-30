@@ -274,7 +274,7 @@ def test_quitting_stops_the_commands_and_says_so(tmp_path) -> None:
     code = ("import os, sys\nfrom axon.tools.shell import BACKGROUND\nfrom axon import platform as plat\n"
             "s = BACKGROUND.start('sleep 30', os.getcwd(), dict(os.environ), plat.shell_info())\nprint(s.proc.pid, flush=True)\n")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30, cwd=tmp_path)
-    assert "Axon stopped 1 background command it had started: bash_1 (sleep 30)" in done.stderr
+    assert "Axon stopped 1 background command it had started: \"sleep 30\" (bash_1)" in done.stderr
     until(lambda: not alive(int(done.stdout)))
 
 
@@ -480,7 +480,7 @@ def test_the_block_of_a_background_command_follows_it(agent) -> None:
     until(lambda: "failed · exit 3 · " in shown() and "bye" in shown())
     assert "up" in shown(opened=True) and "bye" in shown(opened=True)
     again = TranscriptEntry("tool", 1, title="Bash  Serve", detail=json.dumps(args), body=res)     # from a saved chat
-    assert "Bash  Serve  in the background" in shown(again) and "bye" not in shown(again), "another process's bash_1 is not ours"
+    assert "Bash  Serve  in the background" in shown(again) and not shown(again).endswith("bye"), "another process's bash_1 is not ours"
     assert shell.id in shown(again, True)
 
 

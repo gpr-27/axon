@@ -86,7 +86,7 @@ def test_terminal_row_is_updated_in_place_without_scrollback(monkeypatch: pytest
     r._live_writes().interval = 0
     r.spinner._phase_t0 = 5.0
     r._on_tool_args(ToolArgsDelta(id="w1", fragment='{"path": "a.py", "content": "one\\ntwo'))
-    assert labels[-1].endswith("writing a.py (2 lines so far)")
+    assert labels[-1] == "Writing a.py (2 lines so far)"
     assert r.spinner._phase_t0 == 5.0                                   # the running timer is kept
     assert out == []                                                    # nothing added to the scrollback
 

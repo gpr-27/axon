@@ -41,7 +41,7 @@ def test_full_rewrite_still_shows_a_coloured_diff(tmp_path, monkeypatch, capsys)
     (tmp_path / "post.md").write_text(NEW_POST, encoding="utf-8")
     r.on_event(ToolExecutionResult(id="w", name="Write", input={}, content="Successfully wrote ... Overwrote file."))
     out = strip_ansi(capsys.readouterr().out)
-    assert "⟳ Overwrote post.md · +9 −12 · 9 lines" in out
+    assert "● Write  post.md  overwrote +9 −12" in out
     assert "- old line 0" in out and "+ brand new line 0" in out
 
 
