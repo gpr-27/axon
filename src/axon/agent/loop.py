@@ -663,7 +663,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             try:
                 from axon import storage
                 saved = storage.save_full_output(self.settings.workspace, str(getattr(self.session, "active_session_id", "")),
-                                                 f"shell-{int(time.time())}", out)
+                                                 f"shell {command}", out)
                 full_path = str(saved) if saved else ""
             except Exception:
                 full_path = ""

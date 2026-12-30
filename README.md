@@ -706,8 +706,9 @@ every file, and `/project` (alias `/where`) shows which project you opened and w
       subagents/<n>.jsonl                             subagent transcripts (<n>.trace.jsonl: traces)
       screen.log                                      plain-text copy of the terminal
       trace.jsonl                                     per-turn traces
-      outputs/                                        full tool/shell outputs cut for the model,
-                                                      background shell logs
+      outputs/                                        full tool/shell outputs cut for the model
+                                                      (007-bash-pytest-tests.txt), background shell
+                                                      logs (shell-bash_2.log)
       scratch/                                        the model's temporary files and helper scripts
       checkpoints/                                    file snapshots for /rewind (+ rewound/)
       images/  pastes/                                pasted images and large pastes
