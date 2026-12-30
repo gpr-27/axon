@@ -124,7 +124,7 @@ PERSONA = (
 # the agent into reading local files or running commands.
 # No WebSearch or WebFetch either: with them, a model asked to go to a link on the page searched the web for it. The panel's
 # agent has a browser to look things up with, where the user sees it. Not AskUserQuestion: BrowserAsk asks in the panel instead.
-PANEL_TOOLS = {"TodoWrite", "Task", "Skill"}
+PANEL_TOOLS = {"TodoWrite", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList", "Task", "Skill"}
 
 
 def panel_disallowed() -> list[str]:

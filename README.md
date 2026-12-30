@@ -534,7 +534,7 @@ Subcommands run outside the REPL: `axon setup`, `axon doctor`, `axon mcp …`, `
 | `LSP` | allow | Code intelligence from a language server on PATH (pyright, typescript-language-server, gopls, rust-analyzer, clangd). |
 | `CheckpointList` | allow | List the file-edit checkpoints of this session, newest first (1 = most recent turn's edits), with the files each one changed. |
 | `CheckpointUndo` | ask | Undo your own file edits: restore the files changed in the newest `steps` checkpoints to their earlier content (files you created are deleted). |
-| `TodoWrite` | allow | Create/update the visible task list for multi-step work (3+ steps, or when the user gives several tasks). |
+| `TaskCreate`, `TaskUpdate`, `TaskGet`, `TaskList` | allow | The visible task list for multi-step work, with owners and dependencies, shared with subagents. A rule for `TodoWrite` covers them too. |
 | `WebFetch` | ask | Fetch a URL (http/https) and return its content as readable text: HTML is converted to markdown-like text (headings, lists, code blocks, links), JSON is pretty-printed, a PDF gives its text. |
 | `WebSearch` | ask | Search the web for current information: documentation, error messages, release notes, library versions. |
 | `Task` | allow | Delegate a task to a subagent with its own isolated context and returns only its final report (also known as the Agent tool). |
@@ -706,8 +706,10 @@ every file, and `/project` (alias `/where`) shows which project you opened and w
       subagents/<n>.jsonl                             subagent transcripts (<n>.trace.jsonl: traces)
       screen.log                                      plain-text copy of the terminal
       trace.jsonl                                     per-turn traces
-      outputs/                                        full tool/shell outputs cut for the model,
-                                                      background shell logs
+      outputs/                                        full tool/shell outputs cut for the model
+                                                      (007-bash-pytest-tests.txt), background shell
+                                                      logs (shell-bash_2.log)
+      scratch/                                        the model's temporary files and helper scripts
       checkpoints/                                    file snapshots for /rewind (+ rewound/)
       images/  pastes/                                pasted images and large pastes
       todos.json  exports/  debug.log                 todo list, /export files, --debug log

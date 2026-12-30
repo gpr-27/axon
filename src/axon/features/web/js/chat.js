@@ -791,7 +791,7 @@ function liveTitle(C, text) {
   C.liveName = line; setTabTitle(C.tab, line.slice(0, 26)); if (typeof wbTitleSync === 'function') wbTitleSync();
 }
 // A tool that may have changed files updates the Files panel, the git marks and the Changes panel while the turn runs, not after it.
-const READ_ONLY_TOOLS = ['Read', 'Ls', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'TodoWrite', 'ToolSearch', 'AskUserQuestion'];
+const READ_ONLY_TOOLS = ['Read', 'Ls', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskGet', 'TaskList', 'ToolSearch', 'AskUserQuestion'];
 let LIVE_FILES_T = 0;
 function liveFiles(C, ev) {
   if (C.replaying) return;
@@ -985,7 +985,7 @@ function toolDone(C, ev, ts) {
   if (g) { g.done++; if (g.done >= g.n) g.finished = true; groupHead(g); }
   if (cur.step === st && st && st.open === 0) cur.stepText = 'Step ' + st.n + ': thinking';
   headMeta(cur, false);
-  if (!C.replaying && (ev.name === 'TodoWrite' || ev.name === 'Task')) refreshState(C, true);
+  if (!C.replaying && (ev.name === 'TodoWrite' || ev.name === 'TaskCreate' || ev.name === 'TaskUpdate' || ev.name === 'Task')) refreshState(C, true);
 }
 
 // What an allow rule covers, in words. The rule itself comes with the request.

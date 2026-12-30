@@ -610,7 +610,7 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 | `/security-review` |  | Security review of the branch's changes vs its base |
 | `/simplify` |  | Simplify the changed code (reuse, dead code, efficiency) and apply fixes |
 | `/test` | `/tests` | Detect and run the project's test suite |
-| `/todos` | `/todo` | Show the agent's task checklist |
+| `/todos` | `/todo` | Show the task list with owners and what is waiting; `/todos clear` empties it (asks first while tasks are unfinished) |
 | `/transcript` | `/tr` `/scrollback` | Full-screen transcript: click or Enter expands a tool call's full output (Ctrl+O) |
 | `/worktree` | `/wt` `/worktrees` | Git worktrees: list with changes, switch, create, remove |
 
@@ -754,7 +754,7 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 | `/stop` |  | Stop running subagents (their transcripts are kept) |
 | `/subagents` | `/sub` `/subagent` | List subagents, open their live transcripts, message and stop them |
 | `/subtask` |  | Fork the conversation into a background subagent; the result comes back here |
-| `/tasks` | `/bashes` `/jobs` | Background shells, background turns and subagent tasks |
+| `/tasks` | `/bashes` `/jobs` | Everything that runs (shells, turns, monitors, MCP calls, scheduled jobs, subagents), and what ran earlier |
 | `/tell` | `/msg` | Send a message to a subagent: a running one reads it before its next step, a finished one resumes |
 | `/tools` | `/tool` | Tools the model can use and their permission |
 | `/trust` |  | Trust this folder: its hooks, servers, allow rules and settings |
@@ -912,10 +912,10 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 <details><summary><code>/tasks</code> usage</summary>
 
 ```text
-/tasks                   background shells, background turns (Ctrl+B) and subagents together:
-                         ↑↓ select, ⏎ open, x stop, esc back
-/tasks log <id|name|n>   last output lines of a shell (bash_1), a background turn or a subagent's transcript
-/tasks kill <id|name|n>  stop a background shell or a subagent
+/tasks                   everything that runs: background shells and turns (Ctrl+B), monitors, MCP calls,
+                         scheduled jobs and subagents, then what ended earlier. ↑↓ select, ⏎ open, x stop, esc back
+/tasks log <id|name|n>   last output lines of a row (bash_1, watch_1, mcp_1 ...) or a subagent's transcript
+/tasks kill <id|name|n>  stop whatever that row is
 /tasks send <name|n> <text>   message a subagent
 ```
 

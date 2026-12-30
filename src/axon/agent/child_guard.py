@@ -107,6 +107,7 @@ class ChildPermissions:
         main = self._main
         if isinstance(args.get("command"), str):          # Bash, PowerShell, Monitor
             command = str(args.get("command", ""))
+            command = self._engine.with_scratch(command, command)
             hit = self._shell_names(command, main)
             if not hit and os.name == "nt":      # PowerShell and cmd paths use backslashes, which POSIX splitting eats
                 hit = self._shell_names(command.replace("\\", "/"), main)
@@ -126,7 +127,7 @@ class ChildPermissions:
             if raw == "/dev/null":
                 continue
             real = self._resolve(raw)
-            if is_within(self._copy, real) or any(is_within(d, real) for d in self._extra):
+            if is_within(self._copy, real) or any(is_within(d, real) for d in self._extra) or self._engine.in_scratch(str(real)):
                 continue
             why = f"This agent works in its own copy of the project: {raw} leads outside it. Use a path inside {self._cwd}."
             if _inside(main, real):

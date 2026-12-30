@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from axon.commands.common import (
-    err, git, header, info, is_tty, ok, one_shot, run_cmd, usage, ws_of,
+    confirm, err, git, header, info, is_tty, ok, one_shot, run_cmd, usage, ws_of,
     typed_only,
 )
 from axon.commands.registry import CommandResult, command
@@ -619,11 +619,24 @@ def handle_paste(agent: Any, arg: str) -> CommandResult:
     return CommandResult(handled=True)
 
 
-@command("todos", category=CAT, description="Show the agent's task checklist", aliases=("todo",))
+@command("todos", category=CAT, description="Show the agent's task list (/todos clear empties it)", aliases=("todo",))
 def handle_todos(agent: Any, arg: str) -> CommandResult:
     todos = getattr(agent, "todos", None)
+    word = arg.strip().lower()
+    if word not in ("", "clear"):
+        info("Use /todos to see the list, or /todos clear to empty it.")
+        return CommandResult(handled=True)
     if todos is None or not getattr(todos, "items", None):
-        info("No task list yet. The agent creates one with TodoWrite on multi-step work.")
+        info("No task list yet. The agent makes one when the work has several steps.")
+        return CommandResult(handled=True)
+    if word == "clear":
+        left = sum(t.status != "completed" for t in todos.items)
+        if left and not confirm(f"{left} task{'s are' if left != 1 else ' is'} not finished. Empty the task list?",
+                                default=not is_tty()):
+            info("The task list was kept.")
+            return CommandResult(handled=True)
+        todos.wipe()
+        info("The task list is empty.")
         return CommandResult(handled=True)
     from axon.ui.render import render_todo_box
     print(f"\n{render_todo_box(todos.render())}\n")

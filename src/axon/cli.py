@@ -925,7 +925,7 @@ def _shell_into_context(agent: Any, renderer: Any, command: str) -> None:
         try:
             from axon import storage
             saved = storage.save_full_output(agent.settings.workspace, str(agent.session.active_session_id),
-                                             f"shell-{int(time.time())}", output)
+                                             f"shell {command}", output)
             full = str(saved) if saved else ""
         except Exception:
             full = ""

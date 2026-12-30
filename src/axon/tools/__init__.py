@@ -5,13 +5,15 @@ Model-facing tools (kept deliberately small, Claude-Code-like):
   Read, Write, Edit, MultiEdit, NotebookEdit, Patch   — files
   Glob, Grep, Ls, CodeSearch                          — navigation/search
   Bash (+ background-shell tools if the platform provides them)
-  TodoWrite, Task, ExitPlanMode                       — planning / subagents
+  TaskCreate, TaskUpdate, TaskGet, TaskList           — the task list (TodoWrite: callable, not advertised)
+  Task, ExitPlanMode                                  — subagents / planning
   Skill, AskUserQuestion                              — skills on demand / ask the user
   WebFetch, WebSearch                                 — web
   + TOOLS exported by axon.features.* modules (e.g. UsageStats)
   ToolSearch is added by build_agent when MCP schemas are deferred.
 Doctor is registered hidden (used by /doctor, not advertised to the model).
 """
+from axon.agent.state import TASK_TOOLS
 from axon.tools.base import Tool, ToolContext
 from axon.tools.registry import ToolRegistry
 from axon.tools.fs_read import ReadTool
@@ -21,7 +23,7 @@ from axon.tools.patch import PatchTool
 from axon.tools.search import GlobTool, GrepTool, LsTool
 from axon.tools.code_graph import CodeSearchTool
 from axon.tools.shell import BashTool
-from axon.tools.todo import TodoWriteTool
+from axon.tools.todo import TaskCreateTool, TaskGetTool, TaskListTool, TaskUpdateTool, TodoWriteTool
 from axon.tools.advisor_tool import AdvisorTool
 from axon.tools.web import WebFetchTool
 from axon.tools.web_search import WebSearchTool
@@ -94,6 +96,8 @@ def restrict_tools(registry: ToolRegistry, spec: str | list[str] | None) -> Tool
         names = [str(n).strip() for n in spec if str(n).strip()]
     if any(n.lower() in _TOOL_GROUPS for n in names):
         return registry
+    if "TodoWrite" in names:
+        names += TASK_TOOLS
     keep = []
     for t in registry.all_tools():
         if t.name.startswith("mcp__") or getattr(t, "hidden", False):
@@ -121,6 +125,10 @@ def create_default_registry() -> ToolRegistry:
         CodeSearchTool(),
         BashTool(),
         *_platform_extra_tools(),
+        TaskCreateTool(),
+        TaskUpdateTool(),
+        TaskGetTool(),
+        TaskListTool(),
         TodoWriteTool(),
         WebFetchTool(),
         WebSearchTool(),
@@ -158,6 +166,10 @@ __all__ = [
     "CodeSearchTool",
     "BashTool",
     "TodoWriteTool",
+    "TaskCreateTool",
+    "TaskUpdateTool",
+    "TaskGetTool",
+    "TaskListTool",
     "WebFetchTool",
     "WebSearchTool",
     "TaskTool",

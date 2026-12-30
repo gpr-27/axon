@@ -331,6 +331,7 @@ character replaced by `-`. Each project folder has its own `README.md`.
 | `sessions/<id>/screen.log` | plain-text copy of everything shown in the terminal |
 | `sessions/<id>/trace.jsonl` | per-turn traces (`/trace`, `axon report`) |
 | `sessions/<id>/outputs/` | complete tool and shell outputs that were truncated for the model, background shell logs |
+| `sessions/<id>/scratch/` | the model's temporary files and helper scripts |
 | `sessions/<id>/checkpoints/` | file snapshots for `/rewind`; `rewound/` keeps what a rewind replaced |
 | `sessions/<id>/images/`, `pastes/` | pasted images and large pasted text (the text stays in the transcript too) |
 | `sessions/<id>/attachments/` | files dropped into the prompt; `index.jsonl` lists everything kept, images included |
@@ -387,7 +388,7 @@ Axon data for `{info.get('workspace', '')}` (generated; updated when these facts
 |---|---|
 | `project.json` | metadata (name, path, last opened, git) |
 | `activity.jsonl` | append-only journal of every action and event (`/activity`) |
-| `sessions/<id>/` | one folder per chat session holding all of it: `session.jsonl`, `subagents/`, `screen.log`, `trace.jsonl`, `outputs/` (full tool output), `checkpoints/` (rewind/undo file backups), `images/`, `pastes/`, `todos.json`, `exports/`, `debug.log` (`/resume <id>`, `/history all`) |
+| `sessions/<id>/` | one folder per chat session holding all of it: `session.jsonl`, `subagents/`, `screen.log`, `trace.jsonl`, `outputs/` (full tool output), `scratch/` (temporary files), `checkpoints/` (rewind/undo file backups), `images/`, `pastes/`, `todos.json`, `exports/`, `debug.log` (`/resume <id>`, `/history all`) |
 | `library/` | every version of skills, agents, commands, memory, rules and prompts (`/library`) |
 | `memory/` | this project's auto memory |
 | `plans/` | plan-mode files |

@@ -384,6 +384,13 @@ def outputs_dir(workspace: Path, session_id: str = "") -> Path:
     return session_subdir(workspace, session_id, "outputs")
 
 
+def scratch_dir(workspace: Path, session_id: str, create: bool = True) -> Path:
+    """``<session folder>/scratch``: temporary files the model writes without being asked. Goes away with the session.
+    A link in its place is not a scratch folder: whoever grants access to it checks ``is_symlink()``."""
+    d = session_dir(workspace, session_id, create=False) / "scratch"
+    return ensure_dir(d) if create and not d.is_symlink() else d
+
+
 def trash_dir(workspace: Path) -> Path:
     """Deleted sessions (moved here, never destroyed; /restore brings them back)."""
     return project_subdir(workspace, "trash")
@@ -399,27 +406,59 @@ def _safe_name(name: str, limit: int = 120) -> str:
     return out[:limit]
 
 
+def _readable(name: str, limit: int = 52) -> str:
+    """A saved file's name from "tool what-it-was": short, safe on every system, and nothing that may be a secret."""
+    from axon.session.activity import redact_text
+    words: list[str] = []
+    skip = False
+    for token in re.split(r"""[\s;|&<>()`'"]+""", redact_text(str(name or ""))):
+        if skip:
+            skip = False
+            continue
+        if re.fullmatch(r"-[pu]|--?(?:password|passwd|token|secret|key|api-?key|user)", token, re.I):
+            skip = True
+            continue
+        if token.startswith("-") or "=" in token or "@" in token:
+            continue
+        token = token.split("://", 1)[1].split("/")[0] if "://" in token else re.split(r"[\\/]", token.rstrip("\\/"))[-1]
+        for word in re.split(r"[^A-Za-z0-9._]+", token):
+            looks_random = any(len(p) >= 8 and re.search(r"\d", p) and re.search(r"[A-Za-z]", p) for p in re.split(r"[._]", word))
+            if word and len(word) <= 40 and not looks_random:
+                words.append(word)
+    return "-".join(words).lower().removesuffix(".txt")[:limit].strip("-._") or "output"
+
+
+_NUMBERING = threading.Lock()
+
+
 def save_full_output(workspace: Path, session_id: str, name: str, text: str) -> Path | None:
-    """Store a complete tool/shell output under ``sessions/<session>/outputs/<name>.txt`` (unique name,
-    fsync'ed). Returns the path, or None when it could not be written."""
+    """Store a complete tool/shell output as ``sessions/<session>/outputs/<number>-<tool>-<what>.txt`` (``name`` is
+    "tool what-it-was"; fsync'ed). Returns the path, or None when it could not be written."""
     try:
         d = outputs_dir(Path(workspace), session_id)
-        base = _safe_name(name)
-        path = d / f"{base}.txt"
-        n = 2
-        while path.exists():
-            path = d / f"{base}-{n}.txt"
-            n += 1
-        with open(path, "w", encoding="utf-8", errors="replace", newline="", opener=private_opener) as f:
-            f.write(text)
-            f.flush()
-            try:
-                os.fsync(f.fileno())
-            except OSError:
-                pass
+        base = _readable(name)
+        with _NUMBERING:
+            n = 1 + max((int(m.group(1)) for p in d.iterdir() if (m := re.match(r"(\d+)-", p.name))), default=0)
+            path = d / f"{n:03d}-{base}.txt"
+            with open(path, "x", encoding="utf-8", errors="replace", newline="", opener=private_opener) as f:
+                f.write(text)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
         return path
     except OSError:
         return None
+
+
+def shell_log_path(folder: Path, shell_id: str) -> Path:
+    """``shell-<id>.log``; a resumed session counts its shells from 1 again, so an earlier log is never reused."""
+    path, n = folder / f"shell-{shell_id}.log", 2
+    while path.exists():
+        path = folder / f"shell-{shell_id}-{n}.log"
+        n += 1
+    return path
 
 
 def relocate_recorded_path(path: str | Path) -> Path:
@@ -660,7 +699,7 @@ PROJECT_ENTRIES: dict[str, str] = {
 SESSION_ENTRIES: dict[str, str] = {
     "session.jsonl": "full transcript", "subagents": "subagent transcripts and traces",
     "screen.log": "terminal copy", "trace.jsonl": "per-turn traces", "outputs": "full tool/shell outputs",
-    "checkpoints": "file snapshots for /rewind", "images": "pasted images", "pastes": "large pastes",
+    "checkpoints": "file snapshots for /rewind", "scratch": "the model's temporary files", "images": "pasted images", "pastes": "large pastes",
     "attachments": "files dropped into the prompt, with index.jsonl listing everything kept",
     "writer.lease": "which process is writing this session",
     "writer.lease.lock": "lets one process at a time take the writer lease (empty)",
@@ -1156,7 +1195,7 @@ __all__ = [
     "set_active_session", "for_session", "active_session_id", "active_session_subdir", "trace_path", "todos_path",
     "SESSION_FILE", "UNATTACHED", "checkpoints_dir", "memory_dir", "logs_dir", "cache_dir",
     "user_file", "user_ext_dir", "append_jsonl", "append_line", "read_jsonl", "record_usage",
-    "project_subdir", "outputs_dir", "trash_dir", "activity_path", "save_full_output",
+    "project_subdir", "outputs_dir", "scratch_dir", "trash_dir", "activity_path", "save_full_output", "shell_log_path",
     "record_history", "storage_summary", "prune_old", "prune_on_startup",
     "HOME_ENTRIES", "LEGACY_HOME_ENTRIES", "PROJECT_ENTRIES", "SESSION_ENTRIES", "SECRET_HOME_FILES", "make_dirs", "private_opener",
     "state_dir", "read_state", "write_state", "secure_home", "ensure_home_layout", "storage_tree",

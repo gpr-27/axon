@@ -173,6 +173,7 @@ a project server is recorded in the same state file, so the shared `.mcp.json` i
 | `MCP_TOOL_TIMEOUT` (ms) | the same limit for servers without their own `timeout` (default about 28 h) |
 | `AXON_MCP_ALLOWLIST_ENV` | a stdio server gets the basic variables (PATH, HOME, locale, proxy, certificates) and the ones in its `env`; `0` passes your whole environment except Axon's own keys, tokens and passphrases |
 | `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` (ms, 0 = off) | abort a call with no response and no progress for this long (default 5 min remote, 30 min stdio; never shorter than the server's `timeout`) |
+| `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` (ms, 0 = off; `AXON_MCP_AUTO_BACKGROUND_MS` also works) | in an interactive session, a call from the main conversation still running after this long (default 2 min) moves to the background: the model keeps working, the result arrives as a notice that wakes it, and `/tasks` can stop the call |
 | `MAX_MCP_OUTPUT_TOKENS` | a result over this many tokens (default 25,000), or over 50,000 characters, is saved to a file in the session's `outputs` folder and replaced by a message naming it |
 | `anthropic/maxResultSizeChars` (tool `_meta`) | a tool's own threshold, up to 500,000 characters, replacing both |
 | `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` | cap for tool descriptions and server instructions (default 4,096 upfront, 16,384 behind ToolSearch) |
@@ -298,6 +299,9 @@ and `httpHookAllowedEnvVars` restrict HTTP hooks.
 | `FileChanged` | the matcher lists literal file names (`.envrc\|.env`, relative to the working directory). They are compared by modification time when a prompt is submitted, after each tool and at session start; `file_name`, `file_path` and `event` (`add`, `change`, `unlink`) are in the payload. There is no background watcher, so a change is seen at the next of those moments. |
 | `ConfigChange` | before Axon writes a settings or MCP file (`enabledPlugins`, skill overrides, `/mcp add` ...). `source` is `user_settings`, `project_settings`, `local_settings` or `mcp_config`. Exit 2 blocks the write. Edits you make by hand in an editor are not seen. |
 | `Elicitation` / `ElicitationResult` | around an MCP server's request for input (interactive sessions only). `Elicitation` may answer by itself (`action`, `content`) or block, which declines without a dialog; `ElicitationResult` sees the answer and may change it. |
+
+`TaskCreated` and `TaskCompleted` also run for the model's task list (`task_type` is `todo`). A hook that blocks
+`TaskCompleted` keeps the task open, and its message goes to the model.
 
 | `Interrupt` | once when you stop a turn (Esc, Ctrl+C or Stop); `last_assistant_message` holds what was written so far. It cannot block. Not fired for subagents or for a message you add while a turn runs. |
 | `PreSkillShellCommand` (matcher: `skill_name`) | before each `!` command of a skill or custom command runs (`command`, `skill_name`; a custom command has an empty name), ahead of the permission check. Exit 2 or `permissionDecision: "deny"` stops the command, and the skill is not sent. If the hooks cannot be evaluated, the command does not run. |

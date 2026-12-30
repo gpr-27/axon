@@ -369,6 +369,7 @@ def build_system(
     include_memory: bool = True,
     memory_text: str | None = None,
     repo_map: str | None = None,
+    scratch: str = "",
 ) -> list[dict[str, Any]]:
     """Assemble the system prompt as a stable list of text blocks."""
     style_txt, keep_coding = output_style_block(settings)
@@ -384,6 +385,10 @@ def build_system(
         {"type": "text", "text": tool_policy(tools)},
         {"type": "text", "text": env_preamble(settings)},
     ]
+    if scratch and {"Write", "Bash"} & set(getattr(tools, "tools", {})):
+        blocks.append({"type": "text", "text": (
+            f"Put temporary files, helper scripts and downloads in this session's scratch folder, {scratch} "
+            "($AXON_SCRATCH_DIR in shell commands); writing there needs no permission. Files the user asked for go in the project.")})
 
     if include_memory:
         memory_ctx = discover_memory_context(settings.workspace) if memory_text is None else memory_text

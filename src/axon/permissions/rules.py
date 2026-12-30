@@ -45,6 +45,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from axon.agent.state import TASK_TOOLS
+
 IS_WINDOWS = sys.platform == "win32"
 
 EDIT_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "Patch", "NotebookEdit", "Notebook"})
@@ -1007,6 +1009,8 @@ def _tool_selector_matches(selector: str, tool_name: str, kind: str = "deny", se
     if s == t:
         return True
     if selector == "Agent" and tool_name == "Task":
+        return True
+    if selector == "TodoWrite" and tool_name in TASK_TOOLS:
         return True
     if selector == "Edit" and tool_name in EDIT_TOOLS:
         return True

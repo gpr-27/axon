@@ -462,6 +462,12 @@ def _guard(tmp_path: Path, folder: str = PROJ) -> tuple[Any, str, str]:
         def check(self, *_a: Any) -> Any:
             return NS(outcome="allow")
 
+        def with_scratch(self, text: str, _command: str) -> str:
+            return text
+
+        def in_scratch(self, _raw: str) -> bool:
+            return False
+
         def working_dirs(self) -> list[Path]:
             return [main]
 

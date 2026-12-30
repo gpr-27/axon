@@ -10,6 +10,7 @@ import math
 from fnmatch import fnmatchcase
 from typing import Any, Iterable, Iterator
 
+from axon.agent.state import TASK_TOOLS
 from axon.errors import ToolError
 from axon.tools.base import Tool, ToolContext, reading_form
 
@@ -94,6 +95,10 @@ class AliasTool(Tool):
 
 
 def _matches(name: str, patterns: Iterable[str]) -> bool:
+    if name in TASK_TOOLS:
+        patterns = list(patterns)
+        if _matches("TodoWrite", patterns):
+            return True
     return any(fnmatchcase(name, p) or name.lower() == p.lower() for p in patterns)
 
 

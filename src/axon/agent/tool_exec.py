@@ -282,7 +282,7 @@ class ToolExecution:
 
     def _cap_output(self, text: str, block: ToolUseBlock | None = None) -> str:
         """Shorten a tool output for the model. The complete output is never dropped: it is saved to
-        ``projects/<key>/outputs/<session>/<tool_use_id>.txt`` and referenced from the result."""
+        ``sessions/<session>/outputs/<number>-<tool>-<what>.txt`` and referenced from the result."""
         cap = tool_output.limit_for(self.settings, block.name if block is not None else "")
         saved_by_tool = (getattr(self, "_full_outputs", None) or {}).get(block.id, "") if block is not None else ""
         if saved_by_tool and tool_output.size(text) <= cap + 4096:
@@ -293,7 +293,12 @@ class ToolExecution:
                 if where:
                     raise StopIteration  # the tool already saved its complete output (e.g. Bash)
                 from axon import storage
-                name = f"{block.id}-{block.name}" if block is not None else f"output-{int(time.time() * 1000)}"
+                name = "output"
+                if block is not None:
+                    given = block.input if isinstance(block.input, dict) else {}
+                    what = next((given[k] for k in ("command", "path", "file_path", "pattern", "url", "query", "description")
+                                 if isinstance(given.get(k), str) and given[k]), "")
+                    name = f"{block.name} {what}"
                 saved = storage.save_full_output(self.settings.workspace,
                                                  str(getattr(self.session, "active_session_id", "") or ""), name, text)
                 if saved is not None:
