@@ -233,7 +233,7 @@ def test_connection_needs_auth_then_connects_with_a_stored_token():
     http = httpx.Client(transport=httpx.MockTransport(srv))
     conn = MCPServerConnection("web", spec=spec, http_client=http, auto_reconnect=False)
     assert conn.start() is False
-    assert conn.status == "needs-auth" and "authenticat" in (conn.error or "")
+    assert conn.status == "needs-auth" and conn.error == "sign-in needed: run /mcp login web"
     assert conn.auth_challenge["scope"] == "read write"
     TokenStore().update(OAuthManager(spec).key, name="web", tokens={"access_token": "tok123", "token_type": "Bearer"})
     # (a transport closes the httpx client it was given, so the retry gets its own)

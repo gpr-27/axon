@@ -45,6 +45,7 @@ from axon.marketplace.catalog import Connector, EnvVar, PluginEntry, SkillEntry
 from axon.marketplace.render import (
     Row, category_lines, discover_lines, info_lines, setup_lines, yours_lines,
 )
+from axon.mcp.oauth import sign_in_missing, sign_in_needed
 
 VALUE_OPTIONS = {
     "scope", "tab", "category", "env", "timeout", "name", "transport", "description",
@@ -280,7 +281,7 @@ class Marketplace:
             entry = known.get(name)
             type_label = "Local" if spec.type == "stdio" else "Web"
             title = entry.name if entry else name
-            status = "disabled" if spec.disabled else "enabled"
+            status = "disabled" if spec.disabled else sign_in_needed(name) if sign_in_missing(spec.resolved()) else "enabled"
             rows.append(Row(id=name, name=title, publisher="", description="", category="",
                             type_label=type_label, status=status))
         return rows
@@ -398,6 +399,8 @@ class Marketplace:
         lines = ["", "  Installed:", f"    scope     {spec.scope}   ({spec.source or 'managed'})",
                  f"    target    {spec.describe_target()}", f"    enabled   {'no' if spec.disabled else 'yes'}",
                  f"    timeout   {spec.timeout:g}s"]
+        if not spec.disabled and sign_in_missing(spec.resolved()):
+            lines.append(f"    status    {sign_in_needed(name)}")
         if spec.env:
             lines.append("    env       " + ", ".join(sorted(spec.env)))
         for kind, rule, _source in control.tool_policies(self.workspace, name, self.permissions):
@@ -803,5 +806,11 @@ def run_command(tokens: list[str], workspace: Path, *, interactive: bool | None 
 
 
 def main(argv: list[str]) -> int:
-    """``axon marketplace ...`` entry point."""
-    return run_command(list(argv), Path.cwd()).code
+    """``axon marketplace ...`` entry point: a shell, as for ``axon mcp``, so commands are named for a shell and a
+    project's servers wait for your approval."""
+    from axon.mcp import state
+    state.set_listing(True)
+    try:
+        return run_command(list(argv), Path.cwd()).code
+    finally:
+        state.set_listing(False)

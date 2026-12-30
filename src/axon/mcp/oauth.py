@@ -33,6 +33,7 @@ import httpx
 from axon import notices
 from axon.mcp.config import ServerSpec, normalize_url
 from axon.mcp.callback_page import failure_page, success_page
+from axon.mcp.state import login_command
 
 LOGIN_TIMEOUT = 300.0
 EXPIRY_SKEW = 60.0
@@ -58,9 +59,10 @@ def auth_store_path() -> Path:
 class TokenStore:
     """JSON file of {endpoint: {name, client, tokens}} readable only by you."""
 
+    _lock = threading.RLock()       # one for all: every connector has its own store object, and they refresh at the same moment
+
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or auth_store_path()
-        self._lock = threading.RLock()
 
     def _read(self) -> dict[str, Any]:
         try:
@@ -71,7 +73,7 @@ class TokenStore:
 
     def _write(self, data: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(json.dumps(data, indent=2) + "\n")
@@ -403,12 +405,13 @@ class OAuthManager:
             data = {}
         if r.status_code >= 400 or "access_token" not in data:
             err = data.get("error_description") or data.get("error") or r.text[:200]
-            raise OAuthError(f"token request failed: HTTP {r.status_code} {err}", retryable=r.status_code >= 500)
+            raise OAuthError(f"token request failed: HTTP {r.status_code} {err}",
+                             retryable=r.status_code >= 500 or r.status_code in (408, 429))     # busy is not a refusal
         return data
 
     def _store_tokens(self, data: dict[str, Any], previous: dict[str, Any] | None = None) -> None:
         tokens = {"access_token": data["access_token"], "token_type": data.get("token_type") or "Bearer",
-                  "scope": data.get("scope"),
+                  "scope": data.get("scope") or (previous or {}).get("scope"),      # left out = unchanged (RFC 6749)
                   "refresh_token": data.get("refresh_token") or (previous or {}).get("refresh_token")}
         if data.get("expires_in"):
             try:
@@ -570,3 +573,21 @@ def store_client_secret(spec: ServerSpec, secret: str, store: TokenStore | None 
 def forget(spec: ServerSpec, store: TokenStore | None = None) -> bool:
     """Delete everything stored for this server's endpoint (used by remove / logout)."""
     return (store or TokenStore()).delete(endpoint_key(spec))
+
+
+def sign_in_needed(name: str) -> str:
+    """The text for a server without a sign-in that works, wherever its state is shown."""
+    return f"sign-in needed: run {login_command(name)}"
+
+
+def sign_in_missing(spec: ServerSpec, manager: OAuthManager | None = None) -> bool:
+    """True for a server that is known to need a sign-in and has none that works. Being connected proves nothing:
+    Google's servers, and others, list their tools for anyone and then refuse every call."""
+    if spec.type not in ("http", "sse") or spec.has_authorization_header or spec.headers_helper:
+        return False
+    if not spec.oauth.get("clientId"):
+        from axon.marketplace import catalog
+        key = endpoint_key(spec)
+        if not any(c.setup is not None and normalize_url(c.url) == key for c in catalog.load_connectors()):
+            return False            # an unknown server may well work signed out
+    return (manager or OAuthManager(spec)).status() != "authenticated"

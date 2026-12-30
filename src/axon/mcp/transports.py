@@ -58,10 +58,23 @@ def missing_variable_hint(said: str, passed: dict[str, str]) -> str:
 class TransportError(Exception):
     """Raised when a message cannot be delivered."""
 
-    def __init__(self, message: str, status: int | None = None, headers: dict[str, str] | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, headers: dict[str, str] | None = None,
+                 body: str = "") -> None:
         super().__init__(message)
         self.status = status
         self.headers = headers or {}        # response headers (e.g. WWW-Authenticate) when there were any
+        self.body = body                    # the start of the answer, when there was one
+
+    def reason(self) -> str:
+        """Why the server says it refused: the message of a JSON error, or a short line of plain text."""
+        try:
+            data = json.loads(self.body)
+        except ValueError:
+            return "" if "<" in self.body else " ".join(self.body.split())[:200]
+        error = data.get("error") if isinstance(data, dict) else None
+        found = error.get("message") if isinstance(error, dict) else \
+            (data.get("error_description") or data.get("message") or error) if isinstance(data, dict) else ""
+        return " ".join(found.split())[:200] if isinstance(found, str) else ""
 
 
 class ResponseTooLarge(TransportError):
@@ -519,12 +532,12 @@ class StreamableHTTPTransport(Transport):
             raise SessionExpired("MCP session expired", status=404)
         if resp.status_code >= 400:
             try:
-                detail = resp.read().decode("utf-8", "replace")[:300]
+                detail = _read_bounded(resp).decode("utf-8", "replace")
             except Exception:
                 detail = ""
             resp.close()
-            raise TransportError(f"HTTP {resp.status_code} from {self.url}: {detail}".strip(),
-                                 status=resp.status_code, headers=dict(resp.headers))
+            raise TransportError(f"HTTP {resp.status_code} from {self.url}: {detail[:300]}".strip(),
+                                 status=resp.status_code, headers=dict(resp.headers), body=detail)
         ctype = resp.headers.get("content-type", "").lower()
         on_message = self._on_message
 

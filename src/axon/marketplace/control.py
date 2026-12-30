@@ -18,6 +18,8 @@ from axon.marketplace import installer
 from axon.mcp import health as mcp_health
 from axon.mcp.bridge import mcp_server_prefix, mcp_tool_name
 from axon.mcp.config import MCPConfig, ServerSpec, normalize_scope
+from axon.mcp.oauth import sign_in_needed
+from axon.mcp.state import login_command
 from axon.mcp.transports import log_path_for
 
 OWN_SCOPES = ("user", "project", "local")
@@ -141,7 +143,7 @@ def set_env(workspace: Path, name: str, values: dict[str, str], unset: list[str]
         spec = MCPConfig(workspace).get_spec(name)
         if spec is not None:
             installer.save_client_secret(spec, client_secrets[-1])
-        result.message += f" Sign in again to use it: /mcp login {name}"
+        result.message += f" Sign in again to use it: {login_command(name)}"
     if result.ok and notes:
         result.message += " Note: " + "; ".join(notes) + "."
     return result
@@ -201,7 +203,7 @@ def probe_server(workspace: Path, name: str, timeout: float = installer.DEFAULT_
     reason = health.error or health.status
     mcp_health.note_error(name, reason)
     if health.status == "needs-auth":
-        return failed(f"'{name}' needs you to sign in: /mcp login {name}"), []
+        return failed(f"'{name}': {health.error or sign_in_needed(name)}"), []
     return failed(f"'{name}' did not connect ({health.status}): {reason}"), []
 
 

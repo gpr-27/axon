@@ -98,7 +98,7 @@ retried as legacy SSE.
 ### Managing servers
 
 ```text
-axon mcp list                         health of every server (connects each one: Connected, Needs authentication, ...)
+axon mcp list                         health of every server (connects each one: Connected, Sign-in needed, ...)
 axon mcp get <name>                   scope, status, endpoint, headers, OAuth state, warnings
 axon mcp remove <name> [--scope S]    also deletes stored OAuth tokens; ambiguous names need --scope
 axon mcp login <name> [--no-browser]  OAuth sign-in    axon mcp logout <name>
@@ -155,7 +155,10 @@ a project server is recorded in the same state file, so the shared `.mcp.json` i
   environment has `CLAUDE_CODE_MCP_SERVER_NAME` / `CLAUDE_CODE_MCP_SERVER_URL` (and `AXON_MCP_SERVER_*`).
   Helpers from a project `.mcp.json` or a plugin run without credential-looking environment variables.
 * OAuth 2.0 (HTTP and SSE): a server that answers `401`/`403` with no configured `Authorization` shows
-  `Needs authentication`. Sign in with `/mcp login <name>` or `axon mcp login <name>`; Axon discovers the
+  `Sign-in needed`. So does a server that lists its tools for anyone but needs a sign-in to use them (one with an
+  `oauth.clientId`, or a marketplace connector with setup steps, such as Google's): it is never shown as connected
+  while there is no sign-in that works. When you are signed in and the server still refuses a call, the message says
+  so and gives the server's reason. Sign in with `/mcp login <name>` or `axon mcp login <name>`; Axon discovers the
   authorization server (RFC 9728 / RFC 8414), registers itself (Dynamic Client Registration) unless you
   gave `oauth.clientId`, runs the PKCE flow in your browser and refreshes the token automatically. Without a
   local browser (SSH, no display, `--no-browser`) it prints the URL and you paste the redirect URL back.

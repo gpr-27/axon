@@ -18,6 +18,8 @@ from typing import Callable
 from axon.marketplace.catalog import Connector, EnvVar
 from axon.mcp import health as mcp_health
 from axon.mcp.config import MCPConfig, ServerSpec, normalize_scope, valid_server_name
+from axon.mcp.oauth import sign_in_missing
+from axon.mcp.state import login_command
 
 DEFAULT_CHECK_TIMEOUT = 20.0
 # After the connection timeout we wait a little longer before giving up on the worker thread.
@@ -363,9 +365,8 @@ def install_connector(entry: Connector, workspace: Path, *, scope: str = "user",
         changes.undo()
         raise
     if done.ok:
-        if entry.setup is not None and not done.needs_login:
-            done.needs_login = True
-            done.message += f" It lists its tools without a sign-in, but using them needs one: /mcp login {name}"
+        if not check and sign_in_missing(spec):
+            _needs_sign_in(done)
     elif keep:
         done.changes = changes
     else:
@@ -379,17 +380,21 @@ def _health_check(entry: Connector, spec: ServerSpec, result: InstallResult, kee
                   health_check: HealthCheck, workspace: Path) -> None:
     """Connect once and write the outcome into ``result``."""
     health = health_check(spec, workspace, timeout)
-    result.tools = health.tools
-    if health.status == "connected":
+    if health.status == "needs-auth" or (health.status == "connected" and sign_in_missing(spec)):
+        _needs_sign_in(result)
+    elif health.status == "connected":
+        result.tools = health.tools
         result.message += f" Connected: {len(health.tools)} tool(s) discovered."
-    elif health.status == "needs-auth":
-        result.needs_login = True
-        result.message += f" Sign in to finish: /mcp login {spec.name}"
     else:
         result.ok = False
         result.message = friendly_error(entry, health)
         if keep:
             result.message += " The config was kept (--keep); fix the problem and run /mcp reconnect " + spec.name + "."
+
+
+def _needs_sign_in(result: InstallResult) -> None:
+    result.needs_login = True
+    result.message += f" Sign-in needed: run {login_command(result.name)}"
 
 
 def remove_connector(name: str, workspace: Path, scope: str | None = None) -> InstallResult:

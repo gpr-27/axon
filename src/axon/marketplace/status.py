@@ -18,6 +18,7 @@ from typing import Any
 from axon.marketplace import installer, plugin_tools
 from axon.mcp import health as mcp_health
 from axon.mcp.config import MCPConfig, ServerSpec
+from axon.mcp.oauth import sign_in_missing, sign_in_needed
 
 NOT_APPLICABLE = "n/a"
 NOT_KNOWN = "-"
@@ -73,6 +74,9 @@ def connector_row(spec: ServerSpec, live: Any, checked: installer.HealthResult |
         row.connected = "yes" if checked.status == "connected" else "no"
         row.tools = str(len(checked.tools))
         row.last_error = "" if checked.status == "connected" else (checked.error or checked.status)
+    elif sign_in_missing(spec.resolved()):
+        row.connected, row.last_error = "no", sign_in_needed(spec.name)
+        row.tools = NOT_KNOWN
     else:
         row.connected, row.tools = NOT_KNOWN, NOT_KNOWN
     return row

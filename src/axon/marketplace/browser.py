@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from axon.marketplace import catalog, control, control_cli, installer
 from axon.marketplace.render import TAB_TITLES, info_lines, setup_lines
+from axon.mcp.state import login_command
 from axon.ui.menus import Action, ask_text, choose_action, choose_value, confirm, run_action, run_with_spinner
 from axon.ui.picker import SelectItem, Selector
 
@@ -324,12 +325,12 @@ class Browser:
 
     def offer_sign_in(self, name: str) -> None:
         what = choose_value(f"'{name}' needs you to sign in", [
-            ("Sign in now", "now", "opens the browser"), ("Later", "later", f"/mcp login {name}")])
+            ("Sign in now", "now", "opens the browser"), ("Later", "later", login_command(name))])
         if what != "now":
             return
         agent = getattr(self.shop, "agent", None)
         if agent is None:
-            self.shop.say(f"  Run: axon mcp login {name}")
+            self.shop.say(f"  Run: {login_command(name)}")
             return
         from axon.mcp.commands import handle_mcp_command
         handle_mcp_command(agent, f"login {name}")

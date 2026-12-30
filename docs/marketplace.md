@@ -73,7 +73,9 @@ installed](#controlling-what-is-installed); the automatic behaviour is under [Au
    change with `--timeout`), so an install never hangs.
 4. If the server cannot be reached, the message says which URL or command failed and the config
    is rolled back. Pass `--keep` to keep the entry anyway. Otherwise nothing you typed is kept.
-5. Servers that use OAuth finish installing and tell you to run `/mcp login <id>`.
+5. Servers that need a sign-in finish installing and say `Sign-in needed` with the command to run
+   (`/mcp login <id>`, or `axon mcp login <id>` in a shell). They are shown as connected only once that sign-in works,
+   also when the server lists its tools for anyone.
 
 `remove` deletes the entry from your config files and its stored sign-in; keys stay in `~/.axon/.env`.
 
@@ -111,12 +113,13 @@ by the next prompt.
 **status** prints one table with a row for every connector, skill and plugin: whether it is enabled,
 whether it is connected, how many tools it offers, the last error and the scope it lives in. Inside a
 session the connected and tools columns come from the live connections. Outside a session nothing is
-running, so they show `-`; add `--check` to connect to every enabled connector once (with a time limit).
+running, so they show `-`, or `no` with the command to run when a sign-in is missing; add `--check` to connect to
+every enabled connector once (with a time limit; servers of a project's `.mcp.json` that you have not approved are not started).
 `--json` prints the same rows as JSON. The built-in skills are left out unless you add `--all`.
 
 **test** connects once, lists the tools and tells you how long it took. A failed test records the error
 (shown by `status`) but is not counted as a failed connection for [auto-disable](#automation). For a
-server that needs you to sign in it says `/mcp login <id>`.
+server that needs you to sign in it names the command.
 
 **env** sets variables and keys of a connector. A name that looks like a secret (`KEY`, `TOKEN`,
 `SECRET`, `PASSWORD`, ...) is saved in `~/.axon/.env` with owner-only permissions, and the connector config

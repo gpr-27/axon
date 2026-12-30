@@ -88,7 +88,7 @@ def status_label(status: str, error: str | None = None) -> str:
         "connected": f"{ok} Connected",
         "connecting": "… Connecting",
         "reconnecting": "… Reconnecting",
-        "needs-auth": f"{bang} Needs authentication",
+        "needs-auth": f"{bang} Sign-in needed",
         "needs-config": f"{bang} Needs configuration",
         "pending-approval": f"{pause} Pending approval (run /mcp approve)",
         "rejected": f"{bad} Rejected (see disabledMcpjsonServers or /mcp reset-project-choices)",
@@ -171,7 +171,7 @@ class _Ctx:
             label = f"{info.get('name', '')} {info.get('version', '')}".strip()
             _ok(f"'{name}' connected{f' ({label})' if label else ''}: {n} tool(s) registered.")
         else:
-            _err(f"'{name}' {conn.status}: {conn.error}")
+            _err(f"'{name}'{'' if conn.status == 'needs-auth' else ' ' + conn.status}: {conn.error}")
             _out(f"  {DIM}Logs: {log_path_for(name)}{RST}")
 
 
@@ -221,7 +221,7 @@ def _cmd_list(ctx: _Ctx, _args: list[str]) -> None:
             extra = " · advertises tools but exposes none"
         detail = ""
         if row and row.get("error") and status not in ("connected", "pending-approval", "rejected", "disabled"):
-            detail = f": {str(row['error'])[:200]}"
+            detail = f": {str(row['error']).removeprefix('sign-in needed: ')[:200]}"
         _out(f"  {_dot(status)} {TEAL}{BOLD}{name}{RST} {SLATE}[{transport} · {origin}]{RST} "
              f"{WHITE}{status_label(status) if status != 'not connected' else status}{detail}{RST}{extra}")
         shown = "ws" if spec.scope == "plugin" and spec.type == "ws" else spec.describe_target()[:100]

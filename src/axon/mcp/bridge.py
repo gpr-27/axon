@@ -34,7 +34,8 @@ from axon.mcp.client import (
 )
 from axon.mcp.config import MCPConfig, ServerSpec
 from axon.mcp.headers import DynamicHeaders, HeadersHelperError
-from axon.mcp.oauth import OAuthManager, parse_www_authenticate
+from axon.mcp.oauth import OAuthManager, parse_www_authenticate, sign_in_missing, sign_in_needed
+from axon.mcp.state import login_command
 from axon.mcp.transports import (
     LegacySSETransport, StdioTransport, StreamableHTTPTransport, Transport, TransportError,
     log_path_for,
@@ -325,8 +326,19 @@ class MCPServerConnection:
         if self.auth_challenge.get("error") == "insufficient_scope":
             scope = self.auth_challenge.get("scope", "")
             return (f"needs additional permissions{f' (scope: {scope})' if scope else ''}; add the scope to "
-                    f"oauth.scopes and authenticate again")
-        return "needs authentication: run /mcp login " + self.name + " or `axon mcp login " + self.name + "`"
+                    f"oauth.scopes and sign in again: {login_command(self.name)}")
+        if self._refusal(cause):
+            return None
+        return sign_in_needed(self.name)
+
+    def _refusal(self, cause: Any) -> str:
+        """The message for a 403 although you are signed in: what is missing is a permission, not a sign-in."""
+        if getattr(cause, "status", None) != 403 or self.oauth is None or not self.oauth.tokens():
+            return ""
+        why = cause.reason()
+        return (f"the server refused this although you are signed in{f': {why}' if why else ''}. Your account may lack access, "
+                f"or a permission or setup step is missing (/marketplace info {self.name}). To sign in again and allow "
+                f"every permission: {login_command(self.name)}")
 
     def start(self, timeout: float | None = None) -> bool:
         """Connect, handshake and discover tools. Never raises; sets status/error.
@@ -444,6 +456,7 @@ class MCPServerConnection:
                 raise failure
             assert client is not None
             tools = client.list_tools()
+            signed_out = sign_in_missing(spec, self.oauth)
         except Exception as e:  # a broken server must never crash Axon
             with self._lock:
                 if gen == self._gen:
@@ -455,8 +468,8 @@ class MCPServerConnection:
                     if auth_msg:
                         self.status, self.error = "needs-auth", auth_msg
                     else:
-                        msg = str(e) if isinstance(e, (MCPError, TransportError, OSError)) \
-                            else f"{type(e).__name__}: {e}"
+                        msg = self._refusal(cause) or (str(e) if isinstance(e, (MCPError, TransportError, OSError))
+                                                       else f"{type(e).__name__}: {e}")
                         if code == 404 and spec.type != "stdio":
                             msg = f"MCP endpoint not found at {_origin(spec.url)}. Check the URL in your MCP config."
                         self.status, self.error = "failed", _redact(msg, self.spec, spec)
@@ -466,6 +479,10 @@ class MCPServerConnection:
         with self._lock:
             if gen != self._gen:
                 client.close()
+                return False
+            if signed_out:
+                self.status, self.error = "needs-auth", sign_in_needed(self.name)
+                self._stop_locked()
                 return False
             self.client, self.tools, self.transport_kind = client, tools, kind
             self.instructions = client.instructions
@@ -598,6 +615,8 @@ class MCPServerConnection:
         if not self.connected and self.status in ("connected", "disconnected"):
             # The server process died or the session dropped: reconnect once.
             self.start()
+        if self.status == "needs-auth":
+            raise ToolError(f"MCP server '{self.name}' cannot be used: {self.error}")
         if not self.connected or self.client is None:
             detail = f": {self.error}" if self.error else ""
             raise ToolError(f"MCP server '{self.name}' is not connected ({self.status}{detail}).")
@@ -660,6 +679,8 @@ class MCPServerConnection:
             if helper_auth:
                 self.status, self.error = "needs-auth", "the credential from headersHelper was rejected"
                 return self.error
+            if self._refusal(cause):
+                return self._refusal(cause)
         if client.closed and not isinstance(exc, MCPTimeout):
             why = self.error if self.status in ("disconnected", "reconnecting", "failed") and self.error else ""
             return "connection closed before the tool call was answered" + (f" ({why})" if why else "")
@@ -1228,7 +1249,7 @@ class MCPToolBridge:
                 mcp_state.set_auth_announced(self.workspace, conn.name, False)
             elif conn.status == "needs-auth" and not mcp_state.auth_announced(self.workspace, conn.name):
                 mcp_state.set_auth_announced(self.workspace, conn.name, True)
-                notices.post(f'MCP server "{conn.name}" needs authentication · run /mcp to sign in')
+                notices.post(f'MCP server "{conn.name}": {conn.error}')
         except OSError:
             pass
 
@@ -1365,7 +1386,7 @@ class MCPToolBridge:
         head = (f"MCP: {len(ok)} of {len(rows)} server{'s' if len(rows) != 1 else ''} connected, "
                 f"{total} tool{'s' if total != 1 else ''}")
         width = max(len(r["name"]) for r in rows)
-        notes = {"needs-auth": "needs sign-in: run /mcp", "pending-approval": "awaiting approval: /mcp approve",
+        notes = {"pending-approval": "awaiting approval: /mcp approve",
                  "connecting": "still connecting; its tools appear when it is ready",
                  "reconnecting": "reconnecting", "disabled": "disabled"}
         lines = [head]
@@ -1378,7 +1399,9 @@ class MCPToolBridge:
                 why = " ".join(str(r["error"] or "").split())
                 note = notes.get(r["status"], "")
                 if note:
-                    detail = note if not why or r["status"] == "needs-auth" else f"{note} ({why[:200]})"
+                    detail = note if not why else f"{note} ({why[:200]})"
+                elif r["status"] == "needs-auth" and why:
+                    detail = why[:300]
                 else:
                     detail = f"{r['status']}: {why[:300]}" if why else r["status"]
             lines.append(f"    {r['name']:<{width}}  {detail}")
