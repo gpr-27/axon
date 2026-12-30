@@ -311,6 +311,7 @@ def environment_summary(settings: Any = None, workspace: Path | None = None) -> 
     except Exception as e:
         return 1, [f"diagnostics failed: {e}"]
     lines = [ln.strip() for ln in report.splitlines() if WARN in ln or (MISS in ln and "not found" in ln)]
+    lines = [ln for ln in lines if not ln.startswith(("API key", "Status"))]       # setup asks for the key next; the other only counts
     return sum(1 for ln in lines if WARN in ln), lines
 
 

@@ -223,3 +223,14 @@ def test_every_provider_heading_stands_once_and_the_default_is_still_chosen() ->
     assert choices[default].value == PROVIDER_PRESETS[0].id
     choices, default = _provider_choices({}, {"ollama": ["qwen"]})
     assert choices[default].value == "ollama"
+
+
+def test_setup_does_not_warn_about_the_key_it_is_about_to_ask_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    from axon.features.onboarding import environment_summary
+    from axon.tools import doctor
+    row = doctor._row
+    report = "\n".join([row("API key", f"{doctor.WARN} missing"), row("Status", f"1 warning(s) - see {doctor.WARN} lines above")])
+    monkeypatch.setattr(doctor, "run_diagnostics", lambda *_a: report)
+    assert environment_summary() == (0, [])
+    monkeypatch.setattr(doctor, "run_diagnostics", lambda *_a: report + "\n" + row("ripgrep", f"{doctor.WARN} too old"))
+    assert environment_summary()[0] == 1
