@@ -82,13 +82,14 @@ def _data(step: Any) -> dict[str, Any]:
 
 
 def edited_files(trace: Any) -> list[str]:
+    """The files the turn changed. A memory or another file in an ``.axon`` folder is nothing to test or commit."""
     out: list[str] = []
     for s in _steps(trace, "tool"):
         d = _data(s)
         if d.get("name") in EDIT_TOOLS and not d.get("is_error"):
             inp = d.get("input") if isinstance(d.get("input"), dict) else {}
             path = str(inp.get("path") or inp.get("file_path") or inp.get("notebook_path") or "")
-            if path and path not in out:
+            if path and path not in out and ".axon" not in Path(path).parts:
                 out.append(path)
             elif not path:
                 out.append("?")

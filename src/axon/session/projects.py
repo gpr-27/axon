@@ -123,8 +123,10 @@ def empty_trash() -> int:
 
 
 def forget_memory(key: str) -> None:
-    """The memory index must not keep the words of a project that was deleted."""
+    """The memory index and the page of memories must not keep the words of a project that was deleted."""
+    from axon.features import memory_page
     _memory_scopes(key, None)
+    memory_page.refresh()
 
 
 def _memory_scopes(key: str, new_key: str | None) -> None:

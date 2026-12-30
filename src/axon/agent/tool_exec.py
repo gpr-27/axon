@@ -381,6 +381,9 @@ class ToolExecution:
         if tool_name in WRITE_TOOLS and p.suffix == ".md" and p.name != "MEMORY.md" and not content.startswith("Error"):
             try:
                 from axon.agent.memory import auto_memory_dir
+                from axon.features import memory_files, memory_page
+                if memory_files.scope_of_path(self.settings.workspace, p) is not None:
+                    memory_page.refresh(self.settings.workspace)
                 if p.resolve().parent == auto_memory_dir(self.settings.workspace).resolve():
                     self._emit(MemoryLoadedEvent(path=str(p), reason="saved", message=p.stem.replace("-", " ")))
             except Exception:

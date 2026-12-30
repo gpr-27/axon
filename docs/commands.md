@@ -1021,7 +1021,8 @@ Rule examples: Bash(git status:*)  Bash(npm run *)  Edit(src/**)  Read(~/.ssh/**
 <details><summary><code>/memory</code> usage</summary>
 
 ```text
-/memory                       every scope at a glance: global, project, local, repo notes, auto memory
+/memory                       what Axon remembers here, the instructions you wrote, and what you can do with them
+/memory all                   every memory of every project (also as a page: ~/.axon/MEMORIES.md)
 /memory show <scope>          read one (scope = global|project|local|repo|auto)
 /memory add <scope> <text>    append a line (global=~/.axon/AXON.md, project=AXON.md, local=AXON.local.md, auto, repo)
 /memory edit <scope> [text]   open it in $EDITOR (or replace its text inline); local is added to .gitignore
@@ -1681,6 +1682,8 @@ and the SDK, see [folder trust](extending.md#folder-trust).
 
 **Memory.** `/memory` works on three scopes: `global` (all projects), `project` (this project, private, under
 `~/.axon/projects/<key>/memory`) and `repo` (`<workspace>/.axon/memory`, shared if you commit it; the default for `add`).
+Without arguments it is a menu that shows the text of the selected memory below the list. `/memory all` prints every memory
+of every project; `~/.axon/MEMORIES.md` is the same as a page, with the day, the author and a link to the chat of each.
 A replaced or deleted memory goes to a trash folder first, which is what `restore` reads. Subcommands: `add`, `view`,
 `edit`, `remove`, `move <n|id> <scope>`, `search`, `clear [scope]`, `restore` (list or bring back deleted or
 overwritten versions), `reindex` (rebuild `MEMORY.md` from the files), `doctor` (health and stale entries),

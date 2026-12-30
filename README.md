@@ -633,9 +633,10 @@ broader one:
 6. **Saved items**: `# note`, `/learn` and `/memory add`
 
 `@path` imports are followed up to 4 levels deep. `/init` writes an `AXON.md` from an analysis of
-the repository. `/memory` browses saved memories by scope (global, project, repo) and has `add`, `view`,
-`edit`, `remove`, `move`, `search`, `restore`, `reindex`, `doctor`, `why` (what was loaded this session, with
-tokens), `export` and `import`; see [docs/commands.md](https://github.com/gpr-27/axon/blob/main/docs/commands.md).
+the repository. `/memory` shows what Axon remembers here, `/memory all` in every project. `~/.axon/MEMORIES.md`
+is the same as a page: each memory with its day, who saved it and the chat it came from. `/memory` also has
+`add`, `view`, `edit`, `remove`, `move`, `search`, `restore`, `reindex`, `doctor`, `why` (what was loaded this
+session, with tokens), `export` and `import`; see [docs/commands.md](https://github.com/gpr-27/axon/blob/main/docs/commands.md).
 
 ## Settings
 
@@ -689,6 +690,7 @@ every file, and `/project` (alias `/where`) shows which project you opened and w
   README.md                                           start here: settings, chats, background work, keys, memory
   settings.json  config.toml  .env  mcp.json  AXON.md    user-level config & memory
   agents/  commands/  skills/  plugins/  rules/  output-styles/
+  MEMORIES.md  memories.json                          everything Axon remembers, for you and for programs
   memory/                                             user-wide memory (all projects)
   history.jsonl                                       prompt history (all projects)
   usage.jsonl                                         every LLM call: tokens + cost

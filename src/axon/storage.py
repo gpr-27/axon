@@ -663,7 +663,8 @@ HOME_ENTRIES: dict[str, str] = {
     "mcp.json": "MCP servers", "mcp-auth.json": "MCP OAuth tokens (owner-only)",
     "mcp-state.json": "MCP enable/disable state", "keybindings.json": "key bindings",
     "statusline.py": "custom status line", "AXON.md": "user-wide instructions",
-    "memory": "user-wide memory", "rules": "user-wide rules", "agents": "user subagents",
+    "MEMORIES.md": "everything Axon remembers, on one page", "memories.json": "the same for programs",
+    "memory": "memories for every project, one file each", "rules": "user-wide rules", "agents": "user subagents",
     "commands": "user slash commands", "skills": "user skills", "plugins": "installed plugins",
     "plugin-data": "per-plugin data", "output-styles": "output styles", "prompts": "prompt snippets",
     "agent-memory": "subagent memory", "bin": "helper binaries", "history.jsonl": "every prompt typed",
@@ -737,7 +738,7 @@ SESSION_ENTRIES: dict[str, str] = {
 HOME_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Your chats", ("projects", "history.jsonl", "pastes", "trash", "usage.jsonl", "usage-backups", "files", "sessions")),
     ("What ran in the background", ("logs", "run", "schedule", "batches", "wt", "evals")),
-    ("Memory", ("memory", "memory.db", "memory.db-shm", "memory.db-wal", "memory.lock", "memory-trash", "memory-backup",
+    ("Memory", ("MEMORIES.md", "memories.json", "memory", "memory.db", "memory.db-shm", "memory.db-wal", "memory.lock", "memory-trash", "memory-backup",
                 "memory-history", "agent-memory", "exports")),
     ("Your settings", ("settings.json", "settings.local.json", "config.toml", "keybindings.json", "statusline.py",
                        "AXON.md", "rules", "agents", "commands", "skills", "plugins", "output-styles", "prompts", "mcp.json", "loop.md")),

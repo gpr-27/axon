@@ -74,11 +74,20 @@ _COMMAND = re.compile(
     r"|^we\s+(?:deploy|release|ship|build|lint)\s+(?:with|via|using)\s")
 
 
+# People also start a sentence small ("we use pytest. never push to main"), but not after "e.g."
+_NEXT = re.compile(r"(?<=[.!?])\s+(?=[A-Z`])|(?<=[.!?])(?<!e\.g\.)(?<!i\.e\.)(?<!etc\.)(?<!vs\.)(?<!approx\.)(?<!\.\.\.)\s+(?=[a-z])", re.ASCII)
+
+
 def sentences(text: str) -> list[str]:
     parts: list[str] = []
     for chunk in re.split(r"\n+", text):
-        parts += re.split(r"(?<=[.!?])\s+(?=[A-Z`])", chunk.strip())
+        parts += _NEXT.split(chunk.strip())
     return [p.strip() for p in parts if p.strip()]
+
+
+def kind(text: str) -> str:
+    """The topic of something the person asked to be kept, whatever its form."""
+    return _topic(text.strip(), True)
 
 
 def _topic(s: str, explicit: bool) -> str:

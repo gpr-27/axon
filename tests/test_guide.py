@@ -337,7 +337,7 @@ def test_chat_json_holds_the_same_facts_in_a_set_order(home, tmp_path):
     activity.record("turn_end", {"input_tokens": 10, "output_tokens": 5, "cost_usd": 0.25}, agent=agent)
     attachments.keep("mention", "", "a.py", came_from=str(ws / "a.py"), size=4, chip="@a.py")
     with memory_history.writing_as("auto-capture", sid):
-        memory_history.record(ws, "project-notes/build.md", None, "- uses make\n", "write")
+        memory_history.record(ws, "auto/build.md", None, "---\nname: Build\ntype: project\n---\n\n- uses make\n", "write")
     activity.record("memory", {"scope": "project", "text": "tests need a key"}, agent=agent)
     agent.subagents.register("Find the failing tests")
     guide.note(agent)
@@ -349,14 +349,14 @@ def test_chat_json_holds_the_same_facts_in_a_set_order(home, tmp_path):
     assert list(view["background"][0]) == ["id", "kind", "what", "started", "ended", "state", "took", "output"]
     assert {(f["path"], f["how"]) for f in view["files_changed"]} == {("a.py", "edited"), ("gone.py", "deleted"), ("new.py", "created")}
     assert [(m["action"], m["text"], m["file"]) for m in view["memories"]] == [
-        ("saved", "uses make", "project-notes/build.md"), ("saved", "tests need a key", "project memory")]
+        ("saved", "uses make", "memory/build.md"), ("saved", "tests need a key", "project memory")]
     assert view["model"] == "m-1" and view["tokens"] == {"input": 10, "output": 5} and view["cost_usd"] == 0.25
     text = readme(agent, sid)
     assert "## What you uploaded" in text and "| @file: a.py | not sent |" in text
-    assert "## Memories from this chat" in text and "saved in project-notes/build.md: uses make" in text
+    assert "## Memories from this chat" in text and "saved in `memory/build.md`: uses make" in text
     assert re.search(r"## Files this chat changed\n\n- `a.py` edited, \d\d:\d\d\n- `gone.py` deleted, ", text) and "same.py" not in text
     with memory_history.writing_as("auto-capture", sid):
-        memory_history.record(ws, "project-notes/build.md", "- uses make\n", "", "forget")
+        memory_history.record(ws, "auto/build.md", "- uses make\n", "", "forget")
     guide.note(agent)
     assert data(agent, sid)["memories"][-1] == {**data(agent, sid)["memories"][-1], "action": "forgot", "text": ""}
 

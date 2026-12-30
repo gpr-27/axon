@@ -1460,6 +1460,8 @@ def _open_session_switcher(agent: Any, renderer: Any) -> str | None:
 def _quick_memory(agent: Any, line: str) -> None:
     """`# note` saves a project memory; `#global note` (or `#~ note`) a user memory; `#local note` a private one (AXON.local.md)."""
     from axon.agent.memory import MemoryStore
+    from axon.features.memory_history import writing_as
+    from axon.session.guide import chat_id
     from axon.ui.theme import MINT, ROSE, RST, SLATE
     body = line[1:]
     scope = "project"
@@ -1471,7 +1473,8 @@ def _quick_memory(agent: Any, line: str) -> None:
         text = body.split(" ", 1)[1].strip()
         try:
             from axon.features import memory_hub
-            res = memory_hub.append_line(agent.settings.workspace, "local", text)
+            with writing_as("user (# quick-add)", chat_id(agent)):
+                res = memory_hub.append_line(agent.settings.workspace, "local", text)
         except Exception as e:
             print(f"  {ROSE}Could not save memory: {e}{RST}\n")
             return
@@ -1480,7 +1483,8 @@ def _quick_memory(agent: Any, line: str) -> None:
         getattr(agent, "reload_memory", lambda: None)()
         return
     try:
-        item = MemoryStore(agent.settings.workspace).add(body, scope=scope)
+        with writing_as("user (# quick-add)", chat_id(agent)):
+            item = MemoryStore(agent.settings.workspace).add(body, scope=scope)
     except Exception as e:
         _journal("memory", {"scope": scope, "text": body.strip(), "success": False, "error": str(e)}, agent=agent)
         print(f"  {ROSE}Could not save memory: {e}{RST}\n")

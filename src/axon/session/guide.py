@@ -366,14 +366,20 @@ def _uploads(chat: _Chat, hidden: bool) -> list[dict[str, Any]]:
 
 
 def _memory_name(key: str) -> str:
-    return f"{key[5:]} instructions" if key.startswith("file-") else key.replace("__", "/")
+    """Where a memory is, from the name of its history file."""
+    places = {"file-global": "~/.axon/AXON.md", "file-project": "AXON.md", "file-local": "AXON.local.md",
+              "global-notes__": "~/.axon/memory/", "auto__": "memory/", "repo__": ".axon/memory/"}
+    start = next((p for p in places if key.startswith(p)), "")
+    return places[start] + key[len(start):] if start else key.replace("__", "/")
 
 
 def _memories(chat: _Chat, hidden: bool) -> list[dict[str, str]]:
     """What this chat saved, changed or forgot: the memory history's entries of this chat, and its "#" notes. The words
     of something forgotten are not repeated."""
     from axon.features import memory_history as mh
-    found = [(t, "saved", text, f"{scope} memory") for t, text, scope in chat.noted]
+    from axon.memory.store import read_note
+    from axon.memory.text import units
+    found: list[tuple[float, str, str, str]] = []
     for key in mh.all_keys(chat.workspace):
         try:
             stamp = mh._log_path(chat.workspace, key).stat().st_mtime_ns
@@ -386,13 +392,15 @@ def _memories(chat: _Chat, hidden: bool) -> list[dict[str, str]]:
             cached = chat.histories[key] = (stamp, mh.versions(chat.workspace, key))
         before: list[str] = []
         for e in cached[1]:
-            after = [line.strip("-* \t") for line in e.text.splitlines() if line.strip("-* \t") and not line.startswith("#")]
+            after = [u.text for u in units(read_note(e.text, key).body)]
             if e.session == chat.sid:
                 new, gone = [x for x in after if x not in before], [x for x in before if x not in after]
                 if new or gone:
                     action = "changed" if new and gone else "saved" if new else "forgot"
                     found.append((e.ts, action, "; ".join(new), _memory_name(key)))
             before = after
+    have = {_said(text) for _, _, text, _ in found}              # a version before this one noted "#" only in the journal
+    found += [(t, "saved", text, f"{scope} memory") for t, text, scope in chat.noted if _said(text) not in have]
     return [{"at": _iso(t), "action": action, "text": "" if hidden or not text else _said(text), "file": name}
             for t, action, text, name in sorted(found)]
 
@@ -547,7 +555,7 @@ def _render(view: dict[str, Any], chat: _Chat) -> str:
         out += [f"- {code(f['path'])} {f['how']}, {_clock(f['when'], started)}" for f in view["files_changed"]]
     if view.get("memories"):
         out += ["", "## Memories from this chat", ""]
-        out += [f"- {_clock(m['at'], started)} · {m['action']} in {md(m['file'])}" + (f": {md(m['text'])}" if m["text"] else "")
+        out += [f"- {_clock(m['at'], started)} · {m['action']} in {code(m['file']) if '.' in m['file'] else m['file']}" + (f": {md(m['text'])}" if m["text"] else "")
                 for m in view["memories"]]
     rows = []
     with contextlib.suppress(OSError):
@@ -584,6 +592,14 @@ def _current(agent: Any) -> tuple[Any, str]:
     main = _main_agent(agent)
     sid = getattr(getattr(main, "session", None), "active_session_id", "")
     return main, storage.split_subagent_id(sid)[0] if isinstance(sid, str) else ""
+
+
+def chat_id(agent: Any) -> str:
+    """The chat *agent* works in, for a subagent that of its main agent ("" without one)."""
+    try:
+        return _current(agent)[1]
+    except Exception:  # noqa: BLE001 - a stand-in without a session
+        return ""
 
 
 def _chat_of(main: Any, sid: str) -> _Chat | None:

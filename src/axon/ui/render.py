@@ -230,15 +230,8 @@ def _lang_for(path: str) -> str:
 
 def _short_path(p: str) -> str:
     """Display path relative to cwd when possible."""
-    if not p:
-        return ""
-    try:
-        pp = Path(p)
-        if pp.is_absolute():
-            return str(pp.relative_to(Path.cwd()))
-    except (ValueError, OSError):
-        pass
-    return p
+    from axon.ui.diff_view import short_path
+    return short_path(p)
 
 
 def _first(inp: dict[str, Any], *keys: str, default: Any = "") -> Any:
@@ -4113,6 +4106,8 @@ class Renderer:
             self._line(f"{color}{glyph('info' if action == 'notice' else 'warn')} {_one_line(msg, 160)}{RST}", "  ")
         elif kind == "MemoryLoadedEvent":
             if _get(e, "reason", default="") == "saved":
+                if self.level < 2 and str(_get(e, "path", default="")).endswith(".md"):
+                    return                      # the model wrote the note itself: its block says so
                 self._line(f"{SUBTLE}{glyph('info')} memory saved:{RST} {MUTED}{_one_line(str(_get(e, 'message', default='')), 140)}{RST}", "  ")
             elif self.level >= 1:
                 tok = int(_get(e, "tokens", default=0) or 0)

@@ -705,7 +705,7 @@ def _generate_clean_slug(text: str) -> str:
 
 def _generate_clean_title(text: str) -> str:
     """Extract a clean title up to first punctuation or word boundary."""
-    first_sentence = re.split(r"[.\n!?]", text.strip())[0].strip()
+    first_sentence = re.split(r"[.!?](?=\s|$)|\n", text.strip())[0].strip()      # not the dots inside staging.example.com
     if len(first_sentence) <= 70:
         return first_sentence
     truncated = first_sentence[:65].rsplit(" ", 1)[0]
@@ -790,8 +790,10 @@ class MemoryStore:
             raise ValueError("Memory text is empty.")
         scope = "global" if scope in ("global", "user") else "auto" if scope in ("auto", "private") else "project"
         from axon.features import memory_history as _mh
+        from axon.memory.extract import kind
+        category = "preferences" if scope == "global" else {"facts": "architecture", "commands": "debugging"}.get(kind(clean), kind(clean))
         with _mh.writing_as("user (# quick-add)"):
-            return self.learn(clean, category="preferences" if scope == "global" else "conventions", scope=scope)
+            return self.learn(clean, category=category, scope=scope)
 
     def list_all(self) -> list[MemoryItem]:
         """List memory items from global and project stores; project items override same id."""

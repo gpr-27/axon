@@ -254,6 +254,7 @@ def erase(st: Store, ws: Path, fact_ids: Iterable[int], also: Iterable[str] = ()
     """Erase these facts, everything in their history, and the statements ``also`` (lines of instruction files).
     The caller has asked the person. A keyed fingerprint stays behind, so that no automatic writer saves it again."""
     from axon import storage
+    from axon.features import memory_page
     from axon.memory import edit, importer
     ws, rep = Path(ws), Report()
     with st.writing():
@@ -317,6 +318,7 @@ def erase(st: Store, ws: Path, fact_ids: Iterable[int], also: Iterable[str] = ()
                 if v["scope_id"] in scopes and tx.norm(v["text"]) in w.norms:
                     c.execute("UPDATE fact_versions SET text=? WHERE rowid=?", (ERASED, v["rid"]))
         rep.log_emptied = st.db.scrub()
+    memory_page.refresh(ws)
     _look_around(home, w, rep, [*roots, *folders.values()])
     return rep
 

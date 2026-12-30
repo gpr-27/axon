@@ -290,8 +290,8 @@ _HOME_INTRO = {
         "uploaded, what ran beside it, what was remembered and which files it changed. `chat.json` says the same for programs.",
     "What ran in the background": "Every start and end of a subagent, a background command or a watch is one line in "
         "`logs/background.log`. Each chat's `README.md` has its own list, and `/tasks` shows what is running now.",
-    "Memory": "What Axon remembers about you, for all projects. A project's own memory is in its project folder. `/memory` "
-        "shows and changes both.",
+    "Memory": "`MEMORIES.md` is everything Axon remembers, about you and about each project: every memory with its day, who "
+        "saved it, the chat it came from and its file. `memories.json` says the same for programs. `/memory` shows and changes them.",
     "Your settings": "You may edit these. Axon reads them when it starts.",
     "Keys and sign-ins": "Secrets, readable only by you. Never share or commit them. The sign-ins of the app in the browser "
         "and of the Chrome extension, the paired phones and the folders you trust are in `state/`.",
@@ -395,7 +395,8 @@ def render_project_readme(info: dict[str, Any]) -> str:
 
 What Axon keeps about `{info.get('workspace', '')}`. Axon writes this page and updates it when something changes.
 
-{git}- Chats: {info.get('sessions', 0)} · memories: {info.get('memory_files', 0)} · deleted chats: {info.get('trash', 0)}
+{git}- Chats: {info.get('sessions', 0)} · deleted chats: {info.get('trash', 0)}
+- What Axon remembers here: `../../MEMORIES.md`
 
 {chats}| Path | What it is |
 |---|---|
@@ -425,9 +426,11 @@ def refresh_project_readme(workspace: Path) -> bool:
 
 
 def refresh_guides(workspace: Path) -> None:
-    """A chat started, ended, was renamed, deleted or restored: its project's guide, the list of projects and the guide of the
-    whole folder say so."""
+    """A chat started, ended, was renamed, deleted or restored: its project's guide, the list of projects, the page of
+    memories (a note may have been edited by hand) and the guide of the whole folder say so."""
+    from axon.features import memory_page
     refresh_project_readme(workspace)
+    memory_page.refresh(workspace)
     with contextlib.suppress(Exception):
         update_index()
         write_readmes()
