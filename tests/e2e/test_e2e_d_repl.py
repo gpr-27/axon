@@ -82,15 +82,15 @@ def test_banner_shows_version_model_workspace_and_hints(idle) -> None:
         assert f"Axon v{axon.__version__}" in scr
         assert "gpt-4o" in scr
         assert idle.env.workspace.name in scr
-        assert "/help commands" in scr and "! shell" in scr and "@ files" in scr
+        assert "/ commands · @ files · ! shell" in scr and "? shortcuts" in scr      # said by the empty prompt itself
         assert TRACEBACK not in scr
 
 
 def test_banner_shows_permission_mode_and_trace_level(axon_env: AxonEnv) -> None:
-    """The banner reports the permission mode and the Alt+L trace hint."""
+    """The rows under the prompt report the permission mode and the trace level."""
     with open_repl(axon_env, ("--mode", "plan")) as s:
-        assert "plan mode" in s.screen
-        assert "trace normal (alt+l)" in s.screen
+        assert "plan mode on" in s.screen
+        assert re.search(r"gpt-4o · ctx 0% · trace normal", s.screen), s.screen[-800:]
 
 
 def test_status_line_initial_model_ctx(idle) -> None:
@@ -130,55 +130,63 @@ def test_next_prompt_suggestion_shows_as_ghost_text_and_tab_accepts_it(axon_env:
 
 # ─── the glass-box timeline ────────────────────────────────────────────────
 
-@pytest.fixture(scope="module")
-def timeline_out(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """One real REPL turn (text + Bash tool + markdown answer) shared by the timeline assertions."""
+def _one_turn(tmp_path_factory: pytest.TempPathFactory, level: str) -> str:
+    """One real REPL turn (text + Bash tool + markdown answer) at *level*."""
     from fake_llm import FakeLLMServer
     from harness import create_axon_env
     server = FakeLLMServer(model_ids=("gpt-4o",)).start()
     try:
         env = create_axon_env(tmp_path_factory.mktemp("timeline"), server)
         server.enqueue(*tool_turn("echo hi-from-tool", "FINAL **bold** ANSWER"))
-        with open_repl(env, ("--mode", "bypass", "--trace", "normal")) as s:
+        with open_repl(env, ("--mode", "bypass", "--trace", level)) as s:
             return s.turn("run the tool")
     finally:
         server.stop()
 
 
-def test_timeline_turn_header(timeline_out: str) -> None:
+@pytest.fixture(scope="module")
+def timeline_out(tmp_path_factory: pytest.TempPathFactory) -> str:
+    return _one_turn(tmp_path_factory, "normal")
+
+
+@pytest.fixture(scope="module")
+def detailed_out(tmp_path_factory: pytest.TempPathFactory) -> str:
+    return _one_turn(tmp_path_factory, "detailed")
+
+
+def test_timeline_turn_header(detailed_out: str) -> None:
     """The turn opens with `┌ Turn 1 · "<prompt>"` and the model · mode on the right."""
-    out = timeline_out
+    out = detailed_out
     assert re.search(r'┌ Turn 1 · "run the tool"\s+gpt-4o via [^·\n]+ · bypass', out), out[-2500:]   # model + provider
 
 
-def test_timeline_step_rows(timeline_out: str) -> None:
-    """Each LLM call is a numbered `◆ Step N · <model> · N messages` row (normal level: no 'LLM call' label)."""
+def test_timeline_step_rows(detailed_out: str, timeline_out: str) -> None:
+    """Each LLM call is a numbered `◆ Step N · LLM call · <model> · reads N messages` row; the normal level has none."""
+    out = detailed_out
+    assert re.search(r"◆ Step 1\s+LLM call · gpt-4o \([^)\n]*\) · reads 1 message\b", out), out[-2500:]
+    assert re.search(r"◆ Step 2\s+LLM call · gpt-4o \([^)\n]*\) · reads 3 messages\b", out), out[-2500:]
+    assert "◆ Step" not in timeline_out and "┌ Turn" not in timeline_out
+
+
+def test_timeline_tool_row_and_result_summary(timeline_out: str, detailed_out: str) -> None:
+    """A tool call is one block: what it does, the command, its output; the time it took is there in detail."""
     out = timeline_out
-    assert re.search(r"◆ Step 1 · gpt-4o · 1 message\b", out), out[-2500:]
-    assert re.search(r"◆ Step 2 · gpt-4o · 3 messages\b", out), out[-2500:]
+    assert re.search(r"● Bash  run a command", out), out[-2500:]
+    assert re.search(r"⎿  \$ echo hi-from-tool\s*\n\s+hi-from-tool", out), out[-2500:]
+    assert "allowed" not in out                # routine bypass-mode approvals are hidden at normal level
+    assert re.search(r"⎿  hi-from-tool · exact result sent to the model · [\d.]+s", detailed_out), detailed_out[-2500:]
 
 
-def test_timeline_tool_row_and_result_summary(timeline_out: str) -> None:
-    """A tool call renders as a `▣ TOOLS` card: the call's input, its run status and time, and its output."""
-    out = timeline_out
-    assert re.search(r"▣ TOOLS · 1 call", out), out[-2500:]
-    assert re.search(r"Bash\s+input\s+echo hi-from-tool", out), out[-2500:]
-    assert re.search(r"run\s+✓ [\d.]+s", out), out[-2500:]
-    assert re.search(r"output\s+hi-from-tool", out), out[-2500:]
-    assert "auto-allowed" not in out           # routine bypass-mode approvals are hidden at normal level
-
-
-def test_timeline_response_text_rendered_as_markdown(timeline_out: str) -> None:
-    """The streamed answer sits inside its step behind an accent bar, with markdown emphasis applied."""
-    out = timeline_out
-    assert "▎ FINAL" in out
-    assert "FINAL bold ANSWER" in out and "**bold**" not in out
+def test_timeline_response_text_rendered_as_markdown(timeline_out: str, detailed_out: str) -> None:
+    """The answer starts with its dot (in detail: behind an accent bar inside its step), with markdown emphasis applied."""
+    assert "● FINAL bold ANSWER" in timeline_out and "**bold**" not in timeline_out
+    assert "▎ FINAL bold ANSWER" in detailed_out and "**bold**" not in detailed_out
 
 
 def test_timeline_done_footer_is_plain_by_default(timeline_out: str) -> None:
-    """By default the footer is `└ ✓ Done in Ns`: no token or dollar math, and no cost in the status line."""
+    """By default the footer is `✓ Done in Ns`: no token or dollar math, and no cost in the status line."""
     out = timeline_out
-    assert re.search(r"└ ✓ Done in [\d.]+s\s*$", out, re.M), out[-1500:]
+    assert re.search(r"✓ Done in [\d.]+s\s*$", out, re.M), out[-1500:]
     assert not re.search(r"\$\d+\.\d{4}", out), out[-1500:]
 
 
@@ -194,21 +202,22 @@ def test_timeline_done_footer_has_tokens_and_cost_with_usage_summary(tmp_path) -
             out = s.turn("run the tool")
     finally:
         server.stop()
-    assert re.search(r"└ ✓ Done in [\d.]+s · 2 LLM calls · 1 tool call · [\d.]+k in · \d+ out · \$\d+\.\d{4}", out), out[-1500:]
+    assert re.search(r"✓ Done in [\d.]+s · 2 LLM calls · 1 tool call · [\d.]+k in · \d+ out · \$\d+\.\d{4}", out), out[-1500:]
 
 
-def test_timeline_feedback_row_between_steps(timeline_out: str) -> None:
-    """Under step 1's tools a line says how many results go back to the model at step 2."""
-    out = timeline_out
-    assert re.search(r"→ 1 result \([^)\n]+\) goes to step 2", out), out[-2500:]
+def test_timeline_feedback_row_between_steps(detailed_out: str) -> None:
+    """Under step 1's tools a line says which result goes back to the model at step 2."""
+    out = detailed_out
+    assert re.search(r"→ result #1 \[[^\]\n]+\] \([^)\n]+\) goes to the model in step 2", out), out[-2500:]
 
 
 # ─── trace levels via /trace ───────────────────────────────────────────────
 
 TRACE_MARKERS = {
-    "compact": (["✓ Bash  echo hi-from-tool", "✓ Done"], ["┌ Turn", "◆ Step", "request: system", "LLMCallStart"]),
-    "normal": (["┌ Turn", "◆ Step 1", "▣ TOOLS", "Bash  input   echo hi-from-tool", "└ ✓ Done"],
-               ["request: system", "result #1 [", "LLMCallStart", "usage: input="]),
+    "compact": (["● Bash  run a command", "✓ Done"],
+                ["┌ Turn", "◆ Step", "$ echo hi-from-tool", "request: system", "LLMCallStart"]),
+    "normal": (["● Bash  run a command", "$ echo hi-from-tool", "✓ Done"],
+               ["┌ Turn", "◆ Step", "request: system", "result #1 [", "LLMCallStart", "usage: input="]),
     "detailed": (["┌ Turn", "request: system", "runs 1 tool may change files", "result #1"],
                  ["LLMCallStart", "usage: input=", "timing: id="]),
     "debug": (["┌ Turn", "request: system", "LLMCallStart", "usage: input=", "timing: id="], []),
@@ -314,7 +323,7 @@ def test_shift_tab_cycles_permission_modes(idle) -> None:
 def test_shift_tab_mode_applies_to_next_turn(axon_env: AxonEnv) -> None:
     """After cycling to plan mode the next turn header is tagged `plan`."""
     axon_env.llm.enqueue([{"text": "planning only"}])
-    with open_repl(axon_env, ("--trace", "normal")) as s:
+    with open_repl(axon_env, ("--trace", "detailed")) as s:          # the turn header is a detailed-level row
         for label in ("manual mode on", "auto-accept edits on", "plan mode on"):
             m = s.mark()
             s.send(SHIFT_TAB)
@@ -740,8 +749,8 @@ def _vim(s):
         if s.proc.poll() is not None:
             pytest.fail("vim REPL exited:\n" + s.screen[-1500:])
         m = s.mark()
-        s.send(ESC)
-        s.expect("-- NORMAL --", timeout=4, since=m)
+        s.send(ESC)          # in normal mode already, Esc says what a second one does, in the row of the mode label
+        s.expect("-- NORMAL --|esc again to (clear the draft|rewind)", timeout=4, since=m)
         s.send("A")  # append at end of line -> insert mode with the cursor at the end
         s.expect("-- INSERT --", timeout=4, since=m)
         s.send("x")
@@ -846,7 +855,7 @@ def test_typing_during_text_turn_is_queued_as_next_prompt(axon_env: AxonEnv) -> 
     # (typing starts while the spinner is up; see the xfail below for typing during the turn->prompt handover)
     with open_repl(axon_env, extra_env={"AXON_STEER_INTERRUPTS": "0"}) as s:   # the queue path (steer_interrupts off)
         m = s.submit("slow one")
-        s.expect("writing the answer", timeout=10, since=m)
+        s.expect("writing · ~", timeout=10, since=m)
         for ch in "follow up":
             s.send(ch)
             time.sleep(0.03)
@@ -863,16 +872,16 @@ def test_typing_during_tool_round_steers_model(axon_env: AxonEnv) -> None:
                          [{"text": "AFTER-STEER"}])
     with open_repl(axon_env, extra_env={"AXON_STEER_INTERRUPTS": "0"}) as s:   # the queue path (steer_interrupts off)
         m = s.submit("go")
-        s.expect("writing the answer|working", timeout=10, since=m)
+        s.expect("writing · |working", timeout=10, since=m)
         for ch in "steer msg":
             s.send(ch)
             time.sleep(0.03)
         time.sleep(0.3)
         s.send("\r")
-        s.expect("› you: steer msg", timeout=10, since=m)
+        s.expect("› steer msg", timeout=10, since=m)                        # waits above the prompt, with when it is read
+        s.expect(r"read (at the next step|when the current tool finishes)", timeout=10, since=m)
         s.expect("AFTER-STEER", timeout=20, since=m)
         s.expect("✓ Done", timeout=10, since=m)
-        assert "included in the model's next step" in s.screen[m:]
     reqs = axon_env.llm.completion_requests()
     assert "[User added while you were working]: steer msg" in reqs[1].all_text()
     time.sleep(0.2)
@@ -883,12 +892,12 @@ def _start_slow(axon_env: AxonEnv, s, kind: str) -> int:
     if kind == "stream":
         axon_env.llm.enqueue([{"text": "long "}, {"delay": 3.0}, {"text": "never shown"}])
         m = s.submit("long task")
-        s.expect("writing the answer", timeout=10, since=m)
+        s.expect("writing · ~", timeout=10, since=m)
     else:
         axon_env.llm.enqueue([{"tool": "Bash", "args": {"command": "sleep 3; echo SLEPT-$((40+2))", "description": "s"}}],
                              [{"text": "after tool"}])
         m = s.submit("long tool")
-        s.expect(r"running Bash", timeout=10, since=m)             # the live status of a running tool
+        s.expect(r"⎿  \$ sleep 3", timeout=10, since=m)              # the block of the running call
     time.sleep(0.5)
     return m
 
@@ -932,10 +941,10 @@ def test_ctrl_c_interrupts_streaming_turn(axon_env: AxonEnv) -> None:
 
 # ─── approval prompts ──────────────────────────────────────────────────────
 
-def _approval(axon_env: AxonEnv, target: str = "approved.txt"):
+def _approval(axon_env: AxonEnv, target: str = "approved.txt", trace: str = "normal"):
     axon_env.llm.enqueue([{"tool": "Bash", "args": {"command": f"echo approved-run > {target}", "description": "write"}}],
                          [{"text": "DONE-APPROVAL"}])
-    s = open_repl(axon_env, ("--mode", "default"))
+    s = open_repl(axon_env, ("--mode", "default", "--trace", trace))
     m = s.submit("run bash")
     s.expect(r"⚠ Allow Bash\?", timeout=15, since=m)
     s.expect(r"1(/2/3|-\d) quick pick", timeout=5, since=m)
@@ -943,13 +952,14 @@ def _approval(axon_env: AxonEnv, target: str = "approved.txt"):
     return s, m
 
 
-def test_approval_prompt_shows_command_and_shell(axon_env: AxonEnv) -> None:
-    """In default mode a Bash call shows `⚠ Allow Bash?` with the command, description and shell."""
-    s, m = _approval(axon_env)
+@pytest.mark.parametrize("trace", ["normal", "detailed"])
+def test_approval_prompt_shows_command_and_shell(axon_env: AxonEnv, trace: str) -> None:
+    """In default mode a Bash call shows `⚠ Allow Bash?` with the command; what the tool does is said in detail."""
+    s, m = _approval(axon_env, trace=trace)
     with s:
         out = s.screen[m:]
         assert "$ echo approved-run > approved.txt" in out
-        assert "runs in" in out
+        assert ("What:" in out) == (trace == "detailed")
         assert "Yes, and don't ask again for" in out
 
 
@@ -1043,7 +1053,7 @@ def _turn_sgr(s, text: str) -> set[str]:
     off = len(s._raw)
     s.turn(text)
     raw = s.raw_since(off)
-    i, j = raw.find("Turn"), raw.find("Done")
+    i, j = raw.find("●"), raw.find("Done")          # from what the model says to the end of the turn
     assert i >= 0 and j > i, "these tests read the colours of the normal level's turn"
     return set(SGR_RE.findall(raw[i:j]))
 
@@ -1158,7 +1168,7 @@ def test_resize_at_prompt_redraws_conversation_at_new_width_and_keeps_draft(axon
         s.expect(r"Redrawn for the new window width \(64 columns\)", timeout=10, since=m)
         s.expect("❯ half typed", timeout=8, since=m)
         out = s.screen[m:]
-        assert re.search(r"Bash\s+input\s+echo hi-from-tool", out)   # the conversation is drawn again
+        assert re.search(r"⎿  \$ echo hi-from-tool", out)              # the conversation is drawn again
         assert "\x1b[3J" not in s._raw.decode("utf-8", "replace")  # the scrollback is never erased: first messages stay
         assert TRACEBACK not in s.screen and s.proc.poll() is None
 
@@ -1172,13 +1182,15 @@ def test_ctrl_l_redraws(idle) -> None:
         s.expect("❯ kept draft", timeout=8, since=m)
 
 
-def test_narrow_pty_turn_fits_width(axon_env: AxonEnv) -> None:
-    """In a 60-column terminal the turn timeline rail lines stay within 60 columns."""
+@pytest.mark.parametrize("level,first", [("normal", "● "), ("detailed", "┌ Turn")])
+def test_narrow_pty_turn_fits_width(axon_env: AxonEnv, level: str, first: str) -> None:
+    """In a 60-column terminal the blocks of a turn (in detail: its rail lines) stay within 60 columns."""
     from axon.ui.theme import display_width
     axon_env.llm.enqueue(*tool_turn())
-    with open_repl(axon_env, ("--mode", "bypass"), cols=60) as s:
+    with open_repl(axon_env, ("--mode", "bypass", "--trace", level), cols=60) as s:
         out = s.turn("go")
-        i = out.find("┌ Turn")
+        i = out.find(first)
+        assert i >= 0, out[-2000:]
         body = out[i:out.find("✓ Done", i) + 80]
         # A spinner frame can be captured just before its erase code, glued to the next row: measure the row after it.
         # (The spinner row itself is kept narrower than the window by Renderer._live_rows.)
