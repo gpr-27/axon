@@ -686,22 +686,25 @@ every file, and `/project` (alias `/where`) shows which project you opened and w
 
 ```text
 ~/.axon/
-  README.md                                           generated guide to this folder
+  README.md                                           start here: settings, chats, background work, keys, memory
   settings.json  config.toml  .env  mcp.json  AXON.md    user-level config & memory
   agents/  commands/  skills/  plugins/  rules/  output-styles/
   memory/                                             user-wide memory (all projects)
   history.jsonl                                       prompt history (all projects)
   usage.jsonl                                         every LLM call: tokens + cost
   logs/  cache/                                       logs and scratch data
+  logs/background.log                                 one line when background work starts and when it ends
+  state/                                              Axon's own bookkeeping: sign-ins, paired phones, trusted folders
   backup/<timestamp>/                                 originals kept by migrations
   projects/index.json                                 every project: path, last opened, size
   projects/<project-key>/
-    project.json  README.md                           name, workspace path, git, counts
+    project.json  README.md                           name, path, git; the newest chats by title
     activity.jsonl                                    append-only journal of everything
     memory/MEMORY.md                                  auto memory for this project
     plans/  tips.json                                 plan-mode files, cached tips
     trash/                                            deleted sessions (/restore)
     sessions/<session-id>/                            ONE folder per chat session, holding all of it:
+      README.md  chat.json                            the chat at a glance, for you and for programs
       session.jsonl                                   full transcript
       subagents/<n>.jsonl                             subagent transcripts (<n>.trace.jsonl: traces)
       screen.log                                      plain-text copy of the terminal
@@ -711,7 +714,7 @@ every file, and `/project` (alias `/where`) shows which project you opened and w
                                                       logs (shell-bash_2.log)
       scratch/                                        the model's temporary files and helper scripts
       checkpoints/                                    file snapshots for /rewind (+ rewound/)
-      images/  pastes/                                pasted images and large pastes
+      images/  pastes/  attachments/                  what you gave the chat; attachments/index.json lists it
       todos.json  exports/  debug.log                 todo list, /export files, --debug log
 ```
 

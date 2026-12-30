@@ -359,17 +359,18 @@ def test_the_certificate_names_the_address_and_phones_accept_its_lifetime(srv, t
 def test_the_key_is_private_and_shown_nowhere(srv, tmp_path, capfd, monkeypatch):
     from axon import storage
     phone = Phone(srv).pair()
-    f = tmp_path / "home" / "phone-tls.pem"
+    f = tmp_path / "home" / "state" / "phone-tls.pem"
     text = f.read_text("ascii")
     assert "PRIVATE KEY" in text
     if os.name != "nt":
-        assert f.stat().st_mode & 0o777 == 0o600 and (tmp_path / "home" / "phone-devices.json").stat().st_mode & 0o777 == 0o600
+        assert f.stat().st_mode & 0o777 == 0o600 and (tmp_path / "home" / "state" / "phone-devices.json").stat().st_mode & 0o777 == 0o600
     body = text.split("-----")[2].strip().split("\n")[0]
     assert body not in json.dumps(srv.phone.status()) and "".join(capfd.readouterr()).find(body) < 0
     for name in ("phone-tls.pem", "phone-devices.json", ".phone-tls.pem.x1y2", ".phone-devices.json.x1y2"):
+        assert storage.secret_home_kind(f"state/{name}") == "always"
         assert storage.secret_home_kind(name) == "always"
-    assert not [p for p in (tmp_path / "home").iterdir() if p.name.startswith(".phone")]
-    assert phone.cookie.split(".")[1] not in (tmp_path / "home" / "phone-devices.json").read_text()
+    assert not [p for p in (tmp_path / "home").rglob(".phone*")]
+    assert phone.cookie.split(".")[1] not in (tmp_path / "home" / "state" / "phone-devices.json").read_text()
 
 
 def test_the_certificate_is_kept_until_the_address_changes_or_it_runs_out(tmp_path, monkeypatch):

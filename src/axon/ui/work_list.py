@@ -10,6 +10,7 @@ What has ended stays for a moment, so that one sees how it ended.
 """
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any, Callable
 
@@ -42,6 +43,7 @@ class WorkList:
         self.said = ""                      # what the last key did, for the notice row
         self._peek = MAIN                   # inline mode, while a turn runs: the row whose feed stands here instead
         self._console = console             # inline mode, at the prompt: opens a row in the console
+        self._noted: set[tuple[str, str]] = set()      # each row's state when it was last written down
 
     @property
     def viewing(self) -> str:
@@ -56,6 +58,11 @@ class WorkList:
             rows = task_rows(self.agent)
         except Exception:                 # changed by another thread while it was read: the next frame has it
             return []
+        states = {(t.id, t.status) for t in rows}
+        if states != self._noted:         # something started or ended: ~/.axon says so too (beside this thread, which draws)
+            from axon.session import guide
+            self._noted = states
+            threading.Thread(target=guide.note, args=(self.agent, rows), name="axon-guide", daemon=True).start()
         now, viewing = time.time(), self.viewing
         listed = [t for t in rows if getattr(t, "kind", "agent") != "schedule"
                   and (t.status in LIVE or t.id == viewing or now - ended_at(t) < KEEP_ENDED_S)]

@@ -141,7 +141,7 @@ def test_a_directory_drop_stays_a_path(home: Path, report: Path):
 def test_manifest_lists_what_was_kept(home: Path, report: Path):
     attachments.ingest_file(report)
     rows = attachments.list_session_attachments()
-    assert rows[0]["name"] == "Q3 report.pdf" and rows[0]["original"] == str(report)
+    assert rows[0]["name"] == "Q3 report.pdf" and rows[0]["came_from"] == str(report)
     assert rows[0]["sha256"] and Path(rows[0]["stored"]).exists()
 
 
@@ -217,10 +217,27 @@ def test_paste_reader_handles_a_million_lines_quickly():
     assert time.perf_counter() - start < 5
 
 
-def test_manifest_is_valid_json_lines(home: Path, report: Path):
+def test_index_is_readable_json_and_names_are_readable(home: Path, report: Path):
     att = attachments.ingest_file(report)
-    index = att.stored_path.parent / "index.jsonl"
-    assert json.loads(index.read_text().splitlines()[0])["name"] == "Q3 report.pdf"
+    index = att.stored_path.parent / "index.json"
+    entry = json.loads(index.read_text())[0]
+    assert entry["name"] == "Q3 report.pdf" and entry["file"] == "attachments/001-Q3 report.pdf"
+    assert entry["sent_with"] is None and entry["came_from"] == str(report)
+    assert index.stat().st_mode & 0o777 == 0o600 or os.name == "nt"
+
+
+def test_an_old_jsonl_index_is_turned_into_index_json(home: Path, report: Path):
+    folder = attachments.chat_folder()
+    stored = folder / "attachments" / "abc_Q3 report.pdf"
+    stored.write_bytes(b"x")
+    old = folder / "attachments" / "index.jsonl"
+    old.write_text(json.dumps({"ts": 1.0, "kind": "file", "index": 4, "name": "Q3 report.pdf", "stored": str(stored),
+                               "original": str(report), "size": 1, "sha256": "s", "mime": ""}) + "\n")
+    assert str(stored) in attachments.expand_file_chips("[File #4: Q3 report.pdf]")
+    assert not old.exists()
+    assert json.loads((folder / "attachments" / "index.json").read_text())[0]["file"] == "attachments/abc_Q3 report.pdf"
+    attachments.mark_sent("[File #4: Q3 report.pdf]", 2, "m")
+    assert "sent_with" not in attachments.load_index(folder)[0]        # nobody noted it then: left unsaid
 
 
 def test_files_command_lists_what_was_kept(home: Path, report: Path, capsys: pytest.CaptureFixture[str]):

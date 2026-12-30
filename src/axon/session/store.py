@@ -813,6 +813,7 @@ class SessionStore:
         else:
             self._meta_record("session_rename", data, session_id)
         _journal("rename", {"title": clean_title, "session": session_id or self.active_session_id}, self)
+        self._list_chats()
         return clean_title
 
     def tag_session(self, tag_name: str, session_id: str | None = None) -> str:
@@ -822,6 +823,12 @@ class SessionStore:
             clean_tag = ""
         self._meta_record("session_tag", {"tag": clean_tag}, session_id)
         return clean_tag
+
+    def _list_chats(self) -> None:
+        """The project's README lists the chats by name: a rename, delete or restore changes it."""
+        if not self._explicit_dir:
+            from axon.session.layout import refresh_project_readme
+            refresh_project_readme(self.workspace)
 
     def is_starred(self, session_id: str | None = None) -> bool:
         sid = session_id or self.active_session_id
@@ -1309,6 +1316,7 @@ class SessionStore:
             from axon.runtime.api import forget_session
             forget_session(session_id)
         _journal("delete", {"session": session_id, "title": title, "trash": str(dest), "files": len(moved)}, self)
+        self._list_chats()
         if session_id == self.active_session_id:
             self.open()
         return deleted
@@ -1396,6 +1404,7 @@ class SessionStore:
             except OSError:
                 pass
         _journal("restore", {"session": entry["id"], "from": str(d), "left_in_trash": len(left)}, self)
+        self._list_chats()
         return str(entry["id"])
 
     def delete_all_sessions(self, keep_active: bool = False) -> int:

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable
-from axon import untrusted
+from axon import storage, untrusted
 from axon.config import Settings
 from axon.agent import evidence
 from axon.agent.state import Conversation, FileState, TodoState, record_usage
@@ -65,6 +65,7 @@ from axon.providers.base import (
 )
 from axon.skills.manager import SkillManager
 from axon.hooks.manager import user_interrupted
+from axon.session import guide        # early: it notes when this process started
 from axon.session.checkpoint import CheckpointManager
 # The parts of Agent that live in their own modules. Names other modules and tests take from here are imported back.
 from axon.agent.run_state import RunState
@@ -728,7 +729,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             pass
         self._hook("TaskCreated", {"task_id": rec.id, "task_type": "background_turn", "task_subject": rec.prompt.strip().splitlines()[0][:200] if rec.prompt.strip() else "",
                                     "task_description": rec.prompt[:2000], "prompt": rec.prompt[:2000]})
-        self.journal("background", {"action": "start", "id": rec.id, "prompt": rec.prompt[:500]})
+        guide.note(self)
         self._bg_request.set()
         return rec
 
@@ -768,8 +769,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self._hook("TaskCompleted", {"task_id": rec.id, "task_type": "background_turn", "status": rec.status,
                                      "task_subject": rec.prompt.strip().splitlines()[0][:200] if rec.prompt.strip() else "",
                                      "last_assistant_message": str(getattr(result, "final_text", "") or "")[:4000]})
-        self.journal("background", {"action": "finish", "id": rec.id, "status": rec.status, "error": rec.error or "",
-                                    "elapsed_s": round(rec.ended_at - rec.started_at, 3)}, sync=True)
+        guide.note(self)
         self.notify(f"Background turn {rec.id} {rec.status}", "background_task")
 
     def run_turn_threaded(self, user_input: str, poll_s: float = 0.1, *, typed_text: str | None = None,
@@ -1278,8 +1278,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self._full_outputs: dict[str, str] = {}
         self._call_meta: dict[str, Any] = {}
         self._think_blocks: list[float] = []
+        by = self.__dict__.get("_turn_origin") or ("schedule" if self._model_written_prompt_flag() else "user")
         self.journal("turn_start", {"turn": trace.turn, "prompt": user_input, "model": self.settings.model,
-                                    "mode": self.settings.mode})
+                                    "mode": self.settings.mode,
+                                    "asked": (self._typed_text or user_input) if by == "user" else ""})   # the person's own words
         boost = self._apply_thinking_boost(user_input)
         turn_error: BaseException | None = None
         evidence.start_turn(self)
@@ -1325,6 +1327,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                     turn_record.save(self, end, user_input, result)
             except Exception:
                 pass
+            guide.note(self)
             if boost is not None:
                 try:
                     self.settings = self.settings.model_copy(update={"effort": boost[0], "thinking": boost[1]})
@@ -1494,7 +1497,8 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         self.message_queue.commit()
         self._emit(SteerEvent(count=len(texts), texts=_as_shown(items), iteration=iteration,
                               mode="interrupt", shown=self._steer_shown))
-        self.journal("steer", {"action": "interrupted", "texts": texts, "iteration": iteration, "kept_text": kept})
+        self.journal("steer", {"action": "interrupted", "texts": texts, "iteration": iteration, "kept_text": kept,
+                               "typed": [it.text for it in items if it.origin not in ("system", "schedule")]})
         try:
             for it in items:
                 if it.origin != "system":
@@ -1515,7 +1519,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         results = self._with_note(results, self._steer_note(items))
         self._emit(SteerEvent(count=len(texts), texts=_as_shown(items), iteration=iteration,
                               mode="next_step", shown=self._steer_shown))
-        self.journal("steer", {"action": "delivered", "texts": texts, "iteration": iteration})
+        said = [it.text for it in items if it.origin not in ("system", "schedule")]
+        self.journal("steer", {"action": "delivered", "texts": texts, "iteration": iteration, "typed": said})
+        if said:
+            guide.sent(self, "\n".join(said))
         try:
             for it in items:             # a steer_message record is shown as the person's words
                 if it.origin != "system":
@@ -1634,7 +1641,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         if limit is None:
             return text
         large_input.shrink_messages(self.conversation.messages, limit)
-        fitted, path = large_input.fit(text, limit)
+        fitted, path = large_input.fit(text, limit, upload=self.__dict__.get("_turn_from") == "user" and not self.is_subagent)
         full = large_input.estimate_tokens(text)
         if path is None and full < large_input.COST_NOTICE_TOKENS:
             return text
@@ -1728,12 +1735,15 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         if pending:
             user_input = f"{pending}\n\n{user_input}" if user_input.strip() else pending
         self.conversation.repair()
-        user_input = self._fit_large_input(user_input)
+        sid = str(getattr(self.session, "active_session_id", "") or "")        # uploads belong to this chat, whatever thread this is
+        with storage.for_session(self.settings.workspace, sid):
+            user_input = self._fit_large_input(user_input)
         # A subagent's prompt is written by the model: paths in it are files to read, not images to attach.
         # The same goes for a scheduled prompt.
         model_written = self.is_subagent or self.__dict__.pop("_model_written_prompt", False)
         from axon.tools.pdf_render import agent_vision
-        self.conversation.append_user(user_input, attach_images=not model_written, vision=agent_vision(self))
+        with storage.for_session(self.settings.workspace, sid):
+            self.conversation.append_user(user_input, attach_images=not model_written, vision=agent_vision(self))
         prompt_message = self.conversation.messages[-1]
         if skills_run:
             prompt_message["axon_skills"] = skills_run
@@ -1742,6 +1752,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         except Exception:                   # not saved (another process has the session, a full disk): not sent either
             self._drop_from(prompt_message)
             raise
+        if self._turn_from == "user" and not self.is_subagent:
+            content = prompt_message.get("content")
+            blocks = [b.get("text", "") for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+            guide.sent(self, "\n".join([typed or "", user_input, *blocks]))
         self.message_queue.commit()
         self._current_turn_prompt = user_input
         self._give_saved_notes(prompt_message, typed or raw_prompt)
@@ -2076,6 +2090,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
                         for tu in tool_uses
                     ]
 
+            guide.note(self, mid_turn=True)
             batch_stop = self._hook_stop
             if not cut_by:          # nothing ran, so there is no batch to report
                 calls = []

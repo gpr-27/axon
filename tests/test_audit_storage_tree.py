@@ -103,6 +103,33 @@ def test_startup_creates_layout_and_tightens(home):
     ws = home.parent / "ws"
     ws.mkdir()
     layout.startup(ws)
-    for d in ("logs", "cache", "state", "migrations"):
+    for d in ("logs", "cache", "state", "state/migrations"):
         assert (home / d).is_dir()
     assert (home / "README.md").is_file()
+
+
+def test_every_name_axon_writes_is_known():
+    """A new file in the Axon home must be listed in storage.py, or /storage tells the person it is not Axon's."""
+    import re
+    known = {*storage.HOME_ENTRIES, *storage.LEGACY_HOME_ENTRIES}
+    pattern = re.compile(r"""(?:axon_home\(\)\s*/\s*|(?:user_file|user_ext_dir|state_path|_user)\(\s*)["']([^"'{}]+)["']""")
+    found = {(m.group(1).split("/")[0], path.name) for path in Path(storage.__file__).parent.rglob("*.py")
+             for m in pattern.finditer(path.read_text(encoding="utf-8"))}
+    assert len({name for name, _ in found}) > 15
+    assert sorted(f for f in found if f[0] not in known) == []
+
+
+def test_tree_groups_and_names_the_chats(home):
+    import json
+    p = storage.project_dir(Path("/tmp/proj-x"))
+    chat = p / "sessions" / "session_1"
+    (chat / "children").mkdir(parents=True)
+    (chat / "session.jsonl").write_text(json.dumps({"type": "user_message", "data": {"content": "fix the build\x1b[2J"}}) + "\n")
+    for name in ("README.md", "web-events.jsonl", "agent_pins.json"):
+        (chat / name).write_text("x")
+    for name in (".env", "settings.json", "stray.txt"):
+        (home / name).write_text("{}")
+    text = storage.render_storage_tree()
+    assert text.index("Your settings") < text.index("Your chats") < text.index("Keys and sign-ins") < text.index("Everything else")
+    assert "sessions/session_1" in text and "Fix the build".lower() in text.lower() and "\x1b" not in text
+    assert storage.storage_tree()["projects"][0]["session_orphans"] == []

@@ -14,7 +14,8 @@ All state lives under one home directory (default ``~/.axon``, override with
       agent-memory/  plugin-data/  bin/  prompts/         subagent memory, plugin data, helpers, prompts
       logs/                                               axon.log, mcp-<server>.log
       cache/                                              regenerable scratch (reports, key checks)
-      state/                                              small remembered choices (read_state/write_state)
+      state/                                              small remembered choices (read_state/write_state) and Axon's own
+                                                          bookkeeping: sign-ins, paired phones, trusted folders (state_path)
       README.md                                           generated guide to this folder
       backup/<timestamp>/                                 originals kept by migrations
       projects/index.json                                 every project: path, name, last opened
@@ -668,11 +669,9 @@ HOME_ENTRIES: dict[str, str] = {
     "agent-memory": "subagent memory", "bin": "helper binaries", "history.jsonl": "every prompt typed",
     "pastes": "large pasted text from prompt history",
     "usage.jsonl": "every model call: tokens and cost", "logs": "axon and MCP logs",
-    "cache": "regenerable scratch data", "state": "small remembered choices",
-    "phone-devices.json": "paired phones (owner-only)", "phone-devices.json.lock": "lets one Axon at a time change the paired phones (empty)",
-    "phone-tls.pem": "key and certificate of phone access (owner-only)",
+    "cache": "regenerable scratch data", "state": "remembered choices and Axon's own bookkeeping: sign-ins, paired phones, trusted folders",
     "bug-reports": "saved bug reports", "backup": "originals kept by migrations",
-    "migrations": "migration markers", "projects": "per-project data",
+    "projects": "per-project data",
     "run": "what the running chats are doing, and messages not sent yet (axon.db)",
     "memory.db": "index of what Axon remembers", "memory.db-shm": "part of memory.db while Axon runs",
     "memory.db-wal": "part of memory.db while Axon runs", "memory.lock": "lets one Axon at a time change the memory (empty)",
@@ -683,6 +682,15 @@ HOME_ENTRIES: dict[str, str] = {
     "memory-backup": "memory notes as they were before the first import", "memory-history": "every change to the global memory",
     "exports": "/memory export files", "vault.json": "saved keys (owner-only)", "vault.enc": "saved keys, encrypted (owner-only)",
     "vault-backup": "earlier copies of the saved keys (owner-only)",
+    "vault-index.json": "names of the saved keys, no values",
+    "loop.md": "your default prompt for /loop",
+    "schedule": "scheduled tasks and their runs",
+    "batches": "batches of requests sent with /batch",
+    "evals": "results of axon eval",
+    "wt": "separate copies of your repository that subagents work in",
+    "usage-backups": "copies of usage.jsonl from before you cleared it",
+    "agents-history": "earlier versions of your subagents",
+    "browser_native_host.sh": "what Chrome starts to reach Axon (Chrome knows it by this path)",
 }
 LEGACY_HOME_ENTRIES: dict[str, str] = {
     "sessions": "legacy flat transcripts (moved into projects/ at startup)",
@@ -691,26 +699,59 @@ LEGACY_HOME_ENTRIES: dict[str, str] = {
     "debug": "legacy debug logs", "research": "legacy research notes",
     "traces": "legacy traces", "outputs": "legacy tool outputs", "checkpoints": "legacy checkpoints",
 }
+# Axon's own bookkeeping, kept in state/ so that the home folder holds what is yours. Older versions had it one level up.
+MOVED_TO_STATE = ("browser_token", "browser_workspace", "browser_shots", "browser_chats", "browser_recipes", "browser_profile.json",
+                  "browser_daemon.json", "browser_stopped", "dashboard-secret.json", "phone-devices.json", "phone-tls.pem",
+                  "mode-notice-shown", "trusted-folders.json", "migrations")
+LEGACY_HOME_ENTRIES.update(dict.fromkeys((*MOVED_TO_STATE, "phone-devices.json.lock"), "moves to state/"))
+# An older Axon that still ran during the move writes these in the old place again when somebody revokes a phone or signs
+# out everywhere there. That must count here too, so of these two the file written last is used.
+_LAST_WRITTEN_COUNTS = ("dashboard-secret.json", "phone-devices.json")
 PROJECT_ENTRIES: dict[str, str] = {
     "project.json": "name, workspace, git", "README.md": "generated guide", "tips.json": "cached tips",
     "activity.jsonl": "append-only journal", "sessions": "one folder per chat session",
     "memory": "auto memory", "plans": "plan-mode files", "trash": "deleted sessions (restorable)",
     "library": "every version of skills, agents, commands, memory",
+    "semindex": "search index of your code", "archived.json": "chats you archived in the app",
+    "traces": "legacy traces", "outputs": "legacy tool outputs", "checkpoints": "legacy checkpoints", "todos": "legacy todo lists",
+    "screen": "legacy terminal copies", "exports": "legacy /export files", "debug": "legacy debug logs",
+    "worktrees": "legacy copies of the repository that subagents worked in",
 }
 SESSION_ENTRIES: dict[str, str] = {
-    "session.jsonl": "full transcript", "subagents": "subagent transcripts and traces",
+    "session.jsonl": "the whole chat; Axon needs it to open the chat again", "subagents": "subagent transcripts and traces",
     "screen.log": "terminal copy", "trace.jsonl": "per-turn traces", "outputs": "full tool/shell outputs",
     "checkpoints": "file snapshots for /rewind", "scratch": "the model's temporary files", "images": "pasted images", "pastes": "large pastes",
-    "attachments": "files dropped into the prompt, with index.jsonl listing everything kept",
+    "attachments": "files you gave this chat; index.json lists every upload and the message it went with",
     "writer.lease": "which process is writing this session",
     "writer.lease.lock": "lets one process at a time take the writer lease (empty)",
     "todos.json": "todo list", "exports": "/export files", "debug.log": "--debug log",
     "legacy": "files kept by relayout when names clashed",
+    "README.md": "generated guide to this chat",
+    "chat.json": "the same facts as the guide, for programs",
+    "children": "commands of this chat that are still running, so they can be stopped after a crash",
+    "web-events.jsonl": "what the app showed, to show it again", "web-events-blobs": "large parts of web-events.jsonl",
+    "agent_pins.json": "which version of a subagent this chat uses",
+    "dropped": "tool results you took out of the conversation with /context",
 }
+# Headings of /storage, in the order of the home README. A name in none of them is listed under "Everything else".
+HOME_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Your settings", ("README.md", "settings.json", "settings.local.json", "config.toml", "keybindings.json", "statusline.py",
+                       "AXON.md", "rules", "agents", "commands", "skills", "plugins", "output-styles", "prompts", "mcp.json", "loop.md")),
+    ("Your chats", ("projects", "history.jsonl", "pastes", "trash", "usage.jsonl", "usage-backups", "files", "sessions")),
+    ("What ran in the background", ("logs", "run", "schedule", "batches", "wt", "evals")),
+    ("Keys and sign-ins", (".env", "mcp-auth.json", "vault.json", "vault.enc", "vault-index.json", "vault-backup", "encryption.salt",
+                           "browser_token", "dashboard-secret.json", "phone-devices.json", "phone-devices.json.lock", "phone-tls.pem",
+                           "browser_profile.json")),
+    ("Memory", ("memory", "memory.db", "memory.db-shm", "memory.db-wal", "memory.lock", "memory-trash", "memory-backup",
+                "memory-history", "agent-memory", "exports")),
+)
 # Every file Axon keeps a key, token or sign-in in, relative to the home folder. This is the only such list: the path
 # checks, the search tools, the sandbox and the file modes all read it, so add a new secret file here and nowhere else.
+# The names without state/ stay: an older version may still write them.
 SECRET_HOME_FILES = (".env", "mcp-auth.json", "settings.local.json", "browser_token", "dashboard-secret.json",
-                     "vault.json", "vault.enc", "browser_profile.json", "plugins/secrets.json", "phone-devices.json", "phone-tls.pem")
+                     "vault.json", "vault.enc", "browser_profile.json", "plugins/secrets.json", "phone-devices.json", "phone-tls.pem",
+                     "state/browser_token", "state/dashboard-secret.json", "state/browser_profile.json", "state/phone-devices.json",
+                     "state/phone-tls.pem")
 SECRET_HOME_DIRS = ("vault-backup",)
 # Settings the agent may need to read or change. They count as secret only while a key is written in them.
 KEYED_HOME_FILES = ("settings.json", "config.toml", "mcp.json")
@@ -743,7 +784,7 @@ def secret_home_kind(rel: str) -> str:
     if any(rel == d or rel.startswith(d + "/") for d in SECRET_HOME_DIRS):
         return "always"
     folder, _, name = rel.rpartition("/")
-    if not folder and name.startswith(tuple(f"{stem}." for stem in _SECRET_TMP_STEMS)):
+    if folder in ("", "state") and name.startswith(tuple(f"{stem}." for stem in _SECRET_TMP_STEMS)):
         return "always"
     for kind, files in (("always", SECRET_HOME_FILES), ("keyed", KEYED_HOME_FILES)):
         for f in files:
@@ -756,7 +797,7 @@ def secret_home_kind(rel: str) -> str:
 def secret_home_regexes() -> list[str]:
     """The always-secret names of :func:`secret_home_kind` as regular expressions relative to the home folder."""
     out = [re.escape(d) + "(/.*)?" for d in SECRET_HOME_DIRS]
-    out += [re.escape(stem) + r"\.[^/]*" for stem in _SECRET_TMP_STEMS]
+    out += ["(state/)?" + re.escape(stem) + r"\.[^/]*" for stem in _SECRET_TMP_STEMS]
     for f in SECRET_HOME_FILES:
         folder, _, base = f.rpartition("/")
         lead = re.escape(folder) + "/" if folder else ""
@@ -811,6 +852,47 @@ def holds_key(path: Path) -> bool:
 def state_dir() -> Path:
     """``~/.axon/state``: small remembered choices (last model, dismissed hints, ...)."""
     return ensure_dir(axon_home() / "state")
+
+
+def state_path(name: str) -> Path:
+    """``state/<name>`` for one of :data:`MOVED_TO_STATE`. What is still in the old place, the home folder itself, is moved
+    first with one rename, so it is never half there. When it cannot be moved, or a link is involved, the old path is
+    returned: nobody is signed out or asked for trust again because of the move. The new place wins when both exist."""
+    home = axon_home()
+    old, new = home / name, home / "state" / name
+    if (home / "state").is_symlink() or _is_home_or_above(home):     # AXON_HOME=~ : a "migrations" there may be yours
+        return old
+    if os.path.lexists(new):
+        with contextlib.suppress(OSError):
+            if name in _LAST_WRITTEN_COUNTS and old.is_file() and not old.is_symlink() and old.stat().st_mtime > new.stat().st_mtime:
+                os.replace(old, new)
+        return new
+    if old.is_symlink():
+        return old
+    state_dir()
+    if os.path.lexists(old):
+        try:
+            os.replace(old, new)
+        except OSError:
+            return new if os.path.lexists(new) else old     # another Axon was faster, or it stays where it is
+    return new
+
+
+def _drop_old_phone_lock() -> None:
+    """The empty lock file of the old place, once the phones have moved and nobody holds it."""
+    home = axon_home()
+    lock = home / "phone-devices.json.lock"
+    if os.path.lexists(home / "phone-devices.json") or not os.path.lexists(lock):
+        return
+    with contextlib.suppress(ImportError, OSError):
+        import fcntl
+        fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not os.fstat(fd).st_size:
+                lock.unlink()
+        finally:
+            os.close(fd)
 
 
 def read_state(name: str, default: Any = None) -> Any:
@@ -886,6 +968,7 @@ def secure_home() -> list[str]:
     _SECURED_HOMES.add(str(home))
     whole = not _is_home_or_above(home)        # AXON_HOME=~ : only our own files, not your home folder
     targets: list[tuple[Path, int]] = [(home, 0o700)] if whole else []
+    targets += [(home / "state", 0o700)] if whole else []
     targets += [(home / n, 0o600) for n in (*SECRET_HOME_FILES, *KEYED_HOME_FILES)]
     for p, mode in targets:
         try:
@@ -896,8 +979,7 @@ def secure_home() -> list[str]:
                 changed.append(str(p))
         except OSError:
             pass
-    marker = home / "migrations" / _PRIVATE_MARKER
-    if whole and home.is_dir() and not marker.exists():
+    if whole and home.is_dir() and not (marker := state_path("migrations") / _PRIVATE_MARKER).exists():
         try:
             changed += [p for p in _tighten_tree(home) if p not in changed]
             ensure_dir(marker.parent)
@@ -909,9 +991,13 @@ def secure_home() -> list[str]:
 
 
 def ensure_home_layout() -> None:
-    """Create the always-present folders (logs, cache, state) and tighten secret permissions."""
+    """Create the always-present folders (logs, cache, state), move bookkeeping of older versions into state/ and tighten
+    secret permissions."""
     for sub in ("logs", "cache", "state"):
         ensure_dir(axon_home() / sub)
+    for name in MOVED_TO_STATE:
+        state_path(name)
+    _drop_old_phone_lock()
     secure_home()
 
 
@@ -977,11 +1063,33 @@ def _session_orphans(sessions_root: Path) -> list[dict[str, Any]]:
     return orphans
 
 
+def chat_title(folder: Path) -> str:
+    """The title of the chat in a session folder, else its first prompt, as one printable line; "" when unreadable."""
+    from axon.session.activity import redact_text
+    from axon.session.store import _scan
+    try:
+        s = _scan(folder / SESSION_FILE, "")
+    except Exception:
+        return ""
+    line = " ".join(redact_text(s.custom_title or s.first_prompt).split())
+    return "".join(c for c in line if c.isprintable())[:60]
+
+
+_CHATS_SHOWN = 20
+
+
 def _project_row(project: Path) -> dict[str, Any]:
     size, files = _tree_size(project)
+    chats: list[tuple[float, Path]] = []
+    with contextlib.suppress(OSError):
+        for f in (project / "sessions").glob(f"[!_.]*/{SESSION_FILE}"):
+            chats.append((f.stat().st_mtime, f.parent))
+    chats.sort(reverse=True)
+    orphans = [dict(o, title=chat_title(project / "sessions" / o["session"])) for o in _session_orphans(project / "sessions")]
     return {"key": project.name, "path": str(project), "bytes": size, "files": files,
-            "entries": _entries(project, PROJECT_ENTRIES),
-            "session_orphans": _session_orphans(project / "sessions")}
+            "entries": _entries(project, PROJECT_ENTRIES), "session_orphans": orphans,
+            "chats": [{"id": d.name, "title": chat_title(d), "bytes": _tree_size(d)[0]} for _, d in chats[:_CHATS_SHOWN]],
+            "older_chats": max(0, len(chats) - _CHATS_SHOWN)}
 
 
 def _exposed_secrets(home: Path) -> list[str]:
@@ -1030,19 +1138,31 @@ def _entry_line(row: dict[str, Any], indent: str, width: int) -> str:
     return f"{indent}{name:<{width}} {_fmt_bytes(row['bytes']):>9}  {row['note']}{flag}"
 
 
+def _project_lines(project: dict[str, Any]) -> list[str]:
+    lines = [f"  projects/{project['key']}  ({_fmt_bytes(project['bytes'])}, {project['files']} files)"]
+    lines += [_entry_line(row, "    ", 20) for row in project["entries"]]
+    lines += [f"    sessions/{c['id']}  {_fmt_bytes(c['bytes'])}  {c['title']}".rstrip() for c in project["chats"]]
+    if project["older_chats"]:
+        lines.append(f"    and {project['older_chats']} older chats")
+    for row in project["session_orphans"]:
+        flag = _STATUS_FLAGS.get(row["status"], "")
+        title = f"  ({row['title']})" if row["title"] else ""
+        lines.append(f"    sessions/{row['session']}/{row['name']}  {_fmt_bytes(row['bytes'])}{flag}{title}")
+    return lines
+
+
 def render_storage_tree(tree: dict[str, Any] | None = None) -> str:
-    """Plain-text tree for ``/storage`` and ``/doctor``: sizes, notes and flags for orphans."""
+    """Plain text for ``/storage`` and ``/doctor``: what is in the Axon home, under the headings of its README."""
     t = tree if tree is not None else storage_tree()
     lines = [f"{t['home']}  ({_fmt_bytes(t['bytes'])})"]
-    for row in t["entries"]:
-        lines.append(_entry_line(row, "  ", 22))
-    for project in t["projects"]:
-        lines.append(f"  projects/{project['key']}  ({_fmt_bytes(project['bytes'])}, {project['files']} files)")
-        for row in project["entries"]:
-            lines.append(_entry_line(row, "    ", 20))
-        for row in project["session_orphans"]:
-            flag = _STATUS_FLAGS.get(row["status"], "")
-            lines.append(f"    sessions/{row['session']}/{row['name']}  {_fmt_bytes(row['bytes'])}{flag}")
+    group_of = {name: heading for heading, names in HOME_GROUPS for name in names}
+    for heading in (*(h for h, _ in HOME_GROUPS), "Everything else"):
+        body = [_entry_line(row, "  ", 22) for row in t["entries"] if group_of.get(row["name"], "Everything else") == heading]
+        if heading == "Your chats":
+            for project in t["projects"]:
+                body += _project_lines(project)
+        if body:
+            lines += ["", heading, *body]
     for path in t["exposed_secrets"]:
         lines.append(f"! {path} is readable by other users - run: chmod 600 {path}")
     return "\n".join(lines)
@@ -1199,6 +1319,6 @@ __all__ = [
     "project_subdir", "outputs_dir", "scratch_dir", "trash_dir", "activity_path", "save_full_output", "shell_log_path",
     "record_history", "storage_summary", "prune_old", "prune_on_startup",
     "HOME_ENTRIES", "LEGACY_HOME_ENTRIES", "PROJECT_ENTRIES", "SESSION_ENTRIES", "SECRET_HOME_FILES", "make_dirs", "private_opener",
-    "state_dir", "read_state", "write_state", "secure_home", "ensure_home_layout", "storage_tree",
+    "state_dir", "state_path", "MOVED_TO_STATE", "read_state", "write_state", "secure_home", "ensure_home_layout", "storage_tree",
     "render_storage_tree",
 ]

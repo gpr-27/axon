@@ -127,8 +127,9 @@ chip is shrunk separately so the text typed between them is sent in full.
 `attachments/` folder at the moment of the drop (a drop often names a temporary file), the prompt shows a
 `[File #N: name]` chip, and on submit the chip becomes a line giving the saved path, which the model reads
 with its file tools. Images go through `agent/images.py` instead. Credential and system files are refused,
-and a file over 2 GB is not copied: it is referenced where it is. `attachments/index.jsonl` lists everything
-kept, and `/files` (alias `/attachments`) prints it with the saved paths. A drop is recognised from a
+and a file over 2 GB is not copied: it is referenced where it is. `attachments/index.json` lists everything
+the person gave (pictures, files, large pastes, `@file` mentions), with where it came from and which message
+carried it, and `/files` (alias `/attachments`) prints it with the saved paths. A drop is recognised from a
 bracketed paste, or, in terminals without one, from a burst of keys that is nothing but existing file paths
 outside the workspace.
 

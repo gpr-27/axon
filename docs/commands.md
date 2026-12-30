@@ -1111,7 +1111,7 @@ Tasks run only while Axon is open (this terminal or the app).
 | `/status` |  | Version, model, mode, trace, session, cost, storage |
 | `/statusbar` |  | Show the live status bar, or toggle it |
 | `/statusline` |  | Custom status line command under the prompt |
-| `/storage` |  | Show everything Axon stores in ~/.axon, with sizes and leftovers |
+| `/storage` |  | Show everything Axon stores in ~/.axon under the headings of its README, with sizes, chat titles and leftovers |
 | `/suggestions` |  | Show a guess of your next message as ghost text in the empty prompt (Tab accepts it) |
 | `/terminal-setup` |  | Set up Shift+Enter for newlines in your terminal |
 | `/theme` |  | Colour theme: auto \| axon \| axon-light \| dark \| light \| high-contrast \| mono |
@@ -1671,7 +1671,7 @@ The reference above is generated from the code. These notes cover behaviour it d
   `ExitPlanMode`, and nothing is edited or run until you approve.
 
 **Files.** Files dropped into the prompt are copied into the session at drop time; `/files` (alias `/attachments`)
-lists them with the saved paths. See [architecture](architecture.md#large-input-and-attachments).
+lists them, pictures, large pastes and `@file` mentions too, with the saved paths. See [architecture](architecture.md#large-input-and-attachments).
 
 **Safety.** `/sandbox [on|off|status]` runs Bash under an OS sandbox. The always-on shell guard reads command text
 only and cannot see what a script does, so the sandbox is the stronger control; see

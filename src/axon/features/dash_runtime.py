@@ -2251,7 +2251,7 @@ class Attachments:
             n = self.counter
         tokens = large_input.estimate_tokens(text)
         lines = text.count("\n") + 1
-        path = large_input.save_full_text(text)
+        path = large_input.save_full_text(text, upload=True)
         chip = f"[Pasted text #{n}: {lines:,} lines, ~{tokens:,} tokens]"
         with self.lock:
             self.pastes[chip] = {"text": text, "path": str(path) if path else "", "lines": lines, "tokens": tokens}

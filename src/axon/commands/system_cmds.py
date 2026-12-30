@@ -153,7 +153,7 @@ def handle_status(agent: Any, arg: str) -> CommandResult:
     return CommandResult(handled=True)
 
 
-@command("storage", category=CAT, description="Show everything Axon stores in ~/.axon, with sizes and leftovers")
+@command("storage", category=CAT, description="Show what Axon keeps in ~/.axon, grouped, with sizes and chat titles")
 def handle_storage(agent: Any, arg: str = "") -> CommandResult:
     from axon.storage import render_storage_tree
     print()

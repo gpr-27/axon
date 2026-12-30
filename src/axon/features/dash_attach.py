@@ -128,6 +128,8 @@ def attach_paths(ws: Path, extra: list[Path], raw_paths: Any) -> list[dict[str, 
             with _lock:
                 _refs[chip] = {"abs": str(p)}
                 _bounded(_refs)
+            from axon.agent.attachments import keep
+            keep("mention", "", rel, came_from=str(p), size=size, chip=chip)
             item = {"kind": "pdf" if ext == ".pdf" else "ref", "chip": chip, "name": name, "path": rel, "size": size}
             if ext != ".pdf" and size <= INLINE_BYTES:
                 from axon.agent.attachments import secret_labels
