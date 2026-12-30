@@ -4,7 +4,7 @@ Phone access is HTTPS or nothing. The key and the certificate are made with the 
 path (never looked up through PATH), or with the ``cryptography`` package when that happens to be installed. With
 neither, :class:`TLSUnavailable` says so and phone access stays off; there is no fallback to HTTP.
 
-Both live in one file, ``AXON_HOME/phone-tls.pem`` (0600), written in one step, so two dashboards that start together
+Both live in one file, ``AXON_HOME/state/phone-tls.pem`` (0600), written in one step, so two dashboards that start together
 never end up with one's key and the other's certificate. Its first line says what the certificate is for. Nothing
 here prints or logs the key.
 
@@ -56,7 +56,7 @@ class Certificate:
 
 def cert_path() -> Path:
     from axon import storage
-    return storage.axon_home() / "phone-tls.pem"
+    return storage.state_path("phone-tls.pem")
 
 
 def openssl_path() -> str:

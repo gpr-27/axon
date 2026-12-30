@@ -22,7 +22,9 @@ from axon.tools import search
 FAKE = "madeup-value-0123456789"
 ALWAYS = [*storage.SECRET_HOME_FILES, *(f"{d}/20260101-000000/.env" for d in storage.SECRET_HOME_DIRS)]
 COPIES = [".env.x1y2", "..env.ab.tmp", ".vault.json.ab.tmp", "mcp-auth.json.tmp", ".dash-secret.ab", "browser_token.12.ab.tmp",
-          "browser_profile.tmp", "plugins/.secrets.json.ab.tmp"]
+          "browser_profile.tmp", "plugins/.secrets.json.ab.tmp",
+          "state/browser_token.12.ab.tmp", "state/.dash-secret.ab", "state/browser_profile.tmp", "state/.phone-tls.pem.ab",
+          "state/.phone-devices.json.ab"]
 KEYED = {
     "settings.json": json.dumps({"env": {"OPENAI_API_KEY": FAKE}}),
     "config.toml": f'model = "x"\napi_key = "{FAKE}"\n',
@@ -93,8 +95,21 @@ def test_every_tool_is_refused_in_bypass_mode(home, ws, rel):
 
 
 def test_a_secret_that_does_not_exist_yet_is_refused_too(home, ws):
-    (home / "browser_token").unlink()
-    assert outcome(ws, "Write", {"file_path": str(home / "browser_token"), "content": "x"}) == "deny"
+    for rel in ("browser_token", "state/browser_token"):
+        (home / rel).unlink()
+        assert outcome(ws, "Write", {"file_path": str(home / rel), "content": "x"}) == "deny"
+
+
+@pytest.mark.parametrize("mode", ["default", "acceptEdits", "plan", "bypass"])
+def test_the_trust_list_is_guarded_the_same_in_its_new_place(home, ws, mode):
+    old, new = home / "trusted-folders.json", home / "state" / "trusted-folders.json"
+    put(old, "{}")
+    put(new, "{}")
+    for name, args in (("Read", {}), ("Write", {"content": "x"}), ("Edit", {"old_string": "{", "new_string": "["})):
+        assert outcome(ws, name, {"file_path": str(new), **args}, mode) == outcome(ws, name, {"file_path": str(old), **args}, mode), name
+    for cmd in ("cp x '{}'", "echo x > '{}'", "ln -sf x '{}'"):
+        assert outcome(ws, "Bash", {"command": cmd.format(new)}, mode) == outcome(ws, "Bash", {"command": cmd.format(old)}, mode), cmd
+    assert paths.protected_write(new) == paths.protected_write(old)
 
 
 @pytest.mark.parametrize("rel", ORDINARY)
@@ -139,12 +154,22 @@ def test_links_to_and_from_a_secret(home, ws, tmp_path):
         assert outcome(ws, "Read", {"file_path": str(p)}) == "deny", p
     for cmd in ("cat link", "cat hard", "cat dir/browser_token"):
         assert outcome(ws, "Bash", {"command": cmd}) == "deny", cmd
+    (ws / "link2").symlink_to(home / "state" / "browser_token")
+    os.link(home / "state" / "browser_token", ws / "hard2")
+    for p in (ws / "link2", ws / "hard2", ws / "dir" / "state" / "browser_token"):
+        assert outcome(ws, "Read", {"file_path": str(p)}) == "deny", p
+        assert outcome(ws, "Grep", {"pattern": "x", "path": str(p)}) == "deny", p
+    for cmd in ("cat link2", "cat hard2", "cat dir/state/browser_token", "cp link2 x", "ln hard2 x"):
+        assert outcome(ws, "Bash", {"command": cmd}) == "deny", cmd
 
 
 @pytest.mark.parametrize("cmd", [
     "cat $AXON_HOME/browser_token", "cat < $AXON_HOME/vault.json", "cd $AXON_HOME; cat browser_token", "cat $AXON_HOME/browser_t*",
     "cat $AXON_HOME/{x,browser_token}", "bash -c 'cat $AXON_HOME/browser_token'", "rg KEY $AXON_HOME", "cp -r $AXON_HOME x",
     "grep -r KEY $AXON_HOME", "ln -s $AXON_HOME x", "mv $AXON_HOME x", "cat $(echo ~)/.axon/browser_token",
+    "cat $AXON_HOME/state/browser_token", "cd $AXON_HOME/state; cat browser_token", "cat $AXON_HOME/state/*", "rg KEY $AXON_HOME/state",
+    "grep -r KEY $AXON_HOME/state", "cp -r $AXON_HOME/state x", "cp $AXON_HOME/state/browser_token x", "ln $AXON_HOME/state/browser_token x",
+    "cat $(echo ~)/.axon/state/browser_token",
 ])
 def test_shell_commands_that_name_a_secret(home, ws, cmd):
     assert outcome(ws, "Bash", {"command": cmd}) == "deny", cmd
@@ -186,7 +211,9 @@ def test_sandbox_holds_when_the_axon_home_is_in_a_writable_folder(home, ws):
     # tmp_path is inside the temp dir, which the sandbox lets commands write to
     s = SimpleNamespace(sandbox_enabled=True, workspace=ws, additional_dirs=[], sandbox_allow_network=False)
     for cmd in (f"mv '{home}' moved; cat moved/browser_token", f"mv '{home.parent}' moved; cat moved/{home.name}/browser_token",
-                f"ln '{home}/browser_token' x; cat x", f"cp '{home}/browser_token' x; cat x", f"ln -s '{home}' d; cat d/browser_token"):
+                f"ln '{home}/browser_token' x; cat x", f"cp '{home}/browser_token' x; cat x", f"ln -s '{home}' d; cat d/browser_token",
+                f"ln '{home}/state/browser_token' y; cat y", f"cp '{home}/state/browser_token' y; cat y",
+                f"mv '{home}/state' s; cat s/browser_token", f"ln -s '{home}/state' e; cat e/browser_token"):
         assert FAKE not in boxed(s, cmd, ws).stdout, cmd
     assert (home / "browser_token").is_file()
 

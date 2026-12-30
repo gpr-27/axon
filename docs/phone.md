@@ -53,7 +53,7 @@ chat, until it is sent or deleted. Back closes the open menu, dialog or panel be
 The key and a self-signed certificate are made on this computer with the system's `openssl`, started by its full path, or with the
 `cryptography` package if it happens to be installed. If neither works, phone access stays off and says why.
 
-- One file, `AXON_HOME/phone-tls.pem`, readable by you only. The key is never printed, logged or served, and Axon's own tools refuse to read it.
+- One file, `AXON_HOME/state/phone-tls.pem`, readable by you only. The key is never printed, logged or served, and Axon's own tools refuse to read it.
 - It names the LAN address and is valid for 397 days, because Apple devices refuse much longer ones.
 - It is made again when it has less than 30 days left, when the file could have been read by others, or when the computer
   gets an address it does not name. It keeps the five addresses used last, so going between home and office does not change it each time.
@@ -73,7 +73,7 @@ gets a plain message and no data.
 
 ### Credentials
 
-Each phone has its own record in `AXON_HOME/phone-devices.json` (readable by you only): id, name, SHA-256 of its secret, rights, when
+Each phone has its own record in `AXON_HOME/state/phone-devices.json` (readable by you only): id, name, SHA-256 of its secret, rights, when
 it was paired and last seen. The secret is only in the phone's cookie (`__Host-`, `Secure`, `HttpOnly`, `SameSite=Strict`) and is compared in constant time.
 
 Every API request also needs a **page key**, which the page keeps in its own storage and sends as `X-Axon-Key` (streams and pictures: `?k=`).

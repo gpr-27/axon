@@ -140,7 +140,7 @@ def panel_disallowed() -> list[str]:
 
 def profile_path() -> Path:
     from axon import storage
-    return storage.axon_home() / "browser_profile.json"
+    return storage.state_path("browser_profile.json")
 
 
 _VAULT_ACCOUNT = "browser-profile"
@@ -207,7 +207,7 @@ MAX_IMAGE_BYTES = 3 * 1024 * 1024
 
 def chats_dir() -> Path:
     from axon import storage
-    return storage.axon_home() / "browser_chats"
+    return storage.state_path("browser_chats")
 
 
 def chat_path(chat_id: str) -> Path | None:
@@ -859,7 +859,7 @@ def _save_shot(raw: str) -> tuple[Path, dict[str, Any]]:
     except (ValueError, KeyError, TypeError):
         raise ToolError("the extension returned an invalid screenshot")
     from axon import storage
-    d = storage.axon_home() / "browser_shots"
+    d = storage.state_path("browser_shots")
     d.mkdir(parents=True, exist_ok=True)
     for old in sorted(d.glob("*.png"))[:-20]:  # keep the 20 newest
         old.unlink(missing_ok=True)
@@ -1403,7 +1403,7 @@ class BrowserUploadTool(_BrowserTool):
 
 def recipes_dir() -> Path:
     from axon import storage
-    return storage.axon_home() / "browser_recipes"
+    return storage.state_path("browser_recipes")
 
 
 class BrowserRecipeTool(Tool):
@@ -2427,8 +2427,10 @@ def panel_defaults(workspace: Path | None = None, model: str | None = None, mode
     """Options for the side panel's agent: a browser assistant, no file/shell/git tools."""
     from axon import storage
     from axon.features.sdk import AxonOptions
-    ws = workspace or storage.axon_home() / "browser_workspace"
+    ws = workspace or storage.state_path("browser_workspace")
     ws.mkdir(parents=True, exist_ok=True)
+    if workspace is None:
+        _follow_workspace(ws)
     enable()
     return AxonOptions(workspace=ws, model=model, mode=mode, system_prompt=PERSONA + GUIDANCE,
                        allowed_tools=[t.name for t in (c() for c in BROWSER_TOOLS)],
@@ -2436,6 +2438,21 @@ def panel_defaults(workspace: Path | None = None, model: str | None = None, mode
                        # Keep a browser chat lean: old page reads/screenshots become stubs, and the usual compaction
                        # ladder starts at ~38k tokens instead of ~750k (a browser task never needs more than that).
                        settings_overrides={"prune_observations": True, "context_limit": 64_000, "compact_at": 0.6})
+
+
+def _follow_workspace(ws: Path) -> None:
+    """Chats are kept by the folder they ran in. Those of the workspace's old place come along, so they can be reopened."""
+    from axon import storage
+    from axon.session import projects
+    old = str((storage.axon_home() / "browser_workspace").resolve())
+    if ws.name != "browser_workspace" or str(ws.resolve()) == old:
+        return
+    try:
+        for row in projects.gone_projects():
+            if row["workspace"] == old:
+                projects.attach(row, ws)
+    except Exception:
+        pass        # a chat open elsewhere, or a disk problem: they stay where they are, tried again at the next start
 
 
 def make_server(host: str = "127.0.0.1", port: int = DEFAULT_PORT, token: str | None = None,
@@ -2718,7 +2735,7 @@ except (ImportError, AttributeError):
 
 def daemon_file() -> Path:
     from axon import storage
-    return storage.axon_home() / "browser_daemon.json"
+    return storage.state_path("browser_daemon.json")
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -2738,12 +2755,12 @@ def _write_private(path: Path, text: str) -> None:
 def stopped_file() -> Path:
     """There after `axon browser stop`, until the person asks for Axon in Chrome again. A crash or a reboot leaves none."""
     from axon import storage
-    return storage.axon_home() / "browser_stopped"
+    return storage.state_path("browser_stopped")
 
 
 def token_file() -> Path:
     from axon import storage
-    return storage.axon_home() / "browser_token"
+    return storage.state_path("browser_token")
 
 
 def saved_token() -> str:

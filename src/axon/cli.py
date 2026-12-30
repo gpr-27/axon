@@ -1778,7 +1778,7 @@ def _first_run_mode_notice(agent: Any) -> None:
     from axon.ui.theme import RST, SLATE, WHITE, shorten_path, term_width
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return
-    marker = storage.axon_home() / "mode-notice-shown"
+    marker = storage.state_path("mode-notice-shown")
     if marker.exists():
         return
     mode = agent.settings.mode

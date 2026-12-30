@@ -308,7 +308,7 @@ def axon_secret_files(home: Path) -> list[Path]:
     found = [home / n for n in (*storage.SECRET_HOME_FILES, *storage.SECRET_HOME_DIRS)]
     found += [home / n for n in storage.KEYED_HOME_FILES if storage.holds_key(home / n)]
     folds = folds_case(home)
-    for folder in ("", "plugins"):
+    for folder in ("", "plugins", "state"):
         try:
             names = os.listdir(home / folder)
         except OSError:

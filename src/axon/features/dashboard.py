@@ -1093,7 +1093,7 @@ def _slim(ev: dict[str, Any]) -> dict[str, Any] | None:
 class SignIns:
     """Who may use the page on this computer: login links that work once, and signed cookies that end when unused.
 
-    A cookie is the time it was issued and a signature over it. The key is in AXON_HOME/dashboard-secret.json (0600), so
+    A cookie is the time it was issued and a signature over it. The key is in AXON_HOME/state/dashboard-secret.json (0600), so
     a restart signs nobody out and all of a person's dashboards accept the same browsers. A new key signs everyone out,
     in every running dashboard: each looks at the file again when it changed. Links are kept in memory only."""
     LINK_S = 600.0                # a login link nobody opened stops working after this
@@ -1102,7 +1102,7 @@ class SignIns:
 
     def __init__(self) -> None:
         from axon import storage
-        self.path = storage.axon_home() / "dashboard-secret.json"
+        self.path = storage.state_path("dashboard-secret.json")
         self.lock = threading.RLock()
         self.links: dict[str, float] = {}                  # token -> when it stops working
         self._key = ""

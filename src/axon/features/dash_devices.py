@@ -1,6 +1,6 @@
 """Paired phones: one record and one secret per device, and the steps that make one.
 
-``AXON_HOME/phone-devices.json`` (0600) holds, for every phone: its id, name, the SHA-256 of its secret, what it may do,
+``AXON_HOME/state/phone-devices.json`` (0600) holds, for every phone: its id, name, the SHA-256 of its secret, what it may do,
 when it was paired and when it was last seen. The secret itself exists only on the phone, in a cookie. Every check
 reads the file again when it changed, so a phone revoked in one Axon is out in all of them.
 
@@ -76,7 +76,7 @@ def _sha(secret: str) -> str:
 class DeviceStore:
     def __init__(self, signins: Any) -> None:
         from axon import storage
-        self.path = storage.axon_home() / "phone-devices.json"
+        self.path = storage.state_path("phone-devices.json")
         self.signins = signins
         self.lock = threading.RLock()
         self._devices: dict[str, Device] = {}

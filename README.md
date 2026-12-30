@@ -693,6 +693,7 @@ every file, and `/project` (alias `/where`) shows which project you opened and w
   history.jsonl                                       prompt history (all projects)
   usage.jsonl                                         every LLM call: tokens + cost
   logs/  cache/                                       logs and scratch data
+  state/                                              Axon's own bookkeeping: sign-ins, paired phones, trusted folders
   backup/<timestamp>/                                 originals kept by migrations
   projects/index.json                                 every project: path, last opened, size
   projects/<project-key>/

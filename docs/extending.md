@@ -397,7 +397,7 @@ runs commands. The first time you open a folder in a terminal, Axon lists what i
 settings apply; hooks in it still need trust. Text a project gives to the model, such as `AXON.md` and skill instructions,
 is not part of this: it is read in every folder.
 
-The answer is stored in `~/.axon/trusted-folders.json` for the real path of the folder, with a hash of the list. When the
+The answer is stored in `~/.axon/state/trusted-folders.json` for the real path of the folder, with a hash of the list. When the
 list changes (a `git pull` adds a hook or an allow rule), the folder is untrusted again and Axon asks about the new list. A
 no is remembered the same way. Rules that Axon writes for you ("always allow") do not change your answer. Folders you
 trusted in an older version stay trusted.

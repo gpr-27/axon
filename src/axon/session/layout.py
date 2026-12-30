@@ -304,7 +304,7 @@ here (or under `AXON_HOME`). Nothing is deleted automatically.
 | `cache/` | regenerable scratch data (reports, key checks); safe to delete |
 | `state/<name>.json` | small remembered choices |
 | `encryption.salt` | salt for encrypting chat text, made only when `AXON_SESSION_PASSPHRASE` is set; keep it with your backups |
-| `phone-devices.json`, `phone-devices.json.lock`, `phone-tls.pem` | phone access: paired phones and the server's key and certificate (owner-only); the empty lock file lets one Axon at a time change the list |
+| `state/phone-devices.json`, `state/phone-devices.json.lock`, `state/phone-tls.pem` | phone access: paired phones and the server's key and certificate (owner-only); the empty lock file lets one Axon at a time change the list |
 | `memory.db`, `memory.db-shm`, `memory.db-wal`, `memory.lock` | index of what Axon remembers; the empty lock file lets one Axon at a time change it |
 | `files/` | list of files uploaded to a provider |
 | `bug-reports/` | saved bug reports |
@@ -318,12 +318,12 @@ here (or under `AXON_HOME`). Nothing is deleted automatically.
 | `schedule/`, `batches/`, `evals/` | scheduled tasks, `/batch` requests and `axon eval` results |
 | `wt/` | separate copies of your repository that subagents work in |
 | `usage-backups/`, `agents-history/` | copies of `usage.jsonl` from before you cleared it; earlier versions of your subagents |
-| `trusted-folders.json`, `mode-notice-shown` | folders you said you trust; that a note was shown |
-| `dashboard-secret.json`, `browser_token` | sign-ins of the app in the browser and of the Chrome extension (owner-only) |
-| `browser_profile.json` | your details for filling in web forms (owner-only) |
-| `browser_workspace/`, `browser_shots/`, `browser_chats/`, `browser_recipes/` | what browser tasks work on and save |
-| `browser_daemon.json`, `browser_stopped`, `browser_native_host.sh` | the running browser bridge, that you stopped it, and what Chrome starts |
-| `backup/<timestamp>/` | originals kept by migrations (never deleted); `migrations/` holds the done-markers |
+| `state/trusted-folders.json`, `state/mode-notice-shown` | folders you said you trust; that a note was shown |
+| `state/dashboard-secret.json`, `state/browser_token` | sign-ins of the app in the browser and of the Chrome extension (owner-only) |
+| `state/browser_profile.json` | your details for filling in web forms (owner-only) |
+| `state/browser_workspace/`, `state/browser_shots/`, `state/browser_chats/`, `state/browser_recipes/` | what browser tasks work on and save |
+| `state/browser_daemon.json`, `state/browser_stopped`, `browser_native_host.sh` | the running browser bridge, that you stopped it, and what Chrome starts |
+| `backup/<timestamp>/` | originals kept by migrations (never deleted); `state/migrations/` holds the done-markers |
 | `projects/index.json` | all projects: name, path, last opened, sessions, size (`axon projects`) |
 
 ## Per project: `projects/<project-key>/`
@@ -467,10 +467,10 @@ def migrate_legacy_sessions(*, force: bool = False) -> dict[str, Any]:
 
     Per file: copy to a temp file next to the destination, verify the sha256, rename into place,
     then move the original into ``~/.axon/backup/<stamp>/sessions/``. Unknown owners go to
-    ``projects/_unsorted/``. Guarded by ``~/.axon/migrations/legacy-sessions-v1.done``; safe to
+    ``projects/_unsorted/``. Guarded by ``~/.axon/state/migrations/legacy-sessions-v1.done``; safe to
     re-run (already-migrated files are no longer in the legacy folder). Returns the report dict."""
     home = storage.axon_home()
-    marker = home / "migrations" / MIGRATION_MARKER
+    marker = storage.state_path("migrations") / MIGRATION_MARKER
     report: dict[str, Any] = {"ran": False, "moved": [], "errors": [], "report": "", "backup": ""}
     if marker.exists() and not force:
         return report
@@ -591,7 +591,7 @@ def migrate_legacy_root_dirs(*, force: bool = False) -> dict[str, Any]:
     ``projects/_unsorted/sessions/_unattached/<name>/``: copy, verify the sha256, then move the
     original to ``backup/<stamp>/legacy-root/``. Nothing is overwritten or deleted; re-running is safe."""
     home = storage.axon_home()
-    marker = home / "migrations" / LEGACY_ROOT_MARKER
+    marker = storage.state_path("migrations") / LEGACY_ROOT_MARKER
     report: dict[str, Any] = {"ran": False, "moved": [], "errors": []}
     if marker.exists() and not force:
         return report

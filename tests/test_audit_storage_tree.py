@@ -103,7 +103,7 @@ def test_startup_creates_layout_and_tightens(home):
     ws = home.parent / "ws"
     ws.mkdir()
     layout.startup(ws)
-    for d in ("logs", "cache", "state", "migrations"):
+    for d in ("logs", "cache", "state", "state/migrations"):
         assert (home / d).is_dir()
     assert (home / "README.md").is_file()
 

@@ -129,7 +129,7 @@ def test_migration_copies_verifies_and_backs_up(tmp_path: Path, isolate_user_hom
     assert not list((home / "sessions").glob("*.jsonl"))
     report = Path(rep["report"]).read_text(encoding="utf-8")
     assert "session_a.jsonl" in report and "prefer-concise.md" in report
-    assert (home / "migrations" / layout.MIGRATION_MARKER).exists()
+    assert (home / "state" / "migrations" / layout.MIGRATION_MARKER).exists()
     mig = activity.read(repo, kinds=["migration"])
     assert {Path(e["data"]["from"]).name for e in mig} == {"session_a.jsonl", "session_a_sub_1.jsonl",
                                                           "session_a.traces.jsonl", "session_c.jsonl"}

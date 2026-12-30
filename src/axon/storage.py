@@ -14,7 +14,8 @@ All state lives under one home directory (default ``~/.axon``, override with
       agent-memory/  plugin-data/  bin/  prompts/         subagent memory, plugin data, helpers, prompts
       logs/                                               axon.log, mcp-<server>.log
       cache/                                              regenerable scratch (reports, key checks)
-      state/                                              small remembered choices (read_state/write_state)
+      state/                                              small remembered choices (read_state/write_state) and Axon's own
+                                                          bookkeeping: sign-ins, paired phones, trusted folders (state_path)
       README.md                                           generated guide to this folder
       backup/<timestamp>/                                 originals kept by migrations
       projects/index.json                                 every project: path, name, last opened
@@ -667,11 +668,9 @@ HOME_ENTRIES: dict[str, str] = {
     "agent-memory": "subagent memory", "bin": "helper binaries", "history.jsonl": "every prompt typed",
     "pastes": "large pasted text from prompt history",
     "usage.jsonl": "every model call: tokens and cost", "logs": "axon and MCP logs",
-    "cache": "regenerable scratch data", "state": "small remembered choices",
-    "phone-devices.json": "paired phones (owner-only)", "phone-devices.json.lock": "lets one Axon at a time change the paired phones (empty)",
-    "phone-tls.pem": "key and certificate of phone access (owner-only)",
+    "cache": "regenerable scratch data", "state": "remembered choices and Axon's own bookkeeping: sign-ins, paired phones, trusted folders",
     "bug-reports": "saved bug reports", "backup": "originals kept by migrations",
-    "migrations": "migration markers", "projects": "per-project data",
+    "projects": "per-project data",
     "run": "what the running chats are doing, and messages not sent yet (axon.db)",
     "memory.db": "index of what Axon remembers", "memory.db-shm": "part of memory.db while Axon runs",
     "memory.db-wal": "part of memory.db while Axon runs", "memory.lock": "lets one Axon at a time change the memory (empty)",
@@ -690,14 +689,6 @@ HOME_ENTRIES: dict[str, str] = {
     "wt": "separate copies of your repository that subagents work in",
     "usage-backups": "copies of usage.jsonl from before you cleared it",
     "agents-history": "earlier versions of your subagents",
-    "trusted-folders.json": "folders you said you trust",
-    "mode-notice-shown": "that the note about permission modes was shown",
-    "dashboard-secret.json": "sign-in of the app in the browser (owner-only)",
-    "browser_token": "sign-in between Axon and its Chrome extension (owner-only)",
-    "browser_profile.json": "your name and details for filling in web forms (owner-only)",
-    "browser_workspace": "the folder browser tasks work in", "browser_shots": "screenshots from browser tasks",
-    "browser_chats": "chats of the Chrome side panel", "browser_recipes": "saved browser tasks",
-    "browser_daemon.json": "where the running browser bridge listens", "browser_stopped": "that you stopped the browser bridge",
     "browser_native_host.sh": "what Chrome starts to reach Axon (Chrome knows it by this path)",
 }
 LEGACY_HOME_ENTRIES: dict[str, str] = {
@@ -707,6 +698,11 @@ LEGACY_HOME_ENTRIES: dict[str, str] = {
     "debug": "legacy debug logs", "research": "legacy research notes",
     "traces": "legacy traces", "outputs": "legacy tool outputs", "checkpoints": "legacy checkpoints",
 }
+# Axon's own bookkeeping, kept in state/ so that the home folder holds what is yours. Older versions had it one level up.
+MOVED_TO_STATE = ("browser_token", "browser_workspace", "browser_shots", "browser_chats", "browser_recipes", "browser_profile.json",
+                  "browser_daemon.json", "browser_stopped", "dashboard-secret.json", "phone-devices.json", "phone-tls.pem",
+                  "mode-notice-shown", "trusted-folders.json", "migrations")
+LEGACY_HOME_ENTRIES.update(dict.fromkeys((*MOVED_TO_STATE, "phone-devices.json.lock"), "moves to state/"))
 PROJECT_ENTRIES: dict[str, str] = {
     "project.json": "name, workspace, git", "README.md": "generated guide", "tips.json": "cached tips",
     "activity.jsonl": "append-only journal", "sessions": "one folder per chat session",
@@ -746,8 +742,11 @@ HOME_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 # Every file Axon keeps a key, token or sign-in in, relative to the home folder. This is the only such list: the path
 # checks, the search tools, the sandbox and the file modes all read it, so add a new secret file here and nowhere else.
+# The names without state/ stay: an older version may still write them.
 SECRET_HOME_FILES = (".env", "mcp-auth.json", "settings.local.json", "browser_token", "dashboard-secret.json",
-                     "vault.json", "vault.enc", "browser_profile.json", "plugins/secrets.json", "phone-devices.json", "phone-tls.pem")
+                     "vault.json", "vault.enc", "browser_profile.json", "plugins/secrets.json", "phone-devices.json", "phone-tls.pem",
+                     "state/browser_token", "state/dashboard-secret.json", "state/browser_profile.json", "state/phone-devices.json",
+                     "state/phone-tls.pem")
 SECRET_HOME_DIRS = ("vault-backup",)
 # Settings the agent may need to read or change. They count as secret only while a key is written in them.
 KEYED_HOME_FILES = ("settings.json", "config.toml", "mcp.json")
@@ -780,7 +779,7 @@ def secret_home_kind(rel: str) -> str:
     if any(rel == d or rel.startswith(d + "/") for d in SECRET_HOME_DIRS):
         return "always"
     folder, _, name = rel.rpartition("/")
-    if not folder and name.startswith(tuple(f"{stem}." for stem in _SECRET_TMP_STEMS)):
+    if folder in ("", "state") and name.startswith(tuple(f"{stem}." for stem in _SECRET_TMP_STEMS)):
         return "always"
     for kind, files in (("always", SECRET_HOME_FILES), ("keyed", KEYED_HOME_FILES)):
         for f in files:
@@ -793,7 +792,7 @@ def secret_home_kind(rel: str) -> str:
 def secret_home_regexes() -> list[str]:
     """The always-secret names of :func:`secret_home_kind` as regular expressions relative to the home folder."""
     out = [re.escape(d) + "(/.*)?" for d in SECRET_HOME_DIRS]
-    out += [re.escape(stem) + r"\.[^/]*" for stem in _SECRET_TMP_STEMS]
+    out += ["(state/)?" + re.escape(stem) + r"\.[^/]*" for stem in _SECRET_TMP_STEMS]
     for f in SECRET_HOME_FILES:
         folder, _, base = f.rpartition("/")
         lead = re.escape(folder) + "/" if folder else ""
@@ -848,6 +847,44 @@ def holds_key(path: Path) -> bool:
 def state_dir() -> Path:
     """``~/.axon/state``: small remembered choices (last model, dismissed hints, ...)."""
     return ensure_dir(axon_home() / "state")
+
+
+def state_path(name: str) -> Path:
+    """``state/<name>`` for one of :data:`MOVED_TO_STATE`. What is still in the old place, the home folder itself, is moved
+    first with one rename, so it is never half there. When it cannot be moved, or a link is involved, the old path is
+    returned: nobody is signed out or asked for trust again because of the move. The new place wins when both exist."""
+    home = axon_home()
+    old, new = home / name, home / "state" / name
+    if (home / "state").is_symlink() or _is_home_or_above(home):     # AXON_HOME=~ : a "migrations" there may be yours
+        return old
+    if os.path.lexists(new):
+        return new
+    if old.is_symlink():
+        return old
+    state_dir()
+    if os.path.lexists(old):
+        try:
+            os.replace(old, new)
+        except OSError:
+            return new if os.path.lexists(new) else old     # another Axon was faster, or it stays where it is
+    return new
+
+
+def _drop_old_phone_lock() -> None:
+    """The empty lock file of the old place, once the phones have moved and nobody holds it."""
+    home = axon_home()
+    lock = home / "phone-devices.json.lock"
+    if os.path.lexists(home / "phone-devices.json") or not os.path.lexists(lock):
+        return
+    with contextlib.suppress(ImportError, OSError):
+        import fcntl
+        fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not os.fstat(fd).st_size:
+                lock.unlink()
+        finally:
+            os.close(fd)
 
 
 def read_state(name: str, default: Any = None) -> Any:
@@ -923,6 +960,7 @@ def secure_home() -> list[str]:
     _SECURED_HOMES.add(str(home))
     whole = not _is_home_or_above(home)        # AXON_HOME=~ : only our own files, not your home folder
     targets: list[tuple[Path, int]] = [(home, 0o700)] if whole else []
+    targets += [(home / "state", 0o700)] if whole else []
     targets += [(home / n, 0o600) for n in (*SECRET_HOME_FILES, *KEYED_HOME_FILES)]
     for p, mode in targets:
         try:
@@ -933,8 +971,7 @@ def secure_home() -> list[str]:
                 changed.append(str(p))
         except OSError:
             pass
-    marker = home / "migrations" / _PRIVATE_MARKER
-    if whole and home.is_dir() and not marker.exists():
+    if whole and home.is_dir() and not (marker := state_path("migrations") / _PRIVATE_MARKER).exists():
         try:
             changed += [p for p in _tighten_tree(home) if p not in changed]
             ensure_dir(marker.parent)
@@ -946,9 +983,13 @@ def secure_home() -> list[str]:
 
 
 def ensure_home_layout() -> None:
-    """Create the always-present folders (logs, cache, state) and tighten secret permissions."""
+    """Create the always-present folders (logs, cache, state), move bookkeeping of older versions into state/ and tighten
+    secret permissions."""
     for sub in ("logs", "cache", "state"):
         ensure_dir(axon_home() / sub)
+    for name in MOVED_TO_STATE:
+        state_path(name)
+    _drop_old_phone_lock()
     secure_home()
 
 
@@ -1270,6 +1311,6 @@ __all__ = [
     "project_subdir", "outputs_dir", "scratch_dir", "trash_dir", "activity_path", "save_full_output", "shell_log_path",
     "record_history", "storage_summary", "prune_old", "prune_on_startup",
     "HOME_ENTRIES", "LEGACY_HOME_ENTRIES", "PROJECT_ENTRIES", "SESSION_ENTRIES", "SECRET_HOME_FILES", "make_dirs", "private_opener",
-    "state_dir", "read_state", "write_state", "secure_home", "ensure_home_layout", "storage_tree",
+    "state_dir", "state_path", "MOVED_TO_STATE", "read_state", "write_state", "secure_home", "ensure_home_layout", "storage_tree",
     "render_storage_tree",
 ]
