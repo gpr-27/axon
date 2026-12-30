@@ -191,7 +191,7 @@ def test_two_messages_queued_during_a_turn_run_in_order(axon_env: AxonEnv) -> No
                          [{"text": "Q2-ANS"}])
     with open_repl(axon_env, extra_env={"AXON_STEER_INTERRUPTS": "0"}) as s:   # the queue path (steer_interrupts off)
         m = s.submit("slow one")
-        s.expect("writing the answer", timeout=10, since=m)
+        s.expect("writing · ~", timeout=10, since=m)
         for msg in ("queued alpha", "queued beta"):
             for ch in msg:
                 s.send(ch)
@@ -236,7 +236,7 @@ def test_esc_interrupt_then_continue_keeps_progress(axon_env: AxonEnv) -> None:
     axon_env.llm.enqueue([_bash("sleep 4; echo LATE > late.txt", "slow")], [{"text": "RESUMED-OK"}])
     with open_repl(axon_env) as s:
         m = s.submit("start the slow job")
-        s.expect(r"running Bash", timeout=10, since=m)             # the live status of a running tool
+        s.expect(r"⎿  \$ sleep 4", timeout=10, since=m)              # the block of the running call
         started = time.monotonic()
         time.sleep(0.5)
         s.send(ESC)
@@ -312,10 +312,10 @@ def test_provider_500_on_first_call_rolls_back_and_retry_resends(axon_env: AxonE
 
 @posix_only
 def test_clear_resets_turn_numbering_and_history(axon_env: AxonEnv) -> None:
-    """Turns are numbered 1, 2; after /clear the next turn is Turn 1 again and its request carries no
+    """Turns are numbered 1, 2 (their headers show in detail); after /clear the next turn is Turn 1 again and its request carries no
     earlier history; the old session file is kept."""
     axon_env.llm.enqueue([{"text": "A-ONE"}], [{"text": "A-TWO"}], [{"text": "A-THREE"}])
-    with open_repl(axon_env, ("--trace", "normal")) as s:
+    with open_repl(axon_env, ("--trace", "detailed")) as s:
         assert re.search(r'Turn 1 · "first prompt"', s.turn("first prompt"))
         assert re.search(r'Turn 2 · "second prompt"', s.turn("second prompt"))
         s.command("/clear scenario", "New session")   # a bare /clear asks in a menu first
@@ -332,7 +332,7 @@ def test_clear_resets_turn_numbering_and_history(axon_env: AxonEnv) -> None:
 
 @posix_only
 def test_resume_flag_replays_previous_session_and_continues_it(axon_env: AxonEnv) -> None:
-    """`axon --resume <id>` opens the REPL with the previous turns replayed (marked restored), and the
+    """`axon --resume <id>` opens the REPL with the previous turns replayed (in a box that says they are restored), and the
     next prompt continues that conversation in the same session file."""
     axon_env.llm.enqueue([{"tool": "Write", "args": {"path": "r.txt", "content": "r\n"}}],
                          [{"text": "PREVIOUS-ANSWER-55"}])
@@ -342,7 +342,7 @@ def test_resume_flag_replays_previous_session_and_continues_it(axon_env: AxonEnv
     axon_env.llm.enqueue({"steps": [{"text": "CONTINUED"}], "expect": [text_in_request("PREVIOUS-ANSWER-55")]})
     with open_repl(axon_env, ("--resume", sid)) as s:
         scr = s.screen
-        assert "(restored)" in scr and "OLD-PROMPT-55" in scr and "PREVIOUS-ANSWER-55" in scr, scr[-2500:]
+        assert "Restored chat:" in scr and "OLD-PROMPT-55" in scr and "PREVIOUS-ANSWER-55" in scr, scr[-2500:]
         out = s.turn("new prompt")
         assert "CONTINUED" in out
     assert not axon_env.llm.failures, axon_env.llm.failures
