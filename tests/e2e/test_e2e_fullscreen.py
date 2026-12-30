@@ -26,6 +26,8 @@ pytestmark = [pytest.mark.e2e, posix_only]
 
 LOOP = "for i in $(seq 1 30); do echo line-$i; done"
 THOUGHT = "\n".join(f"thought number {i}" for i in range(14))
+CALL = r"● Bash  \$ for i in"                                 # the block of `tool()`
+OPEN = r"line-5\b"                                            # a row of its output that shows only while it is open
 
 
 def tool(cmd: str = LOOP) -> dict:
@@ -69,17 +71,15 @@ def test_window_belongs_to_axon_and_the_mouse_is_on_all_the_time(axon_env: AxonE
 def test_click_opens_and_closes_a_tool_call(opened: FullPty) -> None:
     s = opened
     save_screen(s, "1-timeline")
-    before = s.text()
-    assert "Output #1" not in before
-    y = s.click(r"Bash +input")
-    s.until(r"Output #1 · 30 lines")
+    assert not re.search(OPEN, s.text())
+    y = s.click(CALL)
+    s.until(OPEN)
     save_screen(s, "2-tool-call-open")
-    assert "▾ ● Bash" in s.rows()[y - 1]                      # it opened where it was clicked
-    assert "TOOLS · 1 call" in s.text()                       # the header above the calls stays
+    assert re.search(CALL, s.rows()[y - 1])                   # it opened where it was clicked
     assert "Ask anything" in s.text()                         # and the prompt is still there
-    s.click(r"▾ ● Bash")
-    s.until(r"Output #1", gone=True)
-    s.until(r"Bash +input")
+    s.click(CALL)
+    s.until(OPEN, gone=True)
+    s.until("ALL-DONE")
 
 
 def test_click_opens_and_closes_a_thinking_block(opened: FullPty) -> None:
@@ -100,11 +100,11 @@ def test_click_opens_and_closes_a_long_command_output(axon_env: AxonEnv) -> None
         s.until("forty numbers")
         s.idle()
         s.settle()
-        assert not re.search(r"^120$", s.text(), re.M)
+        assert "110" not in s.rows()
         s.click(r"rows · click to open")
-        s.until(lambda: "115" in s.rows())
+        s.until(lambda: "110" in s.rows())
         s.click(r"^105$", x=2)
-        s.until(lambda: "115" not in s.rows())
+        s.until(lambda: "110" not in s.rows())
         assert "click to open" in s.text()
     finally:
         s.close()
@@ -118,20 +118,19 @@ def test_click_opens_and_closes_a_subagent(axon_env: AxonEnv) -> None:
         s.until("main idle now", timeout=40)
         s.idle()
         s.settle()
-        assert "Output #1" not in s.text()
-        s.click(r"Task +input")
-        s.until(r"Output #1")
-        s.click(r"▾ ● Task")
-        s.until(r"Output #1", gone=True)
-        s.until(r"Task +input")
+        assert "job survey" not in s.text()
+        s.click(r"● Task  ")
+        s.until("job survey")                                 # what it was asked to do
+        s.click(r"● Task  ")
+        s.until("job survey", gone=True)
     finally:
         s.close()
 
 
 def test_wheel_scrolls_and_a_click_after_scrolling_hits_the_right_block(opened: FullPty) -> None:
     s = opened
-    s.click(r"Bash +input")
-    s.until("Output #1")
+    s.click(CALL)
+    s.until(OPEN)
     s.send("\x1b[F")
     s.until("ALL-DONE")
     s.wheel(up=True, times=30)
@@ -141,8 +140,7 @@ def test_wheel_scrolls_and_a_click_after_scrolling_hits_the_right_block(opened: 
     s.click(r"thought number 1")
     s.until("thought number 9")
     s.wheel(up=False, times=40)
-    s.until("ALL-DONE")
-    assert "below" not in s.rows()[-1]                        # back at the end: the hint is gone
+    s.until(lambda: "ALL-DONE" in s.text() and "below" not in s.rows()[-1])      # back at the end: the hint is gone
 
 
 def test_new_output_does_not_pull_the_view_down(axon_env: AxonEnv) -> None:
@@ -155,8 +153,8 @@ def test_new_output_does_not_pull_the_view_down(axon_env: AxonEnv) -> None:
         s.wheel(up=True, times=30)
         s.until("Axon v")
         s.settle(0.1)
-        s.click(r"Bash +input")                               # a click while the answer streams
-        s.until("▾ ● Bash")
+        s.click(CALL)                                         # a click while the answer streams
+        s.until(OPEN)
         s.settle(0.1)
         seen = s.rows()[:20]
         s.until("new output", timeout=10)
@@ -176,13 +174,13 @@ def test_click_after_a_resize(opened: FullPty) -> None:
     s.idle()
     s.settle(0.6)
     assert all(len(r) <= 76 for r in s.rows())
-    y = s.click(r"Bash +input")
-    s.until("Output #1")
-    assert "▾ ● Bash" in s.rows()[y - 1]
+    y = s.click(CALL)
+    s.until(OPEN)
+    assert re.search(CALL, s.rows()[y - 1])
     s.resize(36, 130)
     s.settle(0.6)
-    s.click(r"▾ ● Bash")
-    s.until("Output #1", gone=True)
+    s.click(CALL)
+    s.until(OPEN, gone=True)
     s.send("\x1b[F")
     s.until("ALL-DONE")
 
@@ -202,9 +200,9 @@ def test_the_keyboard_alone_opens_and_closes_blocks(opened: FullPty) -> None:
     s.send("\x0f")                                            # Ctrl+O
     s.until("Blocks")
     s.send("\r")
-    s.until("Output #1")
+    s.until(OPEN)
     s.send("\r")
-    s.until("Output #1", gone=True)
+    s.until(OPEN, gone=True)
     s.send("\x1b[A")
     s.settle()
     s.send(" ")
@@ -237,7 +235,7 @@ def test_drag_copies_text_and_f2_gives_the_mouse_back(opened: FullPty, axon_env:
 def test_approval_menu_and_typing_during_a_turn(axon_env: AxonEnv) -> None:
     axon_env.llm.enqueue([tool("rm -f nothing && echo ran-it")], [{"text": "STREAMING"}, {"delay": 3.0}, {"text": " AFTER"}],
                          [{"text": "SECOND-ANSWER"}])
-    s = open_full(axon_env, ("--mode", "default"))
+    s = open_full(axon_env, ("--mode", "default"), rows=26)
     try:
         s.ask("go")
         s.until("Allow Bash")
@@ -398,18 +396,17 @@ def test_a_background_agents_question_is_asked_over_the_idle_prompt(axon_env: Ax
         s.close()
 
 
-def test_a_note_typed_in_the_subagent_view_reaches_the_lead(axon_env: AxonEnv) -> None:
+def test_a_note_typed_while_a_subagent_works_reaches_the_lead(axon_env: AxonEnv) -> None:
     axon_env.llm.default_script = script_from_rules(_rule(delay=8.0, run_in_background=False))
     s = open_full(axon_env)
     try:
         s.ask("start the survey")
-        s.until("◆ Subagents", timeout=15)
-        s.settle(0.3)
-        s.send("HURRY-NOTE")
-        s.until("HURRY-NOTE")
+        s.until("Task  Survey", timeout=15)
+        s.send("HURRY-NOTE")                                  # in the prompt: the agent is a block of the chat like any other
+        s.until("❯ HURRY-NOTE")
+        time.sleep(0.1)
         s.send("\r")
         s.until("main idle now", timeout=7)                   # the agent itself needs 8 s
-        s.until("◆ Subagents", gone=True)
         assert any("HURRY-NOTE" in r.all_text() for r in axon_env.llm.completion_requests())
         s.idle()
         s.wheel(up=True, times=3)
@@ -523,7 +520,7 @@ def test_ctrl_z_gives_the_shell_a_normal_terminal_and_fg_brings_the_screen_back(
             s.until("AND-AFTER" if busy else "Ask anything")
             assert s.term.state()["mouse"] == [1000, 1002, 1006]
         s.idle()
-        s.click("Turn 1")
+        s.click("› go")
         s.ask("/exit")
         s.wait(20)
         assert s.term.state() == CLEAN
@@ -550,27 +547,27 @@ def test_inline_mode_without_stray_characters(axon_env: AxonEnv, extra: dict, kw
 
 
 def test_the_command_switches_and_the_choice_is_saved(axon_env: AxonEnv) -> None:
-    axon_env.llm.enqueue([tool()], [{"text": "INLINE-ANSWER"}])
+    axon_env.llm.enqueue([tool()], [{"text": "SAME-ANSWER"}])
     s = open_full(axon_env, extra={"AXON_TERMINAL_MODE": ""})
     try:
-        assert not s.term.alt                                 # inline is the default
+        assert s.term.alt                                     # full screen is the default
         s.ask("go")
-        s.until("INLINE-ANSWER")
+        s.until("SAME-ANSWER")
         s.idle()
-        s.ask("/fullscreen on")
-        s.until(lambda: s.term.alt)
-        s.until("INLINE-ANSWER")
-        s.idle()
-        assert '"terminalMode": "fullscreen"' in (axon_env.axon_home / "settings.json").read_text()
-        s.settle()
-        s.click(r"Bash +input")
-        s.until("Output")
         s.ask("/fullscreen off")
         s.until(lambda: not s.term.alt)
         s.idle()
         assert s.term.state()["mouse"] == []
-        assert "INLINE-ANSWER" in s.text()
+        assert "SAME-ANSWER" in s.text()
         assert '"terminalMode": "inline"' in (axon_env.axon_home / "settings.json").read_text()
+        s.ask("/fullscreen on")
+        s.until(lambda: s.term.alt)
+        s.until("SAME-ANSWER")
+        s.idle()
+        assert '"terminalMode": "fullscreen"' in (axon_env.axon_home / "settings.json").read_text()
+        s.settle()
+        s.click(CALL)
+        s.until(OPEN)
     finally:
         s.close()
 
@@ -594,8 +591,7 @@ def test_a_resumed_conversation_is_in_the_timeline_and_opens(axon_env: AxonEnv) 
     try:
         s.until("OLD-ANSWER")
         s.settle()
-        s.click(r"Bash +input")
-        s.until(r"Output")
-        s.until(r"1 │ line-1")
+        s.click(CALL)
+        s.until(OPEN)
     finally:
         s.close()

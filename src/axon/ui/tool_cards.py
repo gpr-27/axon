@@ -558,12 +558,16 @@ def _tails(c: CardCall, fact: str) -> list[str]:
     return [t for t in (with_fact, timing) if t] + [""]
 
 
-def _without_subagent_banner(c: CardCall) -> CardCall:
-    """A subagent's report without its '[Subagent #1 Result (...) | N tokens ...]:' line."""
+def _without_subagent_banner(c: CardCall, facts: bool = True) -> CardCall:
+    """A subagent's report without its '[Subagent #1 Result (...) | N tokens ...]:' line, and without the '[Run: ...]' line
+    at its end when *facts* is off."""
     if c.name not in _SUBAGENT_TOOLS or c.is_error:
         return c
-    first, _, rest = sanitize(c.content or "").lstrip().partition("\n")
-    return replace(c, content=rest) if first.startswith("[Subagent #") and rest.strip() else c
+    text = sanitize(c.content or "").lstrip()
+    if not facts:
+        text = _render()._SUB_RUN_RE.sub("", text)
+    first, _, rest = text.partition("\n")
+    return replace(c, content=rest if first.startswith("[Subagent #") and rest.strip() else text)
 
 
 def _call_dot(c: CardCall) -> str:
@@ -633,13 +637,23 @@ def _agent_facts(agent: Any) -> str:
     return f" {glyph('dot')} ".join([render._plural(calls, "tool call")] + ([f"{render._fmt_tokens(tokens)} tokens"] if tokens else []))
 
 
-def _full_body(c: CardCall, width: int) -> list[str]:
+def _task_rows(inp: dict[str, Any], width: int) -> list[str]:
+    """What a subagent was asked to do, as text, and the settings of the call that are not the usual ones."""
+    task = str(inp.get("prompt") or inp.get("subtask") or "")
+    rows = [f"{MUTED}{r}{RST}" for line in sanitize(task).strip().splitlines() for r in _wrap_plain(line, width, 10_000) or [""]]
+    between = f" {glyph('dot')} "
+    rest = [f"{k.replace('_', ' ')} {v}" for k, v in inp.items()
+            if k not in ("prompt", "subtask", "description", "subagent_type", "run_in_background") and v not in (None, "", False)]
+    return rows + (_wrap(f"{SUBTLE}{sanitize(between.join(rest))}{RST}", width, 2) if rest else [])
+
+
+def _full_body(c: CardCall, width: int, command: list[str]) -> list[str]:
     """Everything below the header of an opened block: the input the header does not show, then the whole output."""
     render = _render()
     inp = c.inp if isinstance(c.inp, dict) else {}
     shell, diff = c.name in _BASH_TOOLS, c.name in _DIFF_TOOLS
     shown = {k: v for k, v in inp.items() if not (diff and k in render._BODY_KEYS)}      # the diff has them
-    rows = _command_rows(c, width, 0) if shell else render.tool_input_rows(c.name, shown, width, 3)
+    rows = command if shell else _task_rows(inp, width) if c.name in _SUBAGENT_TOOLS else render.tool_input_rows(c.name, shown, width, 3)
     out: list[str] = []
     lines: list[str] = []
     if c.agent is not None:
@@ -678,10 +692,11 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
     if shell:
         what = " ".join(sanitize(strip_ansi(str(inp.get("description") or ""))).split())
         lines = _command_lines(c)
-        if not what and lines and not full and (not preview or len(lines) == 1 and display_width(lines[0]) <= width - 24):
-            what = f"$ {lines[0]}"                   # said once: here, or below when it needs the room
-        elif preview and not full:
-            command = _command_rows(c, body_w, COMMAND_ROWS)
+        whole = not what and len(lines) == 1 and display_width(lines[0]) <= width - 24
+        if whole or not (what or preview) and lines:
+            what = f"$ {lines[0]}"                   # the same open and closed: what was clicked stays where it is
+        if not whole and (preview or full):
+            command = _command_rows(c, body_w, 0 if full else COMMAND_ROWS)
     fact, out = "", []
     if c.state in ("running", "stopped"):
         out = _agent_rows(c.agent, body_w, live_rows) if c.agent is not None else _live_rows(c, body_w, live_rows)
@@ -689,7 +704,7 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
         if diff and not failed:
             fact, out = _diff_preview(c, body_w)
         else:
-            out = output_rows(_without_subagent_banner(c), body_w)
+            out = output_rows(_without_subagent_banner(c, facts=False), body_w)
         if not failed and not diff:
             if len(out) == 1 and strip_ansi(out[0]).strip() in _EMPTY_NOTES:
                 fact, out = strip_ansi(out[0]).strip().strip("()"), []
@@ -698,7 +713,7 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
             out = [] if c.name in _READ_TOOLS or behind else [_quiet(r) for r in out]      # the header says how much was read
         if width < SHOW_PREVIEW_FROM and not diff:
             out = _one_row(out, body_w, c.hint)
-    body = _full_body(c, body_w) if full else command + (out if preview or failed else [])
+    body = _full_body(c, body_w, command) if full else command + (out if preview or failed else [])
     body += [r for line in (c.notes if full else c.notes[:2]) if full or "blocked" in line or glyph("warn") in line
              for r in _wrap(f"{MUTED}{line}{RST}", body_w, 1)]
     options = input_options(c.name, inp) if width >= SHOW_OPTIONS_FROM and c.name not in _SUBAGENT_TOOLS and not full else []

@@ -166,17 +166,19 @@ def render_restored_conversation(conversation: Any, session_id: str, ledger: Any
     head = truncate(f"{TEAL}Restored chat:{RST} {name} {size}", width - 7)
     print(f"\n  {DARK_SLATE}╭──{RST} {head} {DARK_SLATE}{'─' * (width - 6 - display_width(head))}╮{RST}\n")
 
+    from axon.ui.input import _prompt_agent
+    level = getattr(getattr(_prompt_agent(), "renderer", None), "trace_level", "normal")
     rows: list[str] = []
     if path:
         try:
             from axon.ui.history_view import format_session_history
-            rows = format_session_history(Path(path), width=width - 2, tag="(restored)")
+            rows = format_session_history(Path(path), width=width - 2, tag="(restored)", trace_level=level)
         except Exception:
             rows = []
     if not rows:
-        from axon.ui.render import format_conversation_replay
+        from axon.ui.render import TRACE_LEVELS, format_conversation_replay
         try:
-            rows = format_conversation_replay(msgs, width=width - 2)
+            rows = format_conversation_replay(msgs, width=width - 2, detail=TRACE_LEVELS.index(level))
         except Exception:
             rows = [f"  {SLATE}(could not draw the restored conversation){RST}"]
     while rows and not strip_ansi(rows[-1]).strip():

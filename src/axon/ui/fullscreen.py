@@ -1228,7 +1228,7 @@ class Screen:
         from pathlib import Path
 
         from axon.ui.history_view import format_session_history
-        from axon.ui.render import format_conversation_replay
+        from axon.ui.render import TRACE_LEVELS, format_conversation_replay
         from axon.ui.transcript_view import entries_from_messages
         messages = list(getattr(conversation, "messages", None) or [])
         if not messages:
@@ -1238,15 +1238,17 @@ class Screen:
             self.extra[e.uid] = e
         by_id = {e.id: e.uid for e in restored if e.kind == "tool" and e.id}
         width, tags = max(30, self.cols - 4), []
+        level = getattr(getattr(self.agent, "renderer", None), "trace_level", "normal")
         rows: list[str] = []
         if path:
             try:
-                rows = format_session_history(Path(path), width=width, tag="", row_tags=tags, tool_tags=by_id)
+                rows = format_session_history(Path(path), registry=self.layout.registry, width=width, tag="", row_tags=tags,
+                                              tool_tags=by_id, trace_level=level)
             except Exception:  # noqa: BLE001 - an unreadable record: the messages below still show the conversation
                 rows, tags = [], []
         if not rows:
             tags = []
-            rows = format_conversation_replay(messages, width=width, tag="", row_tags=tags)
+            rows = format_conversation_replay(messages, width=width, tag="", row_tags=tags, detail=TRACE_LEVELS.index(level))
         for row, tag in zip(rows, tags or [None] * len(rows)):
             screen_log.set_tag(tag)
             sys.stdout.write(row + "\n")
