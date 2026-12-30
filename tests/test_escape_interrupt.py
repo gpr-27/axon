@@ -62,11 +62,19 @@ def _interrupt_after(delay: float, fn: Callable[[], Any], ready: Callable[[], bo
     return out.get("end", time.monotonic()) - sent, out["error"]
 
 
-def _cancel_later(agent: Any, delay: float) -> None:
+def _cancel_later(agent: Any, delay: float, under_way: Callable[[], Any]) -> list[float]:
+    """Esc, `delay` after the wait has really begun (a busy computer may need seconds to get there). Returns when, once it did."""
+    sent: list[float] = []
+
     def fire() -> None:
+        limit = time.monotonic() + 20
+        while not under_way() and time.monotonic() < limit:
+            time.sleep(0.02)
         time.sleep(delay)
+        sent.append(time.monotonic())
         agent.cancel_current_turn()
     threading.Thread(target=fire, daemon=True).start()
+    return sent
 
 
 def _alive(pid: int) -> bool:
@@ -100,16 +108,18 @@ def test_interruptible_sleep_stops_at_once() -> None:
 
 def test_esc_during_rate_limit_backoff_ends_the_turn(workspace: Path) -> None:
     """HTTP 429 with Retry-After: 30 made the provider sleep 30 s in one time.sleep call."""
+    asked = threading.Event()
+
     def always_busy(request: httpx.Request) -> httpx.Response:
+        asked.set()
         return httpx.Response(429, headers={"retry-after": "30"}, json={"error": {"message": "slow down"}})
 
     settings = Settings(base_url="https://api.x.ai/v1", api_key=SecretStr("sk-test-key"))
     provider = OpenAICompatProvider(settings, http_client=httpx.Client(transport=httpx.MockTransport(always_busy)))
     agent = make_agent(provider, workspace, base_url="https://api.x.ai/v1", model="grok-4")
-    _cancel_later(agent, 0.4)
-    started = time.monotonic()
+    sent = _cancel_later(agent, 0.3, asked.is_set)
     res = agent.run_turn_threaded("hello")
-    assert time.monotonic() - started < 0.4 + QUICK
+    assert time.monotonic() - sent[0] < QUICK
     assert res is not None and res.stop_reason == "interrupted"
     agent.conversation.validate()
 
@@ -130,11 +140,10 @@ def test_esc_kills_a_long_bash_command(workspace: Path) -> None:
     pid_file = workspace / "bash.pid"
     command = f"echo $$ > '{pid_file}'; sleep 30"
     agent = make_agent(FakeProvider(scripted(("Bash", {"command": command, "description": "wait"}), "x")), workspace)
-    _cancel_later(agent, 0.8)
-    started = time.monotonic()
+    sent = _cancel_later(agent, 0.2, pid_file.exists)
     with pytest.raises(KeyboardInterrupt):
         agent.run_turn_threaded("wait")
-    assert time.monotonic() - started < 0.8 + QUICK + 1.0      # + the SIGTERM grace of kill_process_tree
+    assert time.monotonic() - sent[0] < QUICK + 1.0             # + the SIGTERM grace of kill_process_tree
     assert not _alive(int(_wait_for_file(pid_file)))
     agent.conversation.validate()                               # the Bash call got an "Interrupted" result
     last = agent.conversation.messages[-1]["content"][0]
@@ -323,19 +332,20 @@ def test_interrupted_tool_turn_prints_the_stopped_summary(workspace: Path, monke
         default_permission = "allow"
 
         def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
+            running.set()
             interruptible.sleep(30)
             return "never"
 
+    running = threading.Event()
     registry = create_default_registry()
     registry.register(Spin())
     agent = make_agent(FakeProvider(scripted(("Spin", {}), "x")), workspace, registry=registry)
     footers: list[dict[str, Any]] = []
     renderer = SimpleNamespace(turn_footer=lambda **kw: footers.append(kw))
     monkeypatch.setattr(cli, "_use_turn_thread", lambda _agent: True)
-    _cancel_later(agent, 0.4)
-    started = time.monotonic()
+    sent = _cancel_later(agent, 0.2, running.is_set)
     cli._run_agent_turn(agent, renderer, "spin", "Turn")
-    assert time.monotonic() - started < 0.4 + QUICK
+    assert time.monotonic() - sent[0] < QUICK
     assert len(footers) == 1
     assert footers[0]["stop_reason"] == "interrupted" and footers[0]["llm_calls"] == 1
     agent.conversation.validate()
