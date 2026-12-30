@@ -1030,6 +1030,154 @@
       }
     },
     {
+      "id": "google-tasks",
+      "name": "Google Tasks",
+      "publisher": "Google",
+      "description": "List, create, change, move and complete tasks and task lists in Google Tasks.",
+      "category": "Productivity",
+      "transport": "http",
+      "url": "https://tasksmcp.googleapis.com/mcp/v1",
+      "auth": "oauth",
+      "env_vars": [],
+      "headers": {},
+      "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "verified": true,
+      "free": false,
+      "free_note": "Needs a Google account and your own Google Cloud OAuth client. The guide states no price.",
+      "setup": {
+        "summary": "Google does not let apps register themselves, so you create your own OAuth client in Google Cloud and enter its ID and secret here.",
+        "needs": [
+          "A Google account",
+          "A Google Cloud project (the first step can create one)",
+          "An OAuth client of type Desktop app, marked for use by an AI-powered agent"
+        ],
+        "steps": [
+          "Open https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true and choose or create a Google Cloud project. This quick setup is for your own use; for a whole organization follow the manual steps in the guide.",
+          "Name the client, check that 'Use this client for an AI-powered agent' is selected, accept the policy and press Continue. Google then turns on the needed APIs and creates the client.",
+          "Copy the client ID and the client secret.",
+          "Install Google Tasks here and enter both. The same client works for the other Google connectors in this list.",
+          "Sign in with /mcp login google-tasks. The server lists its tools without a sign-in, but they only work after it."
+        ],
+        "values": [
+          {
+            "name": "GOOGLE_MCP_CLIENT_ID",
+            "help": "Client ID of your Google OAuth client (Desktop app)",
+            "target": "client_id"
+          },
+          {
+            "name": "GOOGLE_MCP_CLIENT_SECRET",
+            "help": "Client secret of the same client",
+            "target": "client_secret"
+          }
+        ],
+        "oauth": {
+          "scopes": "https://www.googleapis.com/auth/tasks.readonly https://www.googleapis.com/auth/tasks"
+        },
+        "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+        "checked": "2026-12-30",
+        "usable": true
+      }
+    },
+    {
+      "id": "google-chat",
+      "name": "Google Chat",
+      "publisher": "Google",
+      "description": "Search and read Google Chat conversations, send messages, and manage members and notifications.",
+      "category": "Productivity",
+      "transport": "http",
+      "url": "https://chatmcp.googleapis.com/mcp/v1",
+      "auth": "oauth",
+      "env_vars": [],
+      "headers": {},
+      "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "verified": true,
+      "free": false,
+      "free_note": "Needs a Google account and your own Google Cloud OAuth client. The guide states no price.",
+      "setup": {
+        "summary": "Google does not let apps register themselves, so you create your own OAuth client in Google Cloud and enter its ID and secret here.",
+        "needs": [
+          "A Google account",
+          "A Google Cloud project (the first step can create one)",
+          "An OAuth client of type Desktop app, marked for use by an AI-powered agent"
+        ],
+        "steps": [
+          "Open https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true and choose or create a Google Cloud project. This quick setup is for your own use; for a whole organization follow the manual steps in the guide.",
+          "Name the client, check that 'Use this client for an AI-powered agent' is selected, accept the policy and press Continue. Google then turns on the needed APIs and creates the client.",
+          "Copy the client ID and the client secret.",
+          "Only to send or change something in Chat (reading and searching work without it): open https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat, press Manage, then Configuration. Enter the app name 'Chat MCP', the avatar URL https://developers.google.com/chat/images/quickstart-app-avatar.png and the description 'Chat MCP server', turn off 'Enable interactive features', select 'Log errors to Logging' and save.",
+          "Install Google Chat here and enter both. The same client works for the other Google connectors in this list.",
+          "Sign in with /mcp login google-chat. The server lists its tools without a sign-in, but they only work after it."
+        ],
+        "values": [
+          {
+            "name": "GOOGLE_MCP_CLIENT_ID",
+            "help": "Client ID of your Google OAuth client (Desktop app)",
+            "target": "client_id"
+          },
+          {
+            "name": "GOOGLE_MCP_CLIENT_SECRET",
+            "help": "Client secret of the same client",
+            "target": "client_secret"
+          }
+        ],
+        "oauth": {
+          "scopes": "https://www.googleapis.com/auth/chat.spaces.readonly https://www.googleapis.com/auth/chat.memberships.readonly https://www.googleapis.com/auth/chat.messages.readonly https://www.googleapis.com/auth/chat.messages.create https://www.googleapis.com/auth/chat.users.readstate https://www.googleapis.com/auth/chat.users.spacesettings https://www.googleapis.com/auth/chat.memberships https://www.googleapis.com/auth/chat.messages.reactions.create https://www.googleapis.com/auth/chat.spaces.create"
+        },
+        "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+        "checked": "2026-12-30",
+        "usable": true
+      }
+    },
+    {
+      "id": "google-contacts",
+      "name": "Google Contacts",
+      "publisher": "Google",
+      "description": "Search your Google contacts and your organization's directory, and read your own profile. Read only.",
+      "category": "Productivity",
+      "transport": "http",
+      "url": "https://people.googleapis.com/mcp/v1",
+      "auth": "oauth",
+      "env_vars": [],
+      "headers": {},
+      "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "verified": true,
+      "free": false,
+      "free_note": "Needs a Google account and your own Google Cloud OAuth client. The guide states no price.",
+      "setup": {
+        "summary": "Google does not let apps register themselves, so you create your own OAuth client in Google Cloud and enter its ID and secret here.",
+        "needs": [
+          "A Google account",
+          "A Google Cloud project (the first step can create one)",
+          "An OAuth client of type Desktop app, marked for use by an AI-powered agent"
+        ],
+        "steps": [
+          "Open https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true and choose or create a Google Cloud project. This quick setup is for your own use; for a whole organization follow the manual steps in the guide.",
+          "Name the client, check that 'Use this client for an AI-powered agent' is selected, accept the policy and press Continue. Google then turns on the needed APIs and creates the client.",
+          "Copy the client ID and the client secret.",
+          "Install Google Contacts here and enter both. The same client works for the other Google connectors in this list.",
+          "Sign in with /mcp login google-contacts. The server lists its tools without a sign-in, but they only work after it."
+        ],
+        "values": [
+          {
+            "name": "GOOGLE_MCP_CLIENT_ID",
+            "help": "Client ID of your Google OAuth client (Desktop app)",
+            "target": "client_id"
+          },
+          {
+            "name": "GOOGLE_MCP_CLIENT_SECRET",
+            "help": "Client secret of the same client",
+            "target": "client_secret"
+          }
+        ],
+        "oauth": {
+          "scopes": "https://www.googleapis.com/auth/directory.readonly https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/contacts.readonly"
+        },
+        "docs_url": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+        "checked": "2026-12-30",
+        "usable": true
+      }
+    },
+    {
       "id": "slack",
       "name": "Slack",
       "publisher": "Slack",

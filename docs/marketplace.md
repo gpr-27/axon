@@ -256,9 +256,9 @@ out of date: if a server moved, `install` shows the connection error and rolls b
 
 Some OAuth servers do not accept automatic client registration, so signing in needs a client ID of your own
 (`/mcp add ... --client-id ID`). This applies to the Google Workspace servers (`gmail`, `google-calendar`,
-`google-drive`, `google-docs`, `google-sheets`, `google-slides`; Google lists them as a Developer Preview and
-each one has its own endpoint and tools) and to `slack` (needs a Slack app that is directory-published or
-internal, plus workspace admin approval). Each entry's `free_note` says what is needed.
+`google-drive`, `google-docs`, `google-sheets`, `google-slides`, `google-tasks`, `google-chat`, `google-contacts`; each
+one has its own endpoint and tools) and to `slack` (needs a Slack app that is directory-published or
+internal, plus workspace admin approval). `/marketplace info <id>` lists the steps.
 
 Skills in the catalog are downloaded as a whole folder (see "Skills installed from the marketplace" in
 [extending.md](extending.md)). Catalog plugins are fetched from their git source, at the pinned commit, into the plugins folder.

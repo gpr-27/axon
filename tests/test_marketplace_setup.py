@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -16,7 +17,8 @@ from axon.mcp.oauth import OAuthManager, TokenStore, auth_store_path, endpoint_k
 from axon.providers.keystore import set_env_value, user_env_path
 from axon.ui import menus
 
-GOOGLE = ("gmail", "google-calendar", "google-drive", "google-docs", "google-sheets", "google-slides")
+GOOGLE = ("gmail", "google-calendar", "google-drive", "google-docs", "google-sheets", "google-slides", "google-tasks", "google-chat",
+          "google-contacts")
 NEEDS_SETUP = (*GOOGLE, "slack", "figma", "aws-mcp")
 CLIENT = ["--env", "GOOGLE_MCP_CLIENT_ID=id-1.apps.googleusercontent.com", "--env", "GOOGLE_MCP_CLIENT_SECRET=shh-1"]
 
@@ -48,7 +50,7 @@ def no_exported_keys(monkeypatch: pytest.MonkeyPatch):
 
 # ── the data ────────────────────────────────────────────────────────────────
 
-def test_the_nine_connectors_carry_a_setup_block() -> None:
+def test_the_connectors_that_need_setup_carry_a_setup_block() -> None:
     assert {c.id for c in catalog.load_connectors() if c.setup} == set(NEEDS_SETUP)
     for connector_id in NEEDS_SETUP:
         setup = entry(connector_id).setup
@@ -56,6 +58,15 @@ def test_the_nine_connectors_carry_a_setup_block() -> None:
         assert setup.usable is (connector_id != "figma") and bool(setup.steps) is setup.usable
     assert [v.name for v in entry("slack").env_vars] == ["SLACK_MCP_CLIENT_ID", "SLACK_MCP_CLIENT_SECRET"]
     assert not entry("aws-mcp").env_vars
+
+
+def test_every_google_service_is_there_at_googles_own_address() -> None:
+    hosts = {i: urlsplit(entry(i).url) for i in GOOGLE}
+    assert all(u.scheme == "https" and u.hostname.endswith(".googleapis.com") and u.path == "/mcp/v1" for u in hosts.values())
+    for connector_id in GOOGLE:
+        scopes = entry(connector_id).setup.oauth["scopes"].split()
+        assert scopes and all(s.startswith("https://www.googleapis.com/auth/") for s in scopes) and len(set(scopes)) == len(scopes)
+    assert "hangouts-chat" in " ".join(entry("google-chat").setup.steps)           # sending needs a Chat app
 
 
 @pytest.mark.parametrize("change, problem", [
