@@ -43,13 +43,13 @@ def is_context_overflow(err: BaseException | None) -> bool:
 
 def save_full_text(text: str, upload: bool = False) -> Path | None:
     """Write *text* to the active session's ``pastes/`` folder. None when it could not be saved. *upload*: the person
-    gave it, so the chat's index of uploads lists it."""
+    gave it just now, so the chat's index of uploads lists it. The message names the path: the file keeps its name."""
     try:
         if upload:
             from axon.agent.attachments import keep_text
             return keep_text(text)
         data = text.encode("utf-8", "replace")
-        target = storage.active_session_subdir("pastes") / f"{hashlib.sha256(data).hexdigest()[:16]}.txt"
+        target = storage.active_session_subdir("pastes") / f"message-{hashlib.sha256(data).hexdigest()[:16]}.txt"
         if not target.exists():
             target.write_bytes(data)
         return target
@@ -133,7 +133,7 @@ def expand_for_send(buf: str, pastes: dict[int, str], limit_tokens: int | None) 
 
     def one(m: re.Match[str]) -> str:
         text = pastes[int(m.group(1))]
-        return fit(text, budget)[0]
+        return fit(text, budget, upload=True)[0]
     return PASTE_CHIP_RE.sub(lambda m: one(m) if int(m.group(1)) in pastes else m.group(0), buf)
 
 

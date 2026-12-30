@@ -54,6 +54,15 @@ def test_the_new_place_wins_and_the_old_one_is_left_alone(home):
     assert (home / "browser_token").read_text() == "old"
 
 
+@pytest.mark.parametrize("name", ["dashboard-secret.json", "phone-devices.json"])
+def test_a_revoke_by_an_older_axon_that_still_runs_counts(home, name):
+    (home / name).write_text("before")
+    new = storage.state_path(name)
+    (home / name).write_text("revoked")                        # the older version wrote its place again
+    os.utime(new, (1, 1))
+    assert storage.state_path(name).read_text() == "revoked" and not (home / name).exists()
+
+
 def test_a_move_that_fails_keeps_the_old_path(home, monkeypatch):
     (home / "trusted-folders.json").write_text("{}")
     monkeypatch.setattr(os, "replace", lambda *a: (_ for _ in ()).throw(PermissionError()))

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,21 @@ def test_large_pastes_are_named_by_their_first_words(home, tmp_path):
     path = large_input.save_full_text("a much larger thing " * 100, upload=True)
     assert path.name == "002-a-much-larger-thing-a-much.txt"
     assert large_input.save_full_text("not from the person").name[:3] != "003"
+
+
+def test_a_paste_too_large_to_send_stays_where_the_message_says_it_is(home, tmp_path):
+    from axon.ui import input as inp
+    agent, sid = chat(tmp_path)
+    log = "\n".join(f"line {i} of the log" for i in range(20_000))
+    inp._save_paste(log)
+    text = inp.expand_for_send("explain [Pasted text #1 +20000 lines]", {1: log}, 20_000)
+    named = Path(re.search(r"saved at (\S+?\.txt)\.", text).group(1))
+    older = [{"role": "user", "content": log + " from an earlier chat"}]
+    large_input.shrink_messages(older, 20_000)                # done while the turn is prepared, before the message is marked
+    named_before = Path(re.search(r"saved at (\S+?\.txt)\.", older[0]["content"]).group(1))
+    send(agent, text)
+    assert named.read_text() == log and named_before.read_text().startswith(log)
+    assert [(r["file"], r["sent_with"]) for r in index(agent, sid)] == [(f"pastes/{named.name}", 1)]
 
 
 def test_mentions_are_listed_without_a_copy(home, tmp_path):

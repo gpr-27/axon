@@ -703,6 +703,9 @@ MOVED_TO_STATE = ("browser_token", "browser_workspace", "browser_shots", "browse
                   "browser_daemon.json", "browser_stopped", "dashboard-secret.json", "phone-devices.json", "phone-tls.pem",
                   "mode-notice-shown", "trusted-folders.json", "migrations")
 LEGACY_HOME_ENTRIES.update(dict.fromkeys((*MOVED_TO_STATE, "phone-devices.json.lock"), "moves to state/"))
+# An older Axon that still ran during the move writes these in the old place again when somebody revokes a phone or signs
+# out everywhere there. That must count here too, so of these two the file written last is used.
+_LAST_WRITTEN_COUNTS = ("dashboard-secret.json", "phone-devices.json")
 PROJECT_ENTRIES: dict[str, str] = {
     "project.json": "name, workspace, git", "README.md": "generated guide", "tips.json": "cached tips",
     "activity.jsonl": "append-only journal", "sessions": "one folder per chat session",
@@ -859,6 +862,9 @@ def state_path(name: str) -> Path:
     if (home / "state").is_symlink() or _is_home_or_above(home):     # AXON_HOME=~ : a "migrations" there may be yours
         return old
     if os.path.lexists(new):
+        with contextlib.suppress(OSError):
+            if name in _LAST_WRITTEN_COUNTS and old.is_file() and not old.is_symlink() and old.stat().st_mtime > new.stat().st_mtime:
+                os.replace(old, new)
         return new
     if old.is_symlink():
         return old
