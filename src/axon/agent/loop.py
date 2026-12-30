@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable
-from axon import untrusted
+from axon import storage, untrusted
 from axon.config import Settings
 from axon.agent import evidence
 from axon.agent.state import Conversation, FileState, TodoState, record_usage
@@ -1512,8 +1512,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         results = self._with_note(results, self._steer_note(items))
         self._emit(SteerEvent(count=len(texts), texts=tuple(t[:500] for t in texts), iteration=iteration,
                               mode="next_step", shown=self._steer_shown))
-        self.journal("steer", {"action": "delivered", "texts": texts, "iteration": iteration,
-                               "typed": [it.text for it in items if it.origin not in ("system", "schedule")]})
+        said = [it.text for it in items if it.origin not in ("system", "schedule")]
+        self.journal("steer", {"action": "delivered", "texts": texts, "iteration": iteration, "typed": said})
+        if said:
+            guide.sent(self, "\n".join(said))
         try:
             for it in items:             # a steer_message record is shown as the person's words
                 if it.origin != "system":
@@ -1632,7 +1634,7 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         if limit is None:
             return text
         large_input.shrink_messages(self.conversation.messages, limit)
-        fitted, path = large_input.fit(text, limit)
+        fitted, path = large_input.fit(text, limit, upload=self.__dict__.get("_turn_from") == "user" and not self.is_subagent)
         full = large_input.estimate_tokens(text)
         if path is None and full < large_input.COST_NOTICE_TOKENS:
             return text
@@ -1726,12 +1728,15 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         if pending:
             user_input = f"{pending}\n\n{user_input}" if user_input.strip() else pending
         self.conversation.repair()
-        user_input = self._fit_large_input(user_input)
+        sid = str(getattr(self.session, "active_session_id", "") or "")        # uploads belong to this chat, whatever thread this is
+        with storage.for_session(self.settings.workspace, sid):
+            user_input = self._fit_large_input(user_input)
         # A subagent's prompt is written by the model: paths in it are files to read, not images to attach.
         # The same goes for a scheduled prompt.
         model_written = self.is_subagent or self.__dict__.pop("_model_written_prompt", False)
         from axon.tools.pdf_render import agent_vision
-        self.conversation.append_user(user_input, attach_images=not model_written, vision=agent_vision(self))
+        with storage.for_session(self.settings.workspace, sid):
+            self.conversation.append_user(user_input, attach_images=not model_written, vision=agent_vision(self))
         prompt_message = self.conversation.messages[-1]
         if skills_run:
             prompt_message["axon_skills"] = skills_run
@@ -1740,6 +1745,10 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
         except Exception:                   # not saved (another process has the session, a full disk): not sent either
             self._drop_from(prompt_message)
             raise
+        if self._turn_from == "user" and not self.is_subagent:
+            content = prompt_message.get("content")
+            blocks = [b.get("text", "") for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+            guide.sent(self, "\n".join([typed or "", user_input, *blocks]))
         self.message_queue.commit()
         self._current_turn_prompt = user_input
         self._give_saved_notes(prompt_message, typed or raw_prompt)

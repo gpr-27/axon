@@ -243,8 +243,7 @@ def handle_files(agent: Any, arg: str) -> CommandResult:
         return CommandResult(handled=True)
     print()
     for row in rows:
-        size = f"{int(row.get('size') or 0) / 1024:.1f} KB"
-        print(f"  {WHITE}{row.get('name', '')}{RST} {SLATE}{row.get('kind', '')} · {size}{RST}")
+        print(f"  {WHITE}{row.get('name', '')}{RST} {SLATE}{row.get('kind', '')} · {row.get('size', '')}{RST}")
         print(f"    {SLATE}{row.get('stored', '')}{RST}")
     print()
     return CommandResult(handled=True)

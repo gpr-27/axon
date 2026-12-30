@@ -1084,7 +1084,17 @@ def expand_file_mentions(line: str, workspace: Path, limit: int = 20_000, warn_s
         if len(text) > limit:
             text, note = text[:limit], f"\n[... truncated at {limit:,} characters ...]"
         line = line.replace(f"@{m}", f"\n\n[File: {m}]\n```\n{text}{note}\n```\n")
+        _note_mention(m, p)
     return line
+
+
+def _note_mention(name: str, path: Path) -> None:
+    """List an @mentioned file with what the chat was given (no copy: the file is part of the project)."""
+    from axon import storage
+    from axon.agent.attachments import keep
+    if storage.active_session_id():
+        with contextlib.suppress(OSError):
+            keep("mention", "", name, came_from=str(path.resolve()), size=path.stat().st_size, chip=f"@{name}")
 
 
 # ─── print mode ────────────────────────────────────────────────────────────

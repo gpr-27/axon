@@ -349,14 +349,9 @@ def ingest_image_file(raw_path: str, custom_index: int | None = None) -> ImageAt
             conv = convert_image(p, min(4096, max(_get_image_dimensions(p)) or 4096), "jpeg")
             if conv is not None and conv[0].stat().st_size < len(data):
                 data, ext = conv[0].read_bytes(), ".jpg"
-        digest = hashlib.sha256(data).hexdigest()[:12]
-        cache_dir = get_images_cache_dir()
-        cached_file = cache_dir / f"img_{digest}_{p.stem[:20]}{ext}"
-
-        if not cached_file.exists() or cached_file.stat().st_size != len(data):
-            cached_file.write_bytes(data)
-
         idx = custom_index or _IMAGE_COUNTER
+        from axon.agent.attachments import keep_image
+        cached_file = keep_image(p, data, ext, f"[Image #{idx}]")
         if custom_index is None:
             _IMAGE_COUNTER += 1
 
@@ -376,8 +371,6 @@ def ingest_image_file(raw_path: str, custom_index: int | None = None) -> ImageAt
             ocr_text="",
         )
 
-        from axon.agent.attachments import record_attachment
-        record_attachment("image", p.name, cached_file, str(p), len(data), hashlib.sha256(data).hexdigest(), mime, idx)
         _INGESTED_IMAGES[att.label] = att
         _INGESTED_IMAGES[str(p)] = att
         _INGESTED_IMAGES[str(cached_file)] = att

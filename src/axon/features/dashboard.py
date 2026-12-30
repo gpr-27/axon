@@ -2485,7 +2485,9 @@ class _Handler(BaseHTTPRequestHandler):
             storage.set_active_session(rt.workspace, rt.session_id)
         except Exception:
             pass
-        return self.server.attach.add_file(qs.get("name", "file"), data, rt.workspace)
+        from axon.agent.attachments import coming_from
+        with coming_from("phone" if self._device is not None else "web app"):
+            return self.server.attach.add_file(qs.get("name", "file"), data, rt.workspace)
 
     def _sse_pty(self, qs: dict[str, str]) -> None:
         sess = self.server.pty.get(qs.get("id", ""))

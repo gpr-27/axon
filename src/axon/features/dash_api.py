@@ -460,7 +460,8 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any], client: str = 
         return {"ok": True}
     if route == "/api/attach/text":
         text = _s(body, "text", 80_000_000)
-        with _on_behalf(srv, body):
+        from axon.agent.attachments import coming_from
+        with _on_behalf(srv, body), coming_from("phone" if client == "a phone" else "web app"):
             return srv.attach.add_text(text)
     if route == "/api/attach/paths":
         from axon.features import dash_attach

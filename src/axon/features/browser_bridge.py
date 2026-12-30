@@ -339,6 +339,8 @@ def read_attached_files(chat_id: str, files: Any) -> str:
         d.mkdir(parents=True, exist_ok=True)
         path = d / f"{int(time.time() * 1000)}_{name}"
         path.write_bytes(raw)
+        from axon.agent.attachments import offer
+        offer(f"[Attached file {name}", path, name, "browser")       # listed with the chat the message goes to
         try:
             from axon.tools import file_formats
             ex = file_formats.extract(path, limit=2000)

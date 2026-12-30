@@ -717,7 +717,7 @@ SESSION_ENTRIES: dict[str, str] = {
     "session.jsonl": "the whole chat; Axon needs it to open the chat again", "subagents": "subagent transcripts and traces",
     "screen.log": "terminal copy", "trace.jsonl": "per-turn traces", "outputs": "full tool/shell outputs",
     "checkpoints": "file snapshots for /rewind", "scratch": "the model's temporary files", "images": "pasted images", "pastes": "large pastes",
-    "attachments": "files dropped into the prompt, with index.jsonl listing everything kept",
+    "attachments": "files you gave this chat; index.json lists every upload and the message it went with",
     "writer.lease": "which process is writing this session",
     "writer.lease.lock": "lets one process at a time take the writer lease (empty)",
     "todos.json": "todo list", "exports": "/export files", "debug.log": "--debug log",

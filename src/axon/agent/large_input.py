@@ -41,9 +41,13 @@ def is_context_overflow(err: BaseException | None) -> bool:
     return err is not None and transport.is_context_overflow(getattr(err, "status", None), str(err))
 
 
-def save_full_text(text: str) -> Path | None:
-    """Write *text* to the active session's ``pastes/`` folder. None when it could not be saved."""
+def save_full_text(text: str, upload: bool = False) -> Path | None:
+    """Write *text* to the active session's ``pastes/`` folder. None when it could not be saved. *upload*: the person
+    gave it, so the chat's index of uploads lists it."""
     try:
+        if upload:
+            from axon.agent.attachments import keep_text
+            return keep_text(text)
         data = text.encode("utf-8", "replace")
         target = storage.active_session_subdir("pastes") / f"{hashlib.sha256(data).hexdigest()[:16]}.txt"
         if not target.exists():
@@ -73,11 +77,11 @@ def excerpt(text: str, limit_tokens: int, path: Path) -> str:
     return f"{head}\n\n{note}\n\n{tail}"
 
 
-def fit(text: str, limit_tokens: int | None) -> tuple[str, Path | None]:
+def fit(text: str, limit_tokens: int | None, upload: bool = False) -> tuple[str, Path | None]:
     """(text to send, path of the saved original). The text is unchanged when it fits or cannot be saved."""
     if limit_tokens is None or not text or estimate_tokens(text) <= limit_tokens:
         return text, None
-    path = save_full_text(text)
+    path = save_full_text(text, upload)
     if path is None:
         return text, None
     return excerpt(text, limit_tokens, path), path

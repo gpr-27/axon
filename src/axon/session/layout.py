@@ -344,7 +344,7 @@ character replaced by `-`. Each project folder has its own `README.md`.
 | `sessions/<id>/scratch/` | the model's temporary files and helper scripts |
 | `sessions/<id>/checkpoints/` | file snapshots for `/rewind`; `rewound/` keeps what a rewind replaced |
 | `sessions/<id>/images/`, `pastes/` | pasted images and large pasted text (the text stays in the transcript too) |
-| `sessions/<id>/attachments/` | files dropped into the prompt; `index.jsonl` lists everything kept, images included |
+| `sessions/<id>/attachments/` | files you gave this chat; `index.json` lists every upload and the message it went with |
 | `sessions/<id>/todos.json`, `exports/`, `debug.log` | todo list, `/export` files, `--debug` log |
 | `sessions/_unattached/` | images/pastes made while no session was active (rare) |
 | `library/<type>/<name>/` | a copy of every version of every skill, agent, command, memory, rule, prompt and AXON.md, kept even after the original is edited or deleted (`/library`, `axon library`) |

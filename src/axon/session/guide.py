@@ -471,6 +471,24 @@ def note(agent: Any, rows: list[Any] | None = None) -> None:
         pass
 
 
+def sent(agent: Any, texts: str) -> None:
+    """A message of the person went out: the uploads it carries are marked with its number. Never raises."""
+    try:
+        from axon.agent import attachments
+        main, sid = _current(agent)
+        with _LOCK:
+            chat = _chat_of(main, sid) if sid else None
+            if chat is None:
+                return
+            _read(chat)
+            prompts = chat.typed + chat.asked
+            message = "" if encrypted() or not prompts else _said(prompts[-1][1])
+            with storage.for_session(chat.workspace, sid):
+                attachments.mark_sent(texts, len(prompts) or 1, message)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def close() -> None:
     """Axon is closing, after its background commands were stopped: nothing stays "running". Never raises."""
     try:
