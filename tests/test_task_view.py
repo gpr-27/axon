@@ -7,7 +7,7 @@ from types import SimpleNamespace as N
 
 import pytest
 
-from axon.agent.state import Conversation, MessageQueue
+from axon.agent.state import LEAD_NOTE, Conversation, MessageQueue
 from axon.agent.subagent import SubagentManager
 from axon.context.messages import STEER_PREFIX
 from axon.ui import fullscreen
@@ -108,6 +108,17 @@ def test_messages_sent_to_it_stand_where_they_were_read(team):
     text = "\n".join(text_of(view))
     assert text.count("also look at the lexer") == 1 and "waits for" not in text and "User added" not in text
     assert text.index("120 total") < text.index("also look at the lexer")
+
+
+def test_every_message_has_its_own_sender_and_a_repeated_task_is_shown(team):
+    conv = team.task.live_agent.conversation
+    conv.messages += [{"role": "user", "content": [result("b", "120 total")]}, {"role": "assistant", "content": [{"type": "text", "text": "Done once."}]},
+                      {"role": "user", "content": f"{LEAD_NOTE}  "}, {"role": "user", "content": f"{LEAD_NOTE} now the lexer"},
+                      {"role": "assistant", "content": [{"type": "text", "text": "Done twice."}]}, {"role": "user", "content": ASK}]
+    view = TaskView(team.agent, team.task.id, Layout(None))
+    rows = text_of(view)
+    assert [(e.title, e.body) for e in view.entries().values() if e.kind == "prompt"] == [("you", ASK), ("main", "now the lexer"), ("you", ASK)]
+    assert sum(ASK in r for r in rows) == 2
 
 
 def test_a_file_cannot_pretend_to_be_the_person(team):

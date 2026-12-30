@@ -769,6 +769,8 @@ def call_rows(c: CardCall, width: int, preview: bool = True, full: bool = False,
         live_rows = 1                  # it runs beside the conversation: its last line is enough
     inp = c.inp if isinstance(c.inp, dict) else {}
     failed, shell, diff = is_failed(c), c.name in _BASH_TOOLS, c.name in _DIFF_TOOLS
+    if kind := getattr(c.agent, "agent_type", ""):
+        inp = {**inp, "subagent_type": kind}        # by the name it has in the list under the prompt
     what = _current_item(inp) if c.name == "TodoWrite" else tidy_paths(_render().tool_target(c.name, inp), c.workspace)
     command: list[str] = []
     answers = _answers(c)

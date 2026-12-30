@@ -131,7 +131,8 @@ class TaskView:
             return (text.rstrip() if said else text), said
 
         clean: list[dict[str, Any]] = [{"role": "user", "content": task.prompt, "who": "you"}]
-        for i, m in enumerate(messages):
+        first = True                                     # the next message is the task itself
+        for m in messages:
             if not isinstance(m, dict):
                 continue
             role, content = m.get("role"), m.get("content")
@@ -151,26 +152,28 @@ class TaskView:
                 clean += [{"role": "user", "content": [{**b, "content": text}]}, *said]
             text = text_of([b for b in content if b not in results] if results else content).strip()
             if text:
-                clean += self._messages(task, text, waiting)
+                clean += self._messages(task, text, waiting, first)
+                first = False
         out = entries_from_messages(clean, registry=self.layout.registry)
-        spoken = iter([m for m in clean if "who" in m])
+        spoken = [m for m in clean if "who" in m]
         for e in out:
             if e.kind == "turn" and e.body:
-                who = next(spoken)["who"]
+                at = next((i for i, m in enumerate(spoken) if str(m["content"]).strip() == e.body.strip()), 0)
+                who = spoken.pop(at)["who"] if spoken else "you"
                 e.kind, e.title = ("output", "summary") if who == "summary" else ("prompt", who)
         if not messages and task.result_text and task.status == "completed":        # only its report was kept
             out.append(TranscriptEntry("text", 1, body=sanitize(strip_ansi(task.result_text))))
         return [e for e in out if e.kind != "turn"]
 
     @staticmethod
-    def _messages(task: Any, text: str, waiting: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    def _messages(task: Any, text: str, waiting: list[tuple[str, str]], first: bool) -> list[dict[str, Any]]:
         """A user message of the subagent's conversation, which Axon composed, as what each sender wrote."""
         from axon.agent.state import AGENT_NOTE, LEAD_NOTE
         from axon.ui.history_view import _internal
         heard, text = split_notices(text)
         out = [{"role": "user", "content": line, "who": "axon"} for line in heard]
         text = _CUT.sub("", _LIMIT.sub("", text)).strip()
-        if not text or task.prompt.strip() and task.prompt.strip() in text and not out and not _internal(text):
+        if not text or first and task.prompt.strip() and task.prompt.strip() in text and not _internal(text):
             return out                                   # the task itself, with what Axon says about the report: it stands at the top
         parts = re.split(rf"^({re.escape(STEER_PREFIX)}|{re.escape(LEAD_NOTE)}) ", text, flags=re.M)
         for note, words in zip(parts[1::2], parts[2::2]):
@@ -239,8 +242,10 @@ class TaskView:
     def _block(self, e: Any, width: int, now: float, flipped: bool, preview: bool) -> list[str]:
         if e.kind == "tool":
             return self.layout.call_rows(e, width, now, flipped, preview=preview)
+        if e.uid < 0:                                    # it changes with every frame
+            return self._draw(e, width, flipped)
         key = (e.uid, width, flipped, len(e.body), e.status, T.RST)
-        known = self._drawn.get(key) if e.uid > 0 else None
+        known = self._drawn.get(key)
         if known is None:
             if len(self._drawn) > 5000:
                 self._drawn.clear()
