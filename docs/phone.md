@@ -167,7 +167,7 @@ Tailscale Funnel or a public tunnel: they put a program that can run commands on
 
 A private network such as Tailscale connects your own devices and works from anywhere:
 
-- **Works today:** with Tailscale on both devices and the same account, `/phone anywhere` (in the web page: More > Open on your phone > Any network) listens on the computer's Tailscale address only, and says what to turn on when there is none (built for this, not tried on a real tailnet). Traffic is encrypted and the
+- **Works today:** with Tailscale on both devices, `/phone <the computer's 100.x.y.z address>` listens on that address only (built for this, not tried on a real tailnet). Traffic is encrypted and the
   devices are checked by Tailscale, below Axon's own TLS, pairing and rights. The certificate warning stays.
 - **Not supported yet:** `tailscale serve` gives a certificate that phones trust, so no warning. It forwards to `127.0.0.1` under another host name,
   which Axon refuses today, on purpose: such requests arrive from the computer itself and must not get the computer's rights. Support would
