@@ -47,11 +47,7 @@ function wbRail(C) {
     row('folder', h('span', { class: 'rl' }, h('b', null, ws.name || 'workspace'), h('span', { class: 'muted rp' }, ' · ' + path)), null, () => folderChooser(), (st.workspace || ws.workspace || '') + '  (click to change folder)'),
     git.repo ? row('branch', h('span', { class: 'rl' }, git.branch || 'detached'), git.changed ? h('span', { class: 'rr muted' }, git.changed + ' changed') : null, (e) => wbBranchMenu(e.currentTarget), 'Branches and worktrees', 'branchrow') : null,
     st.external ? h('div', { class: 'rnote' }, 'Attached to the running terminal session.') : null]));
-  // Context
-  kids.push(wbContextSection(C, sec));
-  // Usage
-  if (COST_ON) kids.push(wbUsageSection(C, sec));
-  // Plan, running tools, sub-agents, queue, background shells: only with content
+  // What goes on now stands first: plan, running tools, sub-agents, queue and background tasks, only with content
   const running = C.feed ? [...C.feed.querySelectorAll('.live-tool')].filter(d => d.querySelector('.spin')) : [];
   const todos = st.todos || []; const done = todos.filter(t => t.status === 'completed').length;
   if (todos.length) kids.push(sec('Plan', h('div', null, h('div', { class: 'bar thin' }, h('i', { style: 'width:' + Math.round(100 * done / todos.length) + '%' })), ...todos.slice(0, 12).map(t => h('div', { class: 'todo ' + (t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'now' : '') }, h('span', null, t.status === 'completed' ? '✓' : t.status === 'in_progress' ? '▶' : '○'), h('span', null, t.status === 'in_progress' && t.active ? t.active : t.content))), todos.length > 12 ? h('button', { class: 'plink', type: 'button', onclick: () => wbOpen('plan') }, '+' + (todos.length - 12) + ' more') : null), h('span', { class: 'muted' }, done + '/' + todos.length)));
@@ -61,7 +57,9 @@ function wbRail(C) {
   const queue = st.queue || [];
   if (queue.length) kids.push(sec('Queue', queue.map(q => h('div', { class: 'rrow static' }, h('span', { class: 'rl', title: q.text }, (q.steer ? '↪ ' : '') + q.text), h('button', { class: 'mini', onclick: async () => { await api('/api/chat/queue/remove', { session: C.sid, id: q.id }); refreshState(C, true); } }, 'Remove')))));
   const bg = st.background || [];
-  if (bg.length) kids.push(sec('Background shells', bg.map(b => h('button', { class: 'rrow', type: 'button', title: b.command, onclick: () => wbOpen('tasks') }, h('span', { class: 'dot ' + (b.status === 'running' ? 'running' : 'finished') }), h('span', { class: 'rl' }, b.command), h('span', { class: 'rr muted' }, b.status === 'running' ? 'running' : 'done')))));
+  if (bg.length) kids.push(sec('Background tasks', bg.map(b => h('button', { class: 'rrow', type: 'button', title: (b.command || b.title) + (b.doing ? '\n' + b.doing : ''), onclick: () => wbOpen('tasks') }, h('span', { class: 'dot ' + (b.status === 'running' ? 'running' : b.status === 'completed' ? 'finished' : 'error') }), h('span', { class: 'rl' }, b.title), h('span', { class: 'rr muted' }, b.status === 'running' ? b.kind : b.status === 'completed' ? 'done' : b.status === 'cancelled' ? 'stopped' : 'failed')))));
+  kids.push(wbContextSection(C, sec));
+  if (COST_ON) kids.push(wbUsageSection(C, sec));
   kids.push(wbConnectorsSection(C, sec));
   kids.push(wbChangesSection(C, sec));
   kids.push(h('div', { class: 'rfoot' }, h('button', { class: 'rfid', type: 'button', title: 'Copy the session id', onclick: () => axCopy(C.sid || '') }, C.sid ? C.sid : 'New chat, nothing saved yet'), h('span', null, 'axon ' + ((state.info || {}).version || ''))));

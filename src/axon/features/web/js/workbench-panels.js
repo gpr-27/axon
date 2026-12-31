@@ -245,11 +245,11 @@ function wbBrowser(P) {
 }
 // ---------- small panels with real data ----------
 function wbTasks(P) {
-  // Scheduled tasks first (tasksMount), then the shell commands the agent started in the background.
+  // Scheduled tasks first (tasksMount), then what runs in the background of this chat.
   const bgNode = () => {
     const bg = ((UI.chat && UI.chat.st) || {}).background || [];
-    return h('div', null, ...(bg.length ? bg.map(b => h('div', { class: 'row' }, h('span', { class: 'dot ' + (b.status === 'running' ? 'running' : 'finished') }), h('span', { class: 't', title: b.command }, b.command), h('span', { class: 'muted' }, b.status),
-      b.status === 'running' ? h('button', { class: 'mini', onclick: async () => { try { await api('/api/shell/bg/kill', { id: b.id }); toast('Stopped'); refreshState(UI.chat, true); } catch (e) { toast(e.message); } } }, 'Stop') : null)) : [h('p', { class: 'muted' }, 'No background commands are running.')]));
+    return h('div', null, ...(bg.length ? bg.map(b => h('div', { class: 'row' }, h('span', { class: 'dot ' + (b.status === 'running' ? 'running' : 'finished') }), h('span', { class: 't', title: b.command || b.title }, b.title), h('span', { class: 'muted' }, b.status === 'running' ? b.doing || b.kind : b.state || b.status),
+      b.status === 'running' ? h('button', { class: 'mini', onclick: async () => { try { await api('/api/shell/bg/kill', { id: b.id, session: UI.chat.sid }); toast('Stopped'); refreshState(UI.chat, true); } catch (e) { toast(e.message); } } }, 'Stop') : null)) : [h('p', { class: 'muted' }, 'Nothing is running in the background.')]));
   };
   const holder = h('div'); tasksMount(P, holder);
   const redrawBg = () => holder.replaceChildren(bgNode());

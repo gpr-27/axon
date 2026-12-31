@@ -589,33 +589,17 @@ def b_todos(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] |
 def b_tasks(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] | None:
     if arg.strip():
         return None
-    from axon.commands.agent_cmds import _background_shells
-    shells = list(_background_shells())
-    turns = getattr(c.agent, "background_tasks", None)
-    turns = turns if isinstance(turns, dict) else {}
-    mgr = getattr(c.agent, "subagents", None)
-    subs = mgr.all_tasks() if mgr is not None and hasattr(mgr, "all_tasks") else []
-    blocks: list[dict[str, Any]] = []
-    now = time.time()
-    if shells:
-        blocks += [h("Background shells"), items([{"mark": "run" if s.status == "running" else ("ok" if s.status.endswith("code 0") else "bad"), "text": s.command[:90],
-                                                  "detail": f"{s.id}  ·  {s.status}  ·  {now - s.started:.0f}s"} for s in shells])]
-    if turns:
-        blocks += [h("Background turns"), items([{"mark": "run" if str(getattr(r, "status", "")) == "running" else "ok", "text": str(getattr(r, "prompt", ""))[:90],
-                                                 "detail": f"{tid}  ·  {getattr(r, 'status', '?')}"} for tid, r in turns.items()])]
-    from axon.ui.agent_panel import LIVE, ended_at, other_rows
-    others = sorted(other_rows(c.agent), key=lambda r: (r.status not in LIVE, -ended_at(r)))
-    if others:
-        blocks += [h("Monitors, MCP calls and scheduled jobs"), items([
-            {"mark": "run" if r.status in LIVE else ("ok" if r.status == "completed" else "bad"), "text": r.title[:90],
-             "detail": f"{r.id}  ·  {r.state}"} for r in others])]
-    if subs:
-        blocks += [h("Subagent tasks"), items([{"mark": {"running": "run", "completed": "ok"}.get(str(getattr(t, "status", "")), "bad"),
-                                               "text": str(getattr(t, "description", "") or getattr(t, "prompt", "") or getattr(t, "id", ""))[:90],
-                                               "detail": str(getattr(t, "status", ""))} for t in subs])]
-    if not blocks:
-        blocks = [text("Nothing is running in the background.", "muted")]
-    return card("Tasks", *blocks, sub=f"{len(shells)} shell(s)  ·  {len(turns)} turn(s)  ·  {len(subs)} subagent task(s)")
+    from axon.ui.agent_panel import LIVE, task_rows
+    from axon.ui.subagent_monitor import _doing, _elapsed
+    now, rows = time.time(), task_rows(c.agent)
+    live, past = [r for r in rows if r.status in LIVE], [r for r in rows if r.status not in LIVE]
+
+    def shown(some: list[Any]) -> dict[str, Any]:
+        return items([{"mark": "run" if r.status in LIVE else "ok" if r.status == "completed" else "bad", "text": r.title[:90],
+                       "detail": "  ·  ".join(filter(None, (r.agent_type, f"{_elapsed(r, now):.0f}s", _doing(r)[0][:120])))} for r in some])
+    blocks = ([h("Running"), shown(live)] if live else []) + ([h("Earlier in this chat"), shown(past)] if past else [])
+    return card("Tasks", *(blocks or [text("Nothing is running in the background.", "muted")]), sub=f"{len(live)} running  ·  {len(past)} ended" if rows else "",
+                actions=[act(f"Stop: {r.title[:40]}", f"/tasks stop {r.id}") for r in live[:6]])
 
 
 def b_doctor(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] | None:

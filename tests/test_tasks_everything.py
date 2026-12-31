@@ -94,3 +94,20 @@ def test_a_slow_call_shows_its_progress_and_is_answered_once(monkeypatch) -> Non
     threading.Timer(0.4, release.set).start()
     assert background.run_call(SimpleNamespace(name="db", client=client), "export", call, ctx) == "all rows"
     assert seen == ["\r3/9 \u00b7 rows", "\r4/9 \u00b7 rows"] and not background.tasks()
+
+
+def test_the_web_page_shows_the_same_work_and_can_stop_it(workspace: Path, monkeypatch) -> None:
+    from axon.features import dash_api, dash_cmdcards
+    monkeypatch.setattr(background, "_tasks", {})
+    monkeypatch.setattr("axon.tools.shell.BACKGROUND.all", lambda: [])
+    agent = make_agent(FakeProvider([]), workspace)
+    now = time.time()
+    _mcp(agent, id="mcp_911", status="completed", result="rows written", started=now - 90, ended_at=now - 60)
+    live = _mcp(agent, id="mcp_912", started=now - 5)
+    card = dash_cmdcards.b_tasks(SimpleNamespace(agent=agent), "", {})
+    assert card["sub"].startswith("1 running") and [a["line"] for a in card["actions"]] == ["/tasks stop mcp_912"]
+    running, past = (b["rows"][0] for b in card["blocks"] if b["t"] == "list")
+    assert running["text"] == "db/export" and running["mark"] == "run" and "rows written" in past["detail"]
+    assert [(r["id"], r["status"], r["kind"]) for r in agent_panel.page_rows(agent)] == [("mcp_912", "running", "mcp"), ("mcp_911", "completed", "mcp")]
+    srv = SimpleNamespace(workspace=workspace, runtime=lambda sid, create: SimpleNamespace(agent=agent))
+    assert dash_api.api_post(srv, "/api/shell/bg/kill", {"id": "mcp_912", "session": "s"}) == {"ok": True} and live.status == "stopped"

@@ -2,7 +2,7 @@
 // ---------- tool cards, notifications, ghost suggestion ----------
 const AX_SENT = {
   Read: (i) => 'Read ' + axPath(i), Write: (i) => 'Wrote ' + axPath(i), Edit: (i) => 'Edited ' + axPath(i), MultiEdit: (i) => 'Made several edits to ' + axPath(i),
-  NotebookEdit: (i) => 'Changed a notebook cell in ' + axPath(i, 'notebook_path'), Patch: (i) => 'Applied a patch', Bash: (i) => 'Ran ' + axQ(i.command),
+  NotebookEdit: (i) => 'Changed a notebook cell in ' + axPath(i, 'notebook_path'), Patch: (i) => 'Applied a patch', Bash: (i) => (i.description ? i.description + ': ' : 'Ran ') + axQ(i.command),
   BashOutput: () => 'Read output from a background shell', KillShell: () => 'Stopped a background shell', Process: (i) => 'Managed a process' + (i.action ? ' (' + axQ(i.action) + ')' : ''),
   Monitor: () => 'Watched a background command', CronCreate: (i) => 'Scheduled a prompt: ' + axQ(i.cron), CronList: () => 'Listed scheduled prompts', CronDelete: (i) => 'Cancelled scheduled prompt ' + axQ(i.id), ScheduleWakeup: (i) => i.stop ? 'Ended the loop' : 'Chose when the loop runs next', Grep: (i) => 'Searched file contents for ' + axQ(i.pattern), Glob: (i) => 'Listed files matching ' + axQ(i.pattern),
   Ls: (i) => 'Listed ' + axPath(i), CodeSearch: (i) => 'Searched the code graph for ' + axQ(i.query || i.name), GoToDefinition: (i) => 'Looked up a definition' + (i.symbol ? ' of ' + axQ(i.symbol) : ''),

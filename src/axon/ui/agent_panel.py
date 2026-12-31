@@ -261,6 +261,14 @@ def ended_at(row: Any) -> float:
     return getattr(row, "ended_at", 0.0) or (float(getattr(row, "start_time", 0.0) or 0.0) + float(getattr(row, "elapsed_s", 0.0) or 0.0))
 
 
+def page_rows(agent: Any) -> list[dict[str, Any]]:
+    """The background work for a page, subagents apart (they have a list of their own there)."""
+    from axon.ui.subagent_monitor import _doing
+    return [{"id": r.id, "kind": r.kind, "title": r.title[:300], "command": str(getattr(getattr(r, "shell", None), "command", ""))[:300],
+             "status": r.status if r.status not in LIVE else "running", "state": r.state, "doing": _doing(r)[0][:200],
+             "started": r.start_time} for r in task_rows(agent) if getattr(r, "kind", "agent") != "agent"]
+
+
 def task_rows(agent: Any, shells: list[Any] | None = None) -> list[Any]:
     """Everything /tasks lists: what runs, in a stable order (a row must not jump while it is being selected),
     then what ended, newest first."""

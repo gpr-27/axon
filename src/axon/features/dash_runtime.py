@@ -1098,9 +1098,8 @@ class Runtime:
         cost = max(cost, self._recorded_cost())      # a resumed session's ledger is empty or unpriced; the transcript has the truth
         bg = []
         try:
-            from axon.tools import shell as shell_mod
-            bg = [{"id": b.id, "command": b.command[:300], "status": b.status, "pid": b.proc.pid, "started": b.started}
-                  for b in shell_mod.BACKGROUND.all()]
+            from axon.ui.agent_panel import page_rows
+            bg = page_rows(a)
         except Exception:
             pass
         with self.ask_lock:             # together: a page compares the number of a card it shows with this one

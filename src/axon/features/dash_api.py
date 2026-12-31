@@ -457,8 +457,14 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any], client: str = 
         return {"ok": srv.shell.kill(_s(body, "id", 32))}
     if route == "/api/shell/bg/kill":
         from axon.tools import shell as shell_mod
+        from axon.ui.agent_panel import other_rows
+        rt = srv.runtime(str(body.get("session") or ""), create=False)
+        row = next((r for r in other_rows(rt.agent) if r.id == body.get("id")), None) if rt is not None else None
         try:
-            shell_mod.BACKGROUND.kill(_s(body, "id", 32))
+            if row is not None:             # a monitor, an MCP call or a scheduled job
+                row.stop()
+            else:
+                shell_mod.BACKGROUND.kill(_s(body, "id", 32))
         except Exception as e:
             raise DashError(str(e), 404) from None
         return {"ok": True}

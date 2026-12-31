@@ -8,7 +8,7 @@ const HELP = {
   'progress:Running tools': ['Running tools', 'What Axon is doing right now, such as reading a file or running a command.'],
   'progress:Sub-agents': ['Sub-agents', 'Helpers Axon started for a side task. Each has its own short conversation and reports back when it is done.'],
   'progress:Queue': ['Queue', 'Messages you sent while Axon was busy. They go out in order when it finishes.'],
-  'progress:Background shells': ['Background shells', 'Commands still running behind the scenes, such as a development server.'],
+  'progress:Background tasks': ['Background tasks', 'What goes on beside the chat: commands such as a development server, monitors, connector calls and scheduled jobs.'],
   'progress:Connectors': ['Connectors', 'Outside tools Axon can use, connected through MCP. Each connector adds tools to what Axon can do.'],
   'progress:Changes': ['Changes', 'Files that differ from the last git commit, including edits Axon made. Open the Changes panel to read them.'],
   'mode': ['Mode', 'The mode decides what Axon may do without asking. “Ask before edits and commands” is the safest. “Plan only” lets it read but not change anything, and the last one skips every question, so use it only in a folder you can afford to lose.'],
