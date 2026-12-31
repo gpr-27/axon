@@ -30,7 +30,8 @@ from test_e2e_b_util import CMD_FAILED_RE, TRACEBACK, no_crash, repl_cmd, start_
 pytestmark = pytest.mark.e2e
 
 # Commands with side effects outside the sandbox (desktop notification, long-running server).
-SKIP = {"/notify": "posts a real desktop notification", "/serve": "starts a blocking HTTP server"}
+SKIP = {"/notify": "posts a real desktop notification", "/serve": "starts a blocking HTTP server",
+        "/chrome": "leaves Axon running in the background, on the port of the real panel (see test_browser_setup.py)"}
 
 
 def _command_names() -> list[str]:
