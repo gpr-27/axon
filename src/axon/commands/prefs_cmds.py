@@ -87,7 +87,7 @@ def handle_output_style(agent: Any, arg: str) -> CommandResult:
     styles = list_styles(ws)
     target = words[0] if words else None
     if target is None:
-        target = _choose("Output style", [(s.name, s.description[:60]) for s in styles], current)
+        target = _choose("Output style", [(s.name, s.description) for s in styles], current)
         if target is None:
             header("Output styles", f"active: {current}")
             for s in styles:
@@ -622,7 +622,7 @@ def handle_release_notes(agent: Any, arg: str) -> CommandResult:
             err(f"No release notes for {a}. Recent versions: {', '.join(v for v, _ in entries[:12])}{more}")
             return _done()
     else:
-        pick = _choose("Release notes", [(v, (b.splitlines() or [''])[0][:50]) for v, b in entries], entries[0][0]) if len(entries) > 1 else None
+        pick = _choose("Release notes", [(v, (b.splitlines() or [''])[0].lstrip("-* ")) for v, b in entries], entries[0][0]) if len(entries) > 1 else None
         chosen = [e for e in entries if e[0] == pick] or entries[:1]
     for v, body in chosen:
         _print_notes(v, body)

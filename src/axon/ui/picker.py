@@ -343,7 +343,8 @@ class Selector:
             body = badge + label
             if it.hint and hint:
                 gap = max(2, self._hint_column(width) - plat.str_width(badge + it.label))
-                body += " " * gap + f"{DARK_SLATE if not selected else SLATE}{it.hint}{RST}"
+                hint_text = it.hint.replace("\r", "").replace("\n", " ")        # a row is one line; the frame cuts it with "…"
+                body += " " * gap + f"{DARK_SLATE if not selected else SLATE}{hint_text}{RST}"
         mark = f"{MINT}{BOLD}{POINTER}{RST}" if selected else " "
         return f"  {mark} {body}"
 
@@ -508,8 +509,9 @@ def pick(options: list[str], title: str = "Select Option", current: str | None =
         if not interactive_in:
             return current or options[0]
         return _numbered_pick(options, title, idx)
+    blank = " " if current in options else ""       # beside the dot of the current one, so the names line up
     items = [SelectItem(label=" ".join(o.split()), value=o, hint=(hints or {}).get(o, ""),
-                        badge=(f"{MINT}●{RST}" if o == current else "")) for o in options]
+                        badge=(f"{MINT}●{RST}" if o == current else blank)) for o in options]
     chosen = Selector(items, title=title, index=idx).run()
     return chosen.value if isinstance(chosen, SelectItem) else None
 

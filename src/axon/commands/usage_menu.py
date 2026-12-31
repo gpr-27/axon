@@ -372,8 +372,8 @@ def run_usage_menu(agent: Any, command: Any) -> Any:
     action_text = ACTION_MENU.get(command.name, "")
     for position, choice in enumerate(choices):
         if action_text and not choice.words and not choice.ask and choice.label == f"/{command.name}":
-            choices[position] = Choice(label="Run it", words="", hint=action_text[:60])
-    options = [(c.label, c, c.hint[:60]) for c in choices]
+            choices[position] = Choice(label="Run it", words="", hint=action_text)
+    options = [(c.label, c, c.hint) for c in choices]
     if action_text:
         options.append(("Cancel", None, ""))
     subtitle = action_text or command.description
@@ -506,7 +506,7 @@ def next_steps(command: Any) -> list[Step]:
     steps = []
     for choice in usage_choices(command.name, command.usage or "")[1:]:
         line = f"/{command.name} {choice.words}".strip() + (" {}" if choice.ask else "")
-        steps.append(Step(choice.label, line, choice.hint[:60], choice.ask.strip("[]")))
+        steps.append(Step(choice.label, line, choice.hint, choice.ask.strip("[]")))
     return steps
 
 
@@ -516,7 +516,7 @@ def run_next_menu(agent: Any, command: Any) -> None:
     steps = next_steps(command)
     if not steps:
         return
-    options = [(s.label, s, s.hint[:60]) for s in steps]
+    options = [(s.label, s, s.hint) for s in steps]
     while True:
         picked = choose_value("What next?", options, subtitle=f"after /{command.name} · Esc to leave")
         if picked is None:

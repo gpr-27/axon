@@ -16,6 +16,7 @@ from axon import platform as plat
 from axon.ui import input as ui_input
 from axon.ui.input import EditorState, layout_rows, read_input
 from axon.ui.picker import SelectItem, Selector, pick
+from axon.ui.theme import strip_ansi
 
 
 @pytest.fixture
@@ -195,6 +196,16 @@ def test_selector_tabs(keys) -> None:
 def test_pick_interactive_and_digit_shortcut(keys) -> None:
     keys(["2"])
     assert pick(["x", "y", "z"]) == "y"
+
+
+def test_pick_lines_up_names_and_hints_beside_the_current_one(monkeypatch) -> None:
+    from axon.ui import picker
+    seen: list[str] = []
+    monkeypatch.setattr(picker.plat, "is_interactive", lambda: True)
+    monkeypatch.setattr(picker.Selector, "run", lambda self: seen.extend(strip_ansi(row) for row in self._frame()[0]))
+    pick(["reflex", "quantum"], current="quantum", hints={"reflex": "fast", "quantum": "deep"})
+    reflex, quantum = [row for row in seen if "fast" in row or "deep" in row]
+    assert reflex.index("reflex") == quantum.index("quantum") and reflex.index("fast") == quantum.index("deep")
 
 
 def test_switcher_on_key_new_chat_with_prompt(keys, monkeypatch) -> None:

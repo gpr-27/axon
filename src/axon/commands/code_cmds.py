@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from axon.commands.common import (
-    confirm, err, git, header, info, is_tty, ok, one_shot, run_cmd, usage, ws_of,
+    clip, confirm, err, git, header, info, is_tty, ok, one_shot, run_cmd, usage, ws_of,
     typed_only,
 )
 from axon.commands.registry import CommandResult, command
@@ -387,7 +387,7 @@ def _pick_block(blocks: list[tuple[str, str]]) -> str | None:
     items = [SelectItem(label="All code blocks", value=-1)]
     for i, (lang, body) in enumerate(blocks):
         first = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
-        items.append(SelectItem(label=f"{i + 1}. {lang or 'text'}  {first[:60]}", value=i, hint=f"{len(body.splitlines())} lines"))
+        items.append(SelectItem(label=f"{i + 1}. {lang or 'text'}  {clip(first, 60)}", value=i, hint=f"{len(body.splitlines())} lines"))
     chosen = Selector(items, title="Copy code block").run()
     if chosen is None:
         return ""
@@ -470,11 +470,11 @@ def _recorded_outputs(agent: Any) -> list[dict[str, Any]]:
 def _output_menu(agent: Any, rows: list[Any]) -> bool:
     """Pick a stored tool output to view in full. False when there is nothing to pick from."""
     from axon.ui.menus import choose_value
-    options = [(f"#{n} {name}", n, f"{tgt[:50]} · {count} lines") for n, name, tgt, count in rows]
+    options = [(f"#{n} {name}", n, f"{clip(tgt, 50)} · {count} lines") for n, name, tgt, count in rows]
     if not options:
         for r in _recorded_outputs(agent)[-40:]:
             count = len(str(r["content"]).splitlines())
-            options.append((f"#{r['n']} {r['name']}", r["n"], f"{str(r['target'])[:50]} · {count} lines"))
+            options.append((f"#{r['n']} {r['name']}", r["n"], f"{clip(r['target'], 50)} · {count} lines"))
     if not options:
         return False
     options.reverse()  # newest first
@@ -748,7 +748,7 @@ def _past_side_questions(agent: Any) -> None:
         usage("/btw <question>   (a quick side question that is not added to the conversation)")
         return
     if is_tty():
-        i = choose_value("Side questions of this chat", [(" ".join(str(d["question"]).split())[:70], i, "") for i, d in enumerate(asked)],
+        i = choose_value("Side questions of this chat", [(clip(d["question"], 70), i, "") for i, d in enumerate(asked)],
                          subtitle="Enter shows the answer again")
         shown = [] if i is None else [asked[i]]
     else:

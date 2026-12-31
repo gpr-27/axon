@@ -101,11 +101,12 @@ def choose_value(title: str, options: Sequence[tuple[str, Any, str]], subtitle: 
     and marked with a dot."""
     items = []
     index = 0
+    blank = " " if current is not None and any(value == current for _label, value, _hint in options) else ""
     for position, (label, value, hint) in enumerate(options):
         is_current = current is not None and value == current
         if is_current:
             index = position
-        items.append(SelectItem(label=label, value=value, hint=hint, badge="●" if is_current else ""))
+        items.append(SelectItem(label=label, value=value, hint=hint, badge="●" if is_current else blank))
     chosen = _show(items, title, subtitle, index)
     return chosen.value if chosen is not None else None
 
