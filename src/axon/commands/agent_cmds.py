@@ -859,7 +859,7 @@ def handle_tasks(agent: Any, arg: str) -> CommandResult:
     live = [r for r in rows if r.status in LIVE]
     header("Tasks", f"{len(live)} running or waiting · {len(rows) - len(live)} earlier")
     if not rows:
-        print(f"    {SLATE}No background work. Shells start with Bash run_in_background; Ctrl+B backgrounds a turn.{typed_only(' Checklist: /todos')}{RST}\n")
+        print(f"    {SLATE}No background work. Ctrl+B moves a running answer to the background.{typed_only(' Checklist: /todos')}{RST}\n")
         return CommandResult(handled=True)
     from axon.ui.subagent_monitor import _doing, _elapsed
     colors = {"running": GOLD, "completed": MINT, "error": ROSE, "exhausted": ROSE, "cancelled": ROSE, "pending": SLATE, "queued": SLATE}

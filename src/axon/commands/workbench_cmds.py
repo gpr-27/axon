@@ -28,7 +28,7 @@ from axon.ui import theme as _theme
 from axon.ui.picker import Selector
 from axon.ui.theme import (
     BOLD, CYAN, DARK_SLATE, GOLD, GRAY_BG, LBLUE, MINT, PURPLE, RST, ROSE, SLATE, TEAL, WHITE,
-    display_width, middle_ellipsis, pad, strip_ansi, truncate,
+    display_width, middle_ellipsis, pad, strip_ansi, truncate, wrap_ansi,
 )
 
 CAT = "Code & Review"
@@ -210,7 +210,7 @@ def context_lines(data: dict[str, Any], width: int, expanded: set[str] | frozens
     note = "~ estimated (about 3.7 characters per token)"
     if data["calibrated"]:
         note += "; used total and Messages come from the provider's last call"
-    out.append((f"{DARK_SLATE}{_fit(note, width)}{RST}", None))
+    out += [(f"{DARK_SLATE}{row}{RST}", None) for row in wrap_ansi(note, width)]     # the whole sentence, never cut
     _ = with_keys
     return out
 

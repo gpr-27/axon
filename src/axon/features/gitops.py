@@ -191,6 +191,7 @@ def _theme() -> dict[str, str]:
 
 
 def _out(text: str = "") -> None:
+    text = "\n".join("  " + row if row else row for row in text.split("\n"))      # indented like every other report
     try:
         print(text, flush=True)
     except UnicodeEncodeError:
