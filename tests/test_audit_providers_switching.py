@@ -285,6 +285,16 @@ def test_the_provider_in_front_of_a_model_gets_the_chat(monkeypatch: pytest.Monk
     assert preset_for_model_switch("haiku", Settings(base_url="https://unnamed.example.com/v1")) is None
 
 
+def test_a_subagent_that_wants_claude_uses_the_main_model_when_there_is_no_key_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from axon.agent.subagent import resolve_agent_model
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    openai = Settings(provider="openai", base_url="https://api.openai.com/v1", model="gpt-4o", api_key=SecretStr("k"))
+    own = Settings(base_url="https://unnamed.example.com/v1", model="my-model", api_key=SecretStr("k"))
+    assert resolve_agent_model(openai, "haiku") == "gpt-4o" and resolve_agent_model(own, "haiku").startswith("claude-haiku")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a-key")
+    assert resolve_agent_model(openai, "haiku").startswith("claude-haiku")
+
+
 @pytest.mark.parametrize("way", ["typed", "picked"])
 def test_another_model_of_the_same_provider_stays_at_your_own_address(home: Path, monkeypatch: pytest.MonkeyPatch, way: str) -> None:
     """OpenAI through a proxy of your own: its models are asked there, and its key never goes to OpenAI."""

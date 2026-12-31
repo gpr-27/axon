@@ -1,6 +1,7 @@
 """
 Pytest configuration and shared fixtures for Axon.
 """
+import logging
 import os
 import sys
 from pathlib import Path
@@ -34,14 +35,22 @@ from axon.session.store import SessionStore
 from axon.session.ledger import Ledger
 
 @pytest.fixture(autouse=True)
-def fresh_process_switches(monkeypatch: pytest.MonkeyPatch) -> None:
-    """What one test switches on for the whole process must not reach the next: the browser tools, `axon -p`, "run from a shell"."""
+def fresh_process_switches(monkeypatch: pytest.MonkeyPatch):
+    """What one test switches on for the whole process must not reach the next: the browser tools, `axon -p`, "run from a shell",
+    a saved key (it goes into the environment too), the debug log."""
     from axon.features import browser_bridge
     from axon.mcp import state
     from axon.ui import render
     monkeypatch.setattr(state, "_session", {"interactive": None})
     monkeypatch.setattr(browser_bridge, "TOOLS", [])
     monkeypatch.setattr(render, "ONE_SHOT", False)
+    env, log = dict(os.environ), logging.getLogger("axon")
+    level = log.level
+    yield
+    for name in os.environ.keys() - env.keys():
+        del os.environ[name]
+    os.environ.update(env)
+    log.setLevel(level)
 
 
 @pytest.fixture(autouse=True)

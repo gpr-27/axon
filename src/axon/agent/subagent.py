@@ -1152,13 +1152,13 @@ def _model_family(model: str) -> str:
 
 
 def _route_usable(model: str, settings: Any) -> bool:
-    """Can a provider be built for *model* with the keys and endpoints this session has?"""
+    """Does this session have a provider for *model*, with a key when it needs one?"""
     try:
-        from axon.providers.registry import provider_for, settings_for_model
-        provider_for(model, settings_for_model(model, settings), failover=False)
-        return True
+        from axon.providers.registry import resolve_route, settings_for_model
+        route = resolve_route(model, settings_for_model(model, settings))
     except Exception:  # noqa: BLE001
         return False
+    return bool(route.api_key) or route.preset is None or not route.preset.requires_key
 
 
 def resolve_agent_model(settings: Any, value: str, *, same_family_main: bool = True) -> str:
