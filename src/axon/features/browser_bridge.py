@@ -1694,6 +1694,7 @@ class BridgeServer(ThreadingHTTPServer):
         providers: list[dict[str, Any]] = []
         default_provider = ""
         try:
+            from axon.features.browser_options import key_state
             from axon.providers import catalog, endpoints
             from axon.providers.pricing import price_hint
             try:
@@ -1723,7 +1724,7 @@ class BridgeServer(ThreadingHTTPServer):
                                   "category": str(p.category), "linked": linked,
                                   "custom": bool(endpoints.is_custom(p)), "models": models,
                                   "prices": {m: x for m in models if (x := price_hint(m, p.id))},
-                                  "default_model": default or (models[0] if models else "")})
+                                  "default_model": default or (models[0] if models else ""), **key_state(p)})
         except Exception:
             providers = []
         providers.sort(key=lambda x: (not x["linked"], not x["custom"], x["name"].lower()))
@@ -1849,6 +1850,8 @@ class _Handler(BaseHTTPRequestHandler):
         elif route == "/browser/library":
             self._library(lambda ws, qs: __import__("axon.features.browser_library", fromlist=["x"]).listing(
                 ws, qs.get("tab", "connectors"), qs.get("q", "")))
+        elif route.startswith("/browser/options/"):
+            self._options("GET", route, dict(parse_qsl(urlsplit(self.path).query)))
         elif route == "/browser/chats":
             self._json(200, {"chats": list_chats()})
         elif route.startswith("/browser/chats/"):
@@ -1950,6 +1953,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._library(lambda ws, qs: getattr(__import__("axon.features.browser_library", fromlist=["x"]),
                                                      change)(ws, body))
                 self._connectors_changed(change, body)
+            elif route.startswith("/browser/options/"):
+                self._options("POST", route, body)
             elif route == "/browser/approve":
                 self._approve(body)
             elif route == "/browser/cancel":
@@ -2021,6 +2026,21 @@ class _Handler(BaseHTTPRequestHandler):
                 connectors().disconnect_server(str(body.get("id") or ""))
             except Exception:
                 pass            # it was not connected
+
+    def _options(self, method: str, route: str, args: dict[str, Any]) -> None:
+        """What the person sets up in the panel (browser_options.py). An unexpected error names only its type: its text
+        could hold a key."""
+        from axon.features import browser_options
+        from axon.features.dash_common import DashError
+        run = getattr(browser_options, method).get(route[len("/browser/options/"):])
+        try:
+            self._json(200, run(self.server, args)) if run is not None else self._json(404, {"error": "not found"})
+        except DashError as e:
+            self._json(e.status, {"ok": False, "error": str(e)})
+        except OSError:
+            raise
+        except Exception as e:  # noqa: BLE001 - one bad file must not take the panel down
+            self._json(500, {"ok": False, "error": f"Axon could not do that ({type(e).__name__}). Try again."})
 
     def _library(self, run: Any) -> None:
         """Connectors, skills and plugins (browser_library.py). A refused request gets plain words, never a traceback."""
