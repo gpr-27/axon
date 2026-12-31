@@ -395,6 +395,7 @@ def test_a_connector_works_in_a_panel_chat_and_asks_there(world, tmp_path):
     p.send("what does the connector say")
     card = p.wait_card(40)
     assert "use fake: echo" in card and "hello from the panel" in card
+    assert "fake: echo" in p.steps() and "mcp__" not in p.steps()
     p.press("Allow")
     wait_for(lambda: len(world.model.requests) == 2, 20, "the answer of the connector")
     assert "hello from the panel" in str(world.model.requests[1]["messages"][-1])

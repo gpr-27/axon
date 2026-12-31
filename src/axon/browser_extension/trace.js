@@ -123,7 +123,8 @@
     function makeCard(id, name, input, server) {
       var r = el("div", "ax-tool ax-run");
       var head = r.appendChild(el("div", "ax-tool-head"));
-      head.appendChild(el("span", "ax-tool-name", (server ? server + ":" : "") + (name || "tool")));
+      // mcp__gmail__send_message is "gmail: send_message", as in the permission card
+      head.appendChild(el("span", "ax-tool-name", (server ? server + ": " : "") + String(name || "tool").replace(/^mcp__.+?__/, "")));
       var sum = head.appendChild(el("span", "ax-tool-sum", summarize(name, input)));
       sum.title = sum.textContent;
       var st = head.appendChild(el("span", "ax-status"));
