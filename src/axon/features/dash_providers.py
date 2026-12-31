@@ -249,15 +249,17 @@ def list_models(preset_id: str, base_url: str) -> dict[str, Any]:
 def own_endpoint(settings: Any) -> tuple[Any, list[str] | None]:
     """Your own address, when it is the one in use and has no saved name: (a preset for it, the models it lists)."""
     from axon.providers.catalog import ProviderPreset, fetch_provider_models
+    from axon.providers.registry import resolve_api_key
     base, cur = (getattr(settings, "base_url", "") or "").strip(), getattr(settings, "model", "") or ""
     preset = ProviderPreset(id="custom", name="Custom endpoint", description=f"Your own address: {base}", category="Custom", base_url=base.rstrip("/"),
                             default_model=cur, models=[cur] if cur else [], env_var="AXON_API_KEY", requires_key=False)
-    return preset, fetch_provider_models(preset, _secret(settings).strip(), base, timeout=3.0)[0]
+    return preset, fetch_provider_models(preset, resolve_api_key(None, settings), base, timeout=3.0)[0]
 
 
 def current_models(srv: "DashServer", rt: Any = None) -> dict[str, Any]:
     """The models of the provider this chat is using (its own live list when it has one), never every provider's."""
     from axon.providers.catalog import fetch_provider_models, find_preset_by_url, get_models_for_provider
+    from axon.providers.registry import resolve_api_key
     s = rt.agent.settings if rt is not None else srv.settings_obj()
     cur = getattr(s, "model", "") or ""
     base = (getattr(s, "base_url", "") or "").strip()
@@ -270,7 +272,7 @@ def current_models(srv: "DashServer", rt: Any = None) -> dict[str, Any]:
         elif preset is not None:
             got = None
             if preset.requires_key or preset.id not in ("ollama", "lmstudio"):
-                got, _st = fetch_provider_models(preset, _secret(s).strip(), base or None, timeout=3.0)
+                got, _st = fetch_provider_models(preset, resolve_api_key(preset, s), base or None, timeout=3.0)
             if not got:
                 got = get_models_for_provider(preset)
         else:
