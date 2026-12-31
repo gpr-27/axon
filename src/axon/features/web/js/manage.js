@@ -302,7 +302,7 @@ async function viewSessions() {
         h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: () => mgRestore(trash.items, () => { load(true, true); loadTrash(); }) }, 'Restore all ' + trash.items.length),
           h('button', { class: 'btn danger', type: 'button', onclick: () => forever(trash.items) }, 'Delete all forever')));
       for (const t of trash.items) trashBody.append(h('div', { class: 'mg-trow' },
-        h('span', { class: 'mg-ttl' }, h('div', { class: 'ti' }, t.title || t.id), h('div', { class: 'meta muted' }, (state.sessionScope === 'all' && t.project ? t.project + ' · ' : '') + 'deleted ' + age(t.deleted_at) + ' · ' + t.files + ' items')),
+        h('span', { class: 'mg-ttl' }, h('div', { class: 'ti' }, t.title || t.id), h('div', { class: 'meta muted' }, (state.sessionScope === 'all' && t.project ? t.project + ' · ' : '') + 'deleted ' + age(t.deleted_at) + ' · ' + t.files + (t.files === 1 ? ' file' : ' files'))),
         h('button', { class: 'btn', type: 'button', onclick: () => mgRestore([t], () => { load(true, true); loadTrash(); }) }, 'Restore'),
         h('button', { class: 'btn danger', type: 'button', onclick: () => forever([t]) }, 'Delete forever')));
     }
