@@ -238,7 +238,6 @@ tbody tr:hover{background:color-mix(in srgb,var(--raised) 60%,transparent)}
 .page-hint{padding:0 0 12px;margin-bottom:14px;background:none}
 .ftoolbar .btn,.ftoolbar a.btn{background:none;color:var(--ink2);padding:4px 9px;text-decoration:none;font-size:13px}
 .ftoolbar .btn:hover,.ftoolbar a.btn:hover{background:var(--raised);color:var(--ink)}
-.ftoolbar .btn.primary{background:var(--primary);color:var(--on-primary)}
 a.btn{text-decoration:none}
 .chat-head{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
 .chat-head::-webkit-scrollbar{display:none}

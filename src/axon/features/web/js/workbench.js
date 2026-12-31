@@ -159,8 +159,8 @@ function wbConfirm(title, text, okLabel, danger) {
     scrim.addEventListener('click', (e) => { if (e.target === scrim) done(false); });
     scrim.addEventListener('keydown', (e) => { if (e.key === 'Escape') done(false); });
     scrim.append(h('div', { class: 'modal wbconfirm' }, h('h3', null, title), ...[].concat(text).map(t => (typeof t === 'string' ? h('p', { class: 'muted' }, t) : t)),
-      h('div', { class: 'acts' }, h('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), onclick: () => done(true) }, okLabel || 'Confirm'), h('button', { class: 'btn', onclick: () => done(false) }, 'Cancel'))));
-    document.body.append(scrim); const inp = scrim.querySelector('input[type=text]'); const b = scrim.querySelector('.btn:last-child');
+      h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => done(false) }, 'Cancel'), h('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), onclick: () => done(true) }, okLabel || 'Confirm'))));
+    document.body.append(scrim); const inp = scrim.querySelector('input[type=text]'); const b = scrim.querySelector('.acts .btn');
     if (inp) { inp.focus(); inp.select(); inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); done(true); } }); } else if (b) b.focus();
   });
 }

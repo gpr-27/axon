@@ -15,9 +15,10 @@
 .tk .runs .r.tap{cursor:pointer}.tk .runs .det{flex-basis:100%;color:var(--ink2);overflow-wrap:anywhere}
 .tkform input[type=text],.tkform input[type=number],.tkform input[type=time],.tkform input[type=datetime-local],.tkform select,.tkform textarea{background:var(--page);border:1px solid var(--line);border-radius:5px;padding:6px 9px;color:var(--ink);width:100%}
 .tkform textarea{min-height:84px;resize:vertical}
-.tkform .inl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tkform .inl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.tkform label.inl{flex-wrap:nowrap;align-items:flex-start}
 .tkform .inl label{display:flex;gap:5px;align-items:center}
 .tkform .inl input,.tkform .inl select,.tkform input[type=checkbox]{width:auto}
 .tkmodal{width:min(560px,100%)}
 .ntf label.chk{display:flex;gap:8px;align-items:flex-start;margin:8px 0}
 .ntf input[type=number]{width:84px;background:var(--page);border:1px solid var(--line);border-radius:5px;padding:4px 8px;color:var(--ink)}
+.vt-item{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.vt-item>div{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}

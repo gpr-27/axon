@@ -172,7 +172,7 @@ function paged(f, o) {
     const node = await o.render(arr, p * psz, fetchPage); body.replaceChildren(node);
     prev.disabled = p === 0; next.disabled = !hasNext;
     const a = p * psz + 1, b = p * psz + arr.length;
-    lab.textContent = total != null ? (total <= psz ? total.toLocaleString() + ' lines' : 'Lines ' + a.toLocaleString() + ' to ' + b.toLocaleString() + ' of ' + total.toLocaleString()) : 'Lines ' + a.toLocaleString() + ' to ' + b.toLocaleString() + ' (large file, shown in pages)';
+    lab.textContent = total != null ? (total <= psz ? total.toLocaleString() + (total === 1 ? ' line' : ' lines') : 'Lines ' + a.toLocaleString() + ' to ' + b.toLocaleString() + ' of ' + total.toLocaleString()) : 'Lines ' + a.toLocaleString() + ' to ' + b.toLocaleString() + ' (large file, shown in pages)';
     if (total != null && total <= psz) bar.classList.add('single'); else bar.classList.remove('single');
     if (focus) { const t = body.querySelector('[data-ln="' + focus + '"]'); if (t) { t.classList.add('hl'); t.scrollIntoView({ block: 'center' }); } }
   }
@@ -254,7 +254,7 @@ async function viewFile(rest) {
     TREE.sel = path; treePaint();
     const GL = (g) => GIT_LABEL[g] || g;
     function toolbar(f, extra, text) {
-      const bar = h('div', { class: 'ftoolbar' }, h('span', { class: 'p', title: f.abs }, f.path), f.git ? h('span', { class: 'gbadge' }, GL(f.git)) : null, h('span', { class: 'muted', title: f.binary ? 'No lines to count: this is not a text file' : '' }, fmtBytes(f.size) + (f.binary || f.kind === 'image' || f.kind === 'video' || f.kind === 'audio' || f.kind === 'pdf' ? '  ' + (f.dimensions ? f.dimensions[0] + ' x ' + f.dimensions[1] + ' px  ' : '') + (f.mime || 'unknown type') : (f.total_lines != null ? '  ' + f.total_lines.toLocaleString() + ' lines' : ''))));
+      const bar = h('div', { class: 'ftoolbar' }, h('span', { class: 'p', title: f.abs }, f.path), f.git ? h('span', { class: 'gbadge' }, GL(f.git)) : null, h('span', { class: 'muted', title: f.binary ? 'No lines to count: this is not a text file' : '' }, fmtBytes(f.size) + (f.binary || f.kind === 'image' || f.kind === 'video' || f.kind === 'audio' || f.kind === 'pdf' ? ', ' + (f.dimensions ? f.dimensions[0] + ' x ' + f.dimensions[1] + ' px, ' : '') + (f.mime || 'unknown type') : (f.total_lines != null ? ', ' + f.total_lines.toLocaleString() + (f.total_lines === 1 ? ' line' : ' lines') : ''))));
       if (extra) bar.append(...extra);
       if (text && f.redacted) bar.append(h('span', { class: 'notice warn', style: 'flex-basis:100%' }, 'Secrets in this file are hidden and it is read-only. ' + (/^\.env/i.test(f.name) ? 'Download is blocked for credential files too. ' : '') + 'To change it, open it in your own editor.'));
       if (text) {
@@ -322,7 +322,7 @@ async function viewFile(rest) {
       };
       ta.addEventListener('input', () => { F.dirty = true; msg.textContent = 'Unsaved changes. Ctrl/Cmd+S saves.'; });
       ta.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(false); } if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('    ', ta.selectionStart, ta.selectionEnd, 'end'); F.dirty = true; } });
-      view.replaceChildren(h('div', { class: 'ftoolbar' }, h('span', { class: 'p' }, f.path), msg, h('button', { class: 'btn primary', onclick: () => save(false) }, 'Save'), h('button', { class: 'btn', onclick: () => { if (!F.dirty || confirm('Discard unsaved changes?')) load(); } }, 'Close editor')), ta);
+      view.replaceChildren(h('div', { class: 'ftoolbar' }, h('span', { class: 'p' }, f.path), msg, h('button', { class: 'btn primary', onclick: () => save(false) }, 'Save'), h('button', { class: 'btn', onclick: async () => { if (!F.dirty || await mgConfirm('Close without saving?', 'What you changed in ' + f.path + ' is lost.', 'Close without saving', true)) load(); } }, 'Close editor')), ta);
       ta.focus();
     }
     await load();

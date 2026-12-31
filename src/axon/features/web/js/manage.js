@@ -39,14 +39,15 @@ function mgConfirm(title, text, okLabel, danger) {
     const m = mgModal(title, h('p', null, text), [
       { label: 'Cancel', fn: (close) => { fin(false); close(); } },
       { label: okLabel, cls: danger ? 'danger' : 'primary', fn: (close) => { fin(true); close(); } }]);
+    if (danger) m.acts.firstChild.focus();        // Enter must not delete
     new MutationObserver((_, ob) => { if (!document.body.contains(m.box)) { fin(false); ob.disconnect(); } }).observe(document.body, { childList: true });
   });
 }
-function mgAsk(title, label, value, okLabel, maxLen) {
+function mgAsk(title, label, value, okLabel, maxLen, o) {      // o: { text, type }
   return new Promise((resolve) => {
     let done = false; const fin = (v) => { if (!done) { done = true; resolve(v); } };
-    const input = h('input', { type: 'text', value: value || '', maxlength: maxLen || 64, 'aria-label': label, style: 'width:100%' });
-    const m = mgModal(title, h('div', { class: 'formrow' }, h('label', null, label), input), [
+    const input = h('input', { type: (o && o.type) || 'text', value: value || '', maxlength: maxLen || 64, 'aria-label': label, autocomplete: 'off', style: 'width:100%' });
+    const m = mgModal(title, h('div', null, o && o.text ? h('p', { class: 'muted' }, o.text) : null, h('div', { class: 'formrow' }, h('label', null, label), input)), [
       { label: 'Cancel', fn: (close) => { fin(null); close(); } },
       { label: okLabel || 'Save', cls: 'primary', fn: (close) => { fin(input.value); close(); } }]);
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); fin(input.value); m.close(); } });

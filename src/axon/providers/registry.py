@@ -399,6 +399,8 @@ def preset_for_model_switch(model: str, settings: Any) -> ProviderPreset | None:
     saved = find_custom_model_preset(model)
     if saved is not None:
         return saved
+    if active is None and getattr(settings, "base_url", ""):
+        return None                         # an address without a saved name is a gateway too: the model stays there
     if active is not None and active.category == "Custom":
         return active
     return find_preset_for_model(model)

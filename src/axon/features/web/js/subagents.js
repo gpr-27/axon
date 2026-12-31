@@ -10,12 +10,12 @@ async function saRoster(sid, fresh) {
   const c = SA.cache[sid]; if (c && !fresh && Date.now() - c.t < 2000) return c.d;
   const d = await api('/api/subagents?session=' + encodeURIComponent(sid)); SA.cache[sid] = { t: Date.now(), d }; return d;
 }
-function saStop(sid, r, again) {
-  if (!confirm('Stop subagent ' + r.index + ' (' + r.title + ')? Work it already did is kept.')) return;
+async function saStop(sid, r, again) {
+  if (!await mgConfirm('Stop subagent ' + r.index + '?', r.title + '. The work it already did is kept.', 'Stop it', true)) return;
   api('/api/subagent/stop', { session: sid, task: r.task }).then(() => { toast('Stopping ' + r.title); again(); }).catch(e => toast(e.message));
 }
-function saTell(sid, r, again) {
-  const t = prompt((r.live || r.queued ? 'Message subagent ' : 'Resume subagent ') + r.index + ' (' + r.title + '). ' + (r.live || r.queued ? 'It reads this before its next step:' : 'It goes on with its full history:')); if (!t || !t.trim()) return;
+async function saTell(sid, r, again) {
+  const on = r.live || r.queued, t = await mgAsk((on ? 'Message subagent ' : 'Resume subagent ') + r.index, 'Message', '', on ? 'Send' : 'Resume', 8000, { text: r.title + '. ' + (on ? 'It reads this before its next step.' : 'It goes on with its full history.') }); if (!t || !t.trim()) return;
   api('/api/subagent/say', { session: sid, n: r.index, text: t }).then(d => { toast(d.kind === 'resumed' ? 'Resumed subagent ' + r.index : 'Sent to subagent ' + r.index); again(); }).catch(e => toast(e.message));
 }
 function saActions(sid, r, again) {
@@ -211,8 +211,8 @@ function saLive(C, n) {
     }).catch(e => toast(e.message)).finally(() => { inp.disabled = false; inp.focus(); });
   };
   inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); say(); } });
-  const stop = h('button', { type: 'button', class: 'btn danger sa-stopbtn', onclick: () => {
-    if (!confirm('Stop subagent ' + n + '? Work it already did is kept.')) return;
+  const stop = h('button', { type: 'button', class: 'btn danger sa-stopbtn', onclick: async () => {
+    if (!await mgConfirm('Stop subagent ' + n + '?', 'The work it already did is kept.', 'Stop it', true)) return;
     api('/api/subagent/stop', { session: C.sid, task: tid }).then(() => toast('Stopping subagent ' + n)).catch(e => toast(e.message));
   } }, 'Stop');
   const ctl = h('div', { class: 'sa-ctl' }, inp, h('button', { type: 'button', class: 'btn', onclick: say }, 'Tell'), stop);

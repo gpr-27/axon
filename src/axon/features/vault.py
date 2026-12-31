@@ -151,7 +151,7 @@ class KeychainBackend(Backend):
         # `security -i` reads its commands from stdin: the secret is never an argv element visible in `ps`.
         rc, _ = _run(["security", "-i"], f'add-generic-password -U -s {SERVICE} -a {account} -l "Axon vault" -X {hexed}\n')
         if rc != 0 or self.get(account) is None:      # `security -i` can exit 0 after a failed command: read it back
-            raise VaultError("the macOS Keychain refused the write (is it locked?)")
+            raise VaultError("the macOS Keychain did not save it. Unlock it in Keychain Access, then try again")
 
     def remove(self, account: str) -> None:
         _run(["security", "delete-generic-password", "-s", SERVICE, "-a", account])
@@ -173,7 +173,7 @@ class SecretServiceBackend(Backend):
     def put(self, account: str, payload: str) -> None:
         rc, _ = _run(["secret-tool", "store", "--label=Axon vault", "service", SERVICE, "account", account], payload)
         if rc != 0:
-            raise VaultError("the Secret Service refused the write (is the keyring unlocked?)")
+            raise VaultError("the keyring did not save it. Unlock it, then try again")
 
     def remove(self, account: str) -> None:
         _run(["secret-tool", "clear", "service", SERVICE, "account", account])
@@ -204,7 +204,7 @@ class _FileBackend(Backend):
 
 
 class PlainFileBackend(_FileBackend):
-    id, label, protected = "plain-file", "plain file ~/.axon/vault.json (mode 0600)", False
+    id, label, protected = "plain-file", "the file ~/.axon/vault.json", False
 
     def available(self) -> bool:
         return True
@@ -223,7 +223,7 @@ class PlainFileBackend(_FileBackend):
         _atomic_write(self._path(), json.dumps(data))
 
     def warning(self) -> str:
-        return ("No keychain was found, so secrets are kept in a 0600 file that is NOT encrypted at rest. "
+        return ("No keychain was found on this computer, so this file is not encrypted. Only your user account can read it. "
                 "With the `cryptography` package installed, Axon can keep them in an encrypted file instead.")
 
 
@@ -340,7 +340,7 @@ def active() -> bool:
 def _check_name(name: str) -> str:
     n = (name or "").strip()
     if not NAME_RE.match(n):
-        raise VaultError("a name is 1-128 characters of letters, digits and _ . : / @ -")
+        raise VaultError("give it a name of letters, digits and _ . : / @ - (up to 128 characters)")
     return n
 
 

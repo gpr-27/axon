@@ -710,6 +710,7 @@ def chat_fork(srv: "DashServer", sid: str, name: str, upto: int = 0) -> dict[str
     ref = srv.index.lookup(sid)
     ws = Path(ref.workspace) if ref.workspace and Path(ref.workspace).is_dir() else srv.workspace
     rt = srv._build_runtime(ws, None)
+    from axon.features import dash_providers as dp
     from axon.session.interactive import handle_branch
     from axon.session.store import SessionStore
     try:
@@ -725,6 +726,9 @@ def chat_fork(srv: "DashServer", sid: str, name: str, upto: int = 0) -> dict[str
             rt.close()
             raise DashError(str(e), 404) from None
     rt.agent.conversation = conv
+    was = srv.runtime(sid, create=False)
+    if was is not None and was.agent is not None:
+        dp.go_on_with(rt.agent, was.agent)
     with contextlib.redirect_stdout(io.StringIO()):
         handle_branch(rt.agent, name)
     rt.key = rt.session_id

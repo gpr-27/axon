@@ -6,7 +6,7 @@ const SETTINGS = [['appearance', 'Appearance'], ['providers', 'Model and keys'],
 // A phone without full control changes only how the page looks; keys and paired phones are never managed from a phone.
 const settingsFor = () => SETTINGS.filter(([k]) => k === 'appearance' || (phoneMay('control') && !(onPhone() && (k === 'vault' || k === 'devices'))));
 async function viewSettings(rest) {
-  const asked = (rest || '').split('?')[0];
+  const asked = (rest || '').split('?')[0], page = (SETTINGS.find(([k]) => k === asked) || [])[2]; if (page) { location.replace(page); return; }
   const tab = settingsFor().some(([k]) => k === asked) ? asked : 'appearance';
   axSettingsList(tab);
   return shell('settings', async (pane) => {
@@ -25,7 +25,7 @@ async function viewSettings(rest) {
 async function devicesTab(body) {
   const list = h('div');
   body.append(h('p', { class: 'muted' }, 'Each phone or tablet has its own key. Signing one out ends its open pages at once and leaves the others alone.'),
-    h('div', { class: 'formrow' }, h('button', { class: 'btn primary', type: 'button', onclick: () => phoneModal() }, 'Pair a phone'), h('span', { class: 'muted' }, 'It needs to be on the same network as this computer.')), list);
+    h('div', { class: 'formrow' }, h('button', { class: 'btn primary', type: 'button', onclick: () => phoneModal() }, 'Pair a phone'), h('span', { class: 'muted' }, 'On the same Wi-Fi, or with this computer on the phone\u2019s hotspot, nothing else is needed. For any other network choose "Any network" there.')), list);
   let seen = '';
   const draw = (r) => {
     const now = JSON.stringify([r.devices, r.online]); if (now === seen) return; seen = now;
@@ -148,8 +148,8 @@ async function detailsTab(body, rulesOnly) {
     const rows = (perms.rules || []).map(r => h('div', { class: 'formrow', style: 'justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0;margin:0' },
       h('span', null, h('b', null, { allow: 'Allow', ask: 'Always ask', deny: 'Deny' }[r.kind] || r.kind), ' ', h('code', null, r.rule), ' ', h('span', { class: 'muted' }, r.source)),
       onPhone() ? null : h('button', { class: 'mini', type: 'button', 'aria-label': 'Remove ' + r.kind + ' rule ' + r.rule, onclick: () => run('/permissions remove ' + r.kind + ' ' + r.rule) }, 'Remove')));
-    permsCard.replaceChildren(h('h3', null, 'Permissions'),
-      h('dl', { class: 'kv' }, h('dt', null, 'mode'), h('dd', null, perms.mode), h('dt', null, 'extra folders'), h('dd', null, perms.additional_dirs.join('\n') || '(none)'), h('dt', null, 'shell sandbox'), h('dd', null, perms.sandbox ? 'on' : 'off')),
+    permsCard.replaceChildren(h('h3', null, rulesOnly ? 'Folders and sandbox' : 'Permissions'),
+      h('dl', { class: 'kv' }, h('dt', null, 'Extra folders'), h('dd', null, perms.additional_dirs.join('\n') || 'None'), h('dt', null, 'Shell sandbox'), h('dd', null, perms.sandbox ? 'On' : 'Off')),
       h('h3', { style: 'margin-top:14px' }, 'Rules'), rows.length ? h('div', null, ...rows) : h('p', { class: 'muted' }, 'No rules yet. The permission mode above decides what Axon asks about.'),
       onPhone() ? h('p', { class: 'muted' }, 'Rules are added and removed on the computer.') : h('div', { class: 'formrow', style: 'margin-top:10px' }, kind, rule, h('button', { class: 'btn primary', type: 'button', onclick: add }, 'Add rule')), out,
       h('p', { class: 'muted' }, 'Rules are saved in this folder\'s .axon/settings.local.json. Deny beats Always ask, and Always ask beats Allow.'));

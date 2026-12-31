@@ -66,11 +66,11 @@ function cfCompareOpen(C) {
   const NOTE = 'Read-only: each model can read files and search this project, but cannot change files, run commands or use the network. Nothing in your project changes.';
   let run = null, offs = [], poll = 0, closed = false;
   const scrim = h('div', { class: 'scrim', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Compare models' });
-  const picks = h('div', { class: 'cf-pick' });
+  const picks = h('div', { class: 'cf-pick' }, h('span', { class: 'muted', role: 'status' }, 'Loading the models...'));
   const prompt = h('textarea', { 'aria-label': 'Prompt for every model', placeholder: 'Ask something. Every model gets exactly this.', maxlength: 50000 });
   prompt.value = (C.ta && C.ta.value) || '';
   const ctx = h('input', { type: 'checkbox', id: 'cf-ctx', checked: true });
-  const go = h('button', { class: 'btn primary', type: 'button' }, 'Compare');
+  const go = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Compare');
   const out = h('div', { class: 'cf-cols' }); const total = h('div', { class: 'cf-total', hidden: true });
   const choices = []; let all = [];
   const drawPicks = () => {
@@ -92,7 +92,7 @@ function cfCompareOpen(C) {
   };
   const stopBtn = (c) => h('button', { class: 'btn', type: 'button', onclick: async () => { try { await api('/api/compare/stop', { id: run, column: c.idx }); } catch (e) { toast(e.message); } } }, 'Stop');
   const contBtn = (c) => h('button', { class: 'btn primary', type: 'button', title: 'Open a new chat with the conversation so far, this prompt and this answer, using ' + c.model, onclick: async () => {
-    try { toast('Forking this chat…'); const st = await api('/api/compare/continue', { id: run, column: c.idx }); close(); location.hash = '#/chat/' + encodeURIComponent(st.session || st.key); }
+    try { toast('Opening a new chat…'); const st = await api('/api/compare/continue', { id: run, column: c.idx }); close(); location.hash = '#/chat/' + encodeURIComponent(st.session || st.key); }
     catch (e) { toast(e.message); } } }, 'Continue with this one');
   const paint = (s) => {
     const word = { queued: 'waiting', running: 'answering', done: 'done', error: 'failed', stopped: 'stopped' };
@@ -108,7 +108,7 @@ function cfCompareOpen(C) {
       el.foot.replaceChildren(...(c.running ? [stopBtn(c)] : (c.status !== 'error' && el.text.trim() ? [contBtn(c)] : [])));
     }
     total.hidden = false;
-    total.textContent = (s.done ? 'Done. ' : 'Running. ') + 'Cost of this comparison ' + usd(s.total_cost) + ', counted in Usage as compare.' + (s.unpriced ? ' ' + s.unpriced + ' model(s) have no known price and are not counted.' : '');
+    total.textContent = (s.done ? 'Done. ' : 'Running. ') + 'Cost of this comparison ' + usd(s.total_cost) + ', counted in Usage as compare.' + (s.unpriced ? ' ' + (s.unpriced === 1 ? 'One model has no known price and is not counted.' : s.unpriced + ' models have no known price and are not counted.') : '');
   };
   const tick = async () => {
     if (closed || !run) return;
@@ -133,9 +133,9 @@ function cfCompareOpen(C) {
     try {
       const d = await api('/api/compare/models?session=' + encodeURIComponent(C.sid));
       all = d.models.map(n => ({ name: n, priced: !!d.priced[n] }));
-      if (all.length < 2) { total.hidden = false; total.textContent = 'This provider lists fewer than two models. Add another provider in Settings, then compare.'; go.disabled = true; return; }
+      if (all.length < 2) { picks.replaceChildren(); total.hidden = false; total.textContent = 'This provider lists fewer than two models. Add another provider in Settings, then compare.'; return; }
       const first = d.current && all.find(m => m.name === d.current) ? d.current : all[0].name;
-      choices.push(first, (all.find(m => m.name !== first && m.priced) || all.find(m => m.name !== first)).name); drawPicks(); prompt.focus();
-    } catch (e) { total.hidden = false; total.textContent = e.message; go.disabled = true; }
+      choices.push(first, (all.find(m => m.name !== first && m.priced) || all.find(m => m.name !== first)).name); drawPicks(); go.disabled = false; prompt.focus();
+    } catch (e) { picks.replaceChildren(); total.hidden = false; total.textContent = e.message; }
   })();
 }

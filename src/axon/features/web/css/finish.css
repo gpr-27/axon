@@ -120,6 +120,7 @@ input[type=text]:focus,input[type=search]:focus,input[type=password]:focus,input
 /* your words */
 .entry.u{display:flex;flex-direction:column;align-items:flex-end;margin-top:6px}
 .entry.u .md{background:var(--you);color:var(--ink);padding:9px 14px;border-radius:16px 16px 4px 16px;max-width:82%;font:15px/1.5 var(--font-ui);overflow-wrap:anywhere}
+.entry.u .mref{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;padding:0 8px;border-radius:7px;background:color-mix(in srgb,var(--ink) 8%,transparent);font-weight:500}
 .entry.u .md pre,.entry.u .md pre.out{background:none;border:0;padding:0;margin:0;font:inherit;color:inherit;white-space:pre-wrap;max-height:none}
 /* the turn head: mark, words, fibre */
 .entry.a{position:relative}
@@ -425,6 +426,7 @@ details.mg-mem>summary{padding:8px 0;font-size:14px}
 details.mg-mem>summary .tn{font:500 14px var(--font-ui);flex:0 1 auto}
 details.mg-mem>summary .ts{font-size:12px}
 details.mg-mem[open]{background:var(--raised);padding-bottom:12px}
+details.tool.mg-mem>textarea,details.tool.mg-scope>textarea{margin-inline:0}
 .mg-memadd{margin-bottom:6px}
 .mg-memadd textarea{width:100%}
 /* extensions: one row per item, its actions at the end */
@@ -457,7 +459,6 @@ details.provider input[type=text],details.provider input[type=password]{backgrou
 .ftoolbar .p{font:500 13px var(--font-code);color:var(--ink)}
 .ftoolbar .btn,.ftoolbar a.btn{background:none;font-size:13px;padding:3px 9px;font-weight:400;color:var(--ink2)}
 .ftoolbar .btn:hover,.ftoolbar a.btn:hover{background:var(--raised);color:var(--ink)}
-.ftoolbar .btn.primary{background:var(--primary);color:var(--on-primary);font-weight:600}
 .code,.editor{background:var(--page);font-family:var(--font-code);font-size:var(--size-code);line-height:1.55}
 .code .no{color:var(--ink2);opacity:.65}
 .pview .pagebar{border-color:var(--line);font-size:13px}

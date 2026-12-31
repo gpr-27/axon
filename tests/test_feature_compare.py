@@ -499,9 +499,15 @@ def test_continue_with_this_one_forks_the_chat_with_that_answer_and_model(c, env
     _send_and_wait(c, sid, "earlier message")
     run = _run_compare(c, sid, prompt="Compare these please")
     s = _poll(c, run)
+    here = c.srv.runtime(sid, create=False).agent.settings
+    c.srv.provider_choice = {"base_url": "https://elsewhere.example.com/v1", "model": "other", "api_key": "k-other"}     # what new chats start with now
     st, _, b = c.post("/api/compare/continue", {"id": run, "column": 1})
     assert st == 200, b
     new = json.loads(b)
+    forked = json.loads(c.post("/api/chat/fork", {"session": sid})[2])
+    for made, model in ((new, "gpt-4.1"), (forked, "gpt-4o")):               # both go on with the provider of the chat they come from
+        now = c.srv.runtime(made["session"], create=False).agent.settings
+        assert (now.base_url, now.provider, now.api_key, now.model) == (here.base_url, here.provider, here.api_key, model)
     assert new["session"] != sid and new["model"] == "gpt-4.1"
     rt = c.srv.runtime(new["session"], create=False)
     msgs = rt.agent.conversation.messages

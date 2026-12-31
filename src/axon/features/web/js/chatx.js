@@ -325,7 +325,7 @@ function shareModal(req) {
     const n = p.redacted;
     const gone = n == null ? 'Keys, tokens, bearer headers and .env values were removed.' : n ? n + ' secret' + (n === 1 ? '' : 's') + ' (keys, tokens, passwords) removed.' : 'No secrets were found.';
     kids.push(h('p', { class: 'sum' }, h('b', null, gone), ' ' + (isChat ? p.messages + ' messages. ' : '') + 'This is a file on this computer; nothing is uploaded unless you choose to. Look through the preview before you send it to anyone.'));
-    if (isChat && (p.format === 'html' || p.format === 'pdf')) kids.push(h('iframe', { src: '/api/share/file?inline=1&sha=' + p.sha256, title: 'Preview of the file', sandbox: '' }));
+    if (isChat ? p.format === 'html' || p.format === 'pdf' : /\.html$/.test(p.filename)) kids.push(h('iframe', { src: '/api/share/file?inline=1&sha=' + p.sha256, title: 'Preview of the file', sandbox: '' }));
     else { const pre = h('pre'); pre.textContent = p.content.length > 200000 ? p.content.slice(0, 200000) + '\n... (the preview shows the first 200,000 characters; the file has all of it)' : p.content; kids.push(pre); }
     const acts = h('div', { class: 'acts' });
     if (isChat && p.format === 'pdf') acts.append(h('button', { class: 'btn primary', type: 'button', onclick: () => printFile(p) }, 'Print or save as PDF...'), h('a', { class: 'btn', href: '/api/share/file?sha=' + p.sha256, download: p.filename }, 'Save as web page'));

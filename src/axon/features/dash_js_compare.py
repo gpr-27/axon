@@ -120,6 +120,7 @@ def continue_with(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
     from axon.agent.state import Conversation
     from axon.commands.model_cmds import switch_model
     from axon.features import compare_models as cm
+    from axon.features import dash_providers as dp
     from axon.session.interactive import handle_branch
     run = cm.get_run(_s(body, "id", 40))
     if run is None:
@@ -139,6 +140,7 @@ def continue_with(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
         messages = copy.deepcopy(list(run.base))
         messages += [{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}]
         rt.agent.conversation = Conversation(messages)
+        dp.go_on_with(rt.agent, run.parent)
         with contextlib.redirect_stdout(io.StringIO()):
             if switch_model(rt.agent, model, persist=False) is False:
                 raise DashError(f"Could not switch to {model}.", 409)

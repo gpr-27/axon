@@ -1,15 +1,16 @@
 
 // ---------- memory history, restore, redact (dash_memory_extra.py) ----------
+const mgBy = (a) => /^dashboard/.test(a) ? 'you, in the web page' : /^user/.test(a) ? 'you' : /^auto-capture/.test(a) ? 'Axon, from what you said' : /^dream/.test(a) ? 'Axon, after your yes' : /^model/.test(a) ? 'Axon' : /^outside edit/.test(a) ? 'an edit of the file' : a;
 function mgMemHistory(host, ref, label, onChange) {
   const box = h('div', { class: 'mg-hist' });
   const close = h('button', { class: 'btn', type: 'button', onclick: () => box.remove() }, 'Close history');
   async function load() {
     let d; try { d = await api('/api/manage/memory/history?' + mgQs({ ref })); } catch (e) { box.replaceChildren(errorBox(e.message), close); return; }
-    box.replaceChildren(h('p', { class: 'muted' }, 'History of ' + label + ': ' + d.versions.length + ' version(s) kept, newest first.'),
+    box.replaceChildren(h('p', { class: 'muted' }, 'History of ' + label + ': ' + d.versions.length + (d.versions.length === 1 ? ' version' : ' versions') + ', newest first.'),
       ...d.versions.map(v => {
         const view = h('pre', { class: 'out', style: 'white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%', hidden: true });
         const row = h('div', { class: 'mg-hist-row', style: 'margin:6px 0' },
-          h('div', null, h('b', null, 'v' + v.v), ' ', v.when, ' ', h('span', { class: 'muted' }, v.action + ' by ' + v.actor + (v.session ? ' (session ' + v.session.slice(0, 8) + ')' : '') + ' · ' + v.sha + (v.redacted ? ' · redacted' : ''))),
+          h('div', null, h('b', null, 'v' + v.v), ' ', v.when, ' ', h('span', { class: 'muted', title: [v.actor, v.session, v.sha].filter(Boolean).join(' · ') }, v.action + ' by ' + mgBy(v.actor) + (v.redacted ? ', a secret was removed' : ''))),
           h('div', { class: 'acts' },
             h('button', { class: 'btn', type: 'button', onclick: async () => {
               if (!view.hidden) { view.hidden = true; return; }
@@ -18,9 +19,9 @@ function mgMemHistory(host, ref, label, onChange) {
               if (!await mgConfirm('Restore v' + v.v + '?', 'It becomes the current text. The text it replaces stays in the history.', 'Restore')) return;
               try { await api('/api/manage/memory/restore', { ref, v: v.v }); mgNotice('Restored v' + v.v + '.'); if (onChange) onChange(); load(); } catch (e) { mgNotice(e.message, { error: true }); } } }, 'Restore'),
             h('button', { class: 'btn danger', type: 'button', disabled: v.action === 'deleted', onclick: async () => {
-              const secret = window.prompt('Value to scrub from v' + v.v + ' (leave empty to remove anything that looks like a secret). The history entry itself is kept.', '');
+              const secret = await mgAsk('Remove a secret from v' + v.v, 'The secret', '', 'Remove', 500, { type: 'password', text: 'Leave it empty to remove everything that looks like a key or password. The version itself is kept.' });
               if (secret === null) return;
-              try { await api('/api/manage/memory/redact', { ref, v: v.v, secret }); mgNotice('Scrubbed v' + v.v + '.'); if (onChange) onChange(); load(); } catch (e) { mgNotice(e.message, { error: true }); } } }, 'Redact')),
+              try { await api('/api/manage/memory/redact', { ref, v: v.v, secret }); mgNotice('Removed from v' + v.v + '.'); if (onChange) onChange(); load(); } catch (e) { mgNotice(e.message, { error: true }); } } }, 'Remove a secret')),
           view);
         return row;
       }), close);

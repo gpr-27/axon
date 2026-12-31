@@ -234,6 +234,9 @@ def test_active_custom_endpoint_keeps_claude_and_gpt_ids() -> None:
     assert preset_for_model_switch("gpt-5", settings).id == "my-gw"
     assert preset_for_model_switch("claude-sonnet-4-5", settings).id == "my-gw"
     assert preset_for_model_switch("openai/gpt-5", settings).id == "openai"
+    unnamed = Settings(base_url="https://unnamed.example.com/v1")            # an address from the environment or the config: nobody saved a name for it
+    assert preset_for_model_switch("gpt-5", unnamed) is None and preset_for_model_switch("claude-sonnet-4-5", unnamed) is None
+    assert preset_for_model_switch("openai/gpt-5", unnamed).id == "openai"
 
 
 def test_switch_model_to_saved_custom_model_changes_endpoint(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

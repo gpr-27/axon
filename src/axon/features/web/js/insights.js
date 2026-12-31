@@ -87,7 +87,7 @@ async function viewInsights(rest) {
             const lines = x.removed.map(l => '-' + l).concat(x.added.map(l => '+' + l));
             body.append(h('div', { class: 'card' }, h('div', { class: 'formrow', style: 'margin:0 0 6px' }, h('b', null, x.kind + ' at line ' + x.new_start), x.accepted ? h('span', { class: 'good' }, 'accepted') : null, h('span', { style: 'flex:1' }),
               h('button', { class: 'btn', disabled: x.accepted, onclick: () => post('review_accept', { id: x.id }) }, 'Accept'),
-              h('button', { class: 'btn danger', onclick: () => { if (confirm('Revert this hunk in ' + file + '? The rejected text is kept on disk.')) post('review_reject', { id: x.id }); } }, 'Reject')), diffEl(lines)));
+              h('button', { class: 'btn danger', onclick: async () => { if (await mgConfirm('Undo this change?', 'This part of ' + file + ' goes back to what it was. A copy of the new text is kept.', 'Undo the change', true)) post('review_reject', { id: x.id }); } }, 'Reject')), diffEl(lines)));
           }
         }
       } else if (tab === 'trail') {

@@ -60,7 +60,7 @@ SECRET = "sk-test-0123456789abcdef-SECRET"
 def test_backend_selection_order(home, monkeypatch):
     monkeypatch.setattr(vault, "platform_name", lambda: "win32")
     monkeypatch.setattr(vault, "_which", lambda c: None)
-    assert vault.backend().id == "plain-file" and "NOT encrypted" in vault.backend().warning()
+    assert vault.backend().id == "plain-file" and "not encrypted" in vault.backend().warning()
     fk = FakeKeychain()
     monkeypatch.setattr(vault, "platform_name", lambda: "darwin")
     monkeypatch.setattr(vault, "_which", lambda c: "/x/" + c)

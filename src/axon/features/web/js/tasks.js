@@ -117,8 +117,8 @@ function tkEdit(t, d, redraw) {
       h('label', null, 'What it may do', mode), modeHelp, warn,
       h('label', null, 'Spending limit per run (dollars)', budget),
       h('label', null, 'Token cap per run (for models with no known price)', maxTok),
-      h('label', { class: 'inl', style: 'display:flex;gap:6px;align-items:center' }, capOff, 'No cap (not recommended)'),
-      h('label', { class: 'inl', style: 'display:flex;gap:6px;align-items:center' }, catchUp, 'If Axon was closed at the time, run once when it next opens (otherwise it is only recorded as missed)'),
+      h('label', { class: 'inl' }, capOff, 'No cap (not recommended)'),
+      h('label', { class: 'inl' }, catchUp, h('span', null, 'If Axon was closed at the time, run once when it next opens (otherwise it is only recorded as missed)')),
       h('p', { class: 'muted' }, 'Runs only while Axon is open. It cannot ask questions, so anything that needs your approval is refused. Each run is saved as a chat you can open.')),
     err, h('div', { class: 'acts' }, h('button', { class: 'btn primary', type: 'button', onclick: save }, isNew ? 'Add task' : 'Save'), h('button', { class: 'btn', type: 'button', onclick: close }, 'Cancel'))));
   document.body.append(scrim); prompt.focus();
@@ -186,7 +186,7 @@ function axnSettingsCard() {
   const tasks = h('input', { type: 'checkbox', checked: axnTasksOn(), 'aria-label': 'Tell me when a scheduled task finishes' });
   tasks.addEventListener('change', () => lsSet('axon-notify-tasks', tasks.checked ? '1' : '0'));
   drawStatus();
-  return h('div', { class: 'card ntf' }, h('h3', null, 'Notifications'),
+  return h('div', { class: 'card ntf' },
     h('p', { class: 'muted' }, 'Axon can tell you when work finishes or needs you while this tab is in the background. Messages never include your files or answers, only that something happened.'),
     h('label', { class: 'chk' }, on, h('span', null, 'Show a browser notification', h('br'), status)),
     h('label', { class: 'chk' }, h('span', null, 'Only for turns that take longer than ', after, ' seconds (0 for every turn). Permission requests and questions always notify.')),

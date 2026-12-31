@@ -25,7 +25,7 @@ function agentVersions(r) {
         ...d.versions.map(v => h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:4px 0;border-bottom:1px solid var(--line)' },
           h('b', null, 'v' + v.v), h('span', { class: 'muted', style: 'flex:1;min-width:140px;font-size:12px' }, v.ts + ' · ' + v.who + ' · ' + v.sha + ' · ' + v.size + ' chars'),
           v.v !== top ? mini('Diff vs latest', () => diff(v.v, top)) : null,
-          v.v !== top && !d.plugin ? mini('Roll back', () => { if (confirm('Write v' + v.v + ' back to the agent file? The current text stays as its own version.')) act('rollback', v.v); }) : null,
+          v.v !== top && !d.plugin ? mini('Roll back', async () => { if (await mgConfirm('Go back to v' + v.v + '?', 'It is written to the agent file. The current text stays as a version of its own.', 'Roll back')) act('rollback', v.v); }) : null,
           d.pinned !== v.v ? mini('Pin', () => act('pin', v.v)) : null)),
         d.versions.length ? null : h('p', { class: 'muted' }, 'No versions recorded yet.'), show);
     } catch (e) { body.replaceChildren(h('p', { class: 'muted' }, e.message)); }

@@ -188,7 +188,7 @@ async function viewExtensions() {
       const list = h('pre', { class: 'cmd-out', style: 'max-height:180px' }); list.textContent = t.items.map(i => i.kind + '  ' + i.source + ': ' + i.detail).join('\n');
       if (t.status === 'trusted') {
         trustBox.append(h('div', { class: 'notice' }, 'This folder is trusted: the ' + t.items.length + ' requests of its own files apply. ',
-          h('button', { class: 'mini', type: 'button', onclick: async () => { if (!confirm('Stop trusting this folder?')) return; try { const r = await api('/api/extensions/trust', { action: 'revoke' }); toast(r.message); } catch (e) { toast(e.message); } reload(); } }, 'Stop trusting')));
+          h('button', { class: 'mini', type: 'button', onclick: async () => { if (!await mgConfirm('Stop trusting this folder?', 'The programs, permissions and settings in its own files are off until you trust it again.', 'Stop trusting', true)) return; try { const r = await api('/api/extensions/trust', { action: 'revoke' }); toast(r.message); } catch (e) { toast(e.message); } reload(); } }, 'Stop trusting')));
         return;
       }
       const why = t.status === 'changed' ? 'This folder was trusted before, but the list below changed since.' : 'The files in this folder ask Axon for the things below: programs to run, permissions or settings.';

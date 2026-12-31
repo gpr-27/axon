@@ -241,6 +241,7 @@ function replayLog(C, events) {
 }
 function historyEntry(e) {
   const art = h('article', { class: 'entry ' + (e.kind === 'user' ? 'u' : e.kind === 'assistant' ? 'a' : 'n'), 'data-i': e.i, html: String(e.html || '').replace(/\[Response interrupted by user\]/g, 'Stopped') });
+  if (e.kind === 'user') nameMarks(art);
   decorate(art);
   return art;
 }
@@ -607,9 +608,17 @@ function ensureTurn(C, ts) {
   return C.cur;
 }
 function hostOf(C) { const cur = ensureTurn(C); return cur.step ? cur.step.body : cur.body; }
+// "[File #1: report.pdf]" tells the model which file is meant. A person sees its name.
+function nameMarks(root) {
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), found = [];
+  while (walk.nextNode()) if (/\[(File|Image|Pasted text) #\d/.test(walk.currentNode.data)) found.push(walk.currentNode);
+  for (const t of found) t.replaceWith(...t.data.split(/(\[(?:File|Image|Pasted text) #\d+[^\]\n]*\])/).filter(Boolean).map((s) => {
+    const m = s.match(/^\[(File|Image|Pasted text) #(\d+):? ?(.*)\]$/); if (!m) return s;
+    return h('span', { class: 'mref', title: s }, m[1] === 'File' && m[3] ? m[3].replace(/, [\d.]+ KB, saved at .*/, '') : m[1] + ' ' + m[2] + (m[3] ? ', ' + m[3].replace(/^\+/, '') : '')); }));
+}
 function userEntry(C, text, chars) {
   C.feed.querySelector('.empty-chat')?.remove();
-  const md = h('div', { class: 'md' }); md.append(pagedPre(text, 'out'));
+  const md = h('div', { class: 'md' }); md.append(pagedPre(text, 'out')); nameMarks(md);
   const art = h('article', { class: 'entry u ' + (C.replaying ? 'replayed' : 'fresh') }, h('div', { class: 'who' }, 'you'), md);
   C.feed.append(art); decorate(art); stick(C);
 }

@@ -79,6 +79,16 @@ def provider_ready(srv: "DashServer", rt: Any = None) -> tuple[bool, str]:
     return False, f"No API key is set for {name}. Add one in Settings, Model and keys, or pick a provider that needs none."
 
 
+def go_on_with(agent: Any, parent: Any) -> None:
+    """A chat made from another chat keeps its provider and model, whatever new chats start with."""
+    from axon.commands.common import update_settings
+    from axon.providers.registry import provider_for
+    s = parent.settings
+    update_settings(agent, model=s.model, base_url=s.base_url, provider=s.provider, api_key=s.api_key)
+    agent.provider = provider_for(s.model, agent.settings)
+    agent.session.model = s.model
+
+
 def looks_like_auth_failure(text: str) -> bool:
     return bool(_AUTH_FAIL.search(text or ""))
 
