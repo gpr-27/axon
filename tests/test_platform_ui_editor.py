@@ -341,3 +341,12 @@ def test_footer_agent_selection_opens_feed_and_routes_replies():
     text = "\n".join(f.build(100))
     assert "▸ Read x.ts" in text and "Message general-purpose" in text and "── general-purpose · Read x ──" in strip_ansi(text)
     assert f.nav("esc", True) and f.reply_to is None
+
+
+def test_filtering_puts_the_cursor_on_what_is_called_that() -> None:
+    from axon.ui.picker import SelectItem, Selector
+    s = Selector([SelectItem("LM Studio (Local)", "lm", hint="OpenAI-compatible", group="Local"),
+                  SelectItem("Azure OpenAI", "az", group="Cloud"), SelectItem("OpenAI", "oa", group="Cloud")])
+    s.query = "openai"
+    s.refresh_items()
+    assert s.current().value == "oa" and [it.value for it in s.items] == ["lm", "az", "oa"]   # the list itself keeps its groups

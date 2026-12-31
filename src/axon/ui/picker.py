@@ -211,6 +211,7 @@ class Selector:
         self.refresh_items(keep_index=keep_index)
 
     def refresh_items(self, keep_index: bool = False) -> None:
+        first = 0
         if self.filter_fn is not None:
             self.items = list(self.filter_fn(self.query))
         elif self.query:
@@ -218,10 +219,13 @@ class Selector:
             words, groups = self.query.lower().split(), list(dict.fromkeys(it.group for it in found))
             # within each group, what has the words in its name comes before what only mentions them
             self.items = sorted(found, key=lambda it: (groups.index(it.group), not all(w in it.label.lower() for w in words)))
+            # and the cursor starts on what is called that ("openai": not the local server that mentions it higher up)
+            named = [i for i, it in enumerate(self.items) if words and all(w in it.label.lower() for w in words)]
+            first = next((i for i in named if self.items[i].label.lower().lstrip("/").startswith(words[0])), named[0] if named else 0)
         else:
             self.items = list(self._base)
         if not keep_index:
-            self.index = 0
+            self.index = first
         self.index = max(0, min(self.index, len(self.items) - 1)) if self.items else 0
 
     def current(self) -> SelectItem | None:
