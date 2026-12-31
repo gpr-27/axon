@@ -327,3 +327,30 @@ def test_redrawn_history_rows_keep_their_transcript_tags():
     assert bash_rows and all(tags[i] == entry.uid for i in bash_rows)
     assert tags[0] is None                       # the prompt banner is not a tool block
     render.clear_transcript()
+
+
+def test_the_inline_prompt_has_the_mouse_only_while_something_is_typed(monkeypatch):
+    from axon.ui.input import PromptMouse
+    state: list[bool] = []
+    monkeypatch.setattr(plat, "set_mouse_reporting", state.append)
+    asked: list[int] = []
+    monkeypatch.setattr(plat, "ask_cursor_position", lambda: asked.append(1))
+    monkeypatch.setattr(plat, "term_size", lambda *a, **k: (80, 30))
+    frame, m = SimpleNamespace(_cursor_row=1, _widths=[80] * 5), PromptMouse()
+    m.follow(frame, False)
+    assert state[-1] is False and m.key("mouse:0:5:21:M") == ""
+    m.follow(frame, True)
+    m.follow(frame, True)
+    assert asked == [1] and state[-1] is False                              # asked once, and nobody waits for the answer
+    m.located(f"{plat.CPR_PREFIX}21:9", frame)
+    assert state[-1] is True and m.frame_top == 20
+    assert [m.key(k) for k in ("mouse:0:5:21:M", "mouse:0:5:21:m")] == ["", "click:1:4"]
+    assert [m.key(k) for k in ("mouse:0:5:21:M", "mouse:32:5:21:M", "mouse:32:9:21:M", "mouse:0:9:21:m")] == \
+        ["", "", "select:1:4:1:8:0", "select:1:4:1:8:1"]
+    for gives_back in ("mouse:64:5:21:M", "mouse:0:5:3:M"):                  # the wheel; a press on the conversation
+        m.away = False
+        m.follow(frame, True)
+        m.located(f"{plat.CPR_PREFIX}21:9", frame)
+        assert m.key(gives_back) == "" and m.away
+        m.follow(frame, True)
+        assert state[-1] is False

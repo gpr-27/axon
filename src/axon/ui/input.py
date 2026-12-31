@@ -1155,10 +1155,17 @@ class EditorState:
             self.copy_marked()
 
     def copy_marked(self) -> None:
+        if self.marked is None:
+            return
+        text = self.buf[slice(*self.marked)]
         from axon.ui import fullscreen
-        screen = fullscreen.active()                 # elsewhere the terminal itself selects
-        if self.marked is not None and screen is not None:
-            screen.copy(self.buf[slice(*self.marked)])
+        screen = fullscreen.active()
+        if screen is not None:
+            screen.copy(text)
+            return
+        from axon.ui.clipboard import copy_to_clipboard
+        if copy_to_clipboard(text):
+            self.notice = f"Copied {len(text):,} character{'s' if len(text) != 1 else ''}"
 
     def _drop_marked(self, span: tuple[int, int]) -> None:
         self._snapshot()
@@ -2356,6 +2363,8 @@ def read_input(
         frame.render(*build_frame(st, chrome))
         if clicks is not None:
             (clicks.measure if measure else clicks.update)(frame)
+        elif mouse is not None:
+            mouse.follow(frame, bool(st.buf) and st.search is None, measure)
 
     def finish(value: str) -> tuple[str, str | None, int]:
         frame.clear()
@@ -2376,6 +2385,7 @@ def read_input(
     spell_seen = st.spell.version if st.spell is not None else 0
     from axon.ui.fullscreen import active as fullscreen_active
     clicks = None if fullscreen_active() else ClickMap.for_prompt(agent)   # click a block above the prompt -> expand it in the transcript
+    mouse = None if fullscreen_active() or clicks is not None else PromptMouse.for_prompt(agent)
     try:
         with plat.raw_terminal(isig=False, bracketed_paste=True):
             draw(measure=True)
@@ -2404,6 +2414,18 @@ def read_input(
                         return (RESIZE_REDRAW, changed_mode(), 0)
                     draw(measure=True)
                     continue
+                if key and mouse is not None:
+                    if key.startswith(plat.MOUSE_PREFIX):
+                        key = mouse.key(key)
+                        if not key:
+                            if mouse.away:
+                                draw()
+                            continue
+                    elif key.startswith(plat.CPR_PREFIX):
+                        mouse.located(key, frame)
+                        continue
+                    else:
+                        mouse.away = False
                 if key and key.startswith((plat.MOUSE_PREFIX, plat.CPR_PREFIX)):
                     target = clicks.target(key) if clicks is not None else None
                     if target is not None:
@@ -2443,7 +2465,7 @@ def read_input(
                     continue
                 if key.startswith(plat.CLICK_PREFIX):
                     row, col = map(int, key.split(":")[1:])
-                    key = "" if chrome.work_at >= 0 and work.click(row - chrome.work_at) else st.click(row, col)
+                    key = "" if mouse is None and chrome.work_at >= 0 and work.click(row - chrome.work_at) else st.click(row, col)
                     if not key:
                         draw()
                         continue
@@ -2598,6 +2620,63 @@ class ClickMap:
         if ev.kind == "press" and ev.button == 0:
             return self.entry_at(ev.y)
         return None
+
+
+class PromptMouse(ClickMap):
+    """Inline mode: the mouse selects in the prompt while something is typed there. The terminal scrolls and selects
+    everything above it, so a turn of the wheel or a press up there gives the mouse back until the next key."""
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self.away = False
+        self._asked: int | None = None           # the cursor's row in the frame when the terminal was asked where it is
+        self._from: tuple[int, int] | None = None
+        self._moved = False
+
+    @classmethod
+    def for_prompt(cls, agent: Any = None) -> "PromptMouse | None":
+        from axon.ui.fullscreen import unsupported          # no mouse, a screen reader, a dumb or tiny terminal
+        return None if unsupported() else cls()
+
+    def follow(self, frame: LiveFrame, typed: bool, measure: bool = False) -> None:
+        """After each drawing of the prompt."""
+        if not typed or self.away:
+            self.frame_top, self._asked = 0, None
+            plat.set_mouse_reporting(False)
+        elif measure or not self.frame_top and self._asked is None:
+            self.frame_top, self._asked = 0, frame._cursor_row
+            plat.ask_cursor_position()
+        else:
+            self.update(frame)
+
+    def located(self, key: str, frame: LiveFrame) -> None:
+        """The terminal's answer (platform.CPR_PREFIX): from now on the mouse is ours."""
+        pos = plat.parse_cpr(key)
+        if pos is not None and self._asked is not None:
+            self.frame_top, self._asked = max(1, pos[0] - self._asked), None
+            self.update(frame)
+            plat.set_mouse_reporting(True)
+
+    def key(self, key: str) -> str:
+        """What a mouse event is for the prompt: a click, a selection, or "" for nothing."""
+        ev = plat.parse_mouse(key)
+        if ev is None or not self.frame_top:
+            return ""
+        spot = (ev.y - self.frame_top, ev.x - 1)
+        if ev.kind.startswith("wheel") or ev.kind == "press" and spot[0] < 0:
+            self.away, self._from = True, None
+        elif ev.kind == "press":
+            self._from, self._moved = (spot if ev.button == 0 else None), False
+        elif self._from is not None:
+            start, done = self._from, ev.kind == "release"
+            self._moved = self._moved or spot != start and not done
+            if done:
+                self._from = None
+            if self._moved:
+                return f"{plat.SELECT_PREFIX}{start[0]}:{start[1]}:{spot[0]}:{spot[1]}:{int(done)}"
+            if done:
+                return f"{plat.CLICK_PREFIX}{spot[0]}:{spot[1]}"
+        return ""
 
 
 def _open_transcript_from_prompt(agent: Any, target: int) -> None:

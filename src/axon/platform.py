@@ -66,8 +66,8 @@ CLICK_PREFIX = "click:"      # "click:<row>:<column>": a click in the bottom pan
 SELECT_PREFIX = "select:"    # "select:<row>:<column>:<row>:<column>:<0|1>": dragged over the prompt from there to there, 1 when let go
 # SGR mouse reporting (press/release + wheel, SGR-encoded coordinates). Only the idle prompt and
 # full-screen views turn it on, and always off again in a finally block (and atexit).
-ENABLE_MOUSE = "\033[?1000h\033[?1006h"
-DISABLE_MOUSE = "\033[?1006l\033[?1000l"
+ENABLE_MOUSE = "\033[?1000h\033[?1002h\033[?1006h"          # presses and wheel, drags, SGR coordinates
+DISABLE_MOUSE = "\033[?1006l\033[?1002l\033[?1000l"
 _mouse_on = False
 
 
@@ -1006,6 +1006,11 @@ def parse_cpr(key: str | None) -> tuple[int, int] | None:
         return None
     row, _sep, col = key[len(CPR_PREFIX):].partition(":")
     return (int(row), int(col)) if row.isdigit() and col.isdigit() else None
+
+
+def ask_cursor_position() -> None:
+    """Like :func:`query_cursor_position` without waiting: the answer arrives as a ``"cpr:…"`` key."""
+    _write_raw("\033[6n")
 
 
 def query_cursor_position(timeout: float = 0.15) -> tuple[int, int] | None:

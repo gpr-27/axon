@@ -15,7 +15,7 @@
 - `/usage` shows who used what in the chat: a row for the main chat, each subagent and Axon's own small calls (titles, suggestions) with model, calls, tools, tokens, time and cost, their total, and the tools each side used. It also works for a resumed chat, where the time was missing.
 - Terminal: while you read further up, a button on the text says "Jump to bottom", "New output" or "1 new message"; a click on it, or `End`, goes there.
 - Terminal: the wheel moves the full-screen view a row at a time, up to 60 times a second, instead of three rows at most 25 times.
-- Terminal: the mouse selects in the prompt too: drag, a double-click for a word, a triple-click for the line. It is copied; Backspace deletes it, and typing or pasting replaces it.
+- Terminal: the mouse selects in the prompt too: drag, a double-click for a word, a triple-click for the line. It is copied; Backspace deletes it, and typing or pasting replaces it. In inline mode the mouse is the prompt's only while something is typed there; the wheel or a press above gives it back to the terminal.
 - Terminal: a new trace level (`/trace`, `Alt+L`, `/config`) redraws the chat on screen at once.
 - When you ask for a word between tool calls, the model now says it after each one instead of all at the end. The `Git` row shows its arguments as you would type them.
 - Fixed: Gemini's current models had no price of their own, so tokens read from the cache were counted at the full price.

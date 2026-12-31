@@ -540,7 +540,11 @@ def test_inline_mode_without_stray_characters(axon_env: AxonEnv, extra: dict, kw
         s.until("INLINE-ANSWER")
         s.idle()
         raw = s._raw.decode("utf-8", "replace")
-        assert "\x1b[?1049h" not in raw and "\x1b[?1000h" not in raw and "\x1b[?1002h" not in raw
+        assert "\x1b[?1049h" not in raw
+        if "AXON_TERMINAL_MODE" in extra:                      # the prompt takes the mouse only while something is typed
+            assert raw.rfind("\x1b[?1000l") >= raw.rfind("\x1b[?1000h")
+        else:
+            assert "\x1b[?1000h" not in raw and "\x1b[?1002h" not in raw
         assert not s.term.alt
     finally:
         s.close()
