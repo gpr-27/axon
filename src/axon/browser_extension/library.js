@@ -19,19 +19,7 @@
     plugins: 'Plugins bundle skills, connectors and commands together.',
   };
 
-  function h(tag, cls, text, attrs) {
-    const n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text != null) n.textContent = text;
-    if (attrs) for (const k of Object.keys(attrs)) {
-      if (k === 'on') for (const e of Object.keys(attrs.on)) n.addEventListener(e, attrs.on[e]);
-      else n.setAttribute(k, attrs[k]);
-    }
-    return n;
-  }
-
   function init(P) {
-    const $ = (id) => document.getElementById(id);
     let tab = 'connectors', query = '', data = null, busy = '', note = '', timer = 0, asking = null;
 
     const sheet = h('div', 'ax-sheet lib-sheet', null, { hidden: true, role: 'dialog', 'aria-label': 'Connectors, skills and plugins' });
@@ -42,8 +30,7 @@
       tabBtns[k] = h('button', 'ax-tab', label, { type: 'button', role: 'tab', on: { click: () => { tab = k; query = ''; search.value = ''; asking = null; note = ''; data = null; load(); } } });
       tabs.appendChild(tabBtns[k]);
     }
-    const close = h('button', 'icon', '×', { type: 'button', 'aria-label': 'Close', title: 'Close', on: { click: () => { sheet.hidden = true; } } });
-    head.append(tabs, h('span', 'spacer'), close);
+    head.append(tabs, h('span', 'spacer'), iconBtn('close', 'Close', () => { sheet.hidden = true; }));
     const search = h('input', null, null, { type: 'text', placeholder: 'Search', 'aria-label': 'Search', spellcheck: 'false', autocomplete: 'off' });
     search.addEventListener('input', () => { query = search.value; clearTimeout(timer); timer = setTimeout(load, 250); });
     const body = h('div', 'ax-sheet-body');
@@ -59,10 +46,12 @@
       } catch (e) { return { ok: false, error: 'Axon is not reachable. Check that it is running, then try again.' }; }
     }
     async function load() {
+      const asked = query, of = tab;
       busy = 'loading'; render();
-      const j = await call('/browser/library?tab=' + tab + '&q=' + encodeURIComponent(query));
+      const j = await call('/browser/library?tab=' + of + '&q=' + encodeURIComponent(asked));
+      if (asked !== query || of !== tab) return;                // something newer was asked for meanwhile
       busy = '';
-      if (j.error) { data = null; note = j.error; } else data = j;
+      if (j.error) { data = null; note = j.error; } else data = { ...j, query: asked };
       render();
     }
     async function act(what, payload, okText) {
@@ -86,7 +75,7 @@
         const now = await call('/browser/library?tab=connectors&q=' + encodeURIComponent(query));
         const row = (now.mine || []).find((x) => x.name === m.name);
         if (now.error || (row && row.signed_out && !row.problem)) continue;
-        data = now; note = row && row.problem ? row.problem : 'Signed in.'; render();
+        data = { ...now, query }; note = row && row.problem ? row.problem : 'Signed in.'; render();
         return;
       }
     }
@@ -103,7 +92,7 @@
       const top = h('div', 'ax-row');
       top.append(h('strong', null, e.name || e.id));
       if (e.verified) top.append(h('span', 'lib-tag', 'verified'));
-      if (e.transport) top.append(h('span', 'lib-tag', e.transport === 'stdio' ? 'runs on this computer' : 'web'));
+      if (e.transport) top.append(h('span', 'lib-tag', e.transport === 'stdio' ? 'runs on this computer' : e.sign_in ? 'sign in once' : 'web'));
       top.append(h('span', 'spacer'));
       if (e.installed) top.append(h('span', 'lib-tag on', 'added'));
       else if (e.usable) {
@@ -115,7 +104,6 @@
       }
       row.append(top, h('div', 'lib-desc', e.description || ''));
       if (e.note && !e.installed) row.append(h('div', 'lib-help', e.note));
-      if (e.sign_in && e.usable && !e.installed) row.append(h('div', 'lib-help', 'You sign in once after adding it.'));
       if (asking === e.id) row.append(keyForm(e));
       return row;
     }
@@ -176,28 +164,21 @@
       if (busy === 'loading' && !data) { body.append(h('div', 'ax-empty', 'Loading…')); return; }
       if (!data) { body.append(h('button', 'ghost', 'Try again', { type: 'button', on: { click: load } })); return; }
       const mine = data.mine || [];
-      if (mine.length && !query) {
+      if (mine.length && !data.query) {
         body.append(h('div', 'lib-h', 'Yours'));
         const out = mine.filter((m) => m.signed_out && m.group), first = out.find((m) => out.some((o) => o !== m && o.group === m.group));
         if (first) body.append(h('button', 'ax-primary', 'Sign in to all ' + out.filter((o) => o.group === first.group).length + ' at once', { type: 'button', on: { click: () => signIn(first, true) } }));
         for (const m of mine) body.append(mineRow(m));
       }
-      body.append(h('div', 'lib-h', query ? 'Results' : 'Browse'));
-      const entries = (data.entries || []).filter((e) => !(e.installed && !query));
-      if (!entries.length) body.append(h('div', 'ax-empty', query ? 'Nothing matches that search.' : 'You have added everything on this list.'));
+      body.append(h('div', 'lib-h', data.query ? 'Results' : 'Browse'));
+      const entries = (data.entries || []).filter((e) => !(e.installed && !data.query));
+      if (!entries.length) body.append(h('div', 'ax-empty', data.query ? 'Nothing matches that search.' : 'You have added everything on this list.'));
       for (const e of entries) body.append(entryRow(e));
       if (data.total > (data.entries || []).length) body.append(h('div', 'ax-empty', 'Showing the first ' + data.entries.length + ' of ' + data.total + '. Search to narrow it.'));
     }
 
     function open(k) { tab = k || tab; sheet.hidden = false; search.value = ''; query = ''; asking = null; note = ''; load(); }
-    const menu = $('menu');
-    if (menu) {
-      const item = h('button', null, 'Connectors & skills', { type: 'button', role: 'menuitem', id: 'mLibrary', on: { click: () => { menu.hidden = true; open(); } } });
-      const first = $('mSites');
-      menu.insertBefore(item, first || menu.firstChild);
-    }
-    const plus = $('plusMenu');
-    if (plus) plus.appendChild(h('button', null, 'Connectors & skills', { type: 'button', role: 'menuitem', on: { click: () => { plus.hidden = true; open(); } } }));
+    P.library = open;
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !sheet.hidden) { sheet.hidden = true; e.stopPropagation(); } }, true);
   }
 })();

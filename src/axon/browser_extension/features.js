@@ -23,34 +23,7 @@
     { id: 'b-explain', name: 'explain-page', builtin: true, prompt: 'Explain what this page is and what I can do here, in plain language.', hint: 'Explain this page' }
   ];
   const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const SVG = 'http://www.w3.org/2000/svg';
-
   // ---------- helpers ----------
-  function h(tag, cls, text, attrs) {
-    const n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text != null) n.textContent = text;
-    if (attrs) for (const k in attrs) {
-      if (k === 'on') for (const ev in attrs.on) n.addEventListener(ev, attrs.on[ev]);
-      else if (attrs[k] === true) n.setAttribute(k, '');
-      else if (attrs[k] !== false && attrs[k] != null) n.setAttribute(k, attrs[k]);
-    }
-    return n;
-  }
-  function icon(paths, size) {
-    const s = document.createElementNS(SVG, 'svg');
-    s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', size || 18); s.setAttribute('height', size || 18);
-    s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '1.8');
-    s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round');
-    paths.forEach((d) => {
-      let el;
-      if (d.startsWith('c:')) { const [cx, cy, r] = d.slice(2).split(','); el = document.createElementNS(SVG, 'circle'); el.setAttribute('cx', cx); el.setAttribute('cy', cy); el.setAttribute('r', r); }
-      else if (d.startsWith('r:')) { const [x, y, w, hh, rx] = d.slice(2).split(','); el = document.createElementNS(SVG, 'rect'); el.setAttribute('x', x); el.setAttribute('y', y); el.setAttribute('width', w); el.setAttribute('height', hh); el.setAttribute('rx', rx); }
-      else { el = document.createElementNS(SVG, 'path'); el.setAttribute('d', d); }
-      s.appendChild(el);
-    });
-    return s;
-  }
   const $ = (id) => document.getElementById(id);
   function uid() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); }
   function normName(s) { return String(s || '').trim().replace(/^\/+/, '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40); }
@@ -88,20 +61,6 @@
       prompt.dispatchEvent(new Event('input', { bubbles: true }));
     }
 
-    // ---------- toolbar buttons ----------
-    const tools = composer.querySelector('.tools');
-    const plusWrap = $('plusBtn') ? $('plusBtn').closest('.popwrap') : null;
-    const btnShort = h('button', 'icon ax-tool-btn', null, { type: 'button', id: 'axShortcutsBtn', title: 'Shortcuts', 'aria-label': 'Shortcuts' });
-    btnShort.appendChild(icon(['M13 2L4 14h7l-1 8 9-12h-7z']));
-    const btnSched = h('button', 'icon ax-tool-btn', null, { type: 'button', id: 'axScheduleBtn', title: 'Scheduled tasks', 'aria-label': 'Scheduled tasks' });
-    btnSched.appendChild(icon(['r:3,5,18,16,3', 'M3 10h18M8 3v4M16 3v4', 'M12 13v3l2 1']));
-    const btnRec = h('button', 'icon ax-tool-btn ax-rec-btn', null, { type: 'button', id: 'axRecordBtn', title: 'Record a workflow', 'aria-label': 'Record a workflow', 'aria-pressed': 'false' });
-    btnRec.appendChild(h('span', 'ax-recdot'));
-    if (tools) {
-      const anchor = plusWrap ? plusWrap.nextSibling : tools.firstChild;
-      [btnShort, btnSched, btnRec].forEach((b) => tools.insertBefore(b, anchor));
-    }
-
     // ---------- the sheet (Shortcuts | Scheduled | Record) ----------
     const sheet = h('div', 'ax-sheet', null, { hidden: true, role: 'dialog', 'aria-label': 'Axon tools' });
     const head = h('div', 'ax-sheet-head');
@@ -111,8 +70,7 @@
       const b = h('button', 'ax-tab', label, { type: 'button', role: 'tab', on: { click: () => openSheet(k) } });
       tabBtns[k] = b; tabs.appendChild(b);
     });
-    const closeBtn = h('button', 'icon', '×', { type: 'button', 'aria-label': 'Close', title: 'Close', on: { click: closeSheet } });
-    head.append(tabs, h('span', 'spacer'), closeBtn);
+    head.append(tabs, h('span', 'spacer'), iconBtn('close', 'Close', closeSheet));
     const body = h('div', 'ax-sheet-body');
     sheet.append(head, body);
     document.body.appendChild(sheet);
@@ -123,9 +81,9 @@
     function openSheet(k) { view = k; sheet.hidden = false; render(); }
     function closeSheet() { sheet.hidden = true; editing = null; schedDraft = null; prompt.focus(); }
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !sheet.hidden) { e.stopPropagation(); closeSheet(); } }, true);
-    btnShort.addEventListener('click', () => openSheet('shortcuts'));
-    btnSched.addEventListener('click', () => openSheet('schedule'));
-    btnRec.addEventListener('click', () => { if (rec.on) { openSheet('record'); } else startRecording(); });
+    // For the menus and the commands (options.js). A click on Record starts at once.
+    P.tools = (k) => { if (k === 'record' && !rec.on && !rec.draft) startRecording(); else openSheet(k); };
+    P.shortcut = (name) => (allShortcuts().concat(skills).find((s) => s.name.toLowerCase() === name) || {}).prompt;
 
     function render() {
       Object.keys(tabBtns).forEach((k) => { tabBtns[k].setAttribute('aria-selected', String(k === view)); tabBtns[k].classList.toggle('on', k === view); });
@@ -142,7 +100,7 @@
       bar.appendChild(h('button', 'ax-primary', 'New shortcut', { type: 'button', on: { click: () => { editing = {}; render(); } } }));
       bar.appendChild(h('button', 'ghost', 'Record a workflow', { type: 'button', on: { click: () => { view = 'record'; render(); } } }));
       body.appendChild(bar);
-      body.appendChild(h('p', 'ax-note', 'Type / in the message box to use a shortcut.'));
+      body.appendChild(h('p', 'ax-note', 'A shortcut is a prompt you use often. Type / and its name in the message box.'));
       body.appendChild(h('div', 'ax-h', 'Yours'));
       if (!shortcuts.length) body.appendChild(h('div', 'ax-empty', 'No shortcuts yet. Create one, or record a workflow.'));
       shortcuts.forEach((s) => body.appendChild(shortcutRow(s)));
@@ -192,15 +150,17 @@
     function lbl(text, control) { const l = h('label', 'ax-lbl'); l.appendChild(h('span', null, text)); l.appendChild(control); return l; }
 
     // ---------- slash popup ----------
-    const slash = h('div', 'ax-slash pop', null, { hidden: true, role: 'listbox', 'aria-label': 'Shortcuts' });
+    const slash = h('div', 'ax-slash pop', null, { hidden: true, role: 'listbox', 'aria-label': 'Commands' });
     composer.appendChild(slash);
     let slashItems = [], slashIdx = 0;
     function closeSlash() { slash.hidden = true; slashItems = []; }
     function updateSlash() {
       const v = prompt.value;
       if (!v.startsWith('/') || /\s/.test(v)) { closeSlash(); return; }
-      const q = v.slice(1).toLowerCase();
-      slashItems = allShortcuts().filter((s) => s.name.includes(q)).sort((a, b) => (b.name.startsWith(q) - a.name.startsWith(q)));
+      const q = v.slice(1).toLowerCase(), has = (s) => s.name.toLowerCase().includes(q) || (s.also || '').split(' ').some((x) => x && x.startsWith(q));
+      if (q) loadSkills();                 // there can be hundreds: they come when a name is typed
+      slashItems = [...COMMANDS.map(([name, hint, run, also]) => ({ name, hint, run, also })), ...allShortcuts(), ...(q ? skills : [])].filter(has)
+        .sort((a, b) => q ? b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q) : 0).slice(0, 60);
       if (!slashItems.length) { closeSlash(); return; }
       slashIdx = Math.min(slashIdx, slashItems.length - 1);
       slash.textContent = '';
@@ -214,7 +174,20 @@
       slash.hidden = false;
       const on = slash.querySelector('.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest' });
     }
-    function pickSlash(i) { const s = slashItems[i]; closeSlash(); if (s) insert(s.prompt, true); }
+    function pickSlash(i) {
+      const s = slashItems[i];
+      closeSlash();
+      if (s && s.run) { insert('', true); s.run(''); } else if (s) insert(s.prompt, true);
+    }
+    let skills = [], skillsAsked = false;
+    function loadSkills() {
+      if (skillsAsked) return;
+      skillsAsked = true;
+      P.api('/browser/library?tab=skills').then((r) => r.json()).then((j) => {
+        skills = (j.mine || []).filter((m) => m.enabled).map((m) => ({ name: m.name, hint: 'Skill. ' + (m.description || ''), prompt: 'Use the ' + m.name + ' skill: ' }));
+        updateSlash();
+      }).catch(() => { skillsAsked = false; });
+    }
     prompt.addEventListener('input', () => { slashIdx = 0; updateSlash(); });
     prompt.addEventListener('blur', () => setTimeout(closeSlash, 120));
     prompt.addEventListener('keydown', (e) => {
@@ -225,15 +198,6 @@
       else if (e.key === 'Enter' || e.key === 'Tab') { stop(); pickSlash(slashIdx); }
       else if (e.key === 'Escape') { stop(); closeSlash(); }
     }, true);
-
-    // ---------- empty-state chips ----------
-    const empty = $('empty');
-    if (empty) {
-      empty.removeAttribute('aria-hidden');
-      const chips = h('div', 'ax-chips');
-      BUILTINS.slice(0, 4).forEach((s) => chips.appendChild(h('button', 'ax-chip', '/' + s.name, { type: 'button', title: s.hint, on: { click: () => insert(s.prompt, true) } })));
-      empty.appendChild(chips);
-    }
 
     // ---------- scheduled tasks view ----------
     function describe(t) {
@@ -342,7 +306,7 @@
       if (runCard) return;
       if (immediate) { execute(run); return; }
       let left = 3, waiting = false;
-      runCard = h('div', 'ax-run', null, { role: 'alertdialog', 'aria-label': 'Scheduled task' });
+      runCard = h('div', 'ax-run-card', null, { role: 'alertdialog', 'aria-label': 'Scheduled task' });
       const title = h('div', 'ax-run-title', '');
       const sub = h('div', 'ax-run-sub', run.name);
       const acts = h('div', 'ax-row');
@@ -379,7 +343,6 @@
       h('button', 'ghost sm', 'Stop & save', { type: 'button', on: { click: () => stopRecording() } }));
     (msgs && msgs.parentNode ? msgs.parentNode : document.body).insertBefore(banner, msgs || null);
     function recUi() {
-      btnRec.classList.toggle('on', rec.on); btnRec.setAttribute('aria-pressed', String(rec.on));
       banner.hidden = !rec.on;
       bText.textContent = 'Recording ' + (rec.host || 'workflow') + ' · ' + rec.steps.length + ' step' + (rec.steps.length === 1 ? '' : 's');
       if (!sheet.hidden && view === 'record') render();
@@ -490,7 +453,7 @@
       rec.steps.forEach((s, i) => {
         const li = h('li', 'ax-stp');
         li.appendChild(h('span', 'ax-stp-t', stepText(s, rec.draft ? rec.draft.keep : false).replace('<ask me or use my profile>', '…')));
-        if (removable) li.appendChild(h('button', 'icon sm', '×', { type: 'button', 'aria-label': 'Remove step', on: { click: () => { rec.steps.splice(i, 1); if (rec.draft) { rec.draft.prompt = rec.draft.edited ? rec.draft.prompt : null; } render(); } } }));
+        if (removable) li.appendChild(iconBtn('close', 'Remove step', () => { rec.steps.splice(i, 1); if (rec.draft) { rec.draft.prompt = rec.draft.edited ? rec.draft.prompt : null; } render(); }, 'icon sm'));
         ol.appendChild(li);
       });
       return ol;
@@ -504,11 +467,11 @@
       removeReplayBar();
       if (!msgs) return;
       const bar = h('div', 'ax-replay');
-      const status = h('span', 'ax-replay-s muted small', frames.length + ' frames');
+      const status = h('span', 'muted small', frames.length + ' pictures');
       const gifBtn = h('button', 'ghost sm', 'Save replay (GIF)', { type: 'button' });
       const copyBtn = h('button', 'ghost sm', 'Copy last frame', { type: 'button' });
       gifBtn.addEventListener('click', async () => {
-        if (!window.AxonGif) { status.textContent = 'GIF encoder not loaded'; return; }
+        if (!window.AxonGif) { status.textContent = 'This cannot be saved right now.'; return; }
         gifBtn.disabled = true; status.textContent = 'Rendering...';
         try {
           const blob = await window.AxonGif.encode(frames.map((f) => ({ dataUrl: f.dataUrl, caption: f.caption })), { width: 640, delayMs: 1200, lastDelayMs: 2500, maxFrames: 40, onProgress: (i, n) => { status.textContent = 'Rendering ' + i + '/' + n; } });
@@ -542,24 +505,7 @@
     }
     $('newChat') && $('newChat').addEventListener('click', removeReplayBar);
 
-    // ---------- tab groups ----------
-    // ---------- selection + pending insert ----------
-    function wrapSelection(text, url) { return 'About this selected text from ' + hostOf(url) + ':\n"""' + String(text).slice(0, 4000) + '"""\n\n'; }
-    const plusMenu = $('plusMenu');
-    if (plusMenu) {
-      const item = h('button', null, 'Use selected text from the page', { type: 'button', role: 'menuitem', id: 'axUseSel', on: { click: async () => {
-        plusMenu.hidden = true;
-        try {
-          const tab = P.activeTab ? await P.activeTab() : null;
-          if (!tab) return;
-          const res = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: () => String(getSelection()) });
-          const sel = (res.map((r) => r.result).find((s) => s && s.trim()) || '').trim();
-          if (!sel) { P.addNote && P.addNote('No text is selected on the page.'); return; }
-          insert(wrapSelection(sel, tab.url || ''), false);
-        } catch (e) { P.addNote && P.addNote('Could not read the selection on this page.'); }
-      } } });
-      plusMenu.appendChild(item);
-    }
+    // ---------- what the right-click menu of a page puts in the box ----------
     function applyPendingInsert(v) {
       if (!v || v.type !== 'insert' || !v.text) return;
       try { chrome.storage.session.remove('pendingInsert'); } catch (e) { /* ignore */ }

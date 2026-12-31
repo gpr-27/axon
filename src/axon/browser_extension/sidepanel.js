@@ -1,7 +1,6 @@
 // Axon in Chrome: the side panel. One instance per tab: chat, live trace and the questions of the service worker.
 'use strict';
 const $ = (id) => document.getElementById(id);
-const DEFAULT_URL = 'http://127.0.0.1:8799';
 // One Axon per tab: Chrome opens this page as sidepanel.html?tab=<id> for that tab only. Everything below (the page
 // it reads, the clicks it makes, the chat it shows) belongs to that tab, whichever tab you are looking at. The tabs that
 // the chat opens join it: there the same panel is opened a second time, and the pages show one conversation (`peer`).
@@ -27,6 +26,7 @@ function setConn(on, label) {
   if (on) stopped = false;
   $('reconnect').hidden = !stopped;
   if (on && !was) { loadModels().catch(() => {}); restoreLast().catch(() => {}); checkVersions().catch(() => {}); }
+  if (on !== was) drawEmpty();
 }
 let stopped = false;          // `axon browser stop` was run: stay stopped until the person asks
 let askedReconnect = true;    // opening the panel (the toolbar icon) is asking
@@ -39,111 +39,82 @@ function api(path, opts = {}) {
     headers: { 'Authorization': 'Bearer ' + cfg.token, 'Content-Type': 'application/json', ...(opts.headers || {}) },
   });
 }
-function maskToken(t) { return t ? '•'.repeat(Math.min(t.length, 12)) : ''; }
-
 function setApproval(mode, persist) {
   approvalMode = mode === 'manual' ? 'manual' : 'auto';
-  $('approval').value = approvalMode;
-  const b = $('approvalBtn');
-  b.setAttribute('aria-pressed', String(approvalMode === 'auto'));
-  b.title = approvalMode === 'auto' ? 'Auto-approve: Axon only asks for risky actions (click to switch to manual)' : 'Manual approve: Axon asks before every action (click to switch to auto)';
+  $('approvalLabel').textContent = approvalMode === 'auto' ? 'Auto' : 'Ask';
+  $('approvalBtn').title = approvalMode === 'auto' ? 'Axon asks only before risky steps' : 'Axon asks before every step';
+  $('approvalBtn').setAttribute('aria-label', $('approvalBtn').title);
   if (persist) store.set({ approvalMode }).catch(() => {});
 }
 async function loadCfg() {
   const v = await store.get(['serverUrl', 'token', 'approvalMode', 'chatModel', 'chatEffort', 'chatProvider', 'chatModels', 'showShots', 'observeMode', 'newSites', 'foldSteps', 'notifyDone']);
   foldSteps = v.foldSteps === true;
-  $('notifyDone').checked = v.notifyDone !== false;
-  $('newSites').value = v.newSites === 'full' ? 'full' : 'ask';
   showShots = v.showShots !== false;
   observeMode = ['off', 'light', 'full'].includes(v.observeMode) ? v.observeMode : 'light';
-  if (typeof syncShotsBox === 'function') syncShotsBox();
   cfg.url = v.serverUrl || DEFAULT_URL;
   cfg.token = v.token || '';
   modelSel.model = v.chatModel || '';
   modelSel.provider = v.chatProvider || '';
   modelSel.perProvider = (v.chatModels && typeof v.chatModels === 'object') ? v.chatModels : {};
   modelSel.effort = v.chatEffort || '';
-  $('url').value = cfg.url;
-  $('token').value = '';
   setApproval(v.approvalMode, false);
-  $('token').placeholder = cfg.token ? maskToken(cfg.token) + ' (saved; type to replace)' : 'paste token';
 }
-async function testConn() {
-  const msg = $('settingsMsg');
-  msg.textContent = 'testing...';
-  try {
-    const p = await axonPing(base(), cfg.token);
-    trusted = !!p.ours;
-    if (!p.up) throw new Error('Axon is not running');
-    if (!p.ours) throw new Error('this token does not belong to the Axon that is running');
-    const r = await api('/browser/health');
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const j = await r.json();
-    msg.textContent = j && j.ok ? 'ok, server ' + (j.version || '?') : 'unexpected response';
-    return !!(j && j.ok);
-  } catch (e) {
-    msg.textContent = 'failed: ' + (e && e.message ? e.message : e);
-    return false;
-  }
-}
-function toggleSettings(force) {
-  const s = $('settings');
-  s.hidden = force == null ? !s.hidden : !force;
-  $('menuBtn').setAttribute('aria-expanded', 'false');
-}
-$('save').addEventListener('click', async () => {
-  const url = $('url').value.trim() || DEFAULT_URL;
-  const tok = $('token').value.trim();
-  const o = { serverUrl: url, approvalMode: $('approval').value === 'manual' ? 'manual' : 'auto' };
-  if (tok) o.token = tok;
-  await store.set(o);
-  await loadCfg();
-  codeSkipped = false;
-  askedReconnect = true;
-  $('settingsMsg').textContent = 'saved';
-  toggleSettings(false);
-  startPolling();
-});
-$('reconnect').addEventListener('click', () => { askedReconnect = true; stopped = false; hinted = false; startPolling(); });
-$('settingsClose').addEventListener('click', () => toggleSettings(false));
-$('approval').addEventListener('change', () => setApproval($('approval').value, true));
-$('approvalBtn').addEventListener('click', () => setApproval(approvalMode === 'auto' ? 'manual' : 'auto', true));
-$('test').addEventListener('click', async () => {
-  const tok = $('token').value.trim();
-  if (tok) cfg.token = tok;
-  cfg.url = $('url').value.trim() || DEFAULT_URL;
-  const ok = await testConn();
-  setConn(ok);
-});
+$('reconnect').addEventListener('click', () => reconnect());
+function reconnect() { codeSkipped = false; askedReconnect = true; stopped = false; hinted = false; startPolling(); }
 
 // ---------- popups / menus ----------
-const POPS = ['menu', 'plusMenu', 'modelPop'];
-function closePops(except) { for (const id of POPS) if (id !== except) $(id).hidden = true; $('menuBtn').setAttribute('aria-expanded', 'false'); }
-function togglePop(id, btnId) { const h = !$(id).hidden; closePops(id); $(id).hidden = h; if (btnId === 'menuBtn') $('menuBtn').setAttribute('aria-expanded', String(!h)); }
-$('menuBtn').addEventListener('click', (e) => { e.stopPropagation(); togglePop('menu', 'menuBtn'); });
-$('plusBtn').addEventListener('click', (e) => { e.stopPropagation(); togglePop('plusMenu'); });
-$('modelBtn').addEventListener('click', (e) => { e.stopPropagation(); togglePop('modelPop'); });
+const POPS = { menu: 'menuBtn', plusMenu: 'plusBtn', approvalPop: 'approvalBtn' };
+function closePops(except) { for (const id in POPS) if (id !== except) { $(id).hidden = true; $(POPS[id]).setAttribute('aria-expanded', 'false'); } }
+for (const id in POPS) $(POPS[id]).addEventListener('click', (e) => {
+  e.stopPropagation();
+  const open = $(id).hidden;
+  closePops();
+  if (!open) return;
+  if (POP_ITEMS[id]) fillMenu($(id), POP_ITEMS[id]());
+  $(id).hidden = false;
+  $(POPS[id]).setAttribute('aria-expanded', 'true');
+  $(id).querySelector('button').focus({ preventScroll: true });
+});
+// The entries of a menu: [icon, words, what it does, {id, small, on}], or null for a line between two groups. `keep`: what
+// features.js and library.js have added stays.
+const POP_ITEMS = {};
+function fillMenu(box, items) {
+  box.textContent = '';
+  for (const it of items) {
+    if (!it) { box.appendChild(h('hr')); continue; }
+    const [name, text, run, o = {}] = it;
+    const b = h('button', o.bad ? 'bad' : null, null, { type: 'button', role: o.on == null ? 'menuitem' : 'menuitemradio', 'aria-checked': o.on == null ? null : String(o.on), id: o.id, on: { click: () => { closePops(); run(); } } });
+    const words = h('span', 'two');
+    words.append(h('span', null, text));
+    if (o.small) words.append(h('small', null, o.small));
+    b.append(icon(name), words);
+    if (o.on) { b.append(icon('check', 17)); b.lastChild.classList.add('tick'); }
+    box.appendChild(b);
+  }
+}
 document.addEventListener('click', (e) => { if (!e.target.closest || !e.target.closest('.pop')) closePops(); });
-$('mSettings').addEventListener('click', () => { closePops(); toggleSettings(true); $('url').focus(); });
-$('mSites').addEventListener('click', () => { closePops(); if (!$('level').disabled) $('level').focus(); else addStep('Open a web page first to set Axon permission for it.'); });
-$('mStopAll').addEventListener('click', () => { closePops(); stopEverywhere(); });
-$('mActivity').addEventListener('click', () => { closePops(); $('activity').open = true; $('activity').scrollIntoView({ block: 'nearest' }); });
-$('mExport').addEventListener('click', () => { closePops(); exportLog().catch(() => {}); });
+document.addEventListener('keydown', (e) => {
+  const pop = e.target.closest && e.target.closest('.menu');
+  if (!pop || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  const all = [...pop.querySelectorAll('button')], i = all.indexOf(document.activeElement);
+  all[e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length].focus();
+});
 
 // ---------- rendering ----------
 // What a provider says when it fails, in words that tell what to do. The original stays below it.
 const ERRORS = [
-  [/\b401\b|invalid.{0,12}(api.?)?key|incorrect api key|unauthori[sz]ed|authentication/i, 'The provider did not accept the API key. Check it with /keys in Axon, or choose another model below.'],
-  [/\b402\b|insufficient.{0,20}(credit|balance|quota|funds)|out of credit|billing/i, 'The account of this provider has no credit left. Add some, or choose another model below.'],
-  [/\b429\b|rate.?limit|too many requests|quota/i, 'The provider gets too many requests right now. Wait a moment, then try again, or choose another model below.'],
-  [/context.{0,20}(length|window)|too long|too many tokens/i, 'This chat has become too long for the model. Start a new chat.'],
-  [/\b(500|502|503|504|529)\b|overloaded|unavailable|internal server error/i, 'The provider has a problem right now. Try again in a moment, or choose another model below.'],
+  [/\b401\b|invalid.{0,12}(api.?)?key|incorrect api key|unauthori[sz]ed|authentication/i, 'The provider did not accept the API key. Check the key, or choose another model.', 'key'],
+  [/\b402\b|insufficient.{0,20}(credit|balance|quota|funds)|out of credit|billing/i, 'The account of this provider has no credit left. Add some, or choose another model.', 'model'],
+  [/\b429\b|rate.?limit|too many requests|quota/i, 'The provider gets too many requests right now. Wait a moment, then try again, or choose another model.', 'model'],
+  [/context.{0,20}(length|window)|too long|too many tokens/i, 'This chat has become too long for the model. Shorten it, or start a new chat.', 'compact'],
+  [/\b(500|502|503|504|529)\b|overloaded|unavailable|internal server error/i, 'The provider has a problem right now. Try again in a moment, or choose another model.', 'model'],
   [/connection|connect|network|timed? ?out|resolve|getaddrinfo|unreachable|offline/i, 'Axon could not reach the provider. Check your internet connection, then try again.'],
 ];
 function plainError(raw) {
   const said = str(raw).replace(/\s*Your message was not answered[\s\S]*$/, '').trim();
   const known = ERRORS.find(([re]) => re.test(said));
-  return known ? { text: known[1], said } : { text: said || 'Axon could not finish this.', said: '' };
+  return known ? { text: known[1], said, fix: known[2] } : { text: said || 'Axon could not finish this.', said: '' };
 }
 const msgs = $('messages');
 // Follows what is new, unless the person has scrolled up to read. `always`: their own message, or a question for them.
@@ -160,7 +131,8 @@ msgs.addEventListener('scroll', () => {
   $('toEnd').hidden = follows || end;
 }, { passive: true });
 $('toEnd').addEventListener('click', () => scrollDown(true));
-function updateEmpty() { $('empty').hidden = msgs.childElementCount > 0 || !$('historyView').hidden; }
+new ResizeObserver(([e]) => document.body.style.setProperty('--foot', e.target.offsetHeight + 6 + 'px')).observe(document.querySelector('footer'));
+function updateEmpty() { $('empty').hidden = msgs.childElementCount > 0; }
 new MutationObserver(updateEmpty).observe(msgs, { childList: true });
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -190,8 +162,8 @@ function addStep(text, full) {
 }
 function addWarnChip(snippets) {
   const box = el('div', 'step');
-  box.appendChild(el('span', 'chip warn', 'possible prompt injection on page'));
-  box.appendChild(document.createTextNode(' ' + snippets.slice(0, 5).join(' | ').slice(0, 300) + ' (treated as data)'));
+  box.appendChild(el('span', 'chip warn', 'The page tried to give orders'));
+  box.appendChild(document.createTextNode(' ' + snippets.slice(0, 5).join(' | ').slice(0, 300) + '. Axon does not follow them.'));
   msgs.appendChild(box);
   scrollDown();
 }
@@ -308,29 +280,24 @@ async function showHistory() {
     }
     chats.sort((a, b) => (b.ts || 0) - (a.ts || 0));
   } catch (e) { /* ignore */ }
-  if (!chats.length) list.appendChild(el('div', 'muted small', 'No saved chats yet.'));
+  let day = '';
   for (const c of chats) {
-    const row = el('div', 'histitem');
-    const t = el('span', 't', c.title || '(untitled)');
-    t.title = new Date(c.ts).toLocaleString();
-    t.tabIndex = 0;
-    const open = () => openChat(c.id);
-    t.addEventListener('click', open);
-    t.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
+    const at = new Date(c.ts), label = dayOf(at);
+    if (label !== day) { day = label; list.appendChild(h('h2', null, day)); }
+    const row = h('div', 'histitem'), open = () => openChat(c.id);
+    const t = h('span', 't', c.title || 'Chat', { title: at.toLocaleString(), tabindex: 0, role: 'button', on: { click: open, keydown: (e) => { if (e.key === 'Enter') open(); } } });
     if (curChat && curChat.id === c.id) row.setAttribute('aria-current', 'true');
-    const day = new Date(c.ts), today = day.toDateString() === new Date().toDateString();
-    const when = el('span', 'muted small when', today ? day.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : day.toLocaleDateString([], { day: 'numeric', month: 'short', ...(day.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) }));
-    const del = el('button', 'ghost sm', 'Delete');
-    del.addEventListener('blur', () => { del.textContent = 'Delete'; });
-    del.addEventListener('click', async () => {
-      if (del.textContent === 'Delete') { del.textContent = 'Really delete?'; return; }        // it is gone from the disk too
+    const when = h('span', 'muted when', /day$/.test(label) ? at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : at.toLocaleDateString([], { day: 'numeric', month: 'short' }));
+    const del = iconBtn('trash', 'Delete this chat', async () => {
+      if (!del.textContent) { del.textContent = 'Delete?'; del.className = 'bad sm'; return; }        // it is gone from the disk too
       chats = chats.filter((x) => x.id !== c.id);
       if (curChat && curChat.id === c.id) curChat = null;
       await store.set({ chats });
       idb.del(c.id).catch(() => {});
       api('/browser/chats/' + encodeURIComponent(c.id) + '/delete', { method: 'POST', body: '{}' }).catch(() => {});
       showHistory();
-    });
+    }, 'icon sm');
+    del.addEventListener('blur', () => { del.className = 'icon sm'; del.replaceChildren(icon('trash', 16)); });
     row.append(t, when, del);
     list.appendChild(row);
   }
@@ -338,12 +305,17 @@ async function showHistory() {
   findChats();
   updateEmpty();
 }
+function dayOf(d) {
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+  return days < 1 ? 'Today' : days === 1 ? 'Yesterday' : days < 7 ? 'This week' : d.toLocaleDateString([], { month: 'long', year: 'numeric' });
+}
 function findChats() {
   const want = $('histFind').value.trim().toLowerCase(), rows = [...$('histList').querySelectorAll('.histitem')];
   for (const r of rows) r.hidden = !!want && !r.querySelector('.t').textContent.toLowerCase().includes(want);
-  $('histFind').hidden = rows.length < 6 && !want;
-  $('histNone').hidden = !rows.length || rows.some((r) => !r.hidden);
-  $('histNone').textContent = 'No chat has these words in its name.';
+  for (const head of $('histList').querySelectorAll('h2')) { let n = head.nextSibling; while (n && n.hidden) n = n.nextSibling; head.hidden = !n || n.tagName === 'H2'; }
+  $('histFind').parentNode.hidden = rows.length < 6 && !want;
+  $('histNone').hidden = rows.some((r) => !r.hidden);
+  $('histNone').textContent = rows.length ? 'No chat has these words in its name.' : 'No chats yet. What you ask here is kept on this computer, so you can go on later.';
 }
 $('histFind').addEventListener('input', findChats);
 // Replays a chat saved by the bridge exactly as it ran: the same step trace, tool cards, screenshots and the
@@ -441,23 +413,11 @@ async function resumeTurn(chatId, drawn, server) {
   finally { endOfTurn(drawn.userEl, view, abort, note); }
 }
 // After the panel is reopened, bring back the last chat (from disk) instead of an empty screen.
-let versionWarned = false;
-// If the extension loaded in Chrome and the Axon that is running are not the same version, say so plainly (this
-// is the usual reason a fix "does not work": the old extension or the old terminal session is still running).
+// The extension in the browser and the Axon that runs can be of different versions after an update.
 async function checkVersions() {
-  if (versionWarned) return;
   try {
     const r = await api('/browser/health');
-    if (!r.ok) return;
-    const h = await r.json();
-    const mine = chrome.runtime.getManifest().version;
-    if (!h.panel_version || !h.saved_chats) {
-      versionWarned = true;
-      addStep('Axon (the terminal side) is running older code than this panel. Restart it: run `axon browser stop`, then `/browser` again, so chats and screenshots are saved.');
-    } else if (h.panel_version !== mine) {
-      versionWarned = true;
-      addStep('This panel is version ' + mine + ' but Axon ships ' + h.panel_version + '. Open ' + browserPage('extensions') + ' and press Reload on "Axon in Chrome", then reopen this panel.');
-    }
+    if (r.ok) versionNote(await r.json());
   } catch (e) { /* ignore */ }
 }
 // Which chat belongs to this tab, kept as long as the chat has a tab (cleared by sw/connection.js).
@@ -498,81 +458,29 @@ async function restoreLastAny() {
     if (list.length && msgs.childElementCount === 0 && !chatAbort) await openChat(list[0].id);
   } catch (e) { /* ignore */ }
 }
-$('historyBtn').addEventListener('click', () => { if ($('historyView').hidden) showHistory(); else { $('historyView').hidden = true; updateEmpty(); } });
-$('histClose').addEventListener('click', () => { $('historyView').hidden = true; updateEmpty(); });
+$('historyBtn').addEventListener('click', () => { showHistory().catch(() => {}); });
+$('histClose').addEventListener('click', () => { $('historyView').hidden = true; });
 
 // ---------- model / effort ----------
 const modelSel = { providers: [], models: [], efforts: [], provider: '', model: '', effort: '', perProvider: {} };
 function currentProvider() { return modelSel.providers.find((p) => p.id === modelSel.provider) || null; }
-function modelLabel() {
-  const pr = currentProvider();
-  const e = modelSel.effort ? modelSel.effort.charAt(0).toUpperCase() + modelSel.effort.slice(1) : '';
-  return (pr ? pr.name + ' · ' : '') + (modelSel.model || 'model') + (e ? '  ' + e : '');
-}
-function renderModelPicker() {
-  const btn = $('modelBtn');
-  if (!modelSel.models.length && !modelSel.providers.length) { btn.hidden = true; return; }
-  btn.hidden = false;
-  btn.textContent = modelLabel();
-  btn.title = modelLabel();
-  // Provider: every provider Axon knows (built-in and ones you added), ready ones first. Not-set-up ones are listed
-  // but disabled: add their key with /keys in Axon and they become selectable.
-  const psel = $('providerSel');
-  psel.textContent = '';
-  const havePro = modelSel.providers.length > 0;
-  psel.closest('label').hidden = !havePro;
-  const note = $('provNote');
-  note.hidden = havePro || !modelSel.models.length;
-  note.textContent = havePro ? '' : 'Your Axon in the terminal is older and does not send its providers yet. Restart it: run `axon browser stop`, then `/browser`, then press Refresh.';
-  const ready = modelSel.providers.filter((p) => p.linked), other = modelSel.providers.filter((p) => !p.linked);
-  const addGroup = (label, list, disabled) => {
-    if (!list.length) return;
-    const g = document.createElement('optgroup'); g.label = label;
-    for (const p of list) {
-      const o = el('option', null, p.name + (p.custom ? ' (yours)' : '') + (disabled ? ' · add a key with /keys' : ''));
-      o.value = p.id; o.disabled = !!disabled; g.appendChild(o);
-    }
-    psel.appendChild(g);
-  };
-  addGroup('Ready to use', ready, false);
-  addGroup('Not set up', other, true);
-  psel.value = modelSel.provider;
-  // Model: that provider's models only
-  const sel = $('modelSel');
-  sel.textContent = '';
-  const pr = currentProvider();
-  const list = pr ? pr.models : modelSel.models.map((m) => m.id);
-  const prices = (pr && pr.prices) || {};
-  for (const m of list) { const o = el('option', null, prices[m] ? m + ' · ' + prices[m] : m); o.value = m; sel.appendChild(o); }
-  if (modelSel.model && !list.includes(modelSel.model)) { const o = el('option', null, modelSel.model); o.value = modelSel.model; sel.insertBefore(o, sel.firstChild); }
-  sel.value = modelSel.model;
-  const row = $('effortRow');
-  row.textContent = '';
-  for (const ef of modelSel.efforts) {
-    const b = el('button', ef === modelSel.effort ? '' : 'ghost', ef.charAt(0).toUpperCase() + ef.slice(1));
-    b.type = 'button';
-    b.addEventListener('click', () => { modelSel.effort = ef; store.set({ chatEffort: ef }).catch(() => {}); renderModelPicker(); });
-    row.appendChild(b);
-  }
+function drawModelButton() {
+  const pr = currentProvider(), none = modelSel.providers.length > 0 && !modelSel.providers.some((p) => p.linked);
+  $('modelLabel').textContent = none ? 'Set up a model' : modelSel.model || 'Model';
+  $('modelBtn').title = none ? 'Choose a provider first' : (pr ? pr.name + ': ' : '') + (modelSel.model || 'model') + (modelSel.effort ? ', ' + modelSel.effort + ' effort' : '');
+  $('modelBtn').setAttribute('aria-label', 'Model. ' + $('modelBtn').title);
 }
 function saveModelChoice() {
   modelSel.perProvider[modelSel.provider] = modelSel.model;
+  drawModelButton();
   store.set({ chatProvider: modelSel.provider, chatModel: modelSel.model, chatModels: modelSel.perProvider }).catch(() => {});
 }
-$('providerSel').addEventListener('change', () => {
-  modelSel.provider = $('providerSel').value;
+function chooseProvider(id) {
+  modelSel.provider = id;
   const pr = currentProvider();
-  modelSel.model = modelSel.perProvider[modelSel.provider] || (pr && (pr.default_model || pr.models[0])) || '';
-  saveModelChoice(); renderModelPicker();
-});
-$('modelSel').addEventListener('change', () => { modelSel.model = $('modelSel').value; saveModelChoice(); renderModelPicker(); });
-// Opening the picker re-reads the providers, so one you just added in Axon appears without reloading anything.
-$('modelBtn').addEventListener('click', () => { loadModels().catch(() => {}); });
-$('provRefresh').addEventListener('click', (e) => {
-  e.stopPropagation();
-  const b = $('provRefresh'); b.textContent = 'Refreshing…';
-  loadModels(true).finally(() => { b.textContent = '↻ Refresh'; });
-});
+  modelSel.model = modelSel.perProvider[id] || (pr && (pr.default_model || pr.models[0])) || '';
+  saveModelChoice();
+}
 async function loadModels(force) {
   try {
     const r = await api('/browser/models' + (force ? '?refresh=1' : ''));
@@ -580,7 +488,7 @@ async function loadModels(force) {
     const j = await r.json();
     const models = Array.isArray(j.models) ? j.models.filter((m) => m && m.id).map((m) => ({ id: String(m.id), label: String(m.label || m.id) })) : [];
     const providers = Array.isArray(j.providers) ? j.providers.filter((p) => p && p.id).map((p) => ({
-      id: String(p.id), name: String(p.name || p.id), linked: !!p.linked, custom: !!p.custom,
+      ...p, id: String(p.id), name: String(p.name || p.id), linked: !!p.linked, custom: !!p.custom,
       models: Array.isArray(p.models) ? p.models.map(String) : [], prices: p.prices || {}, default_model: String(p.default_model || ''),
     })) : [];
     if (!models.length && !providers.length) throw new Error('no models');
@@ -597,8 +505,9 @@ async function loadModels(force) {
     const pool = pr ? pr.models : models.map((m) => m.id);
     if (!pool.includes(modelSel.model)) modelSel.model = modelSel.perProvider[modelSel.provider] && pool.includes(modelSel.perProvider[modelSel.provider]) ? modelSel.perProvider[modelSel.provider] : String((pr && pr.id === j.default_provider ? j.default : '') || (pr && pr.default_model) || pool[0] || j.default || '');
     if (!modelSel.efforts.includes(modelSel.effort)) modelSel.effort = modelSel.efforts.includes('medium') ? 'medium' : modelSel.efforts[0];
-    renderModelPicker();
-  } catch (e) { modelSel.models = []; modelSel.providers = []; renderModelPicker(); }
+  } catch (e) { modelSel.models = []; modelSel.providers = []; }
+  drawModelButton();
+  drawEmpty();
 }
 
 // ---------- attachments ----------
@@ -649,20 +558,18 @@ async function downscaleFileImage(file, maxW = 1280) {
   const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(bmp, 0, 0, w, h);
   return cv.toDataURL('image/jpeg', 0.8);
 }
-$('addFile').addEventListener('click', () => { closePops(); $('fileInput').click(); });
 $('fileInput').addEventListener('change', async () => {
   const files = Array.from($('fileInput').files || []);
   $('fileInput').value = '';
   await attachFiles(files);
 });
-$('addShot').addEventListener('click', async () => {
-  closePops();
+async function attachShot() {
   try {
     const out = await rpc('screenshot', { tabId: ((await activeTab()) || {}).id });
     attachments.push({ name: 'Screenshot of ' + (out.origin || 'page'), image: 'data:' + (out.mime || 'image/jpeg') + ';base64,' + out.data_b64 });
     renderAttach();
-  } catch (e) { addStep('screenshot failed: ' + (e && e.message ? e.message : e)); }
-});
+  } catch (e) { addStep('The screenshot did not work: ' + (e && e.message ? e.message : e)); }
+}
 // Drag and drop anywhere on the panel, and paste (Cmd/Ctrl+V) in the composer.
 (function initDrop() {
   let depth = 0;
@@ -734,10 +641,12 @@ function answerTools(box, answer) {
   row.appendChild(copy);
   answer.after(row);
 }
+$('send').prepend(icon('send'), icon('stop'));
+$('send').children[0].classList.add('i-send'); $('send').children[1].classList.add('i-stop');
 function setBusy(b) {
   const sb = $('send');
   sb.disabled = false;
-  sb.textContent = b ? 'Stop' : 'Send';
+  $('sendLabel').textContent = b ? 'Stop' : 'Send';
   sb.classList.toggle('is-stop', !!b);
   sb.setAttribute('aria-label', b ? 'Stop Axon' : 'Send');
   if (!b) setWorking(null);
@@ -912,7 +821,10 @@ function endOfTurn(userEl, view, abort, note) {
   if (chatAbort === abort) chatAbort = null;
   acting = false;
   setBusy(false);
-  if (lead && lastSent && ((note && note.err) || (view.result && view.result.is_error && view.result.stop_reason !== 'interrupted'))) msgs.appendChild(againRow());
+  if (lead && lastSent && ((note && note.err) || (view.result && view.result.is_error && view.result.stop_reason !== 'interrupted'))) {
+    const r = view.result || {};
+    msgs.appendChild(againRow(plainError(note ? note.text : r.error || r.result || r.text || '').fix));
+  }
   try { foldTurn(userEl, view.result); } catch (e) { /* ignore */ }
   scrollDown();
   if (lead) saveChats().catch(() => {});
@@ -1020,11 +932,11 @@ function putBack(sent) {
   ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
   ta.dispatchEvent(new Event('input', { bubbles: true }));
 }
-function againRow() {
-  const row = el('div', 'row again'), b = el('button', 'ghost', 'Try again');
-  b.type = 'button';
-  b.addEventListener('click', () => { sendPrompt(lastSent).catch(() => {}); });
-  row.appendChild(b);
+function againRow(fix) {
+  const row = h('div', 'row again');
+  row.append(h('button', 'main sm', 'Try again', { type: 'button', on: { click: () => { sendPrompt(lastSent).catch(() => {}); } } }));
+  const help = { key: ['Check the key', () => openSettings('provider', modelSel.provider)], model: ['Choose another model', openModels], compact: ['Shorten this chat', compactChat] }[fix];
+  if (help) row.append(h('button', 'ghost sm', help[0], { type: 'button', on: { click: help[1] } }));
   return row;
 }
 // Only the last message can be taken back into the box.
@@ -1051,6 +963,7 @@ async function readyToSend() {
 // `again`: a message that was sent before (Try again); what stands in the box stays there.
 async function sendPrompt(again) {
   const ta = $('prompt');
+  if (!again && runCommand(ta.value.trim())) return;
   if ((!again && !ta.value.trim() && !attachments.length) || chatAbort || sending) return;
   sending = true;
   try { if (!(await readyToSend())) return; } finally { sending = false; }
@@ -1121,7 +1034,7 @@ async function sendPrompt(again) {
   }
 }
 $('send').addEventListener('click', () => { if (chatAbort) stopAll(false); else sendPrompt().catch(() => {}); });
-$('newChat').addEventListener('click', async () => {
+async function newChat() {
   if (chatAbort) stopAll(false);          // also ends the turn in Axon, not only this view of it
   await saveChats().catch(() => {});
   curChat = null;
@@ -1132,7 +1045,9 @@ $('newChat').addEventListener('click', async () => {
   newNext = true;
   updateEmpty();
   toPeers(chatState());
-});
+  $('prompt').focus();
+}
+$('newChat').addEventListener('click', () => { newChat().catch(() => {}); });
 $('prompt').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendPrompt().catch(() => {}); }
   if (e.key === 'ArrowUp' && !$('prompt').value && !attachments.length && lastSent) { e.preventDefault(); putBack(lastSent); }
@@ -1263,13 +1178,13 @@ async function refreshSite() {
   sel.title = 'Axon permission on ' + (o || 'this site');
   sel.setAttribute('aria-label', sel.title);
   if (!o) {
-    $('origin').textContent = t && t.url ? 'not available here' : 'no page';
+    $('origin').textContent = t && t.url ? 'Axon cannot work on this page' : 'no page';
     $('origin').title = '';
     sel.value = 'off'; sel.disabled = true;
     $('sens').hidden = true;
     return;
   }
-  $('origin').textContent = tabs.length > 1 ? hostOf(o) : o; $('origin').title = o;
+  $('origin').textContent = hostOf(o); $('origin').title = o;
   sel.disabled = false;
   sel.value = level;
   $('sens').hidden = !sensitiveUrl(t.url);
@@ -1278,12 +1193,8 @@ $('level').addEventListener('change', async () => {
   if (!shownOrigin) return;               // the site that stands beside it, whatever tab is in front by now
   try { await saveLevel(shownOrigin, $('level').value); } catch (e) { addStep('The permission could not be saved: ' + (e && e.message ? e.message : e)); }
 });
-$('notifyDone').addEventListener('change', () => { store.set({ notifyDone: $('notifyDone').checked }).catch(() => {}); });
-$('newSites').addEventListener('change', () => { store.set({ newSites: $('newSites').value }).then(refreshSite).catch(() => {}); });
 chrome.storage.onChanged.addListener((ch, area) => {
-  if (area !== 'local') return;
-  if (ch.newSites) $('newSites').value = ch.newSites.newValue === 'full' ? 'full' : 'ask';
-  if (ch.siteLevels || ch.newSites) refreshSite().catch(() => {});
+  if (area === 'local' && (ch.siteLevels || ch.newSites)) refreshSite().catch(() => {});
 });
 chrome.tabs.onActivated.addListener(() => refreshSite().catch(() => {}));
 chrome.tabs.onUpdated.addListener((id, info) => { if (info.url || info.status === 'complete' || ownTabs.includes(id)) refreshSite().catch(() => {}); });
@@ -1295,28 +1206,23 @@ let logSeq = 0;
 function fmtTime(t) { try { return new Date(t).toLocaleTimeString(); } catch (e) { return ''; } }
 function renderLog() {
   const list = $('logList');
+  if (!list) return;
   list.textContent = '';
-  $('actCount').textContent = log.length ? '(' + log.length + ')' : '';
-  for (const e of log.slice(-60)) {
-    const d = el('div', 'logent' + (e.ok ? '' : ' bad'));
-    d.appendChild(document.createTextNode(fmtTime(e.t) + ' ' + e.action + (e.summary ? ' ' + e.summary : '') + (e.origin ? ' @ ' + e.origin : '') + ' ' + (e.ok ? 'ok' : 'ERR ' + (e.err || '')) + ' ' + e.ms + 'ms'));
-    if (e.warn && e.warn.length) {
-      d.appendChild(document.createTextNode(' '));
-      const c = el('span', 'chip warn', 'injection?');
-      c.title = e.warn.join(' | ').slice(0, 500);
-      d.appendChild(c);
-    }
+  if (!log.length) list.appendChild(h('div', 'ax-empty', 'Nothing yet. Every step that Axon does in a page is listed here.'));
+  for (const e of log.slice(-200).reverse()) {
+    const d = h('div', 'logent' + (e.ok ? '' : ' bad'));
+    d.append(h('b', null, e.action.replace('_', ' ')), (e.summary ? ' ' + e.summary : '') + (e.origin ? ' on ' + hostOf(e.origin) : '') + ', ' + fmtTime(e.t) + (e.ok ? '' : '. It failed: ' + (e.err || 'no reason given')));
+    if (e.warn && e.warn.length) d.append(' ', h('span', 'chip warn', 'The page tried to give orders', { title: e.warn.join(' | ').slice(0, 500) }));
     if (e.undoable && !e.undone) {
-      const b = el('button', 'ghost', 'Undo');
-      b.addEventListener('click', async () => {
+      const b = h('button', 'ghost sm', 'Undo', { type: 'button', on: { click: async () => {
         b.disabled = true;
         try {
           const out = await rpc('undo', { tabId: e.tabId, frames: e.frames });
           e.undone = true;
-          addStep('undo: ' + (out || 'nothing to undo'));
-        } catch (er) { addStep('undo failed: ' + (er && er.message ? er.message : er)); }
+          addStep('Undone: ' + (out || 'there was nothing to undo'));
+        } catch (er) { addStep('Undo did not work: ' + (er && er.message ? er.message : er)); }
         persistLog(); renderLog();
-      });
+      } } });
       d.appendChild(b);
     }
     list.appendChild(d);
@@ -1326,23 +1232,24 @@ function persistLog() { store.set({ actionLog: log.slice(-200) }).catch(() => {}
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area === 'local' && ch.actionLog) { log = Array.isArray(ch.actionLog.newValue) ? ch.actionLog.newValue : []; renderLog(); }
 });
-$('clearLog').addEventListener('click', () => { log = []; persistLog(); renderLog(); });
-async function exportLog() {
-  const text = JSON.stringify(log, null, 2);
-  const blob = new Blob([text], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const name = 'axon-activity-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
-  let done = false;
+function exportLog() { return saveFile('axon-activity-' + stamp() + '.json', JSON.stringify(log, null, 2), 'application/json'); }
+function stamp() { return new Date().toISOString().replace(/[:.]/g, '-'); }
+async function saveFile(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   try {
-    if (chrome.downloads && chrome.downloads.download) {
-      await new Promise((res, rej) => chrome.downloads.download({ url, filename: name, saveAs: false }, (id) => (chrome.runtime.lastError || id == null) ? rej(new Error('download failed')) : res(id)));
-      done = true;
-    }
-  } catch (e) { /* fall back */ }
-  if (!done) { const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
+    await new Promise((res, rej) => chrome.downloads.download({ url, filename: name, saveAs: false }, (id) => (chrome.runtime.lastError || id == null) ? rej(new Error('download failed')) : res(id)));
+  } catch (e) { h('a', null, null, { href: url, download: name }).click(); }
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
-$('exportLog').addEventListener('click', () => { exportLog().catch(() => {}); });
+// The chat on screen as Markdown: the messages and the answers.
+function chatText() {
+  const out = ['# ' + ((curChat && curChat.title) || 'Chat with Axon')];
+  for (const e of chatRecord ? chatRecord.events : []) {
+    if (e.type === 'user') out.push('**You:** ' + e.text);
+    else if (e.type === 'text_delta' && e.text && e.text.trim()) out.push(e.text.trim());
+  }
+  return out.length > 1 ? out.join('\n\n') + '\n' : '';
+}
 
 // ---------- cards ----------
 const openCards = new Set();
@@ -1354,11 +1261,12 @@ function askCard({ label, cls, cancelValue = null, timeoutMs = 300000, build, ct
     card.setAttribute('aria-label', label);
     let timer = null;
     const handle = { finish: null, item: (ctx && ctx.item) || null, card };
-    const finish = (v) => { clearTimeout(timer); openCards.delete(handle); card.remove(); resolve(v); };
+    const finish = (v) => { clearTimeout(timer); openCards.delete(handle); card.remove(); sheetsChanged(); resolve(v); };
     handle.finish = () => finish(cancelValue);
     openCards.add(handle);
     try { build(card, finish); } catch (e) { finish(cancelValue); return; }
     msgs.appendChild(card);
+    sheetsChanged();
     scrollDown(true);
     requestAnimationFrame(() => { try { card.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ } });   // the whole card, not just its top
     timer = setTimeout(() => finish(cancelValue), timeoutMs);
@@ -1531,12 +1439,14 @@ function stopEverywhere() {
 }
 $('stopAll').addEventListener('click', stopAll);
 function resume() { setPaused(false); toWorker({ type: 'resume' }); }
-$('resume').addEventListener('click', () => { resume(); addStep('resumed'); });
+$('resume').addEventListener('click', resume);
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.isComposing) return;
-  if (!$('settings').hidden) { toggleSettings(false); return; }
-  if (POPS.some((id) => !$(id).hidden)) { closePops(); return; }
-  if (!$('historyView').hidden) { $('historyView').hidden = true; updateEmpty(); return; }
+  const pop = Object.keys(POPS).find((id) => !$(id).hidden);
+  if (pop) { closePops(); $(POPS[pop]).focus(); return; }
+  if (!$('modelPop').hidden) { closeModels(); return; }
+  if (!$('settings').hidden) { closeSettings(); return; }
+  if (!$('historyView').hidden) { $('historyView').hidden = true; return; }
   if (chatAbort) stopAll(false);                  // like the Stop button of the message box: the next message goes on
   else if (acting && !paused) stopAll();          // commands from a terminal: only a pause holds back the next one
 });
@@ -1600,8 +1510,7 @@ function addShotCard({ src, w, h, host, label, caption, after, annotated, persis
   card.appendChild(btn);
   const row = el('div', 'ax-shot-row');
   row.appendChild(el('span', 'ax-shot-cap', cap));
-  const dl = el('button', 'ax-shot-dl', '↓'); dl.type = 'button'; dl.title = 'Download'; dl.setAttribute('aria-label', 'Download screenshot');
-  dl.addEventListener('click', () => downloadSrc(img.getAttribute('src')));
+  const dl = iconBtn('download', 'Save this picture', () => downloadSrc(img.getAttribute('src')), 'icon sm');
   row.appendChild(dl);
   card.appendChild(row);
   if (after && after.isConnected) after.after(card); else if (lastFold && lastFold.body.isConnected && !chatAbort) lastFold.body.appendChild(card); else msgs.appendChild(card);
@@ -1621,31 +1530,6 @@ function addShotCard({ src, w, h, host, label, caption, after, annotated, persis
   scrollDown();
   return card;
 }
-
-// ---------- settings: show shots ----------
-let shotsBox = null;
-let syncObserveSel = () => {};
-function syncShotsBox() { if (shotsBox) shotsBox.checked = showShots; syncObserveSel(); }
-(function initShotsSetting() {
-  const anchor = $('approval') && $('approval').closest('label');
-  if (!anchor) return;
-  const lab = el('label', 'switch');
-  shotsBox = document.createElement('input'); shotsBox.type = 'checkbox'; shotsBox.id = 'showShots'; shotsBox.checked = true;
-  shotsBox.addEventListener('change', () => { showShots = shotsBox.checked; store.set({ showShots }).catch(() => {}); });
-  lab.append(shotsBox, document.createTextNode(' Show screenshots of what Axon does'));
-  anchor.after(lab);
-  // Page context: the main cost lever. Axon reads the page when the model asks (like Claude in Chrome).
-  const ctxLab = el('label', null, 'Page context sent with each message');
-  const sel = document.createElement('select'); sel.id = 'observeMode'; sel.setAttribute('aria-label', 'Page context');
-  for (const [v, t] of [['light', 'Light: tab title and URL only (cheapest)'], ['full', 'Full: fields, text and a screenshot every time (costly)'], ['off', 'Off: nothing, only what you type']]) {
-    const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o);
-  }
-  sel.value = observeMode;
-  sel.addEventListener('change', () => { observeMode = sel.value; store.set({ observeMode }).catch(() => {}); });
-  ctxLab.appendChild(sel);
-  lab.after(ctxLab);
-  syncObserveSel = () => { sel.value = observeMode; };
-})();
 
 // ---------- questions from the model ----------
 // A card in the chat with the options (single or multiple choice) and a box for the user's own words; Skip dismisses.
@@ -1688,22 +1572,17 @@ window.addEventListener('pagehide', () => {
 });
 
 // ---------- automatic connection (no token to paste) ----------
-const NATIVE_HOST = 'ai.axon.browser';
-function nativeAsk(cmd, reconnect) {
-  return new Promise((res) => {
-    try {
-      chrome.runtime.sendNativeMessage(NATIVE_HOST, { cmd, reconnect: !!reconnect, port: Number((parseUrl(base()) || {}).port) || 80 }, (r) => {
-        if (chrome.runtime.lastError) res({ ok: false, missing: true, error: String(chrome.runtime.lastError.message || 'native host missing') });
-        else res(r || { ok: false, error: 'no answer' });
-      });
-    } catch (e) { res({ ok: false, missing: true, error: String(e) }); }
-  });
-}
 let connecting = null;
 let hinted = false;
+let connHint = '';            // why there is no connection, in plain words
 let codeCard = null;          // the open question for a pairing code
 let codeSkipped = false;      // the user closed it: do not ask again until something changes
-function hint(text) { if (!hinted) { hinted = true; addStep(text); } }
+function hint(text) {
+  if (hinted) return;
+  hinted = true; connHint = text;
+  if (msgs.childElementCount) addStep(text);
+  drawEmpty();
+}
 async function pairWith(token) {
   cfg.token = token;
   trusted = !!(await axonPing(base(), token)).ours;
@@ -1722,25 +1601,25 @@ function ensureConnected() {
     setConn(false, stopped ? 'stopped' : 'connecting…');
     let p = await axonPing(base(), cfg.token);
     if (p.ours) { trusted = true; return true; }
-    const n = await nativeAsk('pair', reconnect);   // starts Axon when it is not running, unless it was stopped by hand
+    const n = await nativeAsk('pair', base(), { reconnect });   // starts Axon when it is not running, unless it was stopped by hand
     if (n.ok && n.token && await pairWith(n.token)) return true;
     p = await axonPing(base(), cfg.token);
     if (p.ours) { trusted = true; return true; }
     stopped = !p.up && !!n.stopped;
     if (stopped) {
       setConn(false, 'stopped');
-      hint('Axon was stopped. Press Reconnect to start it again, or run `axon browser` in a terminal.');
+      hint('You stopped it. Start it again to go on.');
       return false;
     }
     if (!p.up) {
       setConn(false, 'Axon not running');
-      hint(n.missing ? 'Axon is not running, and ' + BROWSER + ' cannot start it yet. Run `axon browser install` once in a terminal, or start `axon browser`. This panel then connects by itself.'
-        : 'Axon is not running and could not be started (' + (n.error || 'no reason given') + '). Start `axon browser` in a terminal; this panel then connects by itself.');
+      hint(n.missing ? BROWSER + ' cannot start Axon yet. Run axon chrome in a terminal once. This panel then connects by itself.'
+        : BROWSER + ' could not start Axon (' + (n.error || 'no reason given') + '). Run axon chrome in a terminal. This panel then connects by itself.');
       return false;
     }
     if (p.old) {
       setConn(false, 'older Axon running');
-      hint('An older Axon is still running. Run `axon browser stop` in a terminal; this panel then connects by itself.');
+      hint('An older Axon is still running. Run axon chrome in a terminal. This panel then connects by itself.');
       return false;
     }
     return askCode();
@@ -1780,7 +1659,7 @@ async function askCode() {
   codeCard = null;
   if (answer) return pairWith(answer);
   codeSkipped = true;
-  addStep('Not connected. To try again, reopen this panel or press Save in Settings.');
+  addStep('Not connected. To try again, open this panel once more, or press Connect in Settings, Connection.');
   return false;
 }
 // Paired in another panel: use the same token here.
@@ -1809,6 +1688,7 @@ function startPolling() {
 window.addEventListener('unhandledrejection', (e) => { e.preventDefault(); });
 
 (async () => {
+  if (document.readyState === 'loading') await new Promise((res) => document.addEventListener('DOMContentLoaded', res));      // options.js is loaded too
   await migrate();
   await loadCfg();
   const v = await store.get(['actionLog', 'chats']);

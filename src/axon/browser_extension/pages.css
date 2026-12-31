@@ -1,0 +1,12 @@
+/* Axon in Chrome: its full pages, the welcome after installing and the one that asks for the microphone. */
+body{display:grid;place-items:center;padding:24px;font-size:15px}
+main{width:100%;max-width:440px}
+main .logo{height:26px;margin-bottom:22px}
+h1{margin:0 0 8px;font-size:28px;font-weight:600;line-height:1.2;letter-spacing:-.025em;text-wrap:balance}
+p{margin:0 0 20px;color:var(--ink2);text-wrap:pretty}
+p:empty{display:none}
+main button{min-height:38px;padding:0 18px;font-size:14px}
+code{padding:2px 6px;border-radius:6px;background:var(--raised);color:var(--ink);user-select:all}
+.tips{display:flex;flex-direction:column;gap:14px;margin:30px 0 0;padding:22px 0 0;border-top:1px solid var(--line);list-style:none;font-size:14px}
+.tips li{display:flex;gap:12px}
+.tips li>span:first-child{flex:none;color:var(--ink2)}

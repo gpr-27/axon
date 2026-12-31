@@ -692,6 +692,9 @@ HOME_ENTRIES: dict[str, str] = {
     "usage-backups": "copies of usage.jsonl from before you cleared it",
     "agents-history": "earlier versions of your subagents",
     "browser_native_host.sh": "what Chrome starts to reach Axon (Chrome knows it by this path)",
+    "browser_native_host.bat": "what Chrome starts to reach Axon on Windows (Chrome knows it by this path)",
+    "browser_native_host.json": "tells Chrome on Windows where that program is",
+    "chrome": "the folder of Axon in Chrome that your browser loads: keep it here",
 }
 LEGACY_HOME_ENTRIES: dict[str, str] = {
     "sessions": "legacy flat transcripts (moved into projects/ at startup)",

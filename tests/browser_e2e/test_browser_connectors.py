@@ -38,12 +38,12 @@ def _sign_in_tabs(world, google) -> list[str]:
 def test_connectors_are_added_and_signed_in_from_the_panel(world, google):
     p = world.panel(world.tab())
     p.eval("document.getElementById('mLibrary').click(); 1")
-    wait_for(lambda: "BROWSE" in _sheet(p), what="the list")
+    wait_for(lambda: "Browse" in _sheet(p), what="the list")
     p.eval("(() => { const s = document.querySelector('.lib-search input'); s.value = 'figma'; s.dispatchEvent(new Event('input')); return 1; })()")
-    wait_for(lambda: "RESULTS" in _sheet(p) and "Cannot be used from Axon yet" in _sheet(p), what="figma in the results")
+    wait_for(lambda: "Results" in _sheet(p) and "Cannot be used from Axon yet" in _sheet(p), what="figma in the results")
     assert not p.eval("[...document.querySelectorAll('.lib-row button')].some((b) => b.textContent === 'Add')")
     p.eval("(() => { const s = document.querySelector('.lib-search input'); s.value = 'google workspace'; s.dispatchEvent(new Event('input')); return 1; })()")
-    wait_for(lambda: "You sign in once after adding it." in _sheet(p), what="google in the results")
+    wait_for(lambda: "sign in once" in _sheet(p), what="google in the results")
     _press(p, "Add")
     assert "Open console.cloud.google.com and choose" in _sheet(p) and "/mcp login" not in _sheet(p)
     p.eval("(() => { for (const i of document.querySelectorAll('.lib-form input[type=password]')) i.value = 'id-1.apps.googleusercontent.com';"

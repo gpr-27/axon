@@ -1830,8 +1830,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _trusted_extension(self) -> bool:
         """A request the browser itself stamped as coming from our extension. A web page cannot forge Origin."""
         origin = self.headers.get("Origin", "")
-        extra = {i.strip() for i in os.environ.get("AXON_BROWSER_EXTENSION_IDS", "").split(",") if i.strip()}
-        return origin in {f"chrome-extension://{i}" for i in {EXTENSION_ID, *extra}}
+        return origin in {f"chrome-extension://{i}" for i in extension_ids()}
 
     def do_GET(self) -> None:  # noqa: N802
         if urlsplit(self.path).path.rstrip("/") == "/browser/ping":
@@ -2499,6 +2498,14 @@ def make_server(host: str = "127.0.0.1", port: int = DEFAULT_PORT, token: str | 
 
 # ─── CLI / slash command ──────────────────────────────────────────────────
 
+def extension_ids() -> list[str]:
+    """The extensions that may pair by themselves: the one in this package, the one in the store, and those of a person who
+    builds their own."""
+    from axon.features.browser_setup import STORE_ID
+    own = [i.strip() for i in os.environ.get("AXON_BROWSER_EXTENSION_IDS", "").split(",")]
+    return list(dict.fromkeys(i for i in (EXTENSION_ID, STORE_ID, *own) if i))
+
+
 def extension_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "browser_extension"
 
@@ -2575,16 +2582,9 @@ def browser_main(argv: list[str]) -> int:
         return 0
     if argv and argv[0] == "pair":
         return _pair_main(argv[1:])
-    if argv and argv[0] == "install":
-        stopped_file().unlink(missing_ok=True)
-        files = install_native_host()
-        print("Registered the Axon launcher with your browser(s):\n"
-              + ("".join(f"  {f}\n" for f in files) if files else
-                 "  (no browser profile folder found: open Chrome or Edge once, then run this again)\n")
-              + f"  Next: chrome://extensions (Edge: edge://extensions) > Developer mode > Load unpacked > {extension_dir()}\n"
-              "  After that, just click the Axon icon in the browser: it starts Axon and connects by itself.\n"
-              "  Undo any time: delete those files.")
-        return 0
+    if argv and argv[0] == "install":               # its name before `axon chrome`
+        from axon.features import browser_setup
+        return browser_setup.main(argv[1:])
     p = argparse.ArgumentParser(prog="axon browser", description="Axon in Chrome: bridge + chat endpoint for the extension.")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--token", help="Bearer token (default: AXON_BROWSER_TOKEN or random)")
@@ -2609,6 +2609,8 @@ def browser_main(argv: list[str]) -> int:
     changed = threading.Event()
     if args.daemon:
         import axon
+        from axon.features import browser_setup
+        browser_setup.refresh()
         _write_private(daemon_file(), json.dumps({"pid": os.getpid(), "port": server.server_address[1], "id": server.instance,
                                                   "version": getattr(axon, "__version__", "")}))
         _stop_on_signals()
@@ -2616,7 +2618,7 @@ def browser_main(argv: list[str]) -> int:
             threading.Thread(target=_end_when_code_changes, args=(server, changed), daemon=True).start()
     else:
         print(f"Axon in Chrome listening on {server.url}\n  model : {settings.model}\n"
-              f"  Click the Axon icon in Chrome. (First time: chrome://extensions > Load unpacked > {extension_dir()})\n"
+              "  Click the Axon icon in Chrome. (First time: run `axon chrome`.)\n"
               + _code_line(server) + "  Ctrl+C to stop.")
     try:
         server.serve_forever(poll_interval=0.5)
@@ -2664,6 +2666,8 @@ def host_bridge(port: int = DEFAULT_PORT, daemon: Any = None) -> BridgeServer | 
     if stopped_file().exists() or bridge_alive(port):
         return None
     import axon
+    from axon.features import browser_setup
+    browser_setup.refresh()
     server = make_server("127.0.0.1", port, os.environ.get("AXON_BROWSER_TOKEN", "").strip() or None)
     server.daemon = daemon
     _write_private(daemon_file(), json.dumps({"pid": os.getpid(), "port": server.server_address[1], "id": server.instance,
@@ -2719,7 +2723,7 @@ def _browser_command(agent: Any, arg: str) -> None:
     """/browser: start the bridge inside this session so the current agent can drive Chrome."""
     state = getattr(agent, "_browser_server", None)
     if os.environ.get("PYTEST_CURRENT_TEST"):  # the command sweep runs every command: never bind a port there
-        print(f"Axon in Chrome: run `axon browser install` once, load {extension_dir()} in Chrome, then click the Axon icon.")
+        print("Axon in Chrome: run `axon chrome` once, then click the Axon icon in Chrome.")
         return
     stopped_file().unlink(missing_ok=True)          # asked for by hand
     port = int(arg.strip()) if arg.strip().isdigit() and 1024 <= int(arg.strip()) <= 65535 else DEFAULT_PORT
@@ -2743,13 +2747,9 @@ def _browser_command(agent: Any, arg: str) -> None:
         except Exception:
             pass
         state = server
-    hint = "" if native_host_installed() else (
-        "  Once: run `axon browser install` so the Chrome panel can start Axon by itself (writes a launcher "
-        "into your browser's NativeMessagingHosts folder).\n")
     print(f"Axon in Chrome is running at {state.url}  (Chrome connected: "
-          f"{'yes' if get_bridge().connected else 'not yet'})\n{hint}"
-          f"  First time only: chrome://extensions > Developer mode > Load unpacked > {extension_dir()}\n"
-          "  Then click the Axon icon in Chrome.\n" + _code_line(state) +
+          f"{'yes' if get_bridge().connected else 'not yet'})\n"
+          "  Click the Axon icon in Chrome. (First time: /chrome sets it up.)\n" + _code_line(state) +
           "  Ask: \"fill the form in my current tab\".")
 
 
@@ -2964,7 +2964,12 @@ def native_main() -> int:
     port = msg.get("port") if isinstance(msg.get("port"), int) and 1024 <= msg["port"] <= 65535 else DEFAULT_PORT
     if msg.get("reconnect") is True:
         stopped_file().unlink(missing_ok=True)
-    if msg.get("cmd") not in ("start", "pair"):
+    if msg.get("version"):
+        from axon.features import browser_setup
+        browser_setup.report(msg["version"])
+    if msg.get("cmd") == "hello":                   # only the report: Axon is not started for it
+        _write_native({"ok": True})
+    elif msg.get("cmd") not in ("start", "pair"):
         _write_native({"ok": False, "error": "unknown command"})
     elif stopped_file().exists() and msg.get("reconnect") is not True and not bridge_alive(port):
         _write_native({"ok": False, "stopped": True, "error": "Axon in Chrome was stopped"})
@@ -2994,24 +2999,46 @@ def _native_host_dirs() -> list[Path]:
     return [base / r / "NativeMessagingHosts" for r in rel if (base / r).exists()]
 
 
+WINDOWS_BROWSERS = (r"Google\Chrome", r"Microsoft\Edge", r"BraveSoftware\Brave-Browser", "Vivaldi", "Chromium")
+
+
+def _windows_manifest() -> Path:
+    from axon import storage
+    return storage.axon_home() / "browser_native_host.json"
+
+
 def native_host_installed() -> bool:
+    if sys.platform == "win32":
+        return _windows_manifest().exists()
     return any((d / f"{NATIVE_HOST}.json").exists() for d in _native_host_dirs())
 
 
 def install_native_host() -> list[Path]:
-    """Register the launcher so the extension can start Axon. Only ever run by an explicit
-    `axon browser install`; returns the manifests written."""
+    """Register the launcher so the extension can start Axon. Only ever run when the person asks for it (`axon chrome`);
+    returns the manifests written."""
     from axon import storage
-    launcher = storage.axon_home() / "browser_native_host.sh"
+    windows = sys.platform == "win32"
+    launcher = storage.axon_home() / ("browser_native_host.bat" if windows else "browser_native_host.sh")
     launcher.parent.mkdir(parents=True, exist_ok=True)
     home = os.environ.get("AXON_HOME", "")       # Chrome does not know the shell's environment
-    launcher.write_text("#!/bin/sh\n" + (f"export AXON_HOME={shlex.quote(home)}\n" if home else "")
-                        + f'exec "{sys.executable}" -m axon browser native\n', encoding="utf-8")
-    launcher.chmod(0o755)
-    extra = [i.strip() for i in os.environ.get("AXON_BROWSER_EXTENSION_IDS", "").split(",") if i.strip()]
+    if windows:
+        launcher.write_text("@echo off\r\n" + (f'set "AXON_HOME={home}"\r\n' if home else "")
+                            + f'"{sys.executable}" -m axon browser native\r\n', encoding="utf-8", newline="")
+    else:
+        launcher.write_text("#!/bin/sh\n" + (f"export AXON_HOME={shlex.quote(home)}\n" if home else "")
+                            + f'exec "{sys.executable}" -m axon browser native\n', encoding="utf-8")
+        launcher.chmod(0o755)
     manifest = {"name": NATIVE_HOST, "description": "Starts the local Axon agent for the Axon in Chrome extension",
                 "path": str(launcher), "type": "stdio",
-                "allowed_origins": [f"chrome-extension://{i}/" for i in [EXTENSION_ID, *extra]]}
+                "allowed_origins": [f"chrome-extension://{i}/" for i in extension_ids()]}
+    if windows:
+        import winreg
+        w: Any = winreg                          # exists only on Windows
+        _windows_manifest().write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        for name in WINDOWS_BROWSERS:
+            with w.CreateKey(w.HKEY_CURRENT_USER, rf"Software\{name}\NativeMessagingHosts\{NATIVE_HOST}") as key:
+                w.SetValueEx(key, "", 0, w.REG_SZ, str(_windows_manifest()))
+        return [_windows_manifest()]
     written = []
     for d in _native_host_dirs():
         d.mkdir(parents=True, exist_ok=True)

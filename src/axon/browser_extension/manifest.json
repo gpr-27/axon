@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Axon in Chrome",
-  "version": "0.10.0",
-  "minimum_chrome_version": "116",
+  "version": "0.11.0",
+  "minimum_chrome_version": "123",
   "description": "Chat with your local Axon agent in a side panel and let it read and act on your current tabs, with your permission.",
   "permissions": [
     "activeTab",

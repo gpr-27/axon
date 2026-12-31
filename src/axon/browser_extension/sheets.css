@@ -1,0 +1,133 @@
+/* Axon in Chrome: what opens over the chat: settings, chats, shortcuts, connectors, and the model sheet at the bottom. */
+.ax-sheet{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;background:var(--page);animation:axin .16s ease-out}
+@keyframes axin{from{opacity:0;transform:translateY(6px)}}
+.ax-sheet-head{flex:none;display:flex;align-items:center;gap:4px;min-height:50px;padding:8px 10px 6px 16px}
+.ax-sheet-head strong{font-size:15px;font-weight:600;letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ax-sheet-head .icon:first-child{margin-left:-10px}
+.ax-sheet-head .icon:first-child+strong{margin-left:3px}
+.ax-sheet-find{flex:none;padding:2px 16px 10px}
+.ax-sheet-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:4px 16px 24px;display:flex;flex-direction:column;gap:12px}
+.ax-sheet-body>*{flex:none}
+:is(.ax-sheet-body,.ax-form,.ax-row)>:empty:not(input,textarea,.switch){display:none}
+.ax-tabs{display:flex;gap:2px;margin-left:-6px;min-width:0;overflow-x:auto;scrollbar-width:none}
+.ax-tab{min-height:32px;padding:0 10px;background:transparent;color:var(--ink2);font-weight:400}
+.ax-tab:hover{background:var(--hover);color:var(--ink)}
+.ax-tab.on{background:var(--raised);color:var(--ink);font-weight:500}
+.ax-h,.lib-h{margin:8px 0 -4px;color:var(--ink2);font-size:12px;font-weight:500}
+.ax-note,.lib-blurb,.lib-desc,.lib-help{margin:0;color:var(--ink2);font-size:13px;line-height:1.5;text-wrap:pretty}
+.ax-empty{padding:6px 0;color:var(--ink2);font-size:13px}
+.ax-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ax-err{color:var(--bad);font-size:13px}
+.ax-err:empty{display:none}
+.say{padding:9px 12px;border-radius:10px;background:var(--raised);font-size:13px;overflow-wrap:anywhere}
+.say.good{background:var(--soft)}
+.say.bad{background:var(--bad-soft);color:var(--bad)}
+
+/* lists of settings: one row each, joined in a group */
+.group{border-radius:14px;box-shadow:0 0 0 1px var(--line);background:var(--field);overflow:hidden}
+.opt{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:9px 12px;border-radius:0;background:transparent;color:var(--ink);font-size:14px;font-weight:400;text-align:left}
+.group>*+*{border-top:1px solid var(--line)}
+button.opt:hover,label.opt:hover{background:var(--hover)}
+button.opt:active:not(:disabled){transform:none}
+button.opt:focus-visible{outline-offset:-2px}
+.opt>.ico{color:var(--ink2)}
+.opt .t{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:1px}
+.opt .t>span{overflow:hidden;text-overflow:ellipsis}
+.opt .t small{color:var(--ink2);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.opt .v{flex:0 1 auto;min-width:0;max-width:46%;overflow:hidden;color:var(--ink2);font-size:13px;text-overflow:ellipsis;white-space:nowrap}
+.opt select{flex:none;width:auto;max-width:52%;min-height:32px;padding:0 28px 0 10px;font-size:13px}
+.opt input[type=number]{flex:none;width:84px;min-height:32px;padding:0 8px}
+.opt .icon{margin:-4px -4px -4px 0}
+label.opt{cursor:pointer}
+/* one of a few: on is ink */
+.opt[role=radio]>.mark{flex:none;width:18px;height:18px;border:1.5px solid var(--line2);border-radius:50%}
+.opt[aria-checked=true]>.mark{border:6px solid var(--ink)}
+.switch,.ax-switch{appearance:none;flex:none;position:relative;width:38px!important;height:22px!important;min-height:22px;padding:0;border:0;border-radius:11px;background:var(--fibre);cursor:pointer;transition:background .14s}
+.switch::after,.ax-knob{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--page);transition:transform .14s}
+.switch:checked,.ax-switch[aria-checked=true]{background:var(--ink)}
+.switch:checked::after,.ax-switch[aria-checked=true] .ax-knob{transform:translateX(16px)}
+.ax-switch:hover{background:var(--fibre)}
+.ax-switch[aria-checked=true]:hover{background:var(--ink)}
+.seg{display:flex;gap:2px;padding:3px;border-radius:11px;background:var(--raised)}
+.seg button{flex:1 1 0;min-width:0;min-height:30px;padding:0 8px;border-radius:8px;background:transparent;color:var(--ink2);font-weight:400;white-space:nowrap}
+.seg button:hover{color:var(--ink)}
+.seg button[aria-pressed=true]{background:var(--field);box-shadow:0 0 0 1px var(--edge),var(--lift);color:var(--ink);font-weight:500}
+
+/* forms */
+.ax-form,.lib-form{display:flex;flex-direction:column;gap:12px}
+.ax-lbl,.lib-form label,.fieldl{display:flex;flex-direction:column;gap:5px;color:var(--ink2);font-size:13px}
+.ax-check,.lib-form .lib-pick{display:flex;flex-direction:row;align-items:center;gap:9px;color:var(--ink);font-size:14px}
+.ax-days{display:flex;gap:4px;flex-wrap:wrap}
+.ax-day{flex:1 1 38px;min-height:32px;padding:0;background:var(--raised);color:var(--ink2);font-size:12px}
+.ax-day.on{background:var(--ink);color:var(--page)}
+
+/* a thing in a list with its buttons: shortcuts, tasks, connectors */
+.ax-item,.lib-row{display:flex;flex-direction:column;gap:9px;padding:12px;border-radius:14px;background:var(--field);box-shadow:0 0 0 1px var(--line)}
+.ax-item-main{min-width:0}
+.ax-item-title{overflow:hidden;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
+.ax-item-sub{overflow:hidden;color:var(--ink2);font-size:13px;text-overflow:ellipsis;white-space:nowrap}
+.ax-item-sub.dim{white-space:normal}
+.ax-item-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.lib-search{flex:none;padding:2px 16px 10px}
+.lib-row{gap:6px}
+.lib-row .ax-row{flex-wrap:nowrap}
+.lib-row .ax-row strong{min-width:0;overflow:hidden;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
+.lib-row .ax-row button{flex:none;min-height:28px;padding:0 11px;border-radius:8px;font-size:12px;white-space:nowrap}
+.lib-tag{flex:none;color:var(--ink2);font-size:12px;white-space:nowrap}
+.lib-tag.on{color:var(--primary)}
+.lib-note{padding:9px 12px;border-radius:10px;background:var(--raised);font-size:13px}
+.lib-steps{display:flex;flex-direction:column;gap:6px;margin:0;padding-left:18px;color:var(--ink2);font-size:13px}
+.ax-steps{display:flex;flex-direction:column;gap:5px;margin:0;padding:0;list-style:none;counter-reset:s}
+.ax-stp{display:flex;align-items:center;gap:9px;padding:6px 6px 6px 11px;border-radius:10px;background:var(--raised);font-size:13px;counter-increment:s}
+.ax-stp::before{content:counter(s);flex:none;min-width:14px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.ax-stp-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* chats */
+.histlist{display:flex;flex-direction:column;gap:1px;margin:0 -8px}
+.histlist h2{margin:12px 8px 4px;color:var(--ink2);font-size:12px;font-weight:500}
+.histlist h2:first-child{margin-top:0}
+.histitem{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 4px 0 8px;border-radius:10px}
+.histitem:hover,.histitem:focus-within{background:var(--hover)}
+.histitem[aria-current]{background:var(--soft)}
+.histitem .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.histitem .when{flex:none;font-size:12px}
+.histitem button{flex:none;background:transparent}
+
+/* usage */
+.big{font-size:28px;font-weight:600;line-height:1.15;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin:0;font-size:13px}
+.facts dt{color:var(--ink2)}
+.facts dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.bars{display:flex;align-items:flex-end;gap:2px;height:56px}
+.bars i{flex:1 1 0;min-width:2px;min-height:2px;border-radius:3px 3px 0 0;background:var(--fibre)}
+.bars i:hover{background:var(--ink)}
+.meter{height:6px;border-radius:3px;background:var(--raised2);overflow:hidden}
+.meter i{display:block;height:100%;border-radius:3px;background:var(--primary)}
+.box{display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:14px;background:var(--field);box-shadow:0 0 0 1px var(--line)}
+.loglist{display:flex;flex-direction:column;gap:8px}
+.logent{padding-left:10px;border-left:2px solid var(--line);color:var(--ink2);font-size:12px;overflow-wrap:anywhere}
+.logent b{color:var(--ink);font-weight:500}
+.logent.bad{border-color:var(--bad)}
+.logent button{margin-left:6px}
+
+/* the model sheet comes up from the bottom, over the chat */
+.waits{position:fixed;left:50%;bottom:14px;z-index:80;transform:translateX(-50%);border-radius:16px;box-shadow:var(--over);white-space:nowrap}
+.waits:active:not(:disabled){transform:translateX(-50%)}
+.low{position:fixed;inset:0;z-index:70;display:flex;flex-direction:column;justify-content:flex-end;background:light-dark(rgb(0 0 0/.3),rgb(0 0 0/.55))}
+.low>div{display:flex;flex-direction:column;max-height:82vh;border-radius:20px 20px 0 0;background:var(--float);box-shadow:var(--over);animation:axup .2s cubic-bezier(.2,.8,.2,1)}
+@keyframes axup{from{transform:translateY(24px);opacity:0}}
+.low .ax-sheet-head{padding-top:10px}
+.provs{flex:none;display:flex;gap:6px;padding:2px 16px 12px;overflow-x:auto;scrollbar-width:none}
+.provs button{flex:none;min-height:32px;padding:0 13px;border-radius:16px;background:var(--hover);color:var(--ink2);font-weight:400}
+.provs button:hover{color:var(--ink)}
+.provs button[aria-pressed=true]{background:var(--ink);color:var(--page);font-weight:500}
+.mlist{flex:1 1 auto;min-height:120px;overflow-y:auto;overscroll-behavior:contain;padding:0 8px 8px}
+.mlist button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 10px;width:100%;min-height:44px;padding:7px 10px;border-radius:10px;background:transparent;font-size:14px;font-weight:400;text-align:left}
+.mlist button:hover,.mlist button:focus-visible{background:var(--hover)}
+.mlist button[aria-checked=true]{background:var(--soft)}
+.mlist .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mlist small{grid-column:1;color:var(--ink2);font-size:12px}
+.mlist .ico{grid-column:2;grid-row:1/3;align-self:center;color:var(--primary)}
+.effort{flex:none;display:flex;align-items:center;gap:12px;padding:10px 16px 16px;border-top:1px solid var(--line);font-size:13px}
+.effort .seg{flex:1;background:var(--hover)}
+@media (max-width:300px){.effort span{display:none}}

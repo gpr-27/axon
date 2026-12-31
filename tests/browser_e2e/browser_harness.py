@@ -88,6 +88,7 @@ class Chrome:
         self._wait: dict[int, Future[Any]] = {}
         self._lock = threading.Lock()
         threading.Thread(target=self._read, daemon=True).start()
+        wait_for(lambda: any("welcome.html" in t["url"] for t in self.targets()), 60, "the page that opens after installing")
 
     def _read(self) -> None:
         for line in self.proc.stdout:                  # type: ignore[union-attr]

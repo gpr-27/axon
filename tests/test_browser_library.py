@@ -117,6 +117,8 @@ def test_panel_files_are_wired_in():
     from pathlib import Path
     ext = Path(bb.__file__).resolve().parents[1] / "browser_extension"
     html = (ext / "sidepanel.html").read_text()
-    assert "library.js" in html and "library.css" in html
-    assert (ext / "library.js").is_file() and (ext / "library.css").is_file()
+    import re
+    files = re.findall(r'(?:src|href)="([^"]+)"', html)
+    assert "library.js" in files and "options.js" in files and "sheets.css" in files
+    assert [f for f in files if not (ext / f).is_file()] == []
     assert "api(path, opts)" in (ext / "sidepanel.js").read_text()

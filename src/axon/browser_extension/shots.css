@@ -1,21 +1,15 @@
-/* Screenshot cards and lightbox (side panel). Grayscale only. */
-.ax-shot { align-self: flex-start; max-width: 100%; margin: 4px 0 8px; padding: 6px; background: var(--field); border: 1px solid var(--pl2); border-radius: 8px; display: flex; flex-direction: column; gap: 5px; box-sizing: border-box; }
-.ax-shot-label { font-size: 11px; color: var(--ink2); letter-spacing: .02em; }
-.ax-shot-open { display: block; padding: 0; margin: 0; border: 1px solid var(--pl2); border-radius: 6px; background: var(--sunk); cursor: zoom-in; overflow: hidden; line-height: 0; }
-.ax-shot-open:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-.ax-shot-img { display: block; width: 100%; max-width: 340px; height: auto; max-height: 260px; object-fit: contain; background: var(--sunk); }
-.ax-shot-ann .ax-shot-img { max-height: 360px; }
-.ax-shot-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ax-shot-cap { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ax-shot-dl { flex: none; background: transparent; color: var(--ink); border: 1px solid var(--pl2); border-radius: 5px; padding: 0 6px; font-size: 12px; line-height: 18px; cursor: pointer; }
-.ax-shot-dl:hover { background: var(--raised); }
-.ax-shot-dl:disabled { opacity: .35; cursor: default; }
-.ax-shot-gone .ax-shot-open { width: 100%; height: 34px; cursor: default; }
-.ax-shot-gone .ax-shot-open::after { content: "image released"; display: block; font-size: 11px; line-height: 34px; text-align: center; color: var(--ink2); }
-.ax-lb { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, .88); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 12px; box-sizing: border-box; cursor: zoom-out; }
-.ax-lb-img { max-width: 100%; max-height: calc(100% - 48px); object-fit: contain; border-radius: 4px; cursor: default; background: #101010; }
-.ax-lb-bar { display: flex; align-items: center; gap: 8px; max-width: 100%; cursor: default; }
-.ax-lb-cap { font-size: 12px; color: #c8c8c8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.ax-lb-btn { background: #262626; color: #e4e4e4; border: 1px solid #444; border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
-.ax-lb-btn:hover { background: #333; }
-.ax-lb-btn:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+/* Pictures of the page in the chat, and one of them opened large. */
+.ax-shot{align-self:flex-start;display:flex;flex-direction:column;max-width:100%;border-radius:12px;box-shadow:0 0 0 1px var(--edge);background:var(--field);overflow:hidden}
+.ax-shot-label{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+.ax-shot-open{display:block;min-height:0;padding:0;border:0;border-radius:0;background:var(--sunk);cursor:zoom-in;line-height:0}
+.ax-shot-open:focus-visible{outline-offset:-2px}
+.ax-shot-img{display:block;width:100%;max-width:340px;height:auto;max-height:260px;object-fit:contain}
+.ax-shot-ann .ax-shot-img{max-height:360px}
+.ax-shot-row{display:flex;align-items:center;gap:6px;min-width:0;padding:3px 3px 3px 11px}
+.ax-shot-cap{flex:1 1 auto;min-width:0;overflow:hidden;color:var(--ink2);font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+.ax-shot-gone .ax-shot-open{width:100%;height:34px;cursor:default}
+.ax-shot-gone .ax-shot-open::after{content:"Picture released";display:block;color:var(--ink2);font-size:12px;line-height:34px;text-align:center}
+.ax-lb{position:fixed;inset:0;z-index:1000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px;background:rgb(0 0 0/.88);color-scheme:dark;cursor:zoom-out}
+.ax-lb-img{max-width:100%;max-height:calc(100% - 52px);border-radius:8px;object-fit:contain;cursor:default}
+.ax-lb-bar{display:flex;align-items:center;gap:8px;max-width:100%;cursor:default}
+.ax-lb-cap{min-width:0;overflow:hidden;color:var(--ink2);font-size:12px;text-overflow:ellipsis;white-space:nowrap}

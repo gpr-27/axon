@@ -36,7 +36,7 @@ function enablePanel() {
 async function tellBridgeTabClosed(tabId) {
   try {
     const c = await chrome.storage.local.get(['serverUrl', 'token']);
-    const base = (c.serverUrl || 'http://127.0.0.1:8799').replace(/\/+$/, '');
+    const base = (c.serverUrl || DEFAULT_URL).replace(/\/+$/, '');
     if (!c.token || !(await axonPing(base, c.token)).ours) return;
     await fetch(base + '/browser/panel_closed', {
       method: 'POST', headers: { 'Authorization': 'Bearer ' + c.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ panel: 'tab' + tabId }),
@@ -209,7 +209,25 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
   return false;
 });
 
-chrome.runtime.onInstalled.addListener(() => { enablePanel(); buildMenus(); syncAlarms(); });
+// ---------- added, and updated ----------
+// Axon renews the folder that Chrome loaded this from (`axon chrome` made it). The new version is taken over while no chat is
+// open in any tab; with one open, the panel offers it. An extension from the Chrome Web Store is updated by Chrome.
+const UPDATE_ALARM = 'axon-update';
+async function takeUpdate() {
+  await restored;
+  const mine = chrome.runtime.getManifest();
+  if (!panels.size && !mine.update_url && newer(await diskVersion(), mine.version)) chrome.runtime.reload();
+}
+try {
+  chrome.alarms.get(UPDATE_ALARM).then((a) => { if (!a) chrome.alarms.create(UPDATE_ALARM, { periodInMinutes: 30 }); }).catch(() => {});
+  chrome.alarms.onAlarm.addListener((a) => { if (a.name === UPDATE_ALARM) takeUpdate().catch(() => {}); });
+} catch (e) { /* ignore */ }
+
+chrome.runtime.onInstalled.addListener((d) => {
+  enablePanel(); buildMenus(); syncAlarms();
+  if (d.reason === 'install') chrome.tabs.create({ url: 'welcome.html' }).catch(() => {});       // it connects, which tells `axon chrome`
+  else nativeAsk('hello', DEFAULT_URL);
+});
 chrome.runtime.onStartup.addListener(() => { enablePanel(); syncAlarms(); });
 enablePanel();
 syncAlarms();

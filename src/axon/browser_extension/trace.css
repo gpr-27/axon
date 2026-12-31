@@ -1,38 +1,31 @@
-/* Axon turn trace (side panel). Grayscale only; all classes prefixed ax-. */
-.ax-trace { --ax-fg: var(--ink); --ax-mut: var(--ink2); --ax-dim: var(--ink2); --ax-line: var(--pl2); --ax-bg2: var(--raised); --ax-bg3: var(--raised);
-  --ax-bad: var(--bad); font-size: 12.5px; line-height: 1.45; color: var(--ax-fg); margin: 4px 0 8px; padding-left: 10px;
-  border-left: 1px solid var(--ax-line); display: flex; flex-direction: column; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
-.ax-trace *, .ax-trace *::before, .ax-trace *::after { box-sizing: border-box; }
-.ax-step { position: relative; margin-top: 6px; font-size: 11.5px; color: var(--ax-mut); letter-spacing: .01em; }
-.ax-step::before { content: ""; position: absolute; left: -14px; top: .5em; width: 7px; height: 7px; border-radius: 50%; background: var(--ink2); }
-.ax-step-sub { color: var(--ax-dim); }
-.ax-answer { background: var(--ax-bg3); border: 1px solid var(--ax-line); border-radius: 8px; padding: 7px 10px; font-size: 13px; color: var(--ink); }
-.ax-note { font-size: 11.5px; color: var(--ax-mut); }
-.ax-note-warn { color: var(--ink2); }
-.ax-note-bad { color: var(--ax-bad); }
-.ax-think { font-size: 11.5px; color: var(--ax-mut); }
-.ax-think > summary { cursor: pointer; list-style: none; color: var(--ax-mut); }
-.ax-think > summary::before, .ax-res > summary::before { content: "\25B8"; display: inline-block; width: 1em; color: var(--ax-dim); }
-.ax-think[open] > summary::before, .ax-res[open] > summary::before { content: "\25BE"; }
-.ax-think > summary::-webkit-details-marker, .ax-res > summary::-webkit-details-marker { display: none; }
-.ax-think-body { white-space: pre-wrap; margin-top: 3px; padding: 4px 8px; border-left: 2px solid var(--ax-line); color: var(--ax-mut); font-style: italic; max-height: 220px; overflow: auto; }
-.ax-tool { background: var(--ax-bg2); border: 1px solid var(--ax-line); border-radius: 7px; padding: 5px 8px; min-width: 0; }
-.ax-tool-head { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
-.ax-tool-name { font-weight: 600; font-size: 12px; color: var(--ink); flex: none; }
-.ax-tool-sum { flex: 1 1 auto; min-width: 0; color: var(--ax-mut); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ax-status { flex: none; font-size: 11.5px; color: var(--ax-mut); display: inline-flex; align-items: center; white-space: nowrap; }
-.ax-ok .ax-status { color: var(--ink2); }
-.ax-err { border-color: #5a4a4a; }
-.ax-err .ax-status { color: var(--ax-bad); }
-.ax-stop { opacity: .7; }
-.ax-spin { width: 10px; height: 10px; border: 1.5px solid var(--pl2); border-top-color: var(--ink2); border-radius: 50%; animation: ax-rot .8s linear infinite; }
-@keyframes ax-rot { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .ax-spin { animation: none; border-top-color: var(--pl2); opacity: .8; } }
-.ax-res { margin-top: 4px; font-size: 11.5px; color: var(--ax-mut); }
-.ax-res > summary { cursor: pointer; list-style: none; }
-.ax-pre { margin: 3px 0 0; padding: 5px 7px; background: var(--sunk); border-radius: 5px; color: var(--ink2); font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; }
-.ax-res-err .ax-pre { color: var(--ax-bad); }
-.ax-more { margin-top: 3px; padding: 0; background: none; border: 0; color: var(--ax-mut); font: inherit; font-size: 11px; text-decoration: underline; cursor: pointer; }
-.ax-more:hover { color: var(--ax-fg); }
-.ax-foot { margin-top: 4px; font-size: 11.5px; color: var(--ax-mut); padding-top: 5px; border-top: 1px dashed var(--ax-line); }
-.ax-error { padding: 6px 9px; border-radius: 6px; background: var(--field); border: 1px solid var(--pl2); color: var(--ax-bad); font-size: 12px; white-space: pre-wrap; }
+/* Axon turn trace (side panel): what Axon did, step by step. Classes start with ax-. */
+.ax-trace{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.ax-step{margin-top:4px;color:var(--ink2);font-size:12px}
+.ax-answer{padding:4px 0;font-size:14px;line-height:1.6}
+.ax-note{color:var(--ink2);font-size:12px}
+.ax-note-warn{color:var(--warn)}
+.ax-note-bad{color:var(--bad)}
+.ax-think>summary,.ax-res>summary,.ax-said>summary{width:fit-content;color:var(--ink2);font-size:12px;cursor:pointer;list-style:none}
+.ax-think>summary:hover,.ax-res>summary:hover,.ax-said>summary:hover{color:var(--ink)}
+.ax-think>summary::-webkit-details-marker,.ax-res>summary::-webkit-details-marker,.ax-said>summary::-webkit-details-marker{display:none}
+.ax-think>summary::after,.ax-res>summary::after,.ax-said>summary::after{content:"";display:inline-block;width:14px;height:14px;margin-left:2px;vertical-align:-3px;background:var(--chevron) center/14px;transform:rotate(-90deg)}
+:is(.ax-think,.ax-res,.ax-said)[open]>summary::after{transform:none}
+.ax-think-body{max-height:220px;margin-top:4px;padding-left:10px;border-left:2px solid var(--line);overflow:auto;color:var(--ink2);font-size:13px;white-space:pre-wrap}
+.ax-tool{min-width:0;padding:7px 11px;border-radius:10px;background:var(--raised)}
+.ax-tool-head{display:flex;align-items:baseline;gap:8px;min-width:0}
+.ax-tool-name{flex:none;font-weight:500}
+.ax-tool-sum{flex:1 1 auto;min-width:0;overflow:hidden;color:var(--ink2);text-overflow:ellipsis;white-space:nowrap}
+.ax-status{flex:none;display:inline-flex;align-items:center;color:var(--ink2);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ax-err{background:var(--bad-soft)}
+.ax-err .ax-status,.ax-res-err .ax-pre{color:var(--bad)}
+.ax-stop{opacity:.7}
+.ax-spin{width:11px;height:11px;border:1.5px solid var(--fibre);border-top-color:var(--ink);border-radius:50%;animation:ax-rot .8s linear infinite}
+@keyframes ax-rot{to{transform:rotate(360deg)}}
+.ax-res{margin-top:3px}
+.ax-pre{max-height:300px;margin:5px 0 2px;overflow:auto;color:var(--ink2);font:12px/1.5 var(--font-code);white-space:pre-wrap;overflow-wrap:anywhere}
+.ax-more{min-height:0;padding:0;background:none;color:var(--primary);font-size:12px;font-weight:400}
+.ax-more:hover{background:none;text-decoration:underline}
+.ax-foot{color:var(--ink2);font-size:12px}
+.ax-error{padding:11px 13px;border-radius:12px;background:var(--bad-soft);color:var(--bad);font-size:13px;white-space:pre-wrap}
+.ax-said{margin-top:4px}
+.ax-said>div{margin-top:4px;color:var(--ink2);font-size:12px}
