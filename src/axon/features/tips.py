@@ -112,6 +112,16 @@ def _clip(s: str, limit: int) -> str:
     return s if len(s) <= limit else s[: limit - 3].rstrip(" ,;:-") + "..."
 
 
+def _whole_parts(s: str, limit: int) -> str:
+    """A text that is too long ends before a comma, a bracket or the like, so that it still reads as a sentence."""
+    s = " ".join(str(s or "").split())
+    if len(s) <= limit:
+        return s
+    ends = [m.start() for m in re.finditer(r"[.,;:] | \(", s[:limit + 1])
+            if m.start() >= 30 and s[:m.start()].count("(") == s[:m.start()].count(")")]
+    return s[:ends[-1]] if ends else _clip(s, limit)
+
+
 _ASCII_MAP = str.maketrans({"\u2014": "-", "\u2013": "-", "\u2012": "-", "\u2212": "-", "\u2026": "...",
                             "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u00a0": " ",
                             "\u2192": "->", "\u2190": "<-", "\u00b7": "-", "\u2022": "-", "\u21b5": "Enter"})
@@ -594,7 +604,7 @@ def registry_tips(agent: Any = None, activity: Activity | None = None, limit: in
             continue
         alias = c.aliases[0] if c.aliases and len(c.aliases[0]) < len(c.name) else ""
         label = f"/{c.name}" + (f" (/{alias})" if alias else "")
-        cmd_rows.append((score(c.name, c.description), Tip(text=_clip(ascii_fold(f"{label} - {c.description}"), MAX_TIP_CHARS),
+        cmd_rows.append((score(c.name, c.description), Tip(text=_whole_parts(ascii_fold(f"{label} - {c.description}"), MAX_TIP_CHARS),
                                                            command=f"/{c.name}", reason="from the command list")))
     cmd_rows.sort(key=lambda r: r[0])
     key_rows = []
@@ -607,7 +617,7 @@ def registry_tips(agent: Any = None, activity: Activity | None = None, limit: in
         if not desc:
             continue
         key = _fmt_key(ks[0])
-        key_rows.append((score(action, desc), Tip(text=_clip(ascii_fold(f"{key} - {desc}"), MAX_TIP_CHARS), command=key,
+        key_rows.append((score(action, desc), Tip(text=_whole_parts(ascii_fold(f"{key} - {desc}"), MAX_TIP_CHARS), command=key,
                                                   reason="from the keyboard shortcuts")))
     key_rows.sort(key=lambda r: r[0])
     out: list[Tip] = []

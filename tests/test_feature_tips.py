@@ -119,6 +119,13 @@ def test_known_commands_and_keys_come_from_live_sources() -> None:
     assert {"ctrl-o", "shift-tab", "esc", "ctrl-b"} <= keys  # bindings table + in-flight listener
 
 
+def test_a_tip_made_from_a_long_description_ends_at_a_natural_place() -> None:
+    long = "/budget - Show or set the spending limits: this session, and this project per day and per month (dollars)"
+    assert T._whole_parts(long, 90) == "/budget - Show or set the spending limits: this session"
+    assert T._whole_parts("/vault - Secret vault: API keys and webhook secrets (list, set, rotate, export, import and more)", 90).endswith("webhook secrets")
+    assert all(t.text.count("(") == t.text.count(")") for t in T.registry_tips(limit=400))
+
+
 def test_product_facts_ground_the_prompt() -> None:
     facts = T.product_facts()
     assert "/btw" in facts and "/compact" in facts and "/tips" in facts

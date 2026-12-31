@@ -129,8 +129,10 @@ def run_call(connection: Any, tool: str, call: Callable[[], str], ctx: Any) -> s
                 box["text"] = call()
         except BaseException as e:  # noqa: BLE001 - handed to whichever thread is still waiting
             box["error"] = e
-        done.set()
-        if task.deliver is not None and task.status == "running":
+        with _lock:                     # either the caller gets the result or the notification has it, never both
+            done.set()
+            moved = task.deliver is not None
+        if moved and task.status == "running":
             error = box.get("error")
             task.status = "failed" if error is not None else "completed"
             task.result = str(error) if error is not None else str(box.get("text", ""))
@@ -141,8 +143,13 @@ def run_call(connection: Any, tool: str, call: Callable[[], str], ctx: Any) -> s
     worker.start()
     task.thread_id = worker.ident or 0
     deadline = time.monotonic() + threshold_ms() / 1000.0
+    show, shown = getattr(ctx, "on_output", None), ""
     try:
         while not done.wait(0.05):
+            progress = task.latest_progress() if show is not None else ""
+            if progress and progress != shown:
+                shown = progress
+                show("\r" + progress)           # one row, written over the one before
             stopped = getattr(ctx, "cancelled", None)
             if stopped is not None and stopped.is_set():       # Esc while this call ran beside others
                 client = getattr(connection, "client", None)
@@ -151,14 +158,11 @@ def run_call(connection: Any, tool: str, call: Callable[[], str], ctx: Any) -> s
                 raise ToolError("Interrupted by the user.")
             if time.monotonic() < deadline or elicit.dialog_open():
                 continue
-            task.deliver = lambda t: _notify(agent, t)
             with _lock:
+                if done.is_set():       # finished in this instant: answer in place
+                    break
+                task.deliver = lambda t: _notify(agent, t)
                 _tasks[task.id] = task
-            if done.is_set():  # finished in the instant between the check and registering: answer in place
-                task.deliver = None
-                with _lock:
-                    _tasks.pop(task.id, None)
-                break
             return (f"This MCP call is still running, so it moved to background task {task.id}. Keep working: the "
                     f"result arrives as a task notification. It can be stopped from /tasks.")
     except KeyboardInterrupt:

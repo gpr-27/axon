@@ -246,7 +246,7 @@ def test_a_question_block_shows_the_question_and_the_whole_answer():
     q = "Which database should the project use for its long term storage?"
     call = ("AskUserQuestion", {"questions": [{"question": q, "options": [{"label": "Postgres"}, {"label": "SQLite", "description": "one file"}]}]},
             f'The user answered:\n- "{q}" -> Postgres')
-    assert _card(*call) == ["● Question", f"  ⎿  {q} → Postgres"]
+    assert _card(*call, width=84) == ["● Question", f"  ⎿  {q} → Postgres"]
     assert " ".join(" ".join(_card(*call, width=40)).split()).endswith(f"{q} → Postgres")
     assert _card(*call, width=100) == [f"● Question  {q} → Postgres"]            # one row when it fits
     opened = "\n".join(_card(*call, full=True))

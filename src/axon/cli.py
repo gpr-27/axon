@@ -2242,7 +2242,8 @@ def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
                 comp, tot, _pct = agent.todos.progress()
                 if comp < tot:
                     plan_summary = f"Tasks: {comp}/{tot} done"
-            queue_summary = f"Queue: {len(agent.message_queue)} pending" if len(agent.message_queue) else None
+            waits = len(agent.message_queue.yours())            # not Axon's own notes to the model
+            queue_summary = f"{waits} message{'s' if waits > 1 else ''} waiting" if waits else None
             curr_id = agent.session.active_session_id
             subagent_label = f"Subagent #{curr_id.split('_sub_')[-1]}" if "_sub_" in curr_id else None
             prefill = getattr(agent, "pending_input", None) or ""

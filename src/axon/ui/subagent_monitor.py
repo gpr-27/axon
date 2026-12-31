@@ -283,6 +283,7 @@ def _table_layout(tasks: list[Any], width: int, bars: bool = False) -> dict[str,
     type_w = 0
     if width >= 110:
         type_w = min(16, max([plat.str_width(_one_line(getattr(t, "agent_type", ""))) for t in tasks] or [0]))
+        type_w = max(type_w, 4) if type_w else 0                 # its heading
     avail = rest - (type_w + 2 if type_w else 0)
     name_w = max(14, min(names, int(avail * 0.5)))
     return {"id": id_w, "name": name_w, "type": type_w, "doing": max(8, avail - name_w - 2), "right": right,

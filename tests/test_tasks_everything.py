@@ -76,3 +76,21 @@ def test_a_monitor_stays_listed_with_how_it_ended(workspace: Path) -> None:
     watch.thread.join(5)
     [row] = [r for r in agent_panel.other_rows(agent) if r.id == watch.id]
     assert row.status == "completed" and row.state == "the command ended" and row.transcript() == ["ready"]
+
+
+def test_a_slow_call_shows_its_progress_and_is_answered_once(monkeypatch) -> None:
+    import threading
+    monkeypatch.setattr(background, "eligible", lambda ctx: True)
+    seen: list[str] = []
+    client = SimpleNamespace(progress_of_thread=lambda _tid: "3/9 \u00b7 rows" if not seen else "4/9 \u00b7 rows")
+    ctx = SimpleNamespace(agent=None, cancelled=None, on_output=seen.append)
+    release = threading.Event()
+
+    def call() -> str:
+        release.wait(5)
+        return "all rows"
+
+    monkeypatch.setattr(background, "threshold_ms", lambda: 60_000)
+    threading.Timer(0.4, release.set).start()
+    assert background.run_call(SimpleNamespace(name="db", client=client), "export", call, ctx) == "all rows"
+    assert seen == ["\r3/9 \u00b7 rows", "\r4/9 \u00b7 rows"] and not background.tasks()

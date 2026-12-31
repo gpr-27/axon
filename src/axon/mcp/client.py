@@ -327,7 +327,7 @@ class MCPClient:
         if not seen:
             return ""
         total = f"/{seen['total']}" if seen.get("total") else ""
-        return f"{seen.get('progress')}{total} {seen.get('message') or ''}".strip()
+        return f"{seen.get('progress')}{total}" + (f" · {seen['message']}" if seen.get("message") else "")
 
     def _request_with_retry(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Discovery requests retry transient network/server errors (not auth, 4xx or timeouts)."""
