@@ -61,7 +61,7 @@ async function providersTab(body, from) {
   const note = (el, msg, cls) => { el.replaceChildren(notice(msg, cls)); };
   const sections = {};
   const mine = d.providers.filter(p => p.active || p.linked);
-  if (mine.length) sections['Ready to use'] = mine.sort((a, b) => b.active - a.active);
+  if (mine.length) sections['Your providers'] = mine.sort((a, b) => b.active - a.active);
   d.providers.filter(p => !mine.includes(p)).forEach(p => (sections[p.category] = sections[p.category] || []).push(p));
   // custom endpoint
   const cbase = h('input', { type: 'text', placeholder: 'http://localhost:8080/v1', 'aria-label': 'Endpoint URL', value: ''}), cmodel = h('input', { type: 'text', placeholder: 'model name', 'aria-label': 'Model name' }), ckey = h('input', { type: 'password', autocomplete: 'off', placeholder: 'API key (leave empty if it needs none)', 'aria-label': 'API key' });

@@ -505,15 +505,16 @@ def _provider_label(base_url: str) -> str:
     return host_of(base_url) or base_url or "provider"
 
 
-def _key_hint(base_url: str) -> str:
+def _key_fix(base_url: str) -> str:
+    """What to do about a key that is refused. The variable is the one Axon reads for this address."""
+    var = "AXON_API_KEY"
     try:
-        from axon.providers.catalog import find_preset_by_url
+        from axon.providers.catalog import custom_key_var, find_preset_by_url
         p = find_preset_by_url(base_url)
-        if p and p.env_vars:
-            return " or ".join(p.env_vars)
+        var = " or ".join(p.env_vars) if p and p.env_vars else custom_key_var(base_url)
     except Exception:
         pass
-    return "AXON_API_KEY"
+    return f"How to fix: replace the key with `/keys`, or choose another provider with `/provider`. In a script, set {var}."
 
 
 _STATUS_IN_TEXT = re.compile(r"(?:\bHTTP\s*|^|\b(?:status|code)\s*[:=]?\s*)([1-5]\d\d)\b", re.IGNORECASE)
@@ -546,8 +547,7 @@ def _bad_request_message(text: str, label: str, model: str, base_url: str, suffi
         return (f"{head}: the endpoint rejected the tool definitions or tool calls.\n  How to fix: this model may not "
                 f"support tools; pick another with `/model`, or run `/compact` if an old tool call is malformed.{suffix}")
     if "api key" in text or "api_key" in text or "x-api-key" in text:
-        return (f"{head}: the endpoint complained about the API key.\n  How to fix: set {_key_hint(base_url)} "
-                f"with `/keys set` and check the endpoint with `/endpoint test`.{suffix}")
+        return (f"{head}: the endpoint complained about the API key.\n  {_key_fix(base_url)}{suffix}")
     return (f"{head}: the endpoint rejected the request.\n  How to fix: /retry, `/compact` to rebuild the "
             f"conversation, or switch model with `/model`. Endpoint: {base_url}{suffix}")
 
@@ -619,7 +619,7 @@ def classify_error(
                     "\n     Run `/faq 401` for more details.")
         return err(
             f"HTTP 401 Unauthorized from {label}: API key missing, invalid, or expired.\n"
-            f"  How to fix: set {_key_hint(base_url)} (or run `/keys` / `/provider` to update credentials).{hint}{suffix}"
+            f"  {_key_fix(base_url)}{hint}{suffix}"
         )
     if status in (402, 403, 429) and is_quota_used_up(body):
         return err(f"HTTP {status} from {label}: the credit or the daily quota of this key is used up, so trying again now will not help.\n"

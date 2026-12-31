@@ -873,9 +873,9 @@ def test_chat_without_a_working_provider_says_so(c, env, monkeypatch):
         monkeypatch.delenv(k, raising=False)
     c.srv._settings_cache.clear()
     r = c.json("/api/provider/ready")
-    assert r["ready"] is False and "API key" in r["reason"] and "Providers" in r["reason"]
+    assert r["ready"] is False and "API key" in r["reason"] and "Model and keys" in r["reason"]
     st, _, body = c.post("/api/chat/send", {"text": "hello"})
-    assert st == 412 and b"Providers" in body
+    assert st == 412 and b"Model and keys" in body
     assert c.srv.default_rt is None and not c.srv.rts                       # nothing was started that could fail silently
 
 
