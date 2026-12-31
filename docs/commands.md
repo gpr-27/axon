@@ -1500,7 +1500,7 @@ local copy per content hash. Files uploaded in a session are deleted when it end
 | `/browser` |  | Axon in Chrome: let the agent fill forms in your Chrome tabs |
 | `/chrome` |  | Set up Axon in Chrome: a side panel that works in your browser tabs |
 | `/open` | `/dash` `/web` | Open the Axon app in your browser (chat, files, shell, commands, usage) |
-| `/phone` | `/mobile` `/qr` | Continue this chat from your phone: scan a QR code (same Wi-Fi) |
+| `/phone` | `/mobile` `/qr` | Continue this chat on your phone: same Wi-Fi, hotspot or any other network |
 | `/serve` |  | Show how to run the local Axon HTTP/SSE API (axon serve) |
 
 <details><summary><code>/browser</code> usage</summary>

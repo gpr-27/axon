@@ -299,7 +299,7 @@ def _tools(c: Ctx) -> None:
 
 def _changes(c: Ctx) -> None:
     assert re.search(r"A seed\.py\s+\+1\s+-0", c.out), c.out
-    assert "1 file(s)" in c.out, c.out
+    assert "1 file ·" in c.out, c.out
 
 
 def _color(c: Ctx) -> None:

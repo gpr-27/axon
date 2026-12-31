@@ -2900,7 +2900,7 @@ try:
                                description="Open the Axon app in your browser (chat, files, shell, commands, usage)",
                                usage="/open [port] [--no-open] | /open signout | /open stop"),
                 FeatureCommand(name="/phone", handler=_phone_command, category="Integrations", aliases=("/mobile", "/qr"),
-                               description="Continue this chat from your phone: scan a QR code (same Wi-Fi)",
+                               description="Continue this chat on your phone: same Wi-Fi, hotspot or any other network",
                                usage="/phone                      show a QR code, then allow the phone\n"
                                      "/phone devices              paired phones, and what each may do\n"
                                      "/phone allow <six digits>   let a waiting phone in\n/phone deny <six digits>    turn it away\n"
