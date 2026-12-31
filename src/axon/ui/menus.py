@@ -90,8 +90,10 @@ def _select(items: Sequence[SelectItem], title: str, subtitle: str = "", index: 
         chosen = show_detail(items, title, subtitle, body, index)
         return chosen if isinstance(chosen, SelectItem) else None
     long_list = len(items) > LONG_LIST
-    chosen = Selector(list(items), title=title, subtitle=subtitle, index=index,
-                      slash_filter=long_list, footer=FOOTER if long_list else FOOTER_SHORT).run()
+    menu = Selector(list(items), title=title, subtitle=subtitle, index=index,
+                    slash_filter=long_list, footer=FOOTER if long_list else FOOTER_SHORT)
+    menu.whole_hints = not long_list        # a short choice says what each option means in full, never half of it
+    chosen = menu.run()
     return chosen if isinstance(chosen, SelectItem) else None
 
 

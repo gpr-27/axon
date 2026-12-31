@@ -242,10 +242,10 @@ def pick_session(recent: list[Any], active_id: str = "", project: str = "", stor
         for m in metas:
             star = f"{GOLD}★{RST}" if getattr(m, "is_starred", False) else " "
             tags = " ".join(f"#{t}" for t in getattr(m, "tags", []) or [])
-            hint = f"{_fmt_ts(m.created_at)} · {m.message_count} msgs{render.cost_note(getattr(m, 'total_cost', 0.0))}"
+            hint = f"{_fmt_ts(m.created_at)} · {plural(m.message_count, 'msg')}{render.cost_note(getattr(m, 'total_cost', 0.0))}"
             if state["all"] and getattr(m, "workspace", ""):
                 hint = f"{Path(m.workspace).name} · {hint}"
-            out.append(SelectItem(label=(m.first_prompt or m.session_id)[:70], value=m, hint=hint, badge=star,
+            out.append(SelectItem(label=truncate(" ".join((m.first_prompt or m.session_id).split()), 70), value=m, hint=hint, badge=star,
                                   search=f"{m.session_id} {tags} {m.model} {getattr(m, 'workspace', '')}"))
         return out
 
@@ -318,7 +318,9 @@ def handle_resume(agent: Agent, session_id: str = "") -> None:
             chosen = pick_session(recent, store.active_session_id)
 
     if not chosen:
-        print(f"\n  {SLATE}(Session unchanged: {store.active_session_id}){RST}\n")
+        from axon import platform as plat
+        if not plat.is_interactive():      # in a terminal the menu just closes, like every other one
+            print(f"\n  {SLATE}(Session unchanged){RST}\n")
         return
     from axon.commands.workspace_cmds import stop_loops
     stop_loops(agent)                # scheduled prompts belong to the session that asked for them
