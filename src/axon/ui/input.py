@@ -2426,6 +2426,8 @@ def read_input(
                         continue
                     else:
                         mouse.away = False
+                if key and clicks is not None and key.startswith(plat.MOUSE_PREFIX):
+                    key = clicks.in_prompt(key) or key      # with click-to-expand on, the prompt still selects
                 if key and key.startswith((plat.MOUSE_PREFIX, plat.CPR_PREFIX)):
                     target = clicks.target(key) if clicks is not None else None
                     if target is not None:
@@ -2560,6 +2562,8 @@ class ClickMap:
     window scroll everything up, which :meth:`update` accounts for without asking again."""
 
     WHEEL_UP = -1        # target(): open the viewer at the end (scroll back through history)
+    _from: tuple[int, int] | None = None     # where the button went down on the prompt (frame row, column)
+    _moved = False
 
     def __init__(self, tags: Any) -> None:
         self.tags = tags
@@ -2605,6 +2609,25 @@ class ClickMap:
             self.frame_top = max(1, h - n + 1)
         self._skip = frame._cursor_row
 
+    def in_prompt(self, key: str) -> str:
+        """What a press, drag or release on the prompt itself is: a click, a selection, or "" for anything else."""
+        ev = plat.parse_mouse(key)
+        if ev is None or not self.frame_top or ev.kind.startswith("wheel"):
+            return ""
+        spot = (ev.y - self.frame_top, ev.x - 1)
+        if ev.kind == "press":
+            self._from, self._moved = (spot if ev.button == 0 and spot[0] >= 0 else None), False
+        elif self._from is not None:
+            start, done = self._from, ev.kind == "release"
+            self._moved = self._moved or spot != start and not done
+            if done:
+                self._from = None
+            if self._moved:
+                return f"{plat.SELECT_PREFIX}{start[0]}:{start[1]}:{spot[0]}:{spot[1]}:{int(done)}"
+            if done:
+                return f"{plat.CLICK_PREFIX}{spot[0]}:{spot[1]}"
+        return ""
+
     def entry_at(self, y: int, cols: int | None = None) -> int | None:
         """uid of the transcript entry shown on screen row ``y`` (1-based), or None."""
         if not self.frame_top or y >= self.frame_top or y < 1:
@@ -2630,8 +2653,6 @@ class PromptMouse(ClickMap):
         super().__init__(None)
         self.away = False
         self._asked: int | None = None           # the cursor's row in the frame when the terminal was asked where it is
-        self._from: tuple[int, int] | None = None
-        self._moved = False
 
     @classmethod
     def for_prompt(cls, agent: Any = None) -> "PromptMouse | None":
@@ -2660,23 +2681,10 @@ class PromptMouse(ClickMap):
     def key(self, key: str) -> str:
         """What a mouse event is for the prompt: a click, a selection, or "" for nothing."""
         ev = plat.parse_mouse(key)
-        if ev is None or not self.frame_top:
-            return ""
-        spot = (ev.y - self.frame_top, ev.x - 1)
-        if ev.kind.startswith("wheel") or ev.kind == "press" and spot[0] < 0:
+        if ev is not None and self.frame_top and (ev.kind.startswith("wheel") or ev.kind == "press" and ev.y < self.frame_top):
             self.away, self._from = True, None
-        elif ev.kind == "press":
-            self._from, self._moved = (spot if ev.button == 0 else None), False
-        elif self._from is not None:
-            start, done = self._from, ev.kind == "release"
-            self._moved = self._moved or spot != start and not done
-            if done:
-                self._from = None
-            if self._moved:
-                return f"{plat.SELECT_PREFIX}{start[0]}:{start[1]}:{spot[0]}:{spot[1]}:{int(done)}"
-            if done:
-                return f"{plat.CLICK_PREFIX}{spot[0]}:{spot[1]}"
-        return ""
+            return ""
+        return self.in_prompt(key)
 
 
 def _open_transcript_from_prompt(agent: Any, target: int) -> None:
