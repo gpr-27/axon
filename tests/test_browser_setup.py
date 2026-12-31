@@ -1,9 +1,12 @@
 """`axon chrome`: one command sets up Axon in Chrome, up to the two steps that Chrome keeps for the person."""
 from __future__ import annotations
 
+import importlib.util
 import json
+import re
 import sys
 import types
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -33,6 +36,19 @@ def test_the_person_s_own_browser_is_used_when_axon_works_in_it(monkeypatch):
         assert bs.find_browser()[0].name == want, mine
     there.clear()
     assert bs.find_browser() is None
+
+
+def test_the_store_package_is_complete_and_gives_a_reason_for_every_permission(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "scripts" / "pack_extension.py"
+    spec = importlib.util.spec_from_file_location("_pack_extension", script)
+    pack = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pack)
+    with zipfile.ZipFile(pack.pack(tmp_path)) as z:
+        names, manifest = set(z.namelist()), json.loads(z.read("manifest.json"))
+        asked = {ref for n in names if n.endswith(".html") for ref in re.findall(r'(?:src|href)="([^":#]+)"', z.read(n).decode())}
+    assert "key" not in manifest and "README.md" not in names                  # the store gives an id of its own
+    assert asked and asked <= names and {"background.js", "sw/executor.js", "content.js", "icons/icon128.png"} <= names
+    assert set(pack.REASONS) == {*manifest["permissions"], *manifest["host_permissions"]}
 
 
 def test_the_folder_for_chrome_follows_the_package(home, monkeypatch):
