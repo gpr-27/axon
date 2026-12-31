@@ -72,7 +72,7 @@ POST /api/ws/set  GET /api/fs/dirs  POST /api/file/reveal
 GET /api/provider/models  POST /api/provider/test  POST /api/provider/apply  POST /api/settings/set  POST /api/i18n/reply
 GET /api/marketplace  POST /api/marketplace/install  POST /api/extensions/trust  POST /api/agentver/act
 GET /api/workbench/ports  GET /api/workbench/preview_check
-POST /api/workbench/checkout  POST /api/workbench/pr  POST /api/workbench/session_delete
+POST /api/workbench/checkout  POST /api/workbench/pr
 POST /api/workbench/worktree_create  POST /api/workbench/worktree_remove  POST /api/workbench/connector
 GET /api/shell/history  GET /api/shell/stream  POST /api/shell/run  POST /api/shell/kill  POST /api/shell/bg/kill
 GET /api/term/list  GET /api/term/stream  POST /api/term/start  POST /api/term/input  POST /api/term/resize  POST /api/term/close
@@ -89,7 +89,7 @@ POST /api/tasks/add  POST /api/tasks/update  POST /api/tasks/pause  POST /api/ta
 POST /api/project/recent/remove  POST /api/share/gist
 """
 _COMPUTER = """
-GET /api/phone  POST /api/phone  POST /api/signout  POST /api/provider/key
+GET /api/phone  POST /api/phone  POST /api/signout  POST /api/provider/key  POST /api/provider/remove
 GET /api/vault  POST /api/vault/set  POST /api/vault/rotate  POST /api/vault/archive  POST /api/vault/delete  POST /api/vault/validate
 """
 

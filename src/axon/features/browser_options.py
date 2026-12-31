@@ -87,16 +87,9 @@ def key_test(server: Any, body: dict[str, Any]) -> dict[str, Any]:
 
 
 def key_remove(server: Any, body: dict[str, Any]) -> dict[str, Any]:
-    from axon.commands.keys_cmds import remove_key
-    preset = dp._preset(_text(body, "provider", 80))
-    with contextlib.redirect_stdout(io.StringIO()):
-        for scope in ("user", "project"):
-            remove_key(None, _Here(server).workspace, preset.id, scope=scope, assume_yes=True, interactive=False)
+    out = dp.remove_key(_Here(server).workspace, _text(body, "provider", 80))
     _changed(server)
-    has, where = dp._key_source(preset)
-    if has:
-        return {"ok": False, "message": f"This key comes from {where}, so Axon cannot remove it. Take it out there."}
-    return {"ok": True, "message": f"The key of {preset.name} is removed."}
+    return out
 
 
 def endpoint_save(server: Any, body: dict[str, Any]) -> dict[str, Any]:
@@ -133,14 +126,9 @@ def endpoint_save(server: Any, body: dict[str, Any]) -> dict[str, Any]:
 
 
 def endpoint_remove(server: Any, body: dict[str, Any]) -> dict[str, Any]:
-    from axon.providers import endpoints as ep
-    preset = dp._preset(_text(body, "provider", 80))
-    if not ep.is_custom(preset):
-        raise DashError("Only a provider that you added can be removed.")
-    key_remove(server, {"provider": preset.id})
-    ep.reset_endpoint(preset.id)
+    out = dp.remove_provider(_Here(server).workspace, _text(body, "provider", 80))
     _changed(server)
-    return {"ok": True, "message": f"{preset.name} is removed."}
+    return out
 
 
 # ─── usage and context ───────────────────────────────────────────────────────

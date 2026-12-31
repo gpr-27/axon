@@ -60,7 +60,9 @@ async function providersTab(body, from) {
   body.append(status);
   const note = (el, msg, cls) => { el.replaceChildren(notice(msg, cls)); };
   const sections = {};
-  d.providers.forEach(p => (sections[p.category] = sections[p.category] || []).push(p));
+  const mine = d.providers.filter(p => p.active || p.linked);
+  if (mine.length) sections['Ready to use'] = mine.sort((a, b) => b.active - a.active);
+  d.providers.filter(p => !mine.includes(p)).forEach(p => (sections[p.category] = sections[p.category] || []).push(p));
   // custom endpoint
   const cbase = h('input', { type: 'text', placeholder: 'http://localhost:8080/v1', 'aria-label': 'Endpoint URL', value: ''}), cmodel = h('input', { type: 'text', placeholder: 'model name', 'aria-label': 'Model name' }), ckey = h('input', { type: 'password', autocomplete: 'off', placeholder: 'API key (leave empty if it needs none)', 'aria-label': 'API key' });
   const cout = h('div');
@@ -77,22 +79,31 @@ async function providersTab(body, from) {
 function providerRow(p, note, after) {
   const chip = p.active ? h('span', { class: 'gbadge', style: 'border-color:var(--primary);color:var(--primary)' }, 'in use') : null;
   const keyState = !p.requires_key ? 'No key needed' : (p.key_set ? 'Key set (' + p.key_source + ')' : 'Needs a key');
-  const det = h('details', { class: 'tool provider', open: p.active }, h('summary', null, h('span', { class: 'tn' }, p.name), h('span', { class: 'ta' }, p.description), chip, h('span', { class: 'ts ' + (p.requires_key && !p.key_set ? 'bad' : '') }, keyState)));
+  const stateEl = h('span', { class: 'ts' }, keyState);
+  const det = h('details', { class: 'tool provider', open: p.active }, h('summary', null, h('span', { class: 'tn' }, p.name), h('span', { class: 'ta' }, p.description), chip, stateEl));
   const key = h('input', { type: 'password', autocomplete: 'off', placeholder: p.key_set ? 'Enter a new key to replace the saved one' : 'Paste your ' + p.name + ' key', 'aria-label': p.name + ' API key' });
   const base = h('input', { type: 'text', value: p.base_url, 'aria-label': 'Endpoint URL' });
   const model = h('input', { type: 'text', value: p.default_model, list: 'm-' + p.id, 'aria-label': 'Model' }); const dl = h('datalist', { id: 'm-' + p.id }, ...p.models.map(m => h('option', { value: m })));
   const out = h('div');
-  const load = async (saved) => { note(out, 'Reading the provider\'s model list...'); try { const r = await api('/api/provider/models?preset=' + p.id + '&base_url=' + encodeURIComponent(base.value)); dl.replaceChildren(...r.models.map(m => h('option', { value: m, label: (r.prices || {})[m] ? m + ' · ' + r.prices[m] : m }))); if (r.live && !r.models.includes(model.value)) model.value = r.default; note(out, saved + (r.live ? 'Live list: ' : 'Built-in list (the provider did not answer): ') + r.models.length + ' models. Click the model box to choose.', saved ? 'ok' : undefined); model.focus(); } catch (e) { note(out, e.message, 'bad'); } };
+  const load = async (saved) => { note(out, 'Reading the provider\'s model list...'); try { const r = await api('/api/provider/models?preset=' + p.id + '&base_url=' + encodeURIComponent(base.value)); dl.replaceChildren(...r.models.map(m => h('option', { value: m, label: (r.prices || {})[m] ? m + ' · ' + r.prices[m] : m }))); if (r.live && !r.models.includes(model.value)) model.value = r.default; note(out, saved + (r.live ? '' : 'The provider did not answer, so this is the built-in list: ') + r.models.length + (r.models.length === 1 ? ' model' : ' models') + '. Click the model box to choose.', saved ? 'ok' : undefined); model.focus(); } catch (e) { note(out, e.message, 'bad'); } };
   const loadModels = h('button', { class: 'btn', onclick: () => load('') }, 'Load models');
+  const drop = (what, title, text) => h('button', { class: 'btn', type: 'button', onclick: async () => {
+    if (!await mgConfirm(title, text, 'Remove', true)) return;
+    try { const r = await api('/api/provider/remove', { preset: p.id, what, confirm: true }); if (!r.ok) return note(out, r.message, 'warn'); toast(r.message); if (after) after(r); else viewSettings('providers'); } catch (e) { note(out, e.message, 'bad'); }
+  } }, what === 'key' ? 'Remove key' : 'Remove this provider');
+  const dropKey = drop('key', 'Remove the key of ' + p.name + '?', 'It is deleted from this computer. You can paste a key again at any time.');
+  dropKey.hidden = !p.key_set || p.key_source === 'the environment';
   det.append(h('div', { style: 'padding:8px 12px 12px' },
     p.notice ? notice(p.notice, 'warn') : null,
     p.requires_key && onPhone() ? h('p', { class: 'muted' }, 'Keys are added on the computer.') : null,
-    p.requires_key && !onPhone() ? h('div', { class: 'formrow' }, key, h('button', { class: 'btn', onclick: async () => { if (!key.value.trim()) return note(out, 'Paste a key first.', 'warn'); try { const r = await api('/api/provider/key', { preset: p.id, key: key.value }); key.value = ''; await load('Key saved on this computer (' + r.key_source + '). '); } catch (e) { note(out, e.message, 'bad'); } } }, 'Save key')) : null,
+    p.requires_key && !onPhone() ? h('div', { class: 'formrow' }, key, h('button', { class: 'btn', onclick: async () => { if (!key.value.trim()) return note(out, 'Paste a key first.', 'warn'); try { const r = await api('/api/provider/key', { preset: p.id, key: key.value }); key.value = ''; stateEl.textContent = 'Key set (' + r.key_source + ')'; dropKey.hidden = false; await load('Key saved on this computer (' + r.key_source + '). '); } catch (e) { note(out, e.message, 'bad'); } } }, 'Save key'),
+      dropKey) : null,
     h('div', { class: 'formrow' }, h('label', { class: 'muted' }, 'Model'), model, dl, loadModels),
     h('details', { class: 'adv' }, h('summary', null, 'Advanced'), h('div', { class: 'formrow' }, h('label', { class: 'muted' }, 'Endpoint URL'), base)),
     h('div', { class: 'formrow' }, h('button', { class: 'btn', onclick: async () => { note(out, 'Testing the key...'); try { const r = await api('/api/provider/test', { preset: p.id, key: key.value, base_url: base.value, model: model.value }); note(out, r.message, r.ok ? 'ok' : 'bad'); } catch (e) { note(out, e.message, 'bad'); } } }, 'Test'),
       h('button', { class: 'btn primary', onclick: async () => { try { const r = await api('/api/provider/apply', { preset: p.id, base_url: base.value === p.base_url ? '' : base.value, model: model.value, key: key.value }); key.value = ''; toast(r.message); if (after) after(r); else viewSettings('providers'); } catch (e) { note(out, e.message, 'bad'); } } }, 'Use this provider'),
-      p.docs_url ? h('a', { class: 'btn', href: p.docs_url, target: '_blank', rel: 'noopener noreferrer' }, 'Get a key') : null), out));
+      p.docs_url ? h('a', { class: 'btn', href: p.docs_url, target: '_blank', rel: 'noopener noreferrer' }, 'Get a key') : null,
+      p.yours && !onPhone() ? drop('provider', 'Remove ' + p.name + '?', 'Its address and its key are deleted from this computer.') : null), out));
   return det;
 }
 

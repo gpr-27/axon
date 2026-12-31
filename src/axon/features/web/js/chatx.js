@@ -100,7 +100,7 @@ async function cxEdit(C, art) {
   const md = art.querySelector(':scope > .md'); if (!md) return;
   art.dataset.cxEditing = '1';
   const ta = h('textarea', { class: 'cx-edit', 'aria-label': 'Edit your message' }); ta.value = full;
-  const close = () => { delete art.dataset.cxEditing; ed.remove(); md.hidden = false; };
+  const close = () => { delete art.dataset.cxEditing; ed.remove(); md.hidden = false; C.ta.focus(); };
   const go = h('button', { class: 'btn primary', type: 'button', onclick: async () => { const text = ta.value.trim(); if (!text) return; go.disabled = true; const done = await cxRewind(C, t, { text, title: 'Edit and resend', ok: 'Rewind and resend' }); if (!done && ta.isConnected) go.disabled = false; } }, 'Resend');
   const ed = h('div', { class: 'cx-editbox' }, ta, h('div', { class: 'cx-editbar' }, go, h('button', { class: 'btn', type: 'button', onclick: close }, 'Cancel')));
   ta.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go.click(); } });
@@ -119,7 +119,7 @@ async function cxModelMenu(C, art, anchor) {
   const cur = d.current || (C.st && C.st.model) || '';
   let names = (d.models || d.available || []).map(m => (typeof m === 'string' ? m : m.id || m.name)).filter(Boolean);
   names = [...new Set(names.filter(m => m && m !== cur))];
-  if (!names.length) { toast('No other model is set up. Add one in Settings > Providers.'); return; }
+  if (!names.length) { toast('No other model is set up. Add one in Settings, Model and keys.'); return; }
   wbMenu(anchor, [{ head: 'Regenerate with (now: ' + cur + ')' }, ...names.map(m => ({ label: m, run: () => cxRegenerate(C, art, m) }))], { cls: 'models' });
 }
 async function cxBookmark(C, art, btn) {

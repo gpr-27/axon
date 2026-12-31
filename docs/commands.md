@@ -1857,6 +1857,6 @@ setup` guided provider setup, `axon purge` deletes stored sessions, `axon new <t
 project, `axon map` repository map, `axon stats` / `axon report` usage analytics, `axon serve`
 local HTTP/SSE API, `axon activity` the journal of everything you did, `axon projects` every
 project and its data folder, `axon keys` API keys (add, replace, test, remove), `axon endpoint`
-base URLs and custom endpoints.
+base URLs and custom endpoints, `axon chrome` sets up Axon in Chrome.
 ```
 <!-- END GENERATED: cli-help -->

@@ -399,6 +399,9 @@ def api_post(srv: "DashServer", route: str, body: dict[str, Any], client: str = 
     if route == "/api/provider/key":
         from axon.features import dash_providers as dp
         return dp.save_key(_s(body, "preset", 80), _s(body, "key", 4000))
+    if route == "/api/provider/remove":
+        from axon.features import dash_providers as dp
+        return dp.remove(srv, body)
     if route == "/api/provider/test":
         from axon.features import dash_providers as dp
         return dp.test_key(_s(body, "preset", 80), str(body.get("key") or ""), str(body.get("base_url") or ""), str(body.get("model") or ""))

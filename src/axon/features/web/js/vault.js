@@ -18,6 +18,7 @@ async function vaultTab(body) {
       h('div', { style: 'flex:1 1 14rem;min-width:0;overflow-wrap:anywhere' }, h('b', null, i.name), h('div', { class: 'sub' }, i.type + (i.bound ? ' · bound ' + i.bound : '') + ' · updated ' + when(i.updated) + ' · used ' + when(i.last_used) + (i.archived ? ' · archived' : ''))),
       h('button', { class: 'mini', type: 'button', onclick: () => { const v = prompt('New value for ' + i.name + ' (write-only)'); if (v) act('/api/vault/rotate', { name: i.name, value: v }, 'Rotated'); } }, 'Rotate'),
       h('button', { class: 'mini', type: 'button', onclick: () => act('/api/vault/archive', { name: i.name, archived: !i.archived }, i.archived ? 'Restored' : 'Archived') }, i.archived ? 'Restore' : 'Archive'),
+      h('button', { class: 'mini', type: 'button', onclick: async () => { if (await mgConfirm('Delete ' + i.name + '?', 'The value is deleted from this computer. Whatever uses it stops working until you add it again.', 'Delete', true)) act('/api/vault/delete', { name: i.name }, 'Deleted'); } }, 'Delete'),
       i.type === 'mcp_oauth' ? h('button', { class: 'mini', type: 'button', onclick: async () => { try { const r = await api('/api/vault/validate', { name: i.name }); toast(r.result); } catch (e) { toast(e.message); } } }, 'Validate') : null));
   }
 }

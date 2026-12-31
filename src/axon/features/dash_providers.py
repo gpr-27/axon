@@ -76,7 +76,7 @@ def provider_ready(srv: "DashServer", rt: Any = None) -> tuple[bool, str]:
         if is_local_url(base):
             return True, ""
     name = preset.name if preset is not None else (base or "the chosen provider")
-    return False, f"No API key is set for {name}. Add one in Providers, or pick a provider that needs none."
+    return False, f"No API key is set for {name}. Add one in Settings, Model and keys, or pick a provider that needs none."
 
 
 def looks_like_auth_failure(text: str) -> bool:
@@ -85,6 +85,7 @@ def looks_like_auth_failure(text: str) -> bool:
 
 def providers_view(srv: "DashServer") -> dict[str, Any]:
     from axon.providers.catalog import PROVIDER_PRESETS, default_among, endpoint_notice, is_provider_linked, live_models, offered_models, prefetch_models
+    from axon.providers.endpoints import is_custom
     cur = current_choice(srv)
     connected = set()
     for p in PROVIDER_PRESETS:
@@ -100,7 +101,7 @@ def providers_view(srv: "DashServer") -> dict[str, Any]:
         rows.append({"id": p.id, "name": p.name, "description": p.description, "category": p.category, "base_url": p.base_url,
                      "default_model": default_among(p, live), "models": offered_models(p, live)[:400], "env_var": p.env_var or "", "requires_key": p.requires_key,
                      "key_set": has, "key_source": src, "linked": linked, "docs_url": p.key_url or p.docs_url, "notice": endpoint_notice(p),
-                     "active": bool(cur["preset"] == p.id), "api_format": p.api_format})
+                     "active": bool(cur["preset"] == p.id), "api_format": p.api_format, "yours": is_custom(p)})
     return {"providers": rows, "current": cur, "custom_notice": endpoint_notice(None, cur["base_url"])}
 
 
@@ -116,6 +117,46 @@ def save_key(preset_id: str, key: str) -> dict[str, Any]:
     _mask_everywhere(key)
     has, src = _key_source(p)
     return {"ok": True, "key_set": has, "key_source": src, "env_var": p.env_var}
+
+
+def remove_key(workspace: Path, preset_id: str) -> dict[str, Any]:
+    """Take a provider's key out of the files Axon saves keys in. One from the shell's environment is not Axon's to remove."""
+    from axon.commands.keys_cmds import remove_key as take_out
+    p = _preset(preset_id)
+    with contextlib.redirect_stdout(io.StringIO()):
+        for scope in ("user", "project"):
+            take_out(None, workspace, p.id, scope=scope, assume_yes=True, interactive=False)
+    has, where = _key_source(p)
+    if has:
+        return {"ok": False, "message": f"This key comes from {where}, so Axon cannot remove it. Take it out there."}
+    return {"ok": True, "message": f"The key of {p.name} is removed."}
+
+
+def remove_provider(workspace: Path, preset_id: str) -> dict[str, Any]:
+    """Take a provider that the person added, and its key, off the list."""
+    from axon.providers import endpoints as ep
+    p = _preset(preset_id)
+    if not ep.is_custom(p):
+        raise DashError("Only a provider that you added can be removed.", 400)
+    remove_key(workspace, p.id)
+    ep.reset_endpoint(p.id)
+    return {"ok": True, "message": f"{p.name} is removed."}
+
+
+def remove(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
+    """The page's Remove buttons. The next new chat does not get the key any more either."""
+    pid = str(body.get("preset") or "")
+    if body.get("confirm") is not True:
+        raise DashError("Removing needs your confirmation.", 400)
+    choice = getattr(srv, "provider_choice", None)
+    in_use = current_choice(srv)["preset"] == pid
+    out = (remove_provider if body.get("what") == "provider" else remove_key)(srv.workspace, pid)
+    if choice and choice.get("provider") == pid:
+        choice["api_key"] = None
+    srv._settings_cache.clear()
+    if out["ok"] and in_use:
+        out["message"] += " It was in use: open chats keep it until you choose another provider."
+    return out
 
 
 def _mask_everywhere(key: str) -> None:

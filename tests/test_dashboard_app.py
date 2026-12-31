@@ -935,8 +935,28 @@ def test_settings_are_editable(c, env, llm):
     assert rt.agent.settings.thinking is True and c.json(f"/api/settings/panel?session={rt.session_id}")["live"] is True
 
 
+def test_a_saved_key_and_an_added_provider_can_be_removed_on_the_page(c, env, llm, monkeypatch):
+    from axon.providers import endpoints as ep
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    row = lambda pid: next((p for p in c.json("/api/providers")["providers"] if p["id"] == pid), None)  # noqa: E731
+    remove = lambda **body: c.post("/api/provider/remove", body)  # noqa: E731
+    assert c.post("/api/provider/key", {"preset": "openai", "key": KEY})[0] == 200 and row("openai")["key_set"]
+    c.srv.provider_choice = {"provider": "openai", "model": "gpt-4o", "base_url": row("openai")["base_url"], "api_key": KEY}
+    assert remove(preset="openai", what="key")[0] == 400 and row("openai")["key_set"]                    # not without a yes
+    got = json.loads(remove(preset="openai", what="key", confirm=True)[2])
+    assert got["ok"] and "removed" in got["message"] and not row("openai")["key_set"]
+    assert c.srv.provider_choice["api_key"] is None and KEY not in (env.home / ".env").read_text()       # nor does the next chat get it
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    got = json.loads(remove(preset="openai", what="key", confirm=True)[2])
+    assert got["ok"] is False and "the environment" in got["message"]                                    # not Axon's to remove
+    assert remove(preset="openai", what="provider", confirm=True)[0] == 400                              # one of Axon's own stays on the list
+    ep.save_endpoint("work-gateway", llm.url, env_var="", model="gpt-4o", name="Work gateway", api_format="openai")
+    assert row("work-gateway")["yours"] is True and row("openai")["yours"] is False
+    assert json.loads(remove(preset="work-gateway", what="provider", confirm=True)[2])["ok"] and row("work-gateway") is None
+
+
 def test_provider_and_settings_routes_need_cookie_and_origin(c):
-    for p in ("/api/provider/key", "/api/provider/test", "/api/provider/apply", "/api/settings/set"):
+    for p in ("/api/provider/key", "/api/provider/remove", "/api/provider/test", "/api/provider/apply", "/api/settings/set"):
         assert c.post(p, {}, cookie=False)[0] == 401, p
         assert c.post(p, {}, origin="http://evil.example.com")[0] == 403, p
     for g in ("/api/providers", "/api/provider/ready", "/api/provider/models?preset=openai", "/api/settings/panel"):

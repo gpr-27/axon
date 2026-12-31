@@ -323,7 +323,7 @@ def hooks_list(srv: "DashServer", session: str) -> dict[str, Any]:
             "problems": [redact_text(str(e))[:300] for e in (getattr(hm, "load_errors", None) or [])][:10]}
 
 
-# ─── the chat title menu: rename and delete (delete moves to the project trash; /restore undoes it) ──
+# ─── the chat title menu: rename (deleting is dash_manage.delete_sessions) ──
 
 def session_rename(srv: "DashServer", sid: str, title: str) -> dict[str, Any]:
     rt = srv.runtime(sid, create=False)
@@ -334,18 +334,6 @@ def session_rename(srv: "DashServer", sid: str, title: str) -> dict[str, Any]:
         raise DashError("The name cannot be empty.", 400)
     return {"ok": True, "title": rt.agent.session.rename_session(clean, rt.session_id)}
 
-
-def session_delete(srv: "DashServer", sid: str, confirm: bool) -> dict[str, Any]:
-    rt = srv.runtime(sid, create=False)
-    if rt is None:
-        raise DashError("no such session", 404)
-    if confirm is not True:
-        raise DashError("Deleting a chat needs your confirmation.", 400)
-    if rt.busy:
-        raise DashError("Stop the running turn before deleting this chat.", 409)
-    if not rt.agent.session.delete_session(rt.session_id):
-        raise DashError("This chat has nothing saved yet, or could not be moved to the trash.", 409)
-    return {"ok": True, "trash": True}
 
 # ─── routing, called from dash_api ──────────────────────────────────────────
 
@@ -394,8 +382,6 @@ def handle_post(srv: "DashServer", route: str, body: dict[str, Any]) -> Any | No
         return create_pr(ws, body)
     if name == "session_rename":
         return session_rename(srv, str(body.get("session") or ""), str(body.get("title") or ""))
-    if name == "session_delete":
-        return session_delete(srv, str(body.get("session") or ""), body.get("confirm") is True)
     if name == "stage":
         dash_fs.jail(ws, srv.extra_dirs(), str(body.get("path") or ""))
         return stage_action(ws, body)

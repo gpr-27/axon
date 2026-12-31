@@ -1833,7 +1833,7 @@ class CommandRunner:
         card_said_yes = bool(cards and self.srv is not None and dash_cmdcards.needs_confirm(line))
         if key in ("provider", "providers") or (key == "model" and not rest):
             return self._quick(job, {"ok": True, "open": "#/settings/providers",
-                                     "message": f"{('/' + key)} opens Settings > Providers: that is where you choose a provider and model."})
+                                     "message": f"{('/' + key)} opens Settings, Model and keys: that is where you choose a provider and model."})
         if key in ("resume", "delete") and not rest:
             # In the terminal these open a picker. Here that picker is the Sessions page; with no keyboard to answer a
             # prompt the command would otherwise take its default (resume the newest session / delete nothing).
@@ -1842,7 +1842,7 @@ class CommandRunner:
                                      "message": f"Choose the session to {verb} in Sessions. You can also give its id: /{key} <id>."})
         if key == "setup":
             return self._quick(job, {"ok": True, "open": "#/settings/providers",
-                                     "message": "Setup is a terminal wizard. In the page, Settings > Providers does the same: choose a provider, add its key and pick a model."})
+                                     "message": "Setup is a terminal wizard. In the page, Settings, Model and keys does the same: choose a provider, add its key and pick a model."})
         if key in ("open", "dash", "web"):
             # This page IS the app: starting another server (on the default port, with a fresh link) is never wanted.
             port = getattr(self.srv, "port", 0)

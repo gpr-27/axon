@@ -39,6 +39,16 @@
 - Chats are named after what you typed, not after an attached file.
 - Fixed: a paste too large to send could not be opened by the model, a dot inside a name cut the title of a `#` note, the memories of a chat were listed with their file header, and `/library` showed no saved outputs, file history or task lists.
 - Fixed: connectors that renewed their sign-in at the same moment could lose one, and a project's own files could name another address for a sign-in you made.
+- Axon in Chrome: one command sets it up. `axon chrome`, or `/chrome` in a chat, prepares everything, starts Axon in the background and opens Chrome's extensions page with the folder to drag onto it. A page then says whether Axon answers. Later versions arrive by themselves.
+- Axon in Chrome: a new panel with everything in it. Choose the provider, the model and its effort; add, check, replace or remove keys, or add a provider by its address; see usage and context, memory, saved details, connectors and skills, sites, activity and settings; type `/` for the commands. A message you write while Axon works is sent when it is done, or at once with "Send now".
+- Web page: "Model and keys" lists the providers that are ready first, and can remove a saved key or a provider you added. Usage has a Today view, the vault a Delete button.
+- Web page and phone: a stopped or refused step says that it did not run, your own approval reads "Approved by you", the model menu and side panels say when they are loading, a new name of a chat shows in the list at once, and declining "Runs without asking" goes on to "Asks first".
+- Phone: a key can no longer be saved from a phone, and what only the computer may change says so. The `/phone` menu shows all three ways to connect.
+- Fixed: after you deleted the chat you were in, its text was still sent to the model with your next message.
+- Terminal: menus line up and no longer cut their text in the middle of a word, a filter starts on the entry with that name, and Esc just closes a menu. In setup a mistyped address is asked again, and "Get a key" opens the page where keys are made.
+- Terminal: an answer follows the width of the window while it is written, and frames that a narrow window cut are whole again in a wider one. With `mouse_click_expand` the mouse still selects in the prompt.
+- `/review`, `/security-review`, `/simplify`, `/diff`, `/commit` and `/pr` say so when the folder is not a git repository, instead of an error of git or a paid model call.
+- Memory: "do not push" said for now is no longer kept as a rule for good.
 
 ## 0.35.2
 

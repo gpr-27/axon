@@ -121,7 +121,7 @@ def test_the_groups_say_what_the_owner_reads():
               "POST /api/workbench/connector", "POST /api/workbench/checkout", "POST /api/tasks/add", "POST /api/compare/start",
               "POST /api/manage/memory/save", "POST /api/file/save", "POST /api/library/restore", "POST /api/chatx/rewind", "POST /api/ws/set"):
         assert rules.ROUTES[r] in ("control", "files"), r
-    for r in ("POST /api/phone", "POST /api/provider/key", "POST /api/vault/set", "POST /api/signout"):
+    for r in ("POST /api/phone", "POST /api/provider/key", "POST /api/provider/remove", "POST /api/vault/set", "POST /api/signout"):
         assert rules.ROUTES[r] == rules.COMPUTER, r
 
 

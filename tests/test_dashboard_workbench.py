@@ -269,13 +269,11 @@ def test_connectors_view_is_read_only_and_hooks_listing_works(c, env):
     assert "hooks" in c.json("/api/workbench/hooks?session=")
 
 
-def test_chat_title_menu_actions_need_a_confirmed_delete(c, env):
+def test_a_chat_is_renamed_from_its_title_menu(c, env):
     st = c.json("/api/chat/state?session=&create=1")
     sid = st["session"]
     assert c.post("/api/workbench/session_rename", {"session": sid, "title": "  Renamed   chat "})[0] == 200
     assert c.post("/api/workbench/session_rename", {"session": sid, "title": "  "})[0] == 400
-    st2, _, body = c.post("/api/workbench/session_delete", {"session": sid})
-    assert st2 == 400 and b"confirmation" in body
     assert c.post("/api/workbench/session_rename", {"session": "nope", "title": "x"})[0] == 404
 
 

@@ -143,7 +143,7 @@ a.plink{color:var(--info);text-decoration:underline dotted;text-underline-offset
 .cmd-list .c b{font-family:ui-monospace,Menlo,monospace;font-size:13px}.cmd-list .c span{display:block;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cmd-out{background:var(--code-bg);border-radius:8px;padding:12px 14px;font:12.5px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word;overflow:auto;max-height:60vh;margin:10px 0}
 .formrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
-.formrow input[type=text],.formrow input[type=search]{flex:1;min-width:180px;background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:7px 10px}
+.formrow input[type=text],.formrow input[type=password],.formrow input[type=search]{flex:1;min-width:180px;background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:7px 10px}
 .card{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:var(--surface);margin-bottom:12px}
 .card h3{margin:0 0 6px;font-size:14px}
 .grid3{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
