@@ -246,7 +246,7 @@ class InFlightInputListener:
 
     def _attach(self, footer: Any) -> None:
         """*footer* draws this prompt and passes the clicks on it on."""
-        footer.on_edit, footer.on_click, footer.frame = self._edit_queued, self._click, self._frame
+        footer.on_edit, footer.on_click, footer.on_drag, footer.frame = self._edit_queued, self._click, self._drag, self._frame
         self._footer = footer
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
@@ -403,6 +403,10 @@ class InFlightInputListener:
             key = self._ed.click(row, col)
         if key:
             self.handle_key(key)
+
+    def _drag(self, key: str) -> None:
+        with self._lock:
+            self._ed.drag(key)
 
     def _cycle_mode(self) -> None:
         self._ed.mode = prompt.cycle_mode(self._ed.mode, 1, prompt.locked_modes())

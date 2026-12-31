@@ -315,6 +315,8 @@ class Screen:
         self._drag: tuple[int, int] | None = None
         self._cut = 0                                  # rows a small window cut off the top of the bottom panel
         self._panel_press = 0                          # window row in the panel where the button went down (0: none)
+        self._panel_from: tuple[int, int] | None = None      # row and column of the prompt where it went down
+        self._panel_drag = False                       # ... and it has moved since
         self._picked: tuple[Any, float] = (None, 0.0)  # copied text stays marked for a moment: its span, until when
         self._clicks = (0.0, (-1, -1), 0)              # the last click on text that opens nothing: when, where, how many
         self._opened = False                           # a click has opened something: the help row is not needed any more
@@ -990,12 +992,27 @@ class Screen:
         row = ev.y - 1 - self._body_h + self._cut
         if ev.kind == "press":
             self._picked, self._panel_press = (None, 0.0), 0
+            self._panel_from, self._panel_drag = None, False
             if in_panel and self.panel is not None:
                 self._panel_press = ev.y
+                self._panel_from = (row, ev.x - 1) if self._is_prompt(self.panel) else None
             elif in_panel and self.footer:
                 owner = self.footer_owner                 # outside self.lock: the footer repaints under the output lock
                 if owner is not None and owner.click(row, ev.x - 1):
+                    self._panel_from = (row, ev.x - 1)
                     return None
+        elif self._panel_from is not None and (self._panel_drag or ev.kind == "drag"):
+            start, end, done = self._panel_from, (row, ev.x - 1), ev.kind == "release"
+            if end == start and not self._panel_drag:
+                return None
+            self._panel_drag = not done
+            if done:
+                self._panel_from, self._panel_press = None, 0
+            if self.panel is not None:
+                return f"{plat.SELECT_PREFIX}{start[0]}:{start[1]}:{end[0]}:{end[1]}:{int(done)}" if self._is_prompt(self.panel) else None
+            if self.footer and self.footer_owner is not None:
+                self.footer_owner.drag(start, end, done)
+            return None
         elif ev.kind == "release" and self._panel_press:
             same, self._panel_press = ev.y == self._panel_press, 0
             return f"{plat.CLICK_PREFIX}{row}:{ev.x - 1}" if same and self.panel is not None else None

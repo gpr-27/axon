@@ -63,6 +63,7 @@ PASTE_PREFIX = "paste:"
 MOUSE_PREFIX = "mouse:"
 CPR_PREFIX = "cpr:"
 CLICK_PREFIX = "click:"      # "click:<row>:<column>": a click in the bottom panel of the full-screen mode, from 0
+SELECT_PREFIX = "select:"    # "select:<row>:<column>:<row>:<column>:<0|1>": dragged over the prompt from there to there, 1 when let go
 # SGR mouse reporting (press/release + wheel, SGR-encoded coordinates). Only the idle prompt and
 # full-screen views turn it on, and always off again in a finally block (and atexit).
 ENABLE_MOUSE = "\033[?1000h\033[?1006h"

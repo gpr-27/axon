@@ -710,6 +710,8 @@ class EditorState:
     mid_list_open: bool = False  # Tab opened the list of commands for a /word partway through the prompt
     text_width: int = 0        # cells per row of the prompt text, as last laid out (0: not drawn yet)
     text_at: tuple[int, int, int, int] = (0, 0, 0, 0)     # where the text was drawn: rows, first of them, column, hidden '!'
+    marked: tuple[int, int] | None = None                 # text selected with the mouse: from, up to (indexes of buf)
+    clicks: tuple[float, int, int] = (0.0, -1, 0)         # the last click on the text: when, where, how many in a row
     popup_at: tuple[int, int, int] = (0, 0, 0)            # where the completion list was drawn: row, rows, first item
     emoji_enabled: bool = True
     spell: Any = None          # axon.ui.spellcheck.SpellChecker when spell checking is on
@@ -1110,17 +1112,58 @@ class EditorState:
     def click(self, row: int, col: int) -> str:
         """A click on that place of the drawn prompt: on the text the cursor goes there, on a completion the key that
         fills it in comes back."""
-        rows, first, left, hidden = self.text_at
         at, listed, top = self.popup_at
-        if 1 <= row <= rows:
-            cells = visual_cells(self.buf[hidden:], self.text_width)
-            line = [n for n, (r, _c) in enumerate(cells) if r == first + row - 1]
-            if line:
-                self.pos = hidden + max((n for n in line if cells[n][1] <= col - left), default=line[0])
+        self.marked = None
+        if 1 <= row <= self.text_at[0]:
+            self.pos = self._index_at(row, col)
+            now, (when, where, count) = time.monotonic(), self.clicks
+            count = count + 1 if now - when < 0.4 and abs(where - self.pos) <= 1 else 1
+            self.clicks = (now, self.pos, count)
+            if count > 1:                     # twice: the word, three times: the line
+                spans = (m.span() for m in re.finditer(r"[^\n]+" if count > 2 else r"[\w./~@:+-]+|[^\w\s]", self.buf))
+                self._mark(*next(((a, b) for a, b in spans if a <= self.pos < b or count > 2 and self.pos == b), (0, 0)))
+                self.copy_marked()
         elif at <= row < at + listed:
             self.popup_index, self.popup_moved = top + row - at, True
             return "tab"
         return ""
+
+    def _index_at(self, row: int, col: int) -> int:
+        """The place in the text that is drawn there; past an edge, the nearest one."""
+        rows, first, left, hidden = self.text_at
+        cells = visual_cells(self.buf[hidden:], self.text_width)
+        line = [n for n, (r, _c) in enumerate(cells) if r == first + max(1, min(row, rows)) - 1]
+        return hidden + max((n for n in line if cells[n][1] <= col - left), default=line[0] if line else 0)
+
+    def _mark(self, a: int, b: int) -> None:
+        """Select from *a* up to *b*; a chip is taken as a whole."""
+        for m in CHIP_RE.finditer(self.buf):
+            if m.start() < b and a < m.end():
+                a, b = min(a, m.start()), max(b, m.end())
+        self.marked = (a, b) if a < b else None
+        if self.marked:
+            self.pos = b
+
+    def drag(self, key: str) -> None:
+        """The mouse went over the prompt with the button down (platform.SELECT_PREFIX)."""
+        r1, c1, r2, c2, done = map(int, key.split(":")[1:])
+        if self.search is not None or not 1 <= r1 <= self.text_at[0]:
+            return
+        a, b = sorted((self._index_at(r1, c1), self._index_at(r2, c2)))
+        self._mark(a, min(len(self.buf), b + 1))
+        if done:
+            self.copy_marked()
+
+    def copy_marked(self) -> None:
+        from axon.ui import fullscreen
+        screen = fullscreen.active()                 # elsewhere the terminal itself selects
+        if self.marked is not None and screen is not None:
+            screen.copy(self.buf[slice(*self.marked)])
+
+    def _drop_marked(self, span: tuple[int, int]) -> None:
+        self._snapshot()
+        self.buf, self.pos = self.buf[:span[0]] + self.buf[span[1]:], span[0]
+        self._changed()
 
     def popup(self) -> Popup | None:
         if self.dismissed or self.search is not None:
@@ -1458,7 +1501,7 @@ def ghost_text(suggestion: str, width: int) -> str:
 
 
 def _selected_row(row: str, row_no: int, body: str, width: int, span: tuple[int, int], base: int) -> str:
-    """One prompt row with the part inside a vim visual selection in reverse video; '' when none of it is."""
+    """One prompt row with the selected part (with the mouse, or in vim's visual mode) in reverse video; '' when none of it is."""
     cells = visual_cells(body, width)
     cols = [cells[i][1] for i in range(max(0, span[0] - base), min(len(body), span[1] - base)) if cells[i][0] == row_no]
     if not cols:
@@ -1521,7 +1564,7 @@ def build_frame(st: EditorState, chrome: PromptChrome, size: tuple[int, int] | N
         for i, row in enumerate(shown):
             lead = prefix if (first + i) == 0 else " " * pw
             styled = (f"{GOLD}{row}{RST}" if bash else highlight_prompt_syntax(row, allow_prefix=(first + i) == 0))
-            span = st.vim.selection(st) if st.vim is not None else None
+            span = st.marked or (st.vim.selection(st) if st.vim is not None else None)
             if span is not None:
                 styled = _selected_row(row, first + i, body, text_w, span, 1 if bash else 0) or styled
             if st.spell is not None and not bash and st.search is None:
@@ -1790,6 +1833,15 @@ class PromptEditor:
             return self._search_key(translate("HistorySearch", key))
         if key == "resize":
             return None
+        if st.marked is not None:
+            if key == "ctrl-c":                       # it would clear the prompt: with a selection it copies, as everywhere
+                st.copy_marked()
+                return None
+            span, st.marked = st.marked, None
+            if key in ("backspace", "delete") or len(key) == 1 and key >= " " or key.startswith(plat.PASTE_PREFIX):
+                st._drop_marked(span)
+                if key in ("backspace", "delete"):
+                    return None
         if key.startswith(plat.PASTE_PREFIX):
             if st.vim is not None and st.vim.mode != "insert":
                 st.vim.begin_insert(st)
@@ -2384,6 +2436,10 @@ def read_input(
                     if _inbox_waiting():      # the web page asked for something: step aside, the draft comes back
                         _RESIZE_DRAFT = _resize_draft(st)
                         return finish("")
+                    continue
+                if key.startswith(plat.SELECT_PREFIX):
+                    st.drag(key)
+                    draw()
                     continue
                 if key.startswith(plat.CLICK_PREFIX):
                     row, col = map(int, key.split(":")[1:])

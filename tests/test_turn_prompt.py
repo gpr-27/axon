@@ -200,3 +200,63 @@ def test_a_sent_message_is_shown_in_full_and_wrapped_as_it_was_typed():
     assert len(rows) > 3 and all(display_width(r) <= 70 for r in rows)
     assert " ".join(" ".join(rows).replace("›", "").split()) == " ".join(text.split())
     assert len(prompt.format_user_prompt_banner(text, max_w=70, max_rows=3).splitlines()) == 3
+
+
+def _drawn(text: str, cols: int = 60) -> "prompt.EditorState":
+    st = prompt.EditorState(buf=text, pos=len(text))
+    prompt.build_frame(st, prompt.PromptChrome(), (cols, 30))
+    return st
+
+
+def test_the_mouse_selects_in_the_prompt_and_keys_act_on_it(monkeypatch):
+    from axon.ui import fullscreen
+    copied: list[str] = []
+    monkeypatch.setattr(fullscreen, "_SCREEN", N(copy=copied.append))
+    st = _drawn("read this file please")
+    ed, left = prompt.PromptEditor(st), st.text_at[2]
+    st.drag(f"{plat.SELECT_PREFIX}1:{left + 8}:1:{left + 5}:0")                       # to the left as well
+    assert st.buf[slice(*st.marked)] == "this" and copied == []
+    assert "\033[7mt" in "\n".join(prompt.build_frame(st, prompt.PromptChrome(), (60, 30))[0])
+    st.drag(f"{plat.SELECT_PREFIX}1:{left + 5}:1:{left + 8}:1")
+    assert copied == ["this"]
+    ed.handle("ctrl-c")
+    assert copied == ["this", "this"] and st.buf == "read this file please"            # copies, and does not clear the prompt
+    ed.handle("m")
+    ed.handle("y")
+    assert st.buf == "read my file please" and st.marked is None
+    prompt.build_frame(st, prompt.PromptChrome(), (60, 30))
+    st.click(1, left + 9)
+    st.click(1, left + 9)
+    assert copied[-1] == "file"
+    st.click(1, left + 9)
+    assert copied[-1] == "read my file please"
+    ed.handle("backspace")
+    assert st.buf == ""
+    st.undo and ed.handle("ctrl-_")
+    st.set_text("abc")
+    st.marked = (0, 2)
+    ed.handle("left")
+    assert st.marked is None and st.buf == "abc"                                      # moving on only lets go of it
+
+
+def test_a_selection_crosses_wrapped_rows_and_takes_a_chip_as_a_whole(monkeypatch):
+    from axon.ui import fullscreen
+    monkeypatch.setattr(fullscreen, "_SCREEN", None)
+    st = _drawn("word " * 30, 40)
+    left = st.text_at[2]
+    st.drag(f"{plat.SELECT_PREFIX}1:{left}:99:200:1")
+    assert st.marked == (0, len(st.buf))
+    st.drag(f"{plat.SELECT_PREFIX}0:3:1:9:1")                                         # begun on the rule: not on the text
+    st = _drawn("see [Image #1] now")
+    st.drag(f"{plat.SELECT_PREFIX}1:{left + 6}:1:{left + 7}:1")
+    assert st.buf[slice(*st.marked)] == "[Image #1]"
+
+
+def test_the_prompt_of_a_running_turn_can_be_selected_too(turn):
+    rows = turn.press("keep this").rows()
+    at = next(i for i, r in enumerate(rows) if "❯ keep this" in r)
+    x = rows[at].index("keep")
+    turn.footer.click(at, x)
+    turn.footer.drag((at, x), (at, x + 4), True)
+    turn.press("backspace")
+    assert turn.listener.draft() == "this"

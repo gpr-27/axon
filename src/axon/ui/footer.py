@@ -121,6 +121,7 @@ class PinnedFooter:
     # set by the listener that reads the keys: "edit" on a waiting message, a click on the prompt, the prompt drawn
     on_edit: Callable[[int], None] | None = None
     on_click: Callable[[int, int], None] | None = None
+    on_drag: Callable[[str], None] | None = None
     frame: Callable[[Any, list[str], tuple[int, int]], tuple[list[str], tuple[int, int]]] | None = None
 
     def click(self, row: int, col: int) -> bool:
@@ -138,6 +139,12 @@ class PinnedFooter:
             self.on_click(row - self._at, col)
         self.refresh()
         return True
+
+    def drag(self, start: tuple[int, int], end: tuple[int, int], done: bool) -> None:
+        """The mouse went from one place of the footer to another with the button down: it selects in the prompt."""
+        if self.on_drag is not None:
+            self.on_drag(f"{plat.SELECT_PREFIX}{start[0] - self._at}:{start[1]}:{end[0] - self._at}:{end[1]}:{int(done)}")
+            self.refresh()
 
     def _queue_rows(self, w: int) -> list[str]:
         """The messages that wait, as they were typed, and when they are read. What subagents and Axon itself sent is not
