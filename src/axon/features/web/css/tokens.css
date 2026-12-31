@@ -1,29 +1,29 @@
 
-/* The design's colours (web-design/DESIGN.md): neutral grays and one teal accent. Type and size settings stay with appearance.css. */
-:root,:root[data-theme=light]{
+/* The design's colours (web-design/DESIGN.md): neutral grays; teal means live, chosen or a link, and main buttons are ink. --edge is the soft border of boxes. Type and size settings stay with appearance.css. */
+:root,:root:not([data-theme=dark]){
   color-scheme:light;
-  --canvas:#EDEDED; --page:#FAFAFA; --raised:#F0F0F0; --raised2:#E3E3E3; --field:#FFFFFF; --float:#FFFFFF; --you:#EBEBEB;
-  --ink:#1A1A1A; --ink2:#555555; --line:#DADADA; --line2:#838383; --fibre:#BDBDBD;
+  --canvas:#F5F5F5; --page:#FFFFFF; --surface:#FFFFFF; --raised:#F4F4F4; --raised2:#E9E9E9; --field:#FFFFFF; --float:#FFFFFF; --you:#F2F2F2;
+  --ink:#141414; --ink2:#5A5A5A; --line:#E8E8E8; --line2:#868686; --fibre:#C4C4C4; --edge:#DBDBDB;
   --primary:#00705E; --on-primary:#FFFFFF; --primary-soft:#DCEDE9;
   --warn:#805000; --bad:#B01C39; --bad-soft:#F9E4E8;
-  --add:#00604F; --del:#A01631; --add-bg:#DCEFEA; --del-bg:#FAE3E7; --code-bg:#F1F1F1;
+  --add:#00604F; --del:#A01631; --add-bg:#DCEFEA; --del-bg:#FAE3E7; --code-bg:#F7F7F7;
 }
 :root[data-theme=dark]{
   color-scheme:dark;
-  --canvas:#0E0E0E; --page:#161616; --raised:#212121; --raised2:#2E2E2E; --field:#1D1D1D; --float:#242424; --you:#262626;
-  --ink:#EDEDED; --ink2:#ABABAB; --line:#303030; --line2:#7C7C7C; --fibre:#4A4A4A;
+  --canvas:#0B0B0B; --page:#131313; --surface:#131313; --raised:#1E1E1E; --raised2:#2A2A2A; --field:#191919; --float:#1F1F1F; --you:#232323;
+  --ink:#F0F0F0; --ink2:#A6A6A6; --line:#262626; --line2:#747474; --fibre:#454545; --edge:#353535;
   --primary:#4FD6BC; --on-primary:#06231E; --primary-soft:#16322D;
   --warn:#E5B45A; --bad:#FF8C97; --bad-soft:#391F23;
-  --add:#74DEC8; --del:#FFA0A9; --add-bg:#14302A; --del-bg:#3A2024; --code-bg:#1F1F1F;
+  --add:#74DEC8; --del:#FFA0A9; --add-bg:#14302A; --del-bg:#3A2024; --code-bg:#1A1A1A;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme]){
   color-scheme:dark;
-  --canvas:#0E0E0E; --page:#161616; --raised:#212121; --raised2:#2E2E2E; --field:#1D1D1D; --float:#242424; --you:#262626;
-  --ink:#EDEDED; --ink2:#ABABAB; --line:#303030; --line2:#7C7C7C; --fibre:#4A4A4A;
+  --canvas:#0B0B0B; --page:#131313; --surface:#131313; --raised:#1E1E1E; --raised2:#2A2A2A; --field:#191919; --float:#1F1F1F; --you:#232323;
+  --ink:#F0F0F0; --ink2:#A6A6A6; --line:#262626; --line2:#747474; --fibre:#454545; --edge:#353535;
   --primary:#4FD6BC; --on-primary:#06231E; --primary-soft:#16322D;
   --warn:#E5B45A; --bad:#FF8C97; --bad-soft:#391F23;
-  --add:#74DEC8; --del:#FFA0A9; --add-bg:#14302A; --del-bg:#3A2024; --code-bg:#1F1F1F;
+  --add:#74DEC8; --del:#FFA0A9; --add-bg:#14302A; --del-bg:#3A2024; --code-bg:#1A1A1A;
 }}
-:root[data-contrast=high]{--ink:#000;--ink2:#1F1F1F;--line:#767676;--line2:#000;--fibre:#767676}
-:root[data-contrast=high][data-theme=dark]{--page:#000;--canvas:#000;--ink:#FFF;--ink2:#E6E6E6;--line:#8A8A8A;--line2:#FFF;--fibre:#8A8A8A}
-@media (prefers-color-scheme:dark){:root[data-contrast=high]:not([data-theme]){--page:#000;--canvas:#000;--ink:#FFF;--ink2:#E6E6E6;--line:#8A8A8A;--line2:#FFF;--fibre:#8A8A8A}}
+:root[data-contrast=high]{--ink:#000;--ink2:#1F1F1F;--line:#767676;--line2:#000;--fibre:#767676;--edge:#000}
+:root[data-contrast=high][data-theme=dark]{--page:#000;--canvas:#000;--ink:#FFF;--ink2:#E6E6E6;--line:#8A8A8A;--line2:#FFF;--fibre:#8A8A8A;--edge:#FFF}
+@media (prefers-color-scheme:dark){:root[data-contrast=high]:not([data-theme]){--page:#000;--canvas:#000;--ink:#FFF;--ink2:#E6E6E6;--line:#8A8A8A;--line2:#FFF;--fibre:#8A8A8A;--edge:#FFF}}

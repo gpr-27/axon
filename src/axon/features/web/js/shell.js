@@ -5,10 +5,10 @@ const AX = { rows: [], find: '', away: false, list: null, t: 0, full: 0, panel: 
 function axSide(logo) {
   AX.list = h('div', { class: 'ax-list' });
   const search = h('input', { type: 'search', class: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats', oninput: () => { AX.find = search.value.trim().toLowerCase(); axDrawChats(); } });
-  const links = NAV.filter(navOpen).filter(([id]) => id !== 'chat').map(([id, label]) => h('a', { href: '#/' + id, 'data-nav': id }, label));
+  const links = NAV.filter(navOpen).filter(([id]) => id !== 'chat').map(([id, label]) => h('a', { href: '#/' + id, 'data-nav': id }, svgIcon(ICONS[id]), label));
   setTimeout(axChats, 0); setInterval(() => { if (!document.hidden) axChats(); }, 5000);
   return h('nav', { 'aria-label': 'Chats', class: 'side-nav ax-side' },
-    h('div', { class: 'ax-brand' }, logo, h('b', null, 'Axon'), h('button', { class: 'btn', type: 'button', onclick: async () => { try { const st = await api('/api/chat/new', {}); location.hash = '#/chat/' + encodeURIComponent(st.session); } catch (e) { toast(e.message); } } }, 'New chat')),
+    h('div', { class: 'ax-brand' }, logo, h('b', null, 'Axon'), h('button', { class: 'btn', type: 'button', onclick: async () => { try { const st = await api('/api/chat/new', {}); location.hash = '#/chat/' + encodeURIComponent(st.session); } catch (e) { toast(e.message); } } }, wbIco('plus'), 'New chat')),
     search, AX.list, h('div', { class: 'ax-foot' }, ...links),
     h('a', { class: 'ax-tochats', href: '#/chats' }, '\u2039 Chats'), h('div', { class: 'ax-sects', id: 'ax-sects' }));
 }
@@ -80,7 +80,13 @@ function axSideMark() {
 }
 function axViews() {
   const tab = (view, label, cls) => h('a', { href: '#/chat', 'data-view': view, class: cls || '', onclick: (e) => {
-    e.preventDefault(); const id = axChatId(); if (!id) { toast('Send a first message, then this view has something to show.'); return; }
+    e.preventDefault(); const id = axChatId();
+    if (!id) {      // a new chat: the project's files and changes are there already
+      if (!view) { wbCloseAll(); location.hash = '#/chat'; }
+      else if (view !== 'files' && view !== 'changes') { toast('Send a first message, then this view has something to show.'); return; }
+      else { wbToggle(view); AX.panel = wbIsOpen(view) ? view : ''; }
+      axSideMark(); return;
+    }
     const off = AX.panel === view && innerWidth > 759;
     location.hash = '#/chat/' + encodeURIComponent(id) + (view && !off ? '/' + view : '');
   } }, label);

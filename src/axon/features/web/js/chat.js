@@ -149,7 +149,7 @@ async function viewChat(sid) {
 function emptyChat(C) {
   if (typeof welcomeEmptyChat === 'function') return welcomeEmptyChat(C);
   const ws = state.ws || {};
-  return h('div', { class: 'empty-chat' }, h('h2', null, 'Ask Axon about ' + (ws.name || 'this project')),
+  return h('div', { class: 'empty-chat' }, h('h2', null, 'What should we do in ' + (ws.name || 'this project') + '?'),
     h('p', null, 'Axon works in ', h('b', null, ws.workspace || ''), '. It can read and change files here and run commands, asking you first.'),
     h('div', { class: 'hints' }, h('div', null, h('span', { class: 'kbd' }, '/'), ' commands  ', h('span', { class: 'kbd' }, '@'), ' files  ', h('span', { class: 'kbd' }, '!'), ' shell command'),
       h('div', null, 'Drop or paste files and images into the box. A large paste becomes an attachment.'),
@@ -1223,7 +1223,7 @@ function buildComposer(C) {
       const r = await api('/api/provider/ready?session=' + encodeURIComponent(C.sid)); banner.hidden = r.ready;
       // a new chat has no state of its own: its footer follows the model chosen in Settings
       if (!C.st && r.current && r.current.model) { for (const o of [state.info, UI.status]) if (o) o.model = r.current.model; wbFooterDraw(C); }
-      if (!r.ready) banner.replaceChildren(h('b', null, 'Chat is not set up yet. '), r.reason + ' ', h('a', { class: 'btn primary', href: '#/settings/providers' }, 'Open Providers'));
+      if (!r.ready) banner.replaceChildren(h('span', null, h('b', null, 'Chat is not set up yet. '), r.reason), h('a', { class: 'btn primary', href: '#/settings/providers' }, 'Open Providers'));
     } catch (e) { /* the status pill shows connection problems */ }
   };
   C.checkReady = checkReady; checkReady();

@@ -55,8 +55,8 @@ function fillChatBox(text) {
 // ----- the empty chat: starter prompts picked from the real project -----
 function welcomeEmptyChat(C) {
   const ws = state.ws || {}; const row = h('div', { class: 'starters', role: 'group', 'aria-label': 'Ways to start' });
-  const el = h('div', { class: 'empty-chat' }, h('h2', null, 'Ask Axon about ' + (ws.name || 'this project')),
-    h('p', null, 'Pick a start, or type your own below.'), row);
+  const el = h('div', { class: 'empty-chat' }, h('h2', null, 'What should we do in ' + (ws.name || 'this project') + '?'),
+    h('p', null, 'Describe a task in your own words, or pick a start.'), row);
   api('/api/project/starters').then((d) => {
     row.replaceChildren(...d.prompts.map(p => h('button', { type: 'button', title: p.prompt, onclick: () => { const ta = C.ta; if (!ta) return; ta.value = p.prompt; ta.dispatchEvent(new Event('input')); ta.focus(); ta.setSelectionRange(p.prompt.length, p.prompt.length); } }, p.label)));
   }).catch(() => { /* the box still works without suggestions */ });

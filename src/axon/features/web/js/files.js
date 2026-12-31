@@ -82,7 +82,7 @@ function treeSelection(path) {
 function treeNode(r) {
   const e = r.e;
   const node = h('button', { class: 'node ' + e.type + (e.ignored ? ' ign' : '') + (e.path === TREE.sel ? ' sel' : '') + (TREE.multi.has(e.path) ? ' msel' : ''), type: 'button', style: '--d:' + r.depth, title: e.path + '  (drag into the chat, right-click for more, A adds it to the chat)', 'data-path': e.path, draggable: 'true' },
-    h('span', { class: 'ar' }, e.type === 'dir' ? (TREE.open.has(e.path) ? '▾' : '▸') : ''), h('span', { class: 'nm' }, e.name), r.flat && e.path.includes('/') ? h('span', { class: 'fp-dir' }, e.path.slice(0, e.path.lastIndexOf('/'))) : null, h('span', { class: 'g', title: GIT_LABEL[e.git] || '' }, e.git === 'U' ? '?' : e.git || ''));
+    h('span', { class: 'ar' + (TREE.open.has(e.path) ? ' open' : '') }, e.type === 'dir' ? wbIco('chev') : ''), h('span', { class: 'nm' }, e.name), r.flat && e.path.includes('/') ? h('span', { class: 'fp-dir' }, e.path.slice(0, e.path.lastIndexOf('/'))) : null, h('span', { class: 'g', title: GIT_LABEL[e.git] || '' }, e.git === 'U' ? '?' : e.git || ''));
   node.addEventListener('dragstart', (ev) => axSetDrag(ev, treeSelection(e.path)));
   node.addEventListener('click', async (ev) => {
     if (ev.metaKey || ev.ctrlKey) {

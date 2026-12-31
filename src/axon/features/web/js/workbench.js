@@ -35,6 +35,7 @@ function wbRefreshFiles() { const n = WB.nodes.files; if (n && n.P && n.P.refres
 function wbIsOpen(id) { return WB.narrow.includes(id) || WB.wide.includes(id); }
 function wbOpen(id) {
   const d = WB_DEF[id]; if (!d) return; if (wbIsOpen(id)) { wbRender(); return; }
+  if (innerWidth <= 900) wbCloseAll();                 // one at a time: a small screen has no room for two
   const col = d.kind === 'wide' ? WB.wide : WB.narrow; col.push(id); wbRender(); wbSave(); if (innerWidth <= 900) document.body.classList.add('drawer-wb');
   wbKeepChatRoom(id);
 }

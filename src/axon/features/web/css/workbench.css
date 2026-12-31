@@ -143,7 +143,7 @@ button.rrow:hover,a.rrow:hover{color:var(--ink);background:var(--raised);box-sha
 .fp-list{flex:1;overflow:auto;padding:0 6px 10px}
 .fp-row{display:flex;align-items:center;gap:4px;height:28px;border-radius:6px;cursor:pointer;font-size:13.5px;color:var(--ink);padding-right:10px;white-space:nowrap}
 .fp-row:hover,.fp-row:focus-visible{background:var(--raised)}
-.fp-chev{width:16px;flex:none;display:grid;place-items:center;color:var(--muted)}.fp-chev .ico{width:12px;height:12px;transition:none}.fp-chev.open .ico{transform:rotate(90deg)}
+.fp-chev{width:16px;flex:none;display:grid;place-items:center;color:var(--muted)}.fp-chev .ico{width:16px;height:16px;transition:none}.fp-chev.open .ico{transform:rotate(90deg)}
 .fp-name{overflow:hidden;text-overflow:ellipsis}.fp-dir{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;margin-left:6px;flex:1;direction:rtl;text-align:left}
 .fp-row.g-new .fp-name{color:var(--ok)}.fp-row.g-mod .fp-name{color:var(--warn)}.fp-row.g-del .fp-name{color:var(--bad);text-decoration:line-through}
 .gdot{width:7px;height:7px;border-radius:50%;margin-left:auto;flex:none}.gdot.g-new{background:var(--ok)}.gdot.g-mod{background:var(--warn)}.gdot.g-del{background:var(--bad)}

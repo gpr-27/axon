@@ -742,3 +742,15 @@ def test_phone_anywhere_uses_the_tailnet_or_says_what_to_turn_on(monkeypatch, ca
     dash_phone_cmd.run(None, lambda: None, "anywhere")
     assert asked == ["100.101.102.103"] and dash_phone.lan_address() == "192.168.1.20"
     assert "Tailscale" in dash_phone.about_network("100.101.102.103")["network"]
+
+
+def test_the_page_makes_a_code_for_any_network_and_goes_back(srv, monkeypatch):
+    monkeypatch.setattr(dash_phone, "tailnet_address", lambda: None)
+    st, out = here(srv, "POST", "/api/phone", {"action": "pair", "network": "any"})
+    assert st == 409 and "Tailscale" in out["error"] and not srv.phone.active
+    monkeypatch.setattr(dash_phone, "tailnet_address", lambda: "127.0.0.1")
+    monkeypatch.setattr(dash_phone, "lan_address", lambda: "127.0.0.1")
+    st, out = here(srv, "POST", "/api/phone", {"action": "pair", "network": "any"})
+    assert st == 200 and out["link"] and srv.phone._chosen
+    assert here(srv, "POST", "/api/phone", {"action": "pair", "network": "here"})[0] == 200
+    assert srv.phone.active and not srv.phone._chosen                      # it follows this computer's own network again

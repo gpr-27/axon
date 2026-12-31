@@ -27,8 +27,10 @@
 .ax-more:hover{background:var(--raised2);color:var(--ink)}
 .ax-more svg{width:16px;height:16px}
 @media (pointer:coarse){.ax-side{--ax-hit:44px}}
-.ax-foot{display:flex;flex-wrap:wrap;gap:0 2px;border-top:1px solid var(--line);padding-top:6px}
-.ide .side-nav.ax-side .ax-foot a{font-size:13px;color:var(--ink2)}
+.ax-foot{display:flex;flex-direction:column;flex:none;gap:1px;border-top:1px solid var(--line);padding-top:6px}
+.ide .side-nav.ax-side .ax-foot a{color:var(--ink2)}.ide .side-nav.ax-side .ax-foot a:is(:hover,[aria-current=page]){color:var(--ink)}
+.ide .side-nav.ax-side .ax-foot .ico{width:17px;height:17px}
+@media (max-height:760px),(max-width:759px){.ax-foot{display:grid;grid-template-columns:1fr 1fr}}      /* the chats keep the room */
 .ax-tabs{display:flex;gap:2px}
 .ax-tabs a{display:flex;align-items:center;min-height:32px;padding:0 10px;border-radius:8px;color:var(--ink2);text-decoration:none;font-weight:500;white-space:nowrap}
 .ax-tabs a:hover{background:var(--raised)}
@@ -66,6 +68,14 @@
  .top .ax-tabs{grid-column:1/-1;grid-row:2;gap:0}
  .ax-tabs a{flex:1;justify-content:center;min-height:44px;border-radius:0;border-bottom:3px solid transparent}
  .ax-tabs a.ax-narrow{display:flex}
+ /* a panel opens under the title and the tabs, so the next view is one tap away */
+ .ide>.top{grid-template-rows:44px 44px}
+ html{--wbtop:calc(88px + var(--lost,env(safe-area-inset-top)))}
+ body.ax-page .ax-tabs{display:none}
+ html.kb-open,html:has(body:is(.ax-settings,.ax-page)){--wbtop:calc(44px + var(--lost,env(safe-area-inset-top)))}
+ html:has(body.ax-chats){--wbtop:var(--lost,0px)}
+ html.kb-open .ide>.top,body:is(.ax-settings,.ax-page) .ide>.top{grid-template-rows:44px}
+ html .wpanel.has{top:var(--wbtop);height:calc(var(--vvh,100dvh) - var(--wbtop));padding-top:0}
  .ax-tabs a[aria-current=page]{background:none;border-color:var(--primary)}
  html.kb-open .ax-tabs{display:none}
  .ax-dock .acts .btn{flex:1}

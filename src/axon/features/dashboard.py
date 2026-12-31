@@ -2056,8 +2056,14 @@ class _Handler(BaseHTTPRequestHandler):
         elif action == "revoke_all":
             ph.revoke_all()
         elif action == "pair":
+            from axon.features.dash_phone import tailnet_address
+            ip, net = str(body.get("ip") or "") or None, body.get("network")
+            if net == "any" and (ip := tailnet_address()) is None:
+                raise DashError("Tailscale is off or not installed on this computer.", 409)
+            if net == "here" and ph.active:
+                ph.stop()                             # else an address chosen before stays
             try:
-                ph.start(str(body.get("ip") or "") or None)
+                ph.start(ip)
             except OSError as e:
                 raise DashError(str(e)) from None
             link = ph.pairing_url()

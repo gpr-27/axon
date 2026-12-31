@@ -255,7 +255,7 @@ out.calls = calls; out.prevented = [e1.defaultPrevented, e2.defaultPrevented];
 
 def test_tree_rows_are_draggable_with_a_custom_type_and_plain_text():
     r = _run(r"""
-const GIT_LABEL = {}; function treePaint() { out.painted = (out.painted || 0) + 1; }
+const wbIco = () => ''; const GIT_LABEL = {}; function treePaint() { out.painted = (out.painted || 0) + 1; }
 function togglePanel() {} function treeFlatten() { return TREE.rows; } async function treeLoad() {}
 const TREE = { open: new Set(), sel: '', rows: [], multi: new Set(), anchor: '', cache: {} };
 const mkRow = (path, type) => ({ depth: 0, e: { path, name: path.split('/').pop(), type } });

@@ -263,8 +263,8 @@ a.plink{color:var(--info);text-decoration:underline dotted;text-underline-offset
 .tabstrip::-webkit-scrollbar{height:6px}.tabstrip::-webkit-scrollbar-thumb{background:var(--line);border-radius:3px}
 .authlost{max-width:56ch;margin:14vh auto;padding:0 24px}.authlost h1{margin-bottom:10px}.authlost code{background:var(--code-bg);padding:1px 6px;border-radius:3px}
 .provider summary .gbadge{margin-left:8px}
-.provider-banner{margin:0 0 8px}
-.provider-banner .btn{margin-left:8px}
+.provider-banner{display:flex;align-items:center;gap:12px;margin:0 0 8px}
+.provider-banner span{flex:1;min-width:0}.provider-banner .btn{flex:none}
 
 /* file viewer (dash_js_files.py) */
 [hidden]{display:none!important}

@@ -206,6 +206,8 @@ const ROWS = () => [...document.querySelectorAll('.feed .shead, .feed .sline, .f
       else if (cmd === 'trace') { await page.evaluate((v) => { localStorage.setItem('axon-trace2', v); }, arg); await page.reload(); await settle(); out = true; }
       else if (cmd === 'eval') out = await page.evaluate(arg);
       else if (cmd === 'offline') { await page.context().setOffline(arg === '1'); await page.waitForTimeout(400); out = true; }
+      else if (cmd === 'size') { const [w, h] = arg.split(' ').map(Number); await page.setViewportSize({ width: w, height: h }); await page.waitForTimeout(300); out = true; }
+      else if (cmd === 'go') { await page.evaluate((h) => { location.hash = h; }, arg); await page.waitForTimeout(900); out = true; }
       else if (cmd === 'shot') { await page.screenshot({ path: arg }); out = true; }
       else if (cmd === 'errors') out = errors.splice(0);
       else if (cmd === 'quit') break;
@@ -392,3 +394,15 @@ def test_a_single_subagent_gets_a_lane_too_and_keeps_its_steps_after_a_reload(li
     again = page.wait_rows("fo-lane")
     assert _lanes(again) == lanes, "after a reload the subagent's steps are gone:\n" + "\n".join(again)
 
+
+
+def test_on_a_phone_a_view_opens_under_the_tabs_and_a_page_is_never_behind_one(live, page):
+    page.cmd("size 390 844")
+    page.cmd("go #/files")
+    box = "eval (() => { const t = document.querySelector('.ax-tabs').getBoundingClientRect(), w = document.querySelector('.wpanel.has'); return w && getComputedStyle(w).display !== 'none' ? [Math.round(t.bottom), Math.round(w.getBoundingClientRect().top)] : null; })()"
+    tabs, panel = page.cmd(box)
+    assert 0 < tabs <= panel <= tabs + 2
+    page.cmd("go #/usage")
+    assert page.cmd(box) is None
+    assert page.cmd("eval [...document.querySelectorAll('h1')].some(e => e.offsetParent && e.textContent.startsWith('Usage'))") is True
+    assert page.cmd("errors") == []

@@ -26,7 +26,7 @@ def test_menus_and_modals_become_bottom_sheets_with_safe_area():
 
 def test_assets_include_the_mobile_layer_last():
     css, _ = w.asset("app.css")
-    frame = web_file("css/tokens.css") + web_file("css/shell.css")            # the design's colours and frame come after
+    frame = web_file("css/tokens.css") + web_file("css/shell.css") + web_file("css/look.css")      # the design's colours, frame and look come after
     assert css.rstrip().endswith((MOBILE_CSS + frame).rstrip())
     assert not re.search(r"(input|textarea|select)\b[^{}]*\{[^}]*font", frame)       # they leave the 16px form controls alone
     js, _ = w.asset("app.js")

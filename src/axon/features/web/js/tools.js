@@ -260,11 +260,14 @@ function openHash(hash, activate) {
     if (!phoneMay('control') && ['terminal', 'shell', 'commands', 'memory', 'extensions'].includes(name)) { toast(PHONE_ONLY_HERE); if (!UI.active) return viewChat(''); return; }
     document.body.classList.toggle('ax-chats', name === 'chats' || (name === 'settings' && !rest));   // under 760px the list is a screen of its own
     document.body.classList.toggle('ax-settings', name === 'settings'); document.querySelector('.top .ax-back')?.setAttribute('href', name === 'settings' ? '#/settings' : '#/chats');
+    document.body.classList.toggle('ax-page', !['chat', 'chats', 'settings'].includes(name) && (!!rest || !['files', 'terminal', 'shell', 'tasks'].includes(name)));      // on a phone the chat's tabs are not over a page
     axChats();
     if (name !== 'chat' && name !== 'chats') for (const id of ['agents', 'context']) if (wbIsOpen(id)) wbClose(id);   // they belong to a chat
+    if (innerWidth <= 900 && name !== 'chat' && (rest || !['files', 'terminal', 'shell', 'tasks'].includes(name))) wbCloseAll();      // there a panel covers the page that was asked for
+    if (name === 'tasks') { wbOpen('tasks'); if (!UI.active) return viewChat(''); return; }
     if (name === 'chats') { if (!UI.active) return viewChat(''); return; }
     if (name === 'chat') return axOpenChat(restParts.map(decodeURIComponent));
-    if (name === 'files') { if (rest) return viewFile(rest); wbOpen('files'); if (!UI.active) return viewChat(''); return; }
+    if (name === 'files') { if (rest) return viewFile(rest); wbOpen('files'); AX.panel = 'files'; axSideMark(); if (!UI.active) return viewChat(''); return; }
     if (name === 'shell' || (name === 'terminal' && !rest)) { wbOpen('terminal'); if (!UI.active) return viewChat(''); return; }   // old links: the Terminal panel
     if (name === 'terminal') return viewTerminal(rest);
     if (name === 'insights') return viewInsights(rest);

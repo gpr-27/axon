@@ -73,7 +73,7 @@
       n.setAttribute('role', 'treeitem'); const p = n.dataset.path || ''; n.setAttribute('aria-level', String(p.split('/').filter(Boolean).length || 1));
       const nm = n.querySelector('.nm'); if (nm) n.setAttribute('aria-label', nm.textContent); const ar = n.querySelector('.ar'); if (ar) ar.setAttribute('aria-hidden', 'true');
     });
-    document.querySelectorAll('.vwin .node.dir').forEach((n) => { const ar = n.querySelector('.ar'); n.setAttribute('aria-expanded', String(!!ar && /▾|▼|v/.test(ar.textContent) || n.classList.contains('open'))); });
+    document.querySelectorAll('.vwin .node.dir').forEach((n) => { const ar = n.querySelector('.ar'); n.setAttribute('aria-expanded', String(!!ar && ar.classList.contains('open'))); });
     const nodes = [...document.querySelectorAll('.vwin .node')];
     if (nodes.length && !nodes.some(n => n.tabIndex === 0 && n.getAttribute('tabindex') === '0')) nodes.forEach((n, i) => n.setAttribute('tabindex', i === 0 ? '0' : '-1'));
     document.querySelectorAll('.vwin .node').forEach((n) => { if (!n.hasAttribute('tabindex')) n.setAttribute('tabindex', '-1'); });

@@ -1,0 +1,116 @@
+
+/* The look, served last: quiet neutral surfaces, soft edges, ink for actions. Colour is kept for what is live, chosen or a link. */
+:root{--r-s:8px;--r-m:12px;--r-l:16px;--lift:0 1px 2px rgb(0 0 0/.05);--rise:0 1px 2px rgb(0 0 0/.04),0 10px 30px -6px rgb(0 0 0/.10);--over:0 2px 6px rgb(0 0 0/.06),0 24px 64px -12px rgb(0 0 0/.24)}
+:root[data-theme=dark]{--lift:0 1px 2px rgb(0 0 0/.4);--rise:0 1px 2px rgb(0 0 0/.4),0 12px 32px -6px rgb(0 0 0/.5);--over:0 2px 6px rgb(0 0 0/.4),0 24px 64px -12px rgb(0 0 0/.8)}
+@media (prefers-color-scheme:dark){:root:not([data-theme]){--lift:0 1px 2px rgb(0 0 0/.4);--rise:0 1px 2px rgb(0 0 0/.4),0 12px 32px -6px rgb(0 0 0/.5);--over:0 2px 6px rgb(0 0 0/.4),0 24px 64px -12px rgb(0 0 0/.8)}}
+
+/* controls */
+html .btn{border-radius:10px;border:1px solid var(--edge);background:var(--field);box-shadow:var(--lift);color:var(--ink)}
+html .btn:hover:not([disabled]){background:var(--raised);border-color:var(--edge)}
+html .btn.primary{background:var(--ink);border-color:var(--ink);color:var(--page)}
+html .btn.primary:hover:not([disabled]){background:color-mix(in srgb,var(--ink) 86%,var(--page));border-color:transparent;filter:none}
+html .btn.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 36%,var(--edge))}
+html .btn:active:not([disabled]){transform:translateY(.5px)}
+html :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]),select,.search,.cmd-search,.fp-find,.pane textarea,.modal textarea):not(.fp-q,.composer textarea){border-color:var(--edge);border-radius:10px;background-color:var(--field)}
+html :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]),select,.search,.cmd-search,.pane textarea,.modal textarea):focus:not(.fp-q,.composer textarea),html .fp-find:focus-within{border-color:var(--ink2);box-shadow:0 0 0 3px color-mix(in srgb,var(--ink) 8%,transparent)}
+html .seg{background:var(--raised);border-radius:10px;padding:3px}
+html .seg button{border-radius:8px}
+html .seg button[aria-pressed=true]{background:var(--field);box-shadow:0 0 0 1px var(--edge),var(--lift);font-weight:500}
+html .tabs{border-bottom:1px solid var(--line)}
+
+/* frame */
+.ide>.side-nav.ax-side{border-right:0;padding:0 10px 10px;gap:6px}
+.ax-brand{flex:none;flex-wrap:wrap;padding:10px 0 0;gap:10px 8px}
+.ax-brand>:first-child{margin-left:6px;display:grid}
+.ax-brand>b{font-size:15px;letter-spacing:-.01em}
+html .ax-brand>.btn{flex:1 0 100%;margin:0;display:flex;align-items:center;gap:9px;min-height:var(--ax-hit,36px);padding:0 11px;font-size:14px}
+.ax-brand>.btn .ico{width:16px;height:16px}
+.ide .side-nav.ax-side>.ws-chip{font-size:13px;color:var(--ink2);justify-content:space-between}
+.ide .side-nav.ax-side>.ws-chip::after{content:"";position:static;flex:none;width:6px;height:6px;margin:-3px 4px 0 0;border:solid var(--ink2);border-width:0 1.5px 1.5px 0;border-radius:0;background:none;box-shadow:none;transform:rotate(45deg)}
+.ide .side-nav.ax-side a{border-radius:9px}
+.ide .side-nav.ax-side a:hover{background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.ide .side-nav.ax-side a[aria-current=page]{background:var(--page);box-shadow:0 0 0 1px var(--line),var(--lift);font-weight:500;color:var(--ink)}
+.ide .side-nav.ax-side a[aria-current=page] .ico{color:var(--ink)}
+.ax-list{padding:1px;margin:0 -1px}
+.ax-foot{padding-top:8px}
+html :is(.center,.rwrap>.rpanel,.wp){border-radius:var(--r-l);box-shadow:0 0 0 1px var(--line),var(--lift)}
+@media (min-width:760px){
+ .ax-tabs{gap:4px}
+ .ide .ax-tabs a{padding:0 12px;border:0;font-size:13px}
+ .ide .ax-tabs a:hover{background:color-mix(in srgb,var(--ink) 5%,transparent)}
+ .ide .ax-tabs a[aria-current=page]{background:var(--page);box-shadow:0 0 0 1px var(--line),var(--lift);font-weight:500}
+ /* one line for a chat: its name, and when. A chat that works or waits says so under its name. */
+ .ide .side-nav.ax-side a.ax-chat:not(:has(small:is(.wait,.run))){flex-direction:row;align-items:baseline;gap:8px}
+ .ax-chat b{flex:1;min-width:0;font-weight:400}.ax-chat[aria-current=page] b{font-weight:500}
+ .ax-chat small{flex:none;font-size:12px}
+ .ax-item{position:relative}
+ .ax-item .ax-more{opacity:0;width:0;min-width:0;overflow:hidden;transition:opacity .12s}
+ .ax-item:is(:hover,:focus-within) .ax-more,.ax-more[aria-expanded=true]{opacity:1;width:28px}
+}
+@media (min-width:760px) and (hover:none){.ax-item .ax-more{opacity:1;width:var(--ax-hit,44px)}}
+
+/* message box */
+html .composer-wrap>.composer{border:1px solid var(--edge);border-radius:20px;background:var(--field);box-shadow:var(--rise);padding:14px 12px 10px 16px}
+html .composer-wrap>.composer:focus-within{border-color:color-mix(in srgb,var(--ink) 20%,var(--edge));box-shadow:var(--rise)}
+html .cbar #send-btn{border-radius:12px;padding:4px 14px}
+.entry.u .md{border-radius:18px}
+
+/* a new chat: greeting, box and starts together in the middle */
+.empty-chat h2{letter-spacing:-.026em}
+@media (min-width:760px) and (min-height:560px){
+ .chat-main:has(>.feed>.empty-chat){justify-content:center;padding-bottom:9vh}
+ .chat-main>.feed:has(>.empty-chat),.chat-main>.feed>.empty-chat{display:contents}
+ .chat-main:has(>.feed>.empty-chat)>.composer-wrap{order:3}
+ .chat-main>.feed>.empty-chat>h2{order:1;margin:0 28px 6px;text-align:center}
+ .chat-main>.feed>.empty-chat>p{order:2;margin:0 28px 26px;text-align:center}
+ .chat-main>.feed>.empty-chat>.starters{order:4;flex-direction:row;flex-wrap:wrap;justify-content:center;gap:8px;margin:4px auto 0;padding:0 28px;max-width:var(--measure-chat)}
+ .empty-chat>.starters::before,.empty-chat>.starters button::before{content:none}
+ .empty-chat>.starters button{width:auto;min-height:34px;padding:0 14px;border:1px solid var(--edge);border-radius:17px;font-size:13px;color:var(--ink2);background:var(--field)}
+ .empty-chat>.starters button:is(:hover,:focus-visible){color:var(--ink);background:var(--raised)}
+}
+
+/* side panels */
+.rs>.rh,.wp-title{letter-spacing:-.005em}
+html .rrow{border-radius:var(--r-s)}
+html .wp-head{min-height:48px;padding-inline:16px 10px}
+
+/* pages */
+.pane .head h1,.pane>h1{font-size:28px;letter-spacing:-.024em}
+.pane h2{letter-spacing:-.01em}
+html .pane :is(th){font-weight:500;color:var(--ink2)}
+
+html .ci-btn{border:1px solid var(--edge);border-radius:10px;background:var(--field);color:var(--ink);box-shadow:var(--lift)}
+.fp-bar{gap:6px}
+/* a page has the whole width; what the chat is doing belongs beside the chat */
+@media (min-width:901px){
+ body:is(.ax-page,.ax-settings) .ide-body:not(:has(.wpanel.has)){grid-template-columns:minmax(0,1fr)}
+ body:is(.ax-page,.ax-settings) .ide-body:not(:has(.wpanel.has))>.center{grid-column:1}
+ body:is(.ax-page,.ax-settings) .ide-body:not(:has(.wpanel.has))>:is(.rz-r,.rwrap){display:none}
+ body:is(.ax-page,.ax-settings) .pane:not(.wide){padding-inline:max(40px,calc((100% - 960px)/2))}
+}
+
+/* what lies over the page */
+html .scrim{background:rgb(0 0 0/.34);backdrop-filter:blur(3px)}
+html .modal{border:0;border-radius:20px;background:var(--float);box-shadow:0 0 0 1px var(--line),var(--over)}
+html :is(.wbmenu,.tab-pop,.ctxmenu,.mg-pop,.helppop){border:0;border-radius:14px;background:var(--float);box-shadow:0 0 0 1px var(--edge),var(--over);padding:6px}
+html :is(.wbmenu,.tab-pop,.ctxmenu,.mg-pop) button{border-radius:9px}
+html .approve{border-radius:var(--r-l)}
+html .notice{border-radius:var(--r-m)}
+
+/* a narrow window beside the chat list: a panel covers the chat, not the list and the tabs */
+@media (min-width:760px) and (max-width:900px){html .wpanel.has{inset:48px 0 0 220px;width:auto;height:auto;padding:0 8px 8px 0;background:var(--canvas)}}
+
+@media (max-width:759px){
+ .ide>.top{background:var(--page);border-bottom:1px solid var(--line)}
+ .ide .ax-tabs a{font-size:13px;border-bottom-width:2px}
+ .ide .ax-tabs a[aria-current=page]{border-color:var(--ink)}
+ html .ide :is(.center,.wp){border-radius:0;box-shadow:none}
+ html .composer-wrap>.composer{border-radius:22px;padding:8px 10px 6px 14px}
+ .ide .side-nav.ax-side .ax-sects a[aria-current=page]{box-shadow:none}
+ .ide .side-nav.ax-side .ax-foot{gap:8px;padding-top:12px}
+ .ide .side-nav.ax-side .ax-foot a{min-height:48px;padding:0 14px;border:1px solid var(--line);border-radius:var(--r-m);color:var(--ink)}
+ .ide .side-nav.ax-side .ax-foot a:last-child:nth-child(odd){grid-column:1/-1}
+ html .scrim:not(.top2) .modal{border-radius:22px 22px 0 0}
+ html :is(.wbmenu,.tab-pop,.ctxmenu,.mg-pop){border-radius:22px 22px 0 0!important}
+}
+@media (prefers-reduced-motion:reduce){html .btn:active{transform:none}}
