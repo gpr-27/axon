@@ -1,11 +1,12 @@
 """
-WebSearch: web search with no API key required (DuckDuckGo HTML, then DuckDuckGo Lite).
-If BRAVE_API_KEY (or BRAVE_SEARCH_API_KEY) is set, the Brave Search API is tried first.
+WebSearch: web search with no API key required (DuckDuckGo HTML, then DuckDuckGo Lite). A question for
+news asks the Google News feed first. When all of them fail and a Gemini key is saved, Google Search answers through it. If BRAVE_API_KEY (or BRAVE_SEARCH_API_KEY) is set, the Brave Search API is tried first.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, ClassVar
 from urllib.parse import parse_qs, urlparse
@@ -100,6 +101,56 @@ def search_ddg_lite(query: str) -> list[SearchResult]:
     return results
 
 
+_NEWS_RE = re.compile(r"\b(?:news|headlines?|breaking)\b", re.IGNORECASE)
+
+
+def parse_news(xml: str) -> list[SearchResult]:
+    """The items of a news feed: headline with the paper, link, and when it came out."""
+    from xml.etree import ElementTree
+    try:
+        items = ElementTree.fromstring(xml).iter("item")
+    except ElementTree.ParseError as e:
+        raise ToolError("the answer was not a feed") from e
+    out = [SearchResult(i.findtext("title") or "", (i.findtext("link") or "").strip(), i.findtext("pubDate") or "") for i in items]
+    return [r for r in out if r.url.startswith("http")]
+
+
+def search_google_news(query: str) -> list[SearchResult]:
+    res = _http.fetch("https://news.google.com/rss/search", params={"q": query}, timeout=15, max_bytes=2_000_000)
+    if res.status >= 400:
+        raise ToolError(f"HTTP {res.status}")
+    return parse_news(res.text)
+
+
+GEMINI_SEARCH_MODEL = "gemini-flash-lite-latest"
+
+
+def search_gemini(query: str, key: str, ledger: Any = None) -> list[SearchResult]:
+    """Google Search through the Gemini API. Its links lead through Google to the page; the title is the page's domain."""
+    res = _http.fetch(f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_SEARCH_MODEL}:generateContent", method="POST",
+                      headers={"x-goog-api-key": key}, timeout=30, max_bytes=2_000_000,
+                      body={"contents": [{"role": "user", "parts": [{"text": f"Search the web for: {query}\nSay in short sentences what the sources say, "
+                                                                             "with their facts, names and dates."}]}], "tools": [{"google_search": {}}]})
+    if res.status >= 400:
+        raise ToolError(f"HTTP {res.status}")
+    try:
+        data = json.loads(res.text)
+        found = ((data.get("candidates") or [{}])[0].get("groundingMetadata")) or {}
+        used = data.get("usageMetadata") or {}
+        if ledger is not None:
+            from axon.providers.base import Usage
+            ledger.record(GEMINI_SEARCH_MODEL, Usage(input=int(used.get("promptTokenCount") or 0), output=int(used.get("candidatesTokenCount") or 0)),
+                          source="web search", provider="gemini")
+        said: dict[int, list[str]] = {}
+        for part in found.get("groundingSupports") or []:
+            for i in part.get("groundingChunkIndices") or []:
+                said.setdefault(i, []).append(str(part["segment"].get("text") or "").replace("**", ""))
+        pages = [c.get("web") or {} for c in found.get("groundingChunks") or []]
+    except (ValueError, AttributeError, KeyError, TypeError) as e:
+        raise ToolError("the answer could not be read") from e
+    return [SearchResult(p.get("title") or "", p["uri"], " ".join(said.get(i, []))) for i, p in enumerate(pages) if p.get("uri")]
+
+
 def search_brave(query: str, key: str, count: int) -> list[SearchResult]:
     res = _http.fetch(
         "https://api.search.brave.com/res/v1/web/search",
@@ -132,7 +183,6 @@ def _domain_ok(url: str, allowed: list[str], blocked: list[str]) -> bool:
 
 
 def _strip_tags(s: str) -> str:
-    import re
     import html
     return " ".join(html.unescape(re.sub(r"<[^>]+>", "", s)).split())
 
@@ -175,8 +225,15 @@ class WebSearchTool(Tool):
         brave_key = os.environ.get("BRAVE_API_KEY") or os.environ.get("BRAVE_SEARCH_API_KEY")
         if brave_key:
             backends.append(("Brave", lambda: search_brave(q, brave_key, n * 2)))
+        if _NEWS_RE.search(query) and not allowed and not blocked:       # its links lead through Google: no domain to filter by
+            backends.append(("Google News", lambda: search_google_news(query)))
         backends.append(("DuckDuckGo", lambda: search_ddg_html(q)))
         backends.append(("DuckDuckGo Lite", lambda: search_ddg_lite(q)))
+        from axon.providers.catalog import get_preset_by_id
+        from axon.providers.registry import resolve_api_key
+        gemini_key = resolve_api_key(get_preset_by_id("gemini"), getattr(ctx, "settings", None))
+        if gemini_key:
+            backends.append(("Google Search", lambda: search_gemini(q, gemini_key, getattr(ctx, "ledger", None))))
 
         errors: list[str] = []
         for name, fn in backends:
@@ -191,7 +248,7 @@ class WebSearchTool(Tool):
             seen: set[str] = set()
             filtered = []
             for r in results:
-                if r.url in seen or not _domain_ok(r.url, allowed, blocked):
+                if r.url in seen or not _domain_ok(f"https://{r.title}" if name == "Google Search" else r.url, allowed, blocked):
                     continue
                 seen.add(r.url)
                 filtered.append(r)
@@ -212,13 +269,12 @@ class WebSearchTool(Tool):
             return f"No web results found for \"{query}\". Try broader or different keywords."
         raise ToolError(
             f"WebSearch failed for \"{query}\" ({detail}). Check your network/proxy settings "
-            f"(HTTPS_PROXY), or set BRAVE_API_KEY for a keyed backend. If you know a relevant URL, use WebFetch."
+            f"(HTTPS_PROXY), or save a Gemini key (/keys) or set BRAVE_API_KEY: both search without DuckDuckGo. If you know a relevant URL, use WebFetch."
         )
 
     def summarize(self, args: dict[str, Any], output: str, is_error: bool = False) -> str:
         if is_error:
             return default_summary(output, True)
-        import re
         n = len(re.findall(r"^\d+\. ", output, re.M))
         m = re.search(r"\(via ([^()]*)\):?$", output.split("\n", 1)[0])
         fell = re.search(r"^\[Fell back to .*? after: (.*)\]$", output, re.M)

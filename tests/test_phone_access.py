@@ -725,3 +725,20 @@ def test_openssl_agrees_about_the_certificate(tmp_path, monkeypatch):
     out = subprocess.run([dash_tls.openssl_path(), "x509", "-in", str(c.path), "-noout", "-text", "-fingerprint", "-sha256"],
                          capture_output=True, text=True, timeout=20).stdout
     assert c.fingerprint in out and "CA:FALSE" in out and "TLS Web Server Authentication" in out and "192.168.1.7" in out
+
+
+def test_phone_anywhere_uses_the_tailnet_or_says_what_to_turn_on(monkeypatch, capsys):
+    from axon.features import dash_phone_cmd
+    wifi, tail = ("en0", "BROADCAST", "192.168.1.20", ""), ("utun5", "POINTOPOINT", "100.101.102.103", "")
+    carrier = ("en1", "BROADCAST", "100.70.0.9", "")                       # a mobile network's own 100.x address is not a tailnet
+    monkeypatch.setattr(dash_phone, "firewall_blocks", lambda: "")
+    monkeypatch.setattr(dash_phone, "_outgoing", lambda *a: [])
+    asked = []
+    monkeypatch.setattr(dash_phone_cmd, "_pair", lambda srv, ip: asked.append(ip))
+    monkeypatch.setattr(dash_phone, "_interfaces", lambda: LOOP + "".join(IFACE.format(*x) for x in (wifi, carrier)))
+    dash_phone_cmd.run(None, lambda: None, "anywhere")
+    assert asked == [] and "tailscale.com/download" in capsys.readouterr().out
+    monkeypatch.setattr(dash_phone, "_interfaces", lambda: LOOP + "".join(IFACE.format(*x) for x in (wifi, carrier, tail)))
+    dash_phone_cmd.run(None, lambda: None, "anywhere")
+    assert asked == ["100.101.102.103"] and dash_phone.lan_address() == "192.168.1.20"
+    assert "Tailscale" in dash_phone.about_network("100.101.102.103")["network"]

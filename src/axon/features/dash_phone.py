@@ -133,6 +133,17 @@ def lan_address() -> str | None:
     return ipv6_address()
 
 
+def tailnet_address() -> str | None:
+    """This computer's address in its Tailscale network, which the owner's other devices reach from anywhere; None while it is off."""
+    for net in networks(_interfaces()):
+        for raw in net.own if net.tunnel else ():
+            with contextlib.suppress(ValueError):
+                ip = ipaddress.ip_address(raw)
+                if ip.version == 4 and ip in _CGNAT:
+                    return raw
+    return None
+
+
 def ipv6_address() -> str | None:
     for raw in _outgoing(socket.AF_INET6, ("2001:4860:4860::8888", "fd00::1")):
         try:
@@ -149,7 +160,10 @@ def about_network(own: str) -> dict[str, Any]:
     computer may keep a phone out."""
     nets, vpn = _reachable()
     net = next((n for n in nets if own in n.own), None)
-    if ":" in own:
+    if own == tailnet_address():
+        kind = "your Tailscale network, from any Wi-Fi or mobile data"
+        vpn = False                       # it is the way in here
+    elif ":" in own:
         kind = "a phone hotspot (or another network without IPv4)"
     elif own.startswith("172.20.10."):
         kind = "an iPhone hotspot"

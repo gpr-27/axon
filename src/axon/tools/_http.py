@@ -231,8 +231,9 @@ def fetch(
     headers: dict[str, str] | None = None,
     timeout: float = DEFAULT_TIMEOUT_S,
     max_bytes: int = DEFAULT_MAX_BYTES,
+    body: Any = None,
 ) -> FetchResult:
-    """Fetch a URL with redirects, a timeout and a hard byte cap. Raises ToolError.
+    """Fetch a URL with redirects, a timeout and a hard byte cap. Raises ToolError. *body* is sent as JSON.
 
     The request runs on a helper thread: a socket read blocks Esc until it returns, and a slow
     server can take the whole timeout per read."""
@@ -240,16 +241,16 @@ def fetch(
     hdrs = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.7"}
     hdrs.update(headers or {})
-    return interruptible.call(_fetch_now, url, method, data, params, hdrs, timeout, max_bytes)
+    return interruptible.call(_fetch_now, url, method, data, params, hdrs, timeout, max_bytes, body)
 
 
 def _fetch_now(url: str, method: str, data: dict[str, Any] | None, params: dict[str, Any] | None,
-               hdrs: dict[str, str], timeout: float, max_bytes: int) -> FetchResult:
+               hdrs: dict[str, str], timeout: float, max_bytes: int, body: Any = None) -> FetchResult:
     try:
         with httpx.Client(timeout=httpx.Timeout(timeout), follow_redirects=False, transport=_CheckedTransport()) as client:
             cur, hops = url, 0
             while True:
-                with client.stream(method, cur, data=data, params=params, headers=hdrs) as resp:
+                with client.stream(method, cur, data=data, json=body, params=params, headers=hdrs) as resp:
                     loc = resp.headers.get("location")
                     if resp.status_code in (301, 302, 303, 307, 308) and loc:
                         hops += 1
@@ -260,7 +261,7 @@ def _fetch_now(url: str, method: str, data: dict[str, Any] | None, params: dict[
                             hdrs = {k: v for k, v in hdrs.items() if k in _PLAIN_HEADERS}   # an API key stays with its own host
                         cur = str(target)
                         if resp.status_code == 303 or (resp.status_code in (301, 302) and method == "POST"):
-                            method, data = "GET", None
+                            method, data, body = "GET", None, None
                         params = None
                         continue
                     return _read_response(resp, max_bytes)

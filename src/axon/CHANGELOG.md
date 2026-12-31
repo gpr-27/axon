@@ -17,6 +17,8 @@
 - Terminal: the wheel moves the full-screen view a row at a time, up to 60 times a second, instead of three rows at most 25 times.
 - Terminal: the mouse selects in the prompt too: drag, a double-click for a word, a triple-click for the line. It is copied; Backspace deletes it, and typing or pasting replaces it. In inline mode the mouse is the prompt's only while something is typed there; the wheel or a press above gives it back to the terminal.
 - Terminal: a new trace level (`/trace`, `Alt+L`, `/config`) redraws the chat on screen at once.
+- `/phone anywhere` opens Axon on a phone in any network, through your own Tailscale network; it says what to turn on when that is off.
+- Web search: questions for news read the Google News feed; when DuckDuckGo blocks your computer, Google Search answers through your Gemini key, if you have one (Google: 5,000 searches a month free, then paid).
 - When you ask for a word between tool calls, the model now says it after each one instead of all at the end. The `Git` row shows its arguments as you would type them.
 - Fixed: Gemini's current models had no price of their own, so tokens read from the cache were counted at the full price.
 - Fixed: Google's newer `AQ.` keys were not hidden in saved chats, logs and memory.
