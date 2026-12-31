@@ -20,8 +20,10 @@ from axon.providers.catalog import (
     find_preset_by_url,
     find_preset_for_model,
     get_preset_by_id,
-    live_models,
     is_model_alias,
+    is_openrouter_name,
+    live_models,
+    maker_of,
     resolve_model_alias,
     split_context_suffix,
     split_provider_prefix,
@@ -390,18 +392,17 @@ def preset_for_model_switch(model: str, settings: Any) -> ProviderPreset | None:
     """
     active = active_preset(settings)
     model = resolve_model_alias(model, preset=active)        # "haiku" goes to whoever serves that Claude model
-    if active is not None and (model in active.models or model in live_models(active)):
-        return active                       # its own list comes first: OpenRouter and Groq have models named openai/…
+    if active is not None and (model in active.models or model in live_models(active) or (active.id == "openrouter" and is_openrouter_name(model))):
+        return active                       # its own names come first: OpenRouter and Groq have models named openai/…
     prefixed, _rest = split_provider_prefix(model)
     if prefixed is not None and (active is None or prefixed.id != active.id):
-        named = find_preset_for_model(model)
-        return prefixed if named is None or (named.id == "openrouter" and not resolve_api_key(named)) else named
+        return find_preset_for_model(model)
     saved = find_custom_model_preset(model)
     if saved is not None:
         return saved
     if active is None and getattr(settings, "base_url", ""):
         return None                         # an address without a saved name is a gateway too: the model stays there
-    if active is not None and active.category == "Custom":
+    if active is not None and (active.category == "Custom" or (maker_of(model) is active and not live_models(active))):
         return active
     return find_preset_for_model(model)
 

@@ -258,7 +258,7 @@ def test_a_short_claude_name_goes_to_whoever_serves_claude(monkeypatch: pytest.M
     def on(pid: str) -> str:
         return preset_for_model_switch("haiku", Settings(provider=pid, base_url=get_preset_by_id(pid).base_url)).id
     add_gateway()
-    assert [on(p) for p in ("openai", "anthropic", "openrouter", "my-gw")] == ["anthropic", "anthropic", "anthropic", "my-gw"]
+    assert [on(p) for p in ("openai", "anthropic", "openrouter", "my-gw")] == ["anthropic", "anthropic", "openrouter", "my-gw"]
     router = get_preset_by_id("openrouter")                        # its own list, once read, says that it has one
     monkeypatch.setitem(catalog._live_cache, ("openrouter", router.base_url), (0.0, ["x-ai/grok-4", "anthropic/claude-haiku-4.5"], ""))
     settings = Settings(provider="openrouter", base_url=router.base_url)
@@ -267,6 +267,38 @@ def test_a_short_claude_name_goes_to_whoever_serves_claude(monkeypatch: pytest.M
     groq = get_preset_by_id("groq")
     assert preset_for_model_switch(groq.default_model, Settings(provider="groq", base_url=groq.base_url)) is groq       # "openai/gpt-oss-…"
     assert preset_for_model_switch("openai/gpt-5", Settings(provider="groq", base_url=groq.base_url)).id == "openai"    # not on its list
+
+
+@pytest.mark.parametrize("keys, model, goes_to", [
+    ("anthropic", "claude-opus-5-5", "anthropic"), ("agentrouter", "claude-opus-5-5", "agentrouter"),          # three providers list it
+    ("agentrouter anthropic", "claude-opus-5-5", "anthropic"), ("", "claude-opus-5-5", "anthropic"),           # its maker comes first
+    ("openai", "gpt-6.1-sol", "openai"), ("openai agentrouter", "gpt-6.1-sol", "agentrouter"),                  # listed, or only by its name
+    ("bizneuro", "gpt-6.1-sol", "bizneuro"), ("", "gpt-oss-120b", "cerebras"),
+    ("groq", "openai/gpt-oss-120b", "groq"), ("openrouter", "openai/gpt-oss-120b", "openrouter"), ("openai", "openai/gpt-oss-120b", "groq"),
+    ("openrouter", "openai/gpt-5", "openrouter"), ("openai openrouter", "openai/gpt-5", "openai"), ("", "openai/gpt-5", "openai"),
+    ("openai openrouter", "openai/gpt-4o:free", "openrouter"), ("anthropic openrouter", "anthropic/claude-haiku-4.5", "openrouter"),
+    ("anthropic openrouter", "anthropic/claude-haiku-4-5", "anthropic"), ("openrouter", "groq/llama-9", "groq"), ("", "meta-llama/llama-9", "openrouter"),
+])
+def test_of_several_providers_for_a_model_one_with_a_key_is_asked(monkeypatch: pytest.MonkeyPatch, keys: str, model: str, goes_to: str) -> None:
+    for var in {v for p in PROVIDER_PRESETS for v in p.env_vars}:
+        monkeypatch.delenv(var, raising=False)
+    for pid in keys.split():
+        monkeypatch.setenv(get_preset_by_id(pid).env_vars[0], f"key-of-{pid}")
+    assert find_preset_for_model(model).id == goes_to
+    here = get_preset_by_id("mistral")
+    assert preset_for_model_switch(model, Settings(provider="mistral", base_url=here.base_url)).id == goes_to
+
+
+def test_openrouter_keeps_its_names_before_its_list_was_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    router = get_preset_by_id("openrouter")
+    here = Settings(provider="openrouter", base_url=router.base_url)
+    monkeypatch.setenv("OPENAI_API_KEY", "o-key")
+    assert all(preset_for_model_switch(m, here) is router for m in ("openai/gpt-9", "anthropic/claude-opus-9", "google/gemini-9", "x-ai/grok-9", "opus", "sonnet"))
+    assert preset_for_model_switch("groq/llama-9", here).id == "groq"
+    own_key = Settings(provider="openai", base_url="https://api.openai.com/v1", api_key=SecretStr("only in the settings"))
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.setenv(get_preset_by_id("agentrouter").env_vars[0], "a-key")
+    assert preset_for_model_switch("gpt-6.1-sol", own_key).id == "openai"               # the chat's own provider makes it
 
 
 def test_the_provider_in_front_of_a_model_gets_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -97,6 +97,10 @@ native_tools = false               # optional: see "Gateways that drop tools" be
 A model name stays at your own address, whether you saved a name for it or not: `/model gpt-5` asks your gateway
 for `gpt-5`. With the provider in front, `/model openai/gpt-5`, it goes to that provider.
 
+On a known provider the model's own provider is used: `/model claude-opus-5-5` on OpenAI goes to Anthropic. When you
+have no key for it but one for another provider that has the model, that one is used. OpenRouter's own names, such as
+`openai/gpt-5`, stay at OpenRouter while you use it.
+
 #### Gateways that drop tools
 
 Some OpenAI-compatible gateways accept the `tools` field and then ignore it, so every model answers

@@ -207,15 +207,15 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         description="Unified gateway to 300+ models",
         category="Popular Cloud",
         base_url="https://openrouter.ai/api/v1",
-        default_model="anthropic/claude-sonnet-4.5",
+        default_model="anthropic/claude-sonnet-5.5",
         models=[
-            "anthropic/claude-sonnet-4.5",
-            "anthropic/claude-3.7-sonnet",
-            "deepseek/deepseek-r1",
+            "anthropic/claude-sonnet-5.5",
+            "anthropic/claude-opus-5.5",
+            "anthropic/claude-haiku-5.5",
+            "deepseek/deepseek-v4-pro",
             "openai/gpt-4o",
-            "google/gemini-2.5-pro",
-            "google/gemini-2.0-flash-001",
-            "x-ai/grok-4",
+            "google/gemini-3.5-flash",
+            "x-ai/grok-4.5",
             "meta-llama/llama-3.3-70b-instruct",
         ],
         env_vars=("OPENROUTER_API_KEY",),
@@ -791,7 +791,9 @@ def resolve_model_alias(model: str, *, preset: ProviderPreset | None = None, mod
     family = _ALIAS_FAMILY[key]
     resolved = MODEL_ALIASES[key]
     if preset is not None and preset.id != "anthropic":
-        hosted = [m for m in [*preset.models, *live_models(preset)] if family in m.lower().rsplit("/", 1)[-1] and "claude" in m.lower()]
+        live = live_models(preset)
+        hosted = [m for m in [*(m for m in preset.models if not live or m in live), *live]
+                  if family in m.lower().rsplit("/", 1)[-1] and "claude" in m.lower()]
         if hosted:
             resolved = hosted[0]
     return resolved + (ONE_M_SUFFIX if one_m else "")
@@ -822,39 +824,29 @@ def split_provider_prefix(model_name: str) -> tuple[ProviderPreset | None, str]:
     return preset, rest
 
 
-_ROUTER_AUTHORS = frozenset({"openai", "anthropic", "google", "deepseek", "x-ai"})      # OpenRouter's names start with these too
+_ROUTER_AUTHORS = frozenset({"openai", "anthropic", "google", "deepseek", "x-ai"})
 
 
-def find_preset_for_model(model_name: str) -> ProviderPreset | None:
-    """Find the provider preset that naturally hosts this model id."""
-    m_clean = (model_name or "").strip()
-    low = m_clean.lower()
+def is_openrouter_name(model: str) -> bool:
+    """"openai/gpt-5" can be OpenRouter's name for a model as well; "groq/llama-3" cannot."""
+    return "/" in model and model.split("/", 1)[0].lower() in _ROUTER_AUTHORS
 
-    saved = find_custom_model_preset(m_clean)
-    if saved is not None:
-        return saved
 
-    for p in PROVIDER_PRESETS:
-        if m_clean in p.models or m_clean == p.default_model:
-            return p
-
-    prefixed, rest = split_provider_prefix(m_clean)
-    if prefixed is not None and prefixed.category == "Custom":
-        return prefixed
-    if prefixed is not None and prefixed.id != "openrouter":
-        if rest in prefixed.models or m_clean.split("/", 1)[0].lower() not in _ROUTER_AUTHORS:
-            return prefixed
-        family = find_preset_for_model(rest) if "/" not in rest else None
-        if family is not None and family.id == prefixed.id:
-            return prefixed
-
-    if "/" in m_clean:
-        return get_preset_by_id("openrouter")
-    if ":" in m_clean and not m_clean.startswith("http"):
+def maker_of(model: str) -> ProviderPreset | None:
+    """The provider a model id points at: the one in front ("groq/llama-3"), or the one whose family it is."""
+    low = model.lower()
+    prefixed, rest = split_provider_prefix(model)
+    if prefixed is not None:
+        # "gpt-4o:free", "gpt-oss-20b" and "claude-haiku-4.5" (Anthropic writes 4-5) are not the maker's own names
+        others = is_openrouter_name(model) and (":" in rest or "gpt-oss" in low or (prefixed.id == "anthropic" and "." in rest))
+        return None if others else prefixed
+    if "/" in model:
+        return None
+    if ":" in model and not model.startswith("http"):
         return get_preset_by_id("ollama")
     if low.startswith("claude-"):
         return get_preset_by_id("anthropic")
-    if low.startswith(("gpt-", "o1", "o3", "o4", "chatgpt-")):
+    if low.startswith(("gpt-", "o1", "o3", "o4", "chatgpt-")) and not low.startswith("gpt-oss"):
         return get_preset_by_id("openai")
     if low.startswith(("deepseek-chat", "deepseek-reasoner")):
         return get_preset_by_id("deepseek")
@@ -865,6 +857,24 @@ def find_preset_for_model(model_name: str) -> ProviderPreset | None:
     if low.startswith(("mistral-", "codestral", "devstral", "magistral", "open-mistral", "open-mixtral", "pixtral")):
         return get_preset_by_id("mistral")
     return None
+
+
+def find_preset_for_model(model_name: str) -> ProviderPreset | None:
+    """The provider for this model id, the first of these that you have a key for: those with exactly this name on their
+    list (its maker first), the maker, those that listed it for your key, OpenRouter for "org/model"."""
+    m = (model_name or "").strip()
+    saved = find_custom_model_preset(m)
+    if saved is not None:
+        return saved
+    maker = maker_of(m)
+    if maker is not None and maker.category == "Custom":
+        return maker
+    found = sorted((p for p in PROVIDER_PRESETS if m and (m in p.models or m == p.default_model)), key=lambda p: p is not maker)
+    found += [maker] if maker is not None else []
+    found += [p for p in PROVIDER_PRESETS if m in live_models(p)]
+    if "/" in m and (maker is None or is_openrouter_name(m)):
+        found += [p for p in PROVIDER_PRESETS if p.id == "openrouter"]
+    return next((p for p in found if not p.requires_key or is_provider_linked(p)), maker or (found[0] if found else None))
 
 
 def find_preset_by_url(base_url: str) -> ProviderPreset | None:
