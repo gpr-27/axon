@@ -17,8 +17,16 @@ HELP = "\n" + "\n".join((
     '  4. Warning. The phone does not know this computer\'s certificate. In Safari: Show Details, then "visit this website", then Visit Website. In Chrome: Advanced, then Proceed.',
     "  5. The link starts with https:// and holds this computer's address. After a change of network it is a new one: type /phone.",
     "  6. This computer must be awake with Axon open.",
+    "  7. A phone on another network, or on mobile data: /phone anywhere.",
 )) + "\n"
 _HOW = "Phones: /phone devices lists them. Use a number from that list, a name or an id."
+
+
+ANYWHERE = """To use Axon from a phone on another network (mobile data, another Wi-Fi), both devices join your own private network with Tailscale:
+  1. On this computer: open Tailscale (tailscale.com/download) and turn it on. It is off or not installed now.
+  2. On the phone: install the Tailscale app, sign in with the same account and turn it on.
+  3. Type /phone anywhere again and scan the code.
+Only your own devices can reach it; Axon is never put on the public internet."""
 
 
 def run(running: Any, ensure: Callable[[], Any], arg: str) -> None:
@@ -44,10 +52,17 @@ def run(running: Any, ensure: Callable[[], Any], arg: str) -> None:
         _rename(running, toks[1:])
     elif word == "can":
         _can(running, toks[1:])
+    elif word in ("anywhere", "away", "remote", "tailscale"):
+        from axon.features.dash_phone import tailnet_address
+        away = tailnet_address()
+        if away is None:
+            print(ANYWHERE)
+        else:
+            _pair(ensure(), away)
     elif word == "help":
         print(HELP)
     elif word and ip is None and word not in ("on", "start"):
-        print(f"/phone has no '{word[:40]}'. It knows: devices, allow, deny, rename, can, revoke, stop, help.")
+        print(f"/phone has no '{word[:40]}'. It knows: anywhere, devices, allow, deny, rename, can, revoke, stop, help.")
     else:
         _pair(ensure(), ip)
 
@@ -193,7 +208,8 @@ def _show(phone: Any) -> None:
             print(f"  {note}")
         if net["others"]:
             print("  Phone on another network of this computer? " + " or ".join(f"/phone {ip}" for ip in net["others"][:3]))
-        print(f"\n  This link is for {net['network']}. Use a phone on it, or the phone that gives the hotspot.")
+        use = "The phone needs Tailscale on, with the same account." if "Tailscale" in net["network"] else "Use a phone on it, or the phone that gives the hotspot."
+        print(f"\n  This link is for {net['network']}. {use}")
         print("Scan this with your phone's camera, or open the link under it:")
         try:
             from axon.features.qr import qr_terminal

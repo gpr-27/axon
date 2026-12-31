@@ -1,5 +1,5 @@
 
-// ---------- phone access: a QR code that pairs a phone on the same network, and the phones that are paired ----------
+// ---------- phone access: a QR code that pairs a phone, and the phones that are paired ----------
 // One paired phone: its name, when it was here, what it may do, rename and sign out. Also used by Settings > Devices.
 function phoneDevice(d, r, act) {
   const box = (c) => h('label', { class: 'phone-cap' }, h('input', { type: 'checkbox', checked: d.caps.includes(c.id), disabled: c.id === 'read', onchange: async (e) => {
@@ -24,7 +24,7 @@ async function phoneModal() {
   const body = h('div', { class: 'phone-box' }, ask, away, top, list);
   top.append(h('p', { class: 'muted' }, 'Preparing a code...'));
   const m = mgModal('Open on your phone', body, [{ label: 'Close', fn: (close) => close() }]);
-  let seen = '', known = null, url = '';
+  let seen = '', known = null, url = '', far = false;
   const six = (s) => s.slice(0, 3) + ' ' + s.slice(3);
   const act = async (action, more) => { try { const r = await api('/api/phone', Object.assign({ action }, more)); seen = ''; draw(r); return r; } catch (e) { toast(e.message); refresh(); return null; } };
   const drawAsk = (r) => {     // a group, not an alertdialog: the keys that answer a chat's requests must not let a phone in
@@ -52,11 +52,18 @@ async function phoneModal() {
     away.hidden = !r.active || r.here;
     drawAsk(r); drawList(r);
   };
-  const pair = async () => {
-    let r; try { r = await api('/api/phone', { action: 'pair' }); } catch (e) { top.replaceChildren(h('p', { class: 'bad' }, e.message), h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: pair }, 'Try again'))); refresh(); return; }
+  // Same network, or any network through the owner's own Tailscale.
+  const where = () => h('div', { class: 'seg', role: 'group', 'aria-label': 'Where the phone is' }, ...[[false, 'Same Wi-Fi or hotspot'], [true, 'Any network']].map(([v, label]) =>
+    h('button', { type: 'button', 'aria-pressed': String(far === v), onclick: () => { if (far !== v) { far = v; pair(v ? 'any' : 'here'); } } }, label)));
+  const pair = async (net0) => {
+    const net1 = typeof net0 === 'string' ? net0 : far ? 'any' : '';
+    let r; try { r = await api('/api/phone', { action: 'pair', network: net1 }); } catch (e) { top.replaceChildren(where(), h('p', { class: 'bad' }, e.message), far ? h('ol', { class: 'phone-help' },
+      h('li', null, 'On this computer, open Tailscale and turn it on. Get it at tailscale.com/download if it is not there.'),
+      h('li', null, 'On the phone, install the Tailscale app, sign in with the same account and turn it on.'),
+      h('li', null, 'Press Try again here and scan the code. Only your own devices can reach Axon; it is never put on the public internet.')) : null, h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: pair }, 'Try again'))); refresh(); return; }
     url = r.url; const net = r.about || {};
-    top.replaceChildren(
-      h('p', null, 'Scan this with your phone camera. The link is for ' + (net.network || 'this computer\u2019s Wi-Fi or hotspot') + ': use a phone on it, or the phone that gives the hotspot. It opens this same chat: messages show live here, in the terminal and on the phone.'),
+    top.replaceChildren(where(),
+      h('p', null, 'Scan this with your phone camera. The link is for ' + (net.network || 'this computer\u2019s Wi-Fi or hotspot') + (far ? ': the phone needs Tailscale on, with the same account.' : ': use a phone on it, or the phone that gives the hotspot.') + ' It opens this same chat: messages show live here, in the terminal and on the phone.'),
       h('div', { class: 'phone-qr', html: r.svg, style: 'width:240px;max-width:100%;margin:12px auto;background:#fff;padding:6px;border-radius:8px' }),
       h('p', { class: 'muted', style: 'word-break:break-all;user-select:all' }, r.link),
       h('p', { class: 'muted' }, 'The code works once and expires in ' + Math.round(r.expires_in / 60) + ' minutes. Then compare six digits here and press Allow.'),
