@@ -102,6 +102,9 @@ footer{flex:none;position:relative;z-index:5;padding:4px 12px 12px}
 #send:hover{background:color-mix(in srgb,var(--ink) 86%,var(--page))}
 #send .i-stop,#send.is-stop .i-send{display:none}
 #send.is-stop .i-stop{display:block}
+.nextrow{display:flex;align-items:center;gap:4px;margin:0 4px 6px;padding:4px 4px 4px 12px;border-radius:12px;background:var(--raised);font-size:13px}
+.nextrow span{flex:1;min-width:0;overflow:hidden;color:var(--ink2);text-overflow:ellipsis;white-space:nowrap}
+.nextrow b{color:var(--ink);font-weight:400}
 .attachrow{display:flex;flex-wrap:wrap;gap:6px;padding:0 6px 8px}
 .attachrow .chip{max-width:100%;min-height:28px;padding:0 4px 0 11px;border-radius:14px;color:var(--ink)}
 .attachrow .chip button{width:20px;min-height:20px;padding:0;border-radius:10px;background:transparent;color:var(--ink2)}

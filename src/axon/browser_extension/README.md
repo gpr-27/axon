@@ -1,27 +1,36 @@
 # Axon in Chrome
 
-A Manifest V3 side panel that chats with your local Axon agent. The agent can list tabs, read pages (all frames, open shadow roots), fill forms, click, hover, type, scroll, take screenshots and extract tables, through commands the extension's service worker executes in your tabs. It opens menus that need the pointer (hover), double-clicks and right-clicks, and scrolls inside apps. Works in Chromium-based browsers (Chrome, Edge, Brave, Arc).
+A Manifest V3 side panel that chats with your local Axon agent. The agent can list tabs, read pages (all frames, open shadow roots), fill forms, click, hover, type, scroll, take screenshots and extract tables, through commands the extension's service worker executes in your tabs. It opens menus that need the pointer (hover), double-clicks and right-clicks, and scrolls inside apps. Needs Chrome 123 or another Chromium browser of that version with a side panel (Edge, Brave, Vivaldi).
 
 ## Install
 
-1. Open `chrome://extensions` (or your browser's equivalent) and turn on **Developer mode**.
-2. Click **Load unpacked** and choose this `browser_extension` directory. After updating, press reload on the extension.
-3. Run `axon browser install` in a terminal once. It registers a small launcher with your browser, so the panel can start Axon and connect by itself.
-4. Click the Axon toolbar icon (pin it from the Extensions menu).
+Run `axon chrome`, or type `/chrome` in Axon. It
 
-Without step 3, start `axon browser` yourself. The panel then asks for a code: run `axon browser pair` and type the code into the panel. A code works once, for 5 minutes. A paired panel stays paired when Axon restarts.
+- registers a small launcher with your browser, so the panel can start Axon and connect by itself,
+- starts Axon in the background,
+- puts this folder at `~/.axon/chrome/Axon in Chrome` and keeps it up to date,
+- opens the extensions page (on Linux and Windows it copies the address, because a browser does not open that page for another program) and a window with the folder.
 
-`axon browser stop` stays stopped: an open panel does not start Axon again until you press Reconnect, open the panel afresh with the toolbar icon, or run `axon browser`. After a crash or a reboot it still starts by itself.
+Two steps are left, and a browser lets only a person do them: turn on **Developer mode**, and drag the folder onto the page. The extension then opens a page that says whether Axon answers. A program can add an extension by itself only from the Chrome Web Store; once Axon in Chrome is there, `axon chrome` opens its page and one click is left.
+
+**Updates**: when Axon is updated, the folder is too. The extension looks every 30 minutes and takes the new version over while no tab has a chat; with a chat open, the panel offers **Update now**.
+
+**By hand**: load any copy of this folder with **Load unpacked**. Without the launcher, start `axon browser` yourself. The panel then asks for a code: run `axon browser pair` and type the code into the panel. A code works once, for 5 minutes. A paired panel stays paired when Axon restarts.
+
+`axon browser stop` stays stopped: an open panel does not start Axon again until you press Start Axon or Reconnect, open the panel afresh with the toolbar icon, or run `axon browser`. After a crash or a reboot it still starts by itself.
 
 ## Panel
 
-- Header: history (past chats, stored locally), new chat, and a `...` menu (Settings, Site permissions, Activity log, Export log).
-- Composer: `+` (attach a file or a screenshot note), the fast-forward button (auto-approve vs manual approve), a model and effort picker (shown only if the server offers `/browser/models`), and voice input (shown only if the browser supports speech recognition; the side panel may not be granted microphone access).
+- Header: new chat, earlier chats (stored locally) and a `...` menu: models and providers, usage and context, saved details, memory, connectors and skills, shortcuts, scheduled tasks, record, sites, activity, settings, and **Stop Axon in all tabs**.
+- Message box: `+` (a file, a picture of the page, the text you selected, your tools), when Axon asks (before risky steps or before every step), the model, and voice input (only where the browser supports speech recognition).
+- **Model**: a click on its name shows the providers that are ready, their models with prices, a search and the effort. **Add** leads to all providers: add, check, replace or remove a key, or add a provider by its address. A key is tried before it is saved, kept only on this computer, and never shown again.
+- **Commands**: `/` lists them with your shortcuts and skills, for example `/model`, `/provider`, `/usage`, `/memory`, `/compact`, `/resume`. They run in the panel and are not sent to the model.
+- **Write while Axon works**: Enter keeps the message and sends it when the turn ends; **Send now** ends the turn first. After **Stop** the text is back in the box.
 - History: search, open a chat to read it or to go on where it ended, delete (asked once more).
 - An answer has **Copy**. The last message has **Edit**, which puts it back in the box (arrow up in an empty box does the same). After an error, **Try again** sends it once more. Scroll up to read while Axon works; **Latest** goes back to the end.
 - The steps of a turn stay in view. A click on "Worked for ..." folds them, also for later turns.
 - **Notifications** (no sound): when Axon waits for your answer, and when a task of 30 seconds or more has ended, while its panel or its window is not in front. A click opens that tab and its chat. The second kind can be switched off in Settings.
-- Light or dark follows the setting of the computer.
+- Light or dark follows the setting of the computer, or your choice under Settings, Look.
 
 ## Permission levels (per site)
 
@@ -46,7 +55,7 @@ only you change the level, in the selector. **This time** allows that one action
 ## Safety model
 
 - `chrome://`, `edge://`, extension pages and the Web Store are never touched. Password and card fields are never read or filled (enforced in the content script).
-- **Approval mode** (setting, also the fast-forward button): Auto asks only for risky clicks, uploads, Enter that submits a form, and drafted text marked for review. Manual asks Allow/Deny before every fill, click, type, key, upload, navigate and drag.
+- **When Axon asks** (the shield button in the message box): Auto asks only for risky clicks, uploads, Enter that submits a form, and drafted text marked for review. Manual asks Allow/Deny before every fill, click, type, key, upload, navigate and drag.
 - **Sensitive sites** (banks, payments, brokerages, crypto exchanges, tax and health portals, and URLs containing /checkout, /payment, /billing, /wire, /trade) show a "sensitive site" note. Full control is effectively capped to Read + fill there: any click, click_at, drag or navigation always asks, whatever the approval mode.
 - **Purchases**: elements whose text looks like place/complete/confirm order or purchase, buy now, pay now, create account, sign up, trade or wire transfer are refused unless you press Allow on a card that says it is a purchase or account creation.
 - **Review drafts**: a fill with `review: true` shows an editable draft card; only approved text is filled.
@@ -74,18 +83,18 @@ Bearer-token JSON endpoints on the server: `GET /browser/health`, `GET /browser/
 
 ## Shortcuts, schedules, recording, replay (v0.4.0)
 
-Files: `features.js`, `features.css`, `gif.js` (load after `sidepanel.js`; needs `window.AxonPanel`).
+Files: `features.js`, `gif.js` (load after `sidepanel.js` and `options.js`; need `window.AxonPanel`). All of them are in the `...` and `+` menus.
 
-- **Shortcuts**: type `/` in the message box for a filterable list (arrows, Enter, Esc). Manage them from the lightning button next to the composer tools; they are saved in `chrome.storage.local.shortcuts`. Built-ins: fill-form, summarize, extract-tables, find-problems, compare-tabs, explain-page.
-- **Scheduled tasks** (calendar button): once, daily, weekly on chosen days, or every N minutes (15 or more), using `chrome.alarms`. Tasks only run while Chrome is open. A due task shows a notification and a badge; opening the panel starts it after a 3 second countdown with Cancel and Run now (`pendingRun`). It runs in one panel, once.
-- **Record a workflow** (red dot button): captures clicks, typing, selections and submits on the active tab (never passwords), then saves a numbered natural-language shortcut. Typed values are replaced by "<ask me or use my profile>" unless "Keep typed values" is ticked.
+- **Shortcuts**: type `/` in the message box for a filterable list with the commands and your skills (arrows, Enter, Esc). They are saved in `chrome.storage.local.shortcuts`. Built-ins: fill-form, summarize, extract-tables, find-problems, compare-tabs, explain-page.
+- **Scheduled tasks**: once, daily, weekly on chosen days, or every N minutes (15 or more), using `chrome.alarms`. Tasks only run while Chrome is open. A due task shows a notification and a badge; opening the panel starts it after a 3 second countdown with Cancel and Run now (`pendingRun`). It runs in one panel, once.
+- **Record a workflow**: captures clicks, typing, selections and submits on the active tab (never passwords), then saves a numbered natural-language shortcut. Typed values are replaced by "<ask me or use my profile>" unless "Keep typed values" is ticked.
 - **Replay GIF**: after a turn with 2 or more annotated frames, "Save replay (GIF)" renders up to 40 frames with captions (1.2 s each, 2.5 s on the last).
 - **Tab groups**: `AxonPanel.groupTab(tabId)` puts a tab in a grey "Axon" group per window.
-- **Keyboard and context menu**: Ctrl+E / Command+E opens Axon (change at `chrome://extensions/shortcuts`); right-click selected text for "Ask Axon about ...", or the page for "Fill this form with Axon". "Use selected text from the page" is in the `+` menu.
+- **Keyboard and context menu**: Ctrl+E / Command+E opens Axon (change at `chrome://extensions/shortcuts`); right-click selected text for "Ask Axon about ...", or the page for "Fill this form with Axon". "Selected text of this page" is in the `+` menu.
 
 ## Connectors, skills and plugins (v0.8.0)
 
-**⋯ → Connectors & skills** (also in the **+** menu) opens the same catalog as the terminal's `/marketplace`:
+**⋯ → Connectors and skills** (also in the **+** menu, `/connectors` and `/skills`) opens the same catalog as the terminal's `/marketplace`:
 connectors (MCP servers), skills and plugins, each with search, **Add**, **Turn off / on** and **Remove**. A connector
 that needs an API key asks for it in a form; the key is saved on this computer only (`~/.axon/.env`, owner-only).
 Everything you add is shared with the terminal, the web dashboard and the phone, because it is the same config.

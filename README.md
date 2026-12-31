@@ -14,7 +14,7 @@ See every step: every LLM call, tool, token, cache hit and cent.
 [![CI](https://github.com/gpr-27/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/gpr-27/axon/actions/workflows/ci.yml)
 
 <!-- BEGIN GENERATED: counts -->
-154 slash commands · 36 built-in tools · 17 provider presets
+155 slash commands · 36 built-in tools · 17 provider presets
 <!-- END GENERATED: counts -->
 
 </div>
@@ -93,7 +93,7 @@ One Axon on your computer, four ways to use it. Set up a model first ([below](#s
 | **Terminal** | `axon` | The full agent: every step of every turn, slash commands, subagents, a message queue while it works. |
 | **Web page** | `axon open`, or `/open` inside a session | Chat with live steps, files, shell, sessions, usage, memory, extensions and settings. Served on `127.0.0.1` only. Still in development. |
 | **Phone** | `/phone` inside a session | The same chats on your phone: send messages, watch the steps, answer permission questions. |
-| **Chrome** | `axon browser install`, once | A side panel that works in your tabs: it reads pages, clicks, types and fills forms. |
+| **Chrome** | `axon chrome`, once | A side panel that works in your tabs: it reads pages, clicks, types and fills forms. |
 
 ### Web page
 
@@ -113,16 +113,20 @@ it with a public tunnel. [docs/phone.md](https://github.com/gpr-27/axon/blob/mai
 
 ### Axon in Chrome
 
-1. Run `axon browser install` once. It lets the panel start Axon by itself.
-2. Run `axon browser extension` to see where the extension's folder is.
-3. Open `chrome://extensions`, turn on **Developer mode**, press **Load unpacked** and choose that folder.
-4. Click the Axon icon and ask, for example "open the second video and go to 37:40".
+1. Run `axon chrome` in a terminal, or type `/chrome` in Axon. It prepares everything and opens Chrome's extensions page and
+   a window with one folder.
+2. Turn on **Developer mode** on that page, then drag the folder **Axon in Chrome** onto it. Chrome lets only you do these two steps.
+3. A page says that Axon is ready. Press **Open Axon**, or Cmd+E (Ctrl+E) on any page, and ask, for example "open the second
+   video and go to 37:40".
+
+In the panel you choose the provider, the model and its effort, add keys, and see usage, memory, saved details, connectors and
+what Axon may do on each site. Type `/` for all commands.
 
 Axon asks before it uses a site, and before it buys, sends or deletes. It does not read or fill password and card fields,
-and sign-ins and CAPTCHAs are left to you. A small model makes more mistakes here. Built for Chrome; Edge, Brave and Arc
-have not been tested. [More](https://github.com/gpr-27/axon/blob/main/src/axon/browser_extension/README.md).
+and sign-ins and CAPTCHAs are left to you. A small model makes more mistakes here. Built for Chrome 123 or newer; Edge, Brave
+and Vivaldi have not been tested, and neither has the setup on Windows. [More](https://github.com/gpr-27/axon/blob/main/src/axon/browser_extension/README.md).
 
-After updating Axon, press reload on the extension.
+After an update of Axon the panel takes over the new version by itself, or offers **Update now**.
 
 ## What you need
 
@@ -469,7 +473,7 @@ Related commands:
 ## Commands
 
 <!-- BEGIN GENERATED: commands-overview -->
-154 built-in commands. Run `/help` for the list or `/help <command>` for details; the full reference is in [docs/commands.md](docs/commands.md).
+155 built-in commands. Run `/help` for the list or `/help <command>` for details; the full reference is in [docs/commands.md](docs/commands.md).
 
 | Group | Commands |
 |---|---|
@@ -485,7 +489,7 @@ Related commands:
 | **Getting started** | `/menu` `/new` `/next` `/setup` `/tips` |
 | **Git** | `/changes` `/commit` `/git` `/pr` |
 | **Insight** | `/budget` `/compare` `/insights` `/report` `/stats` |
-| **Integrations** | `/browser` `/open` `/phone` `/serve` |
+| **Integrations** | `/browser` `/chrome` `/open` `/phone` `/serve` |
 | **Providers** | `/freellm` |
 | **Solve** | `/autofix` `/fix` `/plan-resume` `/plan-run` `/plans` `/verify` |
 <!-- END GENERATED: commands-overview -->

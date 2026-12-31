@@ -1,7 +1,6 @@
 // Axon in Chrome: the page that opens once, right after the extension was added. It says whether Axon answers and opens the panel.
 'use strict';
 const el = (id) => document.getElementById(id);
-const HOME = 'https://github.com/gpr-27/axon#readme';
 let tab = null;
 el('title').textContent = document.title = 'Axon is in ' + BROWSER;
 async function connect() {
@@ -29,7 +28,7 @@ async function pinned() {
 }
 el('open').addEventListener('click', () => { chrome.sidePanel.open({ tabId: tab.id }).catch(() => {}); });
 el('again').addEventListener('click', connect);
-el('get').addEventListener('click', () => { chrome.tabs.create({ url: HOME }); });
+el('get').addEventListener('click', () => { chrome.tabs.create({ url: AXON_PAGE }); });
 (async () => {
   tab = await chrome.tabs.getCurrent();
   chrome.sidePanel.setOptions({ tabId: tab.id, path: 'sidepanel.html?tab=' + tab.id, enabled: true }).catch(() => {});

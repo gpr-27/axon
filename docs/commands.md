@@ -24,7 +24,7 @@ Every menu entry runs the same handler as the typed command (`/cost calls` and t
 The tables below are generated from the command registry by `scripts/gen_docs.py`.
 
 <!-- BEGIN GENERATED: commands-reference -->
-154 built-in commands in 15 groups.
+155 built-in commands in 15 groups.
 
 Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Modes](#model--modes) · [Code & Review](#code--review) · [Agents, Skills & Tools](#agents-skills--tools) · [Memory & Project](#memory--project) · [System](#system) · [Code](#code) · [Features](#features) · [Getting started](#getting-started) · [Git](#git) · [Insight](#insight) · [Integrations](#integrations) · [Providers](#providers) · [Solve](#solve)
 
@@ -1498,6 +1498,7 @@ local copy per content hash. Files uploaded in a session are deleted when it end
 | Command | Aliases | Description |
 |---|---|---|
 | `/browser` |  | Axon in Chrome: let the agent fill forms in your Chrome tabs |
+| `/chrome` |  | Set up Axon in Chrome: a side panel that works in your browser tabs |
 | `/open` | `/dash` `/web` | Open the Axon app in your browser (chat, files, shell, commands, usage) |
 | `/phone` | `/mobile` `/qr` | Continue this chat from your phone: scan a QR code (same Wi-Fi) |
 | `/serve` |  | Show how to run the local Axon HTTP/SSE API (axon serve) |
@@ -1506,6 +1507,14 @@ local copy per content hash. Files uploaded in a session are deleted when it end
 
 ```text
 /browser [port]
+```
+
+</details>
+
+<details><summary><code>/chrome</code> usage</summary>
+
+```text
+/chrome [--no-open]
 ```
 
 </details>

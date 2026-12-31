@@ -16,6 +16,7 @@ function newer(a, b) {
   return false;
 }
 const DEFAULT_URL = 'http://127.0.0.1:8799';
+const AXON_PAGE = 'https://github.com/gpr-27/axon#readme';
 // Chrome hands this to the launcher that `axon chrome` registered; only this extension may talk to it. 'pair' starts Axon when
 // it does not run and brings its token, 'hello' only says that this version is here.
 function nativeAsk(cmd, base, more) {

@@ -113,6 +113,29 @@ def test_commands_open_their_page_and_are_never_sent(world, monkeypatch):
     assert p.eval("errs") == []
 
 
+def test_a_message_written_while_axon_works_is_sent_after_it(world):
+    world.model._turns = scripted(("BrowserClick", {"text": "Show more"}), "Clicked.", "Second.", ("BrowserClick", {"text": "Show more"}), "Third.")
+    p = _panel(world)
+    _enter(p, "Click it")
+    p.wait_card()                                                   # it works, and waits for the permission
+    _enter(p, "And then")
+    _enter(p, "go on")
+    assert "Next: And then" in p.eval("document.getElementById('nextRow').innerText") and p.eval("document.getElementById('prompt').value") == ""
+    p.press("Full control")
+    wait_for(lambda: "Second." in p.steps(), 30, "the answer to the message that waited")
+    assert p.eval("document.getElementById('nextRow').hidden") and "And then\ngo on" in str(world.model.requests[-1]["messages"][-1]).replace("\\n", "\n")
+    wait_for(lambda: p.eval("!chatAbort"), 20, "the end of the turn")
+    world.allow("ask")
+    _enter(p, "Click it again")
+    p.wait_card()
+    _enter(p, "Not lost")
+    p.eval("document.getElementById('send').click(); 1")            # Stop: nothing more is sent, and the text is back in the box
+    wait_for(lambda: p.eval("document.getElementById('prompt').value") == "Not lost", 20, "the text in the box")
+    n = len(world.model.requests)
+    _enter(p, "Never mind, this instead")
+    wait_for(lambda: len(world.model.requests) > n, 30, "the next message")
+
+
 def test_a_question_that_a_sheet_covers_is_announced(world):
     p = _panel(world)
     p.eval("openSettings('usage'); 1")

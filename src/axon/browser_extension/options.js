@@ -550,13 +550,16 @@ function drawEmpty() {
   box.replaceChildren();
   const starts = (list) => { const s = h('div', 'starts'); for (const [name, text, run] of list) s.append(iconBtn(name, '', run, 'start', text)); return s; };
   if (!connected) {
-    if (connHint) { box.append(h('h1', null, stopped ? 'Axon is stopped' : 'Axon is not running'), h('p', null, connHint)); if (stopped) box.append(row(btn('Start Axon', 'main', reconnect))); }
+    if (connHint) { box.append(h('h1', null, stopped ? 'Axon is stopped' : 'Axon is not running'), h('p', null, connHint)); box.append(row(btn(stopped ? 'Start Axon' : 'Try again', 'main', reconnect), stopped ? null : btn('How to install Axon', 'ghost', () => openTab(AXON_PAGE)))); }
   } else if (modelSel.providers.length && !linked().length) {
     const known = ['anthropic', 'openai', 'gemini', 'openrouter'].map((id) => modelSel.providers.find((p) => p.id === id)).filter(Boolean);
     box.append(h('h1', null, 'Choose who answers'), h('p', null, 'Axon works with the provider you like. Add its key once; it stays on this computer.'),
       starts([...known.map((p) => ['key', p.name, go('provider', p.id)]), ['more', 'All providers', go('providers')]]));
   } else {
-    box.append(h('h1', null, 'What should we do on this page?'), starts(STARTS.map(([name, text, id]) => [name, text, () => window.AxonPanel.insertText(window.AxonPanel.shortcut(id), { replace: true })])));
+    const put = (text) => () => window.AxonPanel.insertText(text, { replace: true });
+    if (shownOrigin) box.append(h('h1', null, 'What should we do on this page?'), starts(STARTS.map(([name, text, id]) => [name, text, () => put(window.AxonPanel.shortcut(id))()])));
+    else box.append(h('h1', null, 'What can Axon do for you?'), h('p', null, 'Axon cannot work on the page that is open now. Open a website, or let Axon open one.'),
+      starts([['search', 'Find something on the web', put('Search the web for ')], ['globe', 'Open a website and do something there', put('Open ')], ['panels', 'Compare my open tabs', () => put(window.AxonPanel.shortcut('compare-tabs'))()]]));
   }
 }
 drawEmpty();

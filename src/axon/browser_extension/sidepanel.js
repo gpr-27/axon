@@ -521,10 +521,7 @@ function renderAttach() {
     const c = el('span', 'chip' + (a.image ? ' chip-img' : ''));
     if (a.image) { const t = el('img', 'chip-thumb'); t.src = a.image; t.alt = ''; c.appendChild(t); }
     c.appendChild(el('span', 'chip-name', a.name));
-    const x = el('button', null, '×');
-    x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + a.name);
-    x.addEventListener('click', () => { attachments.splice(i, 1); renderAttach(); });
-    c.appendChild(x);
+    c.appendChild(iconBtn('close', 'Remove ' + a.name, () => { attachments.splice(i, 1); renderAttach(); }));
     row.appendChild(c);
   });
 }
@@ -649,6 +646,7 @@ function setBusy(b) {
   $('sendLabel').textContent = b ? 'Stop' : 'Send';
   sb.classList.toggle('is-stop', !!b);
   sb.setAttribute('aria-label', b ? 'Stop Axon' : 'Send');
+  $('prompt').placeholder = b ? 'Write your next message' : 'Ask, or type / for commands';
   if (!b) setWorking(null);
 }
 // A live "Axon is ..." line so the panel never looks idle while a turn runs.
@@ -828,6 +826,7 @@ function endOfTurn(userEl, view, abort, note) {
   try { foldTurn(userEl, view.result); } catch (e) { /* ignore */ }
   scrollDown();
   if (lead) saveChats().catch(() => {});
+  setTimeout(() => afterTurn(!!note || !!(view.result && view.result.is_error)), 0);
 }
 // The person's message on the screen and in the record of the chat.
 function drawUser(id, title, shown, images) {
@@ -926,6 +925,36 @@ async function takeOver() {
 let sending = false;
 // The last message, for Try again, for the arrow key and for Edit.
 let lastSent = null;
+// What the person writes while Axon works. It is sent when the turn ends, or at once with "Send now", which ends the turn.
+// After Stop or an error it is back in the box.
+let nextUp = null, sendsNow = false;
+function queueNext() {
+  const ta = $('prompt');
+  if (!ta.value.trim() && !attachments.length) return;
+  nextUp = joined(nextUp, { text: ta.value.trim(), attached: attachments });
+  ta.value = ''; attachments = []; renderAttach();
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  drawNext();
+}
+const joined = (a, b) => (a ? { text: [a.text, b.text].filter(Boolean).join('\n'), attached: [...a.attached, ...b.attached] } : { text: b.text, attached: b.attached.slice() });
+function takeNext() { const n = nextUp; nextUp = null; drawNext(); return n; }
+function drawNext() {
+  const row = $('nextRow');
+  row.hidden = !nextUp;
+  row.replaceChildren();
+  if (!nextUp) return;
+  const said = nextUp.text || nextUp.attached.map((a) => a.name).join(', '), t = h('span', null, 'Next: ', { title: said });
+  t.append(h('b', null, said));
+  row.append(t, h('button', 'ghost sm', 'Send now', { type: 'button', on: { click: () => { sendsNow = true; stopAll(false); } } }),
+    iconBtn('close', 'Do not send it', () => putBack(joined(takeNext(), { text: $('prompt').value, attached: attachments })), 'icon sm'));
+}
+function afterTurn(failed) {
+  const now = sendsNow;
+  sendsNow = false;
+  if (!nextUp) return;
+  if (failed && !now) putBack(joined(takeNext(), { text: $('prompt').value, attached: attachments }));
+  else sendPrompt(takeNext()).catch(() => {});
+}
 function putBack(sent) {
   const ta = $('prompt');
   ta.value = sent.text; attachments = sent.attached.slice(); renderAttach();
@@ -964,6 +993,7 @@ async function readyToSend() {
 async function sendPrompt(again) {
   const ta = $('prompt');
   if (!again && runCommand(ta.value.trim())) return;
+  if (!again && chatAbort && !sending) { queueNext(); return; }
   if ((!again && !ta.value.trim() && !attachments.length) || chatAbort || sending) return;
   sending = true;
   try { if (!(await readyToSend())) return; } finally { sending = false; }
@@ -1173,7 +1203,9 @@ async function refreshSite() {
   const o = t && t.url && actable(t.url) ? new URL(t.url).origin : '', level = o ? await levelFor(o) : 'off';
   if (run !== siteRun) return;
   drawTabs(tabs, t);
+  const had = shownOrigin;
   shownOrigin = o;
+  if (!had !== !o) drawEmpty();          // what to start with depends on whether Axon can work here
   const sel = $('level');
   sel.title = 'Axon permission on ' + (o || 'this site');
   sel.setAttribute('aria-label', sel.title);
