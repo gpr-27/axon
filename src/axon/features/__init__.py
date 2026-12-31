@@ -48,6 +48,13 @@ class FeatureCommand:
     usage: str = ""
 
 
+def load_packages() -> None:
+    """Import the packages that import modules of their own, for a server before its threads start. When one thread imports
+    such a package while another imports one of its modules, each waits for the other and Python fails one of the two."""
+    for name in ("commands", "hooks", "permissions", "providers", "session", "skills", "tools", "ui"):
+        importlib.import_module(f"axon.{name}")
+
+
 def _load(mod_name: str) -> Any | None:
     try:
         return importlib.import_module(mod_name)
@@ -73,4 +80,4 @@ def cli_subcommands() -> dict[str, Callable[[list[str]], int]]:
     return out
 
 
-__all__ = ["FEATURE_MODULES", "FeatureCommand", "feature_commands", "cli_subcommands"]
+__all__ = ["FEATURE_MODULES", "FeatureCommand", "feature_commands", "cli_subcommands", "load_packages"]

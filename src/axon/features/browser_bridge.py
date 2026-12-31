@@ -1514,6 +1514,8 @@ class BridgeServer(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], token: str, defaults: Any = None, verbose: bool = False) -> None:
         from axon.features.sdk import AxonOptions
+        from axon.features import load_packages
+        load_packages()
         self.token = token
         self.defaults = defaults if defaults is not None else AxonOptions()
         self.verbose = verbose

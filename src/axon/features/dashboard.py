@@ -1300,6 +1300,8 @@ class DashServer(ThreadingHTTPServer):
     request_queue_size = 256            # the default of 5 reset most of 200 simultaneous connections (two tabs and a few streams are plenty, a burst is not)
 
     def __init__(self, port: int, workspace: Path, agent: Any = None) -> None:
+        from axon.features import load_packages
+        load_packages()
         self.signins = SignIns()
         self.live: Any = None
         self.agent = agent

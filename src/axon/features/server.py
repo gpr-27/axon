@@ -79,6 +79,8 @@ class AxonServer(ThreadingHTTPServer):
                  allow_models: list[str] | None = None, allow_workspaces: list[str | Path] | None = None,
                  allow_system_prompt: bool = False) -> None:
         from axon.features.sdk import AxonOptions, OptionLimits
+        from axon.features import load_packages
+        load_packages()
         self.token = token
         self.defaults = defaults if defaults is not None else AxonOptions()
         self.limits = OptionLimits(self.defaults, models=allow_models, workspaces=allow_workspaces, system_prompt=allow_system_prompt)

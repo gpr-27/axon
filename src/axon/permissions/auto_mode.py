@@ -363,11 +363,11 @@ def decide(agent: Any, tool: Any, args: dict[str, Any]) -> AutoDecision:
         res = sidecall.ask(agent, model, SYSTEM, build_request(agent, name, args), source=SOURCE, role="auto",
                            max_tokens=200, timeout_s=float(getattr(agent.settings, "auto_timeout_s", 20.0) or 20.0))
         if res.error:
-            return AutoDecision("ask", "the permission check " + ("timed out" if res.error == "timeout" else "failed")
-                                + "; asking you", "error", model, res.usage, res.cost, res.duration_s)
+            return AutoDecision("ask", "the permission check " + ("timed out" if res.error == "timeout" else "failed"),
+                                "error", model, res.usage, res.cost, res.duration_s)
         parsed = parse_decision(res.text)
         if parsed is None:
-            return AutoDecision("ask", "the permission check gave no usable answer; asking you", "error",
+            return AutoDecision("ask", "the permission check gave no usable answer", "error",
                                 model, res.usage, res.cost, res.duration_s)
         outcome, reason = parsed
         reason = reason or {"allow": "judged safe", "deny": "judged unsafe", "ask": "not sure"}[outcome]
@@ -375,4 +375,4 @@ def decide(agent: Any, tool: Any, args: dict[str, Any]) -> AutoDecision:
         _note(agent, name, args, outcome)
         return AutoDecision(outcome, reason, "classifier", model, res.usage, res.cost, res.duration_s)
     except Exception as e:           # the check must never fail a turn
-        return AutoDecision("ask", f"the permission check failed ({type(e).__name__}); asking you", "error")
+        return AutoDecision("ask", f"the permission check failed ({type(e).__name__})", "error")

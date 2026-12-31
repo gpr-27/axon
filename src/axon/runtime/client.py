@@ -202,7 +202,8 @@ class Terminal:
             self.say(f"    {'failed: ' if ev.get('is_error') else ''}{first}{more}", _GRAY)
         elif kind == "approval_request":
             self.asks[ev["id"]] = ev
-            self.say(f"Allow {clean(ev.get('tool'))}? {clean(ev.get('reason', ''))}\n  {clean(ev.get('input', ''))[:2000]}\n"
+            asked = "\n".join(f"  {k + ': ' if k else ''}{v}" for k, v in ev.get("rows") or [["", ev.get("input", "")]])
+            self.say(f"Allow {clean(ev.get('name') or ev.get('tool'))}? {clean(ev.get('reason', ''))}\n{clean(asked)[:4000]}\n"
                      "  1 once   2 always this session   3 always (saved rule)   n deny", _TEAL)
         elif kind == "question_request":
             self.asks[ev["id"]] = ev

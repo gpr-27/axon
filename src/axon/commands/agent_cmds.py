@@ -814,7 +814,7 @@ def handle_tasks(agent: Any, arg: str) -> CommandResult:
         if sid not in shells and has_mgr and mgr.get_task(sid) is not None:
             return _subagent_stop(agent, sid)
         if sid not in shells:
-            err(f"Nothing called '{sid}' runs in the background. " + (f"Running: {', '.join([*shells, *others])}." if shells or others else "/tasks shows what does."))
+            err(f"Nothing called '{sid}' runs in the background." + (f" Running: {', '.join([*shells, *others])}." if shells or others else ""))
             return CommandResult(handled=True)
         from axon.tools.shell import BACKGROUND
         BACKGROUND.kill(sid)

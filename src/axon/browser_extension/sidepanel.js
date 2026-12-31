@@ -774,8 +774,14 @@ function approvalCard(d, chatId) {
     label: 'Axon asks for approval', cancelValue: null, timeoutMs: 24 * 3600e3,
     build: (card, finish) => {
       approvalCards.set(d.id, finish);
-      card.appendChild(el('div', null, 'Axon wants to use ' + d.tool + '.'));
-      card.appendChild(el('div', 'muted small ask-input', String(d.input || '').slice(0, 600)));
+      card.appendChild(el('div', null, d.tool === 'Task' ? 'Axon wants to start a subagent.' : 'Axon wants to use ' + (d.name || d.tool) + '.'));
+      const input = card.appendChild(el('div', 'muted small ask-input'));
+      for (const [k, v] of d.rows || [['', String(d.input || '')]]) {
+        const row = input.appendChild(el('div'));
+        if (k) row.appendChild(el('b', null, k + ' '));
+        row.appendChild(document.createTextNode(v));
+        if (v.length >= 20000) row.appendChild(el('div', null, 'This is long: only its first 20,000 characters are shown here.'));
+      }
       if (d.reason) card.appendChild(el('div', 'muted small', String(d.reason).slice(0, 300)));
       const row = el('div', 'row');
       for (const [choice, text] of [['once', 'Allow'], ['always', 'Allow for this chat'], ['deny', 'Deny']].filter(([c]) => !(d.hard && c === 'always'))) {

@@ -329,6 +329,20 @@ def test_the_whole_command_is_shown_before_you_allow_it(small):
     assert any("300 more lines are not shown" in r for r in huge)
 
 
+def test_a_call_is_asked_about_in_words_and_nothing_of_it_is_left_out(small):
+    from axon.ui import approve
+    rows = "\n".join(strip_ansi(r) for r in approve._detail_lines("Task", {"description": "Survey the docs", "prompt": "Read docs/ and list the gaps.",
+                     "subagent_type": "explore", "run_in_background": True, "max_steps": 40}, "why"))
+    assert "Survey the docs · explore · in the background" in " ".join(rows.split()) and "Read docs/ and list the gaps." in rows and "max_steps  40" in rows
+    assert "{" not in rows and rows.endswith("why")
+    call = {"path": "a.txt", "content": "first\nsecond", "mode": {"append": True}, "\x1b[2Jodd": ""}         # a connector's tool, not Axon's Write
+    rows = "\n".join(strip_ansi(r) for r in approve._detail_lines("mcp__files__write", call, ""))
+    assert all(w in rows for w in ("a.txt", "first", "second", '{"append": true}', "odd")) and "\x1b" not in rows
+    many = "\n".join(strip_ansi(r) for r in approve._detail_lines("mcp__files__write", {"content": "x\n" * 500, "then": "delete it"}, ""))
+    assert "300 more lines are not shown here" in many and "delete it" in many
+    assert approve.call_words("mcp__files__write", call)[0] == "files › write" and approve.session_label("Task", {}) == "every subagent"
+
+
 def test_a_menu_shows_all_its_keys_the_whole_title_and_aligned_hints(small):
     from axon.ui.picker import SelectItem, Selector
     sel = Selector([SelectItem("Yes, don't ask again for this whole session", hint="aaa"), SelectItem("No", hint="bbb")],

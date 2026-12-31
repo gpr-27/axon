@@ -25,7 +25,7 @@ CATEGORIES = (
     ("system_prompt", "System prompt"), ("mcp_instructions", "MCP server instructions"), ("custom_agents", "Custom agents"),
     ("memory_files", "Memory files"), ("autocompact", "Autocompact buffer"), ("free", "Free space"),
 )
-NEEDS_ACTION = ("failed", "needs-auth", "needs-config", "disconnected", "not connected", "blocked", "rejected", "pending-approval")
+NEEDS_ACTION = ("failed", "needs-auth", "needs-config", "disconnected", "blocked", "rejected", "pending-approval")     # "not connected": it starts with the first message
 
 
 def _tok(text: Any) -> int:

@@ -207,6 +207,15 @@ def test_only_a_call_that_took_a_second_says_how_long():
 
 # ─── failures ──────────────────────────────────────────────────────────────
 
+def test_an_error_line_that_comes_twice_is_shown_once_and_a_step_has_the_name_of_its_command():
+    from axon.agent.subagent import _short_args
+    from axon.ui.tool_cards import CardCall, _error_output
+    rows = _error_output(CardCall("Bash"), ["fatal: not a git repository", "", "fatal: not a git repository"], 80)
+    assert [strip_ansi(r) for r in rows] == ["fatal: not a git repository"]
+    assert _short_args({"command": "npm run build", "description": "Build the app"}) == "Build the app"
+    assert _short_args({"command": "npm  run build"}) == "npm run build" and _short_args({"description": "x", "path": "a.py"}) == "a.py"
+
+
 def test_a_failing_shell_call_shows_the_exit_code_and_its_first_error_line(monkeypatch):
     content = "Command exited with non-zero code 1.\nOutput:\ncat: nofile.txt: No such file or directory\nsecond line"
     rows = _rows("Bash", content, {"command": "cat nofile.txt"}, error=True, duration=2.0)

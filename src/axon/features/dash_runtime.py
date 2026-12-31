@@ -1241,6 +1241,7 @@ class Runtime:
 
     def approver(self, tool: str, args: dict[str, Any], decision: Any) -> str:
         import json
+        from axon.ui.approve import call_words
         shown, total = _cap(json.dumps(args, ensure_ascii=False, default=str), 6000)
         hard = bool(getattr(decision, "hard", False))     # an ask that must come back every time
         perms = getattr(self.agent, "permissions", None)
@@ -1255,7 +1256,8 @@ class Runtime:
                 chat_rule = str(perms.session_rule_for(tool, args, Path(self.agent.settings.workspace)) or "")
             except Exception:
                 chat_rule = ""
-        choice = str(self._wait_for("approval", {"tool": tool, "input": shown, "truncated": total > 6000, "hard": hard, "rule": rule, "chat_rule": chat_rule,
+        name, rows = call_words(tool, args)
+        choice = str(self._wait_for("approval", {"tool": tool, "name": name, "rows": [[k, v[:ARG_CAP]] for k, v in rows[:200]], "input": shown, "truncated": total > 6000, "hard": hard, "rule": rule, "chat_rule": chat_rule,
                                                  "reason": str(getattr(decision, "reason", "") or ""),
                                                  "args": _small_args(args)}, "deny", (tool, args)))
         if choice == "always" and chat_rule:
@@ -1644,13 +1646,14 @@ def _works_behind(agent: Any) -> bool:
         return False
 
 
-ARG_CAP = 20000      # what a waiting request keeps of a plan, command or patch; dash_phone_rules refuses one that reaches it
+ARG_CAP = 20000      # what a waiting request keeps of these arguments; the page says when there is more, dash_phone_rules refuses
+_WHOLE_ARGS = ("plan", "command", "patch", "diff", "content", "old_string", "new_string", "new_source")
 
 
 def _small_args(args: dict[str, Any]) -> dict[str, Any]:
     out = {}
     for k, v in (args or {}).items():
-        out[str(k)] = v if isinstance(v, (int, float, bool)) or v is None else str(v)[:(ARG_CAP if k in ("plan", "command", "patch", "diff") else 600)]
+        out[str(k)] = v if isinstance(v, (int, float, bool)) or v is None else str(v)[:(ARG_CAP if k in _WHOLE_ARGS else 600)]
     return out
 
 

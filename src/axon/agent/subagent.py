@@ -2737,8 +2737,9 @@ def _exhausted_report(header: str, task: Any, max_iter: int, report: str) -> str
 
 
 def _short_args(inp: Any, limit: int = 80) -> str:
+    """What a call is about, in a few words: a command by the name the model gave it."""
     if isinstance(inp, dict):
-        for k in ("path", "file_path", "command", "pattern", "query", "url", "skill"):
+        for k in ("path", "file_path", *(["description"] if inp.get("command") else []), "command", "pattern", "query", "url", "skill"):
             if inp.get(k):
                 v = " ".join(str(inp[k]).split())
                 return v if len(v) <= limit else v[: limit - 3] + "..."

@@ -6,7 +6,7 @@ from types import SimpleNamespace as N
 
 import pytest
 
-from axon.ui import fullscreen
+from axon.ui import fullscreen, screen_log
 from axon.ui.fullscreen import Screen
 from axon.ui.vscreen import Page, plain
 
@@ -134,6 +134,7 @@ def test_full_screen_is_the_default_where_its_mouse_works(monkeypatch, mode, tmu
 def screen(monkeypatch):
     r, w = os.pipe()
     monkeypatch.setattr(fullscreen, "_size", lambda fd: (80, 24))
+    screen_log.set_tag(None)                  # a block an earlier test left open would take these rows
     s = Screen(N(), fd=w)
     monkeypatch.setattr(fullscreen, "_SCREEN", s)
     yield s

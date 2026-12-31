@@ -200,7 +200,7 @@ def test_stop_in_one_tab_ends_the_turn_in_all_of_them(world):
     b = _shared(world, home, _open(world, a))
     world.model._turns = scripted(("BrowserAct", {"action": "wait", "ms": 9000}), "never")
     a.send("wait here")
-    wait_for(lambda: b.eval("!!chatAbort") and world.ext(f"!!panels.get('{a.id}').executor.current"), 20, "the turn")
+    wait_for(lambda: world.model.requests and b.eval("!!chatAbort") and world.ext(f"!!panels.get('{a.id}').executor.current"), 20, "the turn")
     b.eval("document.getElementById('send').click(); 1")
     wait_for(lambda: not a.eval("!!chatAbort") and not b.eval("!!chatAbort"), 5, "the end in both")
     assert len(world.model.requests) == 1 and "stopped" in a.steps() and "stopped" in b.steps()

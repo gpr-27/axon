@@ -12,7 +12,7 @@ from axon import platform as plat
 from axon.permissions.engine import MODE_ASKS
 from axon.ui import decision_help, live_status
 from axon.ui.picker import SelectItem, Selector
-from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE, sanitize, strip_ansi, wrap_ansi
+from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE, display_width, pad, sanitize, strip_ansi, wrap_ansi
 
 
 def _clean(text: Any) -> str:
@@ -24,6 +24,8 @@ ApprovalResult = Literal["once", "always", "rule", "deny"]
 
 # Tools whose narrow rule does not depend on the workspace path (the label can show it exactly).
 _RULE_TOOLS = ("Bash", "Git", "WebFetch", "Http")
+
+_SUBAGENT_TOOLS = ("Task", "Agent")
 
 # Letter shortcuts accepted by the picker (and the plain-text fallback).
 _KEYS = {"y": "once", "a": "always", "n": "deny"}
@@ -99,6 +101,21 @@ class _CommentField:
         return True
 
 
+def call_words(tool_name: str, args: Any) -> tuple[str, list[tuple[str, str]]]:
+    """A call as a person reads it before allowing it: its name, and its whole input as (name, value) rows. A value that
+    needs no name, like the task of a subagent, has none. The terminal, the page and the Chrome panel ask with these."""
+    from axon.ui.render import tool_label
+    args = args if isinstance(args, dict) else {"input": args}
+    if tool_name not in _SUBAGENT_TOOLS:
+        name, first, said = tool_label(tool_name), [], ()
+    else:
+        about = [args.get("description"), args.get("subagent_type"), "in the background" if args.get("run_in_background") else ""]
+        name, first = "a subagent", [" · ".join(str(a) for a in about if a), str(args.get("prompt") or "")]
+        said = ("description", "subagent_type", "run_in_background", "prompt")
+    rest = [(str(k), v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)) for k, v in args.items() if k not in said]
+    return name, [("", text) for text in first if text] + rest
+
+
 def narrow_rule_label(tool_name: str, args: dict[str, Any]) -> str:
     """The exact rule a "rule" approval would save, e.g. ``Bash(git status:*)`` ('' when unavailable)."""
     if tool_name not in _RULE_TOOLS:
@@ -119,7 +136,7 @@ def session_label(tool_name: str, args: dict[str, Any]) -> str | None:
 
     from axon.permissions.engine import PermissionEngine
     rule_for = getattr(PermissionEngine, "session_rule_for", None)
-    every = "all edits" if tool_name == "Edit" else f"every {_clean(tool_name)} call"
+    every = "all edits" if tool_name == "Edit" else "every subagent" if tool_name in _SUBAGENT_TOOLS else f"every {call_words(tool_name, {})[0]} call"
     if not callable(rule_for):
         return every
     try:
@@ -132,7 +149,7 @@ def session_label(tool_name: str, args: dict[str, Any]) -> str | None:
         return every
     if getattr(rule, "exact", False):
         return "this exact command"
-    return f"`{_clean(rule.pattern).removesuffix(':*')}`"
+    return f"`{_clean(rule.pattern).removesuffix(':*').removeprefix('domain:')}`"
 
 
 _answered = 0          # questions answered since several calls began to wait at once
@@ -181,18 +198,15 @@ def _detail_lines(tool_name: str, args: dict[str, Any], reason: str) -> list[str
             lines += _whole(args["description"], width, "", SLATE)
         if plat.IS_WINDOWS:              # which of its shells reads the command
             lines.append(f"    {DARK_SLATE}runs in {plat.shell_name()}{RST}")
-    elif "path" in args or "file_path" in args:
-        preview = _diff_preview(tool_name, args, cols - 4)
-        if preview:
-            lines.extend(preview)
-            return lines + (_whole(reason, width, "", DARK_SLATE) if reason else [])
-        lines += _whole(args.get("path") or args.get("file_path"), width, "", WHITE + BOLD)
+    elif ("path" in args or "file_path" in args) and (preview := _diff_preview(tool_name, args, cols - 4)):
+        lines += preview
     else:
-        try:
-            text = json.dumps(args, ensure_ascii=False)
-        except (TypeError, ValueError):
-            text = str(args)
-        lines += _whole(text, width, "", SLATE, limit=30)
+        rows = call_words(tool_name, args)[1]
+        names = min(20, max((display_width(_clean(k)) for k, _ in rows), default=0))
+        for i, (k, v) in enumerate(rows):
+            lead = f"{SLATE}{pad(_clean(k), names)}{RST}  " if k else ""
+            style = WHITE if k else SLATE if i else WHITE + BOLD
+            lines += _whole(v, max(20, width - display_width(strip_ansi(lead))), lead, style, limit=max(1, _COMMAND_ROWS - len(lines)))
     if reason:
         lines += _whole(reason, width, "", DARK_SLATE)
     return lines
@@ -226,7 +240,7 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "", waiting
     comment = ""
     if reason == MODE_ASKS and not live_status.explainers_enabled():
         reason = ""                      # the mode stands under the prompt; another reason is always said
-    tool_name_s = _clean(tool_name)
+    tool_name_s = _clean(call_words(tool_name, {})[0])
     is_plan = tool_name == "ExitPlanMode"
     if is_plan:
         from axon.ui.render import format_markdown

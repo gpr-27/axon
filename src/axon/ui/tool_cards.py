@@ -29,6 +29,7 @@ import re
 import signal
 import time
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from typing import Any
 
 from axon.agent import decision as _decision
@@ -296,8 +297,8 @@ def first_error_line(lines: list[str]) -> str:
 
 def _error_output(c: CardCall, lines: list[str], width: int) -> list[str]:
     """All of a short message; of a long one the line that names the problem, how much more there is and, for a shell
-    command, its last line (a test run ends with its count)."""
-    lines = [line.strip() for line in lines if line.strip()] or ["tool failed"]
+    command, its last line (a test run ends with its count). A line that comes twice in a row is shown once."""
+    lines = [line for line, _ in groupby(line.strip() for line in lines if line.strip())] or ["tool failed"]
     named = lines.index(first_error_line(lines))
 
     def row(i: int, max_rows: int) -> list[str]:

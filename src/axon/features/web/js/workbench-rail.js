@@ -28,7 +28,8 @@ function wbRailData(C) {
   if (C.sid) { const force = other || C.wbSig !== sig; C.wbSig = sig; if (force) { WB_BUSY.ctx = Object.assign(WB_BUSY.ctx || { on: false }, { t: 0 }); WB_BUSY.usage = Object.assign(WB_BUSY.usage || { on: false }, { t: 0 }); }   // a turn starting or ending also refreshes the spending
     wbFetch('ctx', '/api/workbench/context?session=' + sidq, busy ? 2500 : 20000, (d) => { if (WB.ctxSid !== C.sid) { WB_BUSY.ctx.t = 0; return; } WB.ctx = d.none ? null : d; WB.ctxNone = !!d.none; const n = WB.nodes.memory; if (n && n.P.redraw) n.P.redraw(); }, C);
     wbFetch('usage', '/api/workbench/usage?session=' + sidq, 45000, (d) => { WB.lim = d; }, C); }
-  wbFetch('conn', '/api/workbench/connectors', 20000, (d) => { WB.conn = d; }, C);
+  const starts = busy && WB.conn && WB.conn.servers.some(s => /connecting|not connected/.test(s.status));      // they connect with the first message
+  wbFetch('conn', '/api/workbench/connectors', starts ? 2000 : 20000, (d) => { WB.conn = d; }, C);
   wbFetch('chg', '/api/workbench/changes', busy ? 5000 : 15000, (d) => { WB_CHG = d; wbSyncGit(d); }, C);
   if (C.wbChgSig !== sig) { C.wbChgSig = sig; clearTimeout(C.wbT); C.wbT = setTimeout(() => wbRefreshChanges(true), 1200); for (const id of ['tasks', 'plan']) { const n = WB.nodes[id]; if (n && n.P.redraw && wbIsOpen(id)) n.P.redraw(); } }
 }
@@ -57,7 +58,7 @@ function wbRail(C) {
   const queue = st.queue || [];
   if (queue.length) kids.push(sec('Queue', queue.map(q => h('div', { class: 'rrow static' }, h('span', { class: 'rl', title: q.text }, (q.steer ? '↪ ' : '') + q.text), h('button', { class: 'mini', onclick: async () => { await api('/api/chat/queue/remove', { session: C.sid, id: q.id }); refreshState(C, true); } }, 'Remove')))));
   const bg = st.background || [];
-  if (bg.length) kids.push(sec('Background tasks', bg.map(b => h('button', { class: 'rrow', type: 'button', title: (b.command || b.title) + (b.doing ? '\n' + b.doing : ''), onclick: () => wbOpen('tasks') }, h('span', { class: 'dot ' + (b.status === 'running' ? 'running' : b.status === 'completed' ? 'finished' : 'error') }), h('span', { class: 'rl' }, b.title), h('span', { class: 'rr muted' }, b.status === 'running' ? b.kind : b.status === 'completed' ? 'done' : b.status === 'cancelled' ? 'stopped' : 'failed')))));
+  if (bg.length) kids.push(sec('Background work', bg.map(b => h('button', { class: 'rrow', type: 'button', title: (b.command || b.title) + (b.doing ? '\n' + b.doing : ''), onclick: () => wbOpen('tasks') }, h('span', { class: 'dot ' + (b.status === 'running' ? 'running' : b.status === 'completed' ? 'finished' : 'error') }), h('span', { class: 'rl' }, b.title), h('span', { class: 'rr muted' }, b.status === 'running' ? b.kind : b.status === 'completed' ? 'done' : b.status === 'cancelled' ? 'stopped' : 'failed')))));
   kids.push(wbContextSection(C, sec));
   if (COST_ON) kids.push(wbUsageSection(C, sec));
   kids.push(wbConnectorsSection(C, sec));
@@ -153,7 +154,7 @@ function wbConnectorsSection(C, sec) {
     const act = s.needs_approval ? h('a', { class: 'cn-act warn', href: '#/extensions', title: 'This project server waits for your approval before it starts. Approve it on the Extensions page.', onclick: (e) => e.stopPropagation() }, 'Needs approval')
       : needsAuth ? h('button', { class: 'cn-act warn', type: 'button', onclick: (e) => { e.stopPropagation(); wbSignIn(s.name); } }, 'Sign in')
       : s.status === 'disabled' ? h('span', { class: 'rr muted' }, 'Off') : s.needs_reconnect ? h('button', { class: 'cn-act warn', type: 'button', onclick: async (e) => { e.stopPropagation(); try { toast(wbReconnectWord(s.name, await api('/api/workbench/connector', { name: s.name, action: 'reconnect' }))); WB_BUSY.conn.t = 0; renderRightSoon(); } catch (er) { toast(er.message); } } }, 'Reconnect')
-        : h('span', { class: 'rr muted' }, s.status === 'connecting' || s.status === 'reconnecting' ? 'connecting' : (s.tools != null ? axPlural(s.tools, 'tool') : 'on'));
+        : h('span', { class: 'rr muted' }, s.status === 'connecting' || s.status === 'reconnecting' ? 'connecting' : s.status === 'not connected' ? 'starts with the chat' : (s.tools != null ? axPlural(s.tools, 'tool') : 'on'));
     const r = h('div', { class: 'cn' + (open ? ' open' : '') }, h('div', { class: 'cn-row', role: 'button', tabindex: '0', 'aria-expanded': String(open), title: s.error || s.status, onclick: () => { open ? WB_EXP.delete('conn:' + s.name) : WB_EXP.add('conn:' + s.name); wbRail(C); }, onkeydown: (e) => { if (e.key === 'Enter') e.currentTarget.click(); } },
       h('span', { class: 'badge-i' }, (s.name[0] || '?').toUpperCase()), h('span', { class: 'rl' }, s.name), act));
     if (open) {

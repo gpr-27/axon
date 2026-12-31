@@ -992,7 +992,7 @@ function toolDone(C, ev, ts) {
 function ruleCovers(rule) {
   const m = /^([\w-]+)(?:\(([^]*)\))?$/.exec(rule || ''); if (!m) return '';
   const [, tool, what = ''] = m, start = what.endsWith(':*') ? what.slice(0, -2) : '';
-  if (!what) return tool === 'Edit' ? 'every file change in this project' : 'every use of ' + tool;
+  if (!what) return tool === 'Edit' ? 'every file change in this project' : 'every use of ' + tool.replace(/^mcp__(.+?)__/, '$1 \u203a ');
   if (tool === 'Bash') return start ? 'commands that start with \u201c' + start + '\u201d' : 'exactly this command';
   if (tool === 'Git') return 'every git ' + (start || what);
   if (what.startsWith('domain:')) return 'every address on ' + what.slice(7);
@@ -1046,20 +1046,25 @@ function approvalCard(C, ev, ts) {
   cur.waitStart = ts != null ? ts : 0; cur.title.textContent = 'Waiting for you';
   if (!C.replaying) buildApproval(C, ev, row);
 }
-// The command or the change itself, not the raw JSON of the call.
-function askWhat(tool, a) {
-  if (a.command) return String(a.command);
-  if (a.file_path && a.content != null) return relPath(a.file_path) + '\n' + String(a.content);
-  return '';
+// What the call would do, in full and never as raw JSON: the command, the change, or every argument by name.
+const ASK_CAP = 20000;                // ARG_CAP in dash_runtime.py: a longer text arrives cut
+function askWhat(ev) {
+  const a = ev.args || {}, own = !/^mcp__/.test(ev.tool);
+  const cut = Object.values(a).concat((ev.rows || []).map(r => r[1])).some(v => typeof v === 'string' && v.length >= ASK_CAP);
+  const note = cut ? [h('div', { class: 'why' }, 'This is long: only the first 20,000 characters of a text are shown here.')] : [];
+  if (own && (a.old_string != null || a.new_string != null)) return [h('div', { class: 'lbl' }, relPath(a.file_path)), diffEl(lineDiff(String(a.old_string || ''), String(a.new_string || ''))), ...note];
+  if (own && a.command) return [pagedPre(String(a.command), 'out'), ...note];
+  if (own && a.file_path && a.content != null) return [h('div', { class: 'lbl' }, relPath(a.file_path)), pagedPre(String(a.content), 'out'), ...note];
+  if (!(ev.rows || []).length) return [pagedPre(ev.input, 'out')];
+  return [h('div', { class: 'axmain asked' }, ...ev.rows.map(([k, v]) => k ? h('div', { class: 'kv1' }, h('span', { class: 'k' }, k), h('span', null, v)) : h('div', { class: 'said' }, v))), ...note];
 }
 function buildApproval(C, ev, row) {
   const a = ev.args || {};
   const body = [];
   if (ev.tool === 'ExitPlanMode' && a.plan) { const pm = h('div', { class: 'md' }); pm.append(pagedPre(String(a.plan), 'out')); body.push(h('div', { class: 'lbl' }, 'Plan'), pm); }
-  else if (a.old_string != null || a.new_string != null) body.push(h('div', { class: 'lbl' }, relPath(a.file_path)), diffEl(lineDiff(String(a.old_string || ''), String(a.new_string || ''))));
-  else body.push(pagedPre(askWhat(ev.tool, a) || ev.input, 'out'));
+  else body.push(...askWhat(ev));
   const card = h('div', { class: 'approve', id: 'ap-' + ev.id, role: 'alertdialog', 'aria-label': 'Permission needed' },
-    ev.tool === 'ExitPlanMode' ? h('h4', null, 'Axon\u2019s plan is ready') : h('h4', null, 'Axon wants to use ', h('code', null, ev.tool)), h('div', { class: 'why' }, (EXPLAIN[ev.tool] || 'This tool is not covered by your current permission rules.') + (ev.reason ? ' ' + ev.reason : '')), ...body);
+    ev.tool === 'ExitPlanMode' ? h('h4', null, 'Axon\u2019s plan is ready') : ev.tool === 'Task' ? h('h4', null, 'Axon wants to start a subagent') : h('h4', null, 'Axon wants to use ', h('code', null, ev.name || ev.tool)), h('div', { class: 'why' }, (EXPLAIN[ev.tool] || 'This tool is not covered by your current permission rules.') + (ev.reason ? ' ' + ev.reason : '')), ...body);
   const decide = (choice) => answerAsk(C, card, '/api/chat/approval', { id: ev.id, choice, args_hash: ev.args_hash });
   const covers = ev.hard || ev.tool === 'ExitPlanMode' || onPhone() ? '' : ruleCovers(ev.rule), chat = covers && ruleCovers(ev.chat_rule);
   const about = covers && h('div', { class: 'why' }, chat === covers ? '\u201cAllow in this chat\u201d and \u201cAlways allow\u201d cover ' + covers + '.' : '\u201cAllow in this chat\u201d covers ' + chat + '. \u201cAlways allow\u201d covers ' + covers + '.');

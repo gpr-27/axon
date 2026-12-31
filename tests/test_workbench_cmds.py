@@ -371,9 +371,9 @@ def test_connectors_data_never_connects(repo: Path) -> None:
     names = [s["name"] for s in data["servers"]]
     assert "demo" in names
     demo = next(s for s in data["servers"] if s["name"] == "demo")
-    # A server waiting for approval is not "to reconnect": it has its own state and its own action (Approve).
-    assert demo["status"] in ("not connected", "pending-approval")
-    assert demo["needs_reconnect"] is (demo["status"] != "pending-approval") and demo["needs_approval"] is (demo["status"] == "pending-approval")
+    # Nobody has to do anything about a server that nothing has tried to reach yet: it starts with the first message.
+    assert demo["status"] in ("not connected", "pending-approval") and demo["needs_reconnect"] is False and data["reconnect"] == 0
+    assert demo["needs_approval"] is (demo["status"] == "pending-approval")
 
 
 def test_a_server_waiting_for_approval_says_so_not_reconnect(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

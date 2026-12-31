@@ -16,6 +16,9 @@
 - MCP: a server that needs your answer in the middle of a call, such as Google's before it sends a mail, asks on the screen and the call goes on. With `-p` the call stops and says why. A server that lists its tools for anyone but needs a sign-in to run them now says "Sign-in needed" and the command for it.
 - Connectors in the web page and the Chrome panel: installing one shows the provider's steps and a form for its keys, `Sign in` opens the provider's page in a new tab, and connectors that can share a sign-in have one button for all of them.
 - Web page: the plan, the subagents and everything that runs in the background stand first on the right, by name and with their progress. `/tasks` and the Tasks panel list the same and can stop each one.
+- A connector that starts with the chat is no longer shown in the web page as one to reconnect.
+- Permission questions show the call in words: a subagent by its task, a connector's call with every argument by its name. The same in the terminal, the web page and the Chrome panel. Before, a connector's call with a `path` showed only that path, and the web page cut a long text without saying so.
+- Fixed: the first message after the web page started could fail with "failed to start agent: 'axon.skills'".
 - `axon mcp tools`, `resources` and `prompts` connect to the server first when you run them in a shell. Removing a connector names the saved keys that stay.
 - Chats are named after what you typed, not after an attached file.
 - Fixed: a paste too large to send could not be opened by the model, a dot inside a name cut the title of a `#` note, the memories of a chat were listed with their file header, and `/library` showed no saved outputs, file history or task lists.
