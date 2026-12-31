@@ -110,7 +110,7 @@ def pick_tool(agent: Any) -> str | None:
                         group="Other")]
     for title, names in tool_groups(tools):
         for name in names:
-            first_line = (tools[name].description.splitlines() or [""])[0][:60]
+            first_line = (tools[name].description.splitlines() or [""])[0]
             items.append(SelectItem(label=name, value=name, hint=first_line, group=title))
     chosen = choose_item(items, "Add a rule: which tool?", "Esc to cancel")
     return None if chosen is None else chosen.value

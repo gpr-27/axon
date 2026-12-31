@@ -1417,12 +1417,14 @@ def _open_session_switcher(agent: Any, renderer: Any) -> str | None:
     """Run the session dashboard. Returns a prompt to run in a new session, if any."""
     from axon.ui.switcher import run_session_dashboard
     from axon.ui.theme import MINT, ROSE, RST
+    from axon.session.interactive import forget_deleted_chat
+    before = agent.session.active_session_id
     selected = run_session_dashboard(agent)
+    gone = forget_deleted_chat(agent, before)
+    if not selected and not gone:
+        return None                 # nothing changed: the screen that the list covered comes back by itself
     _print_banner(agent, renderer, clear=True)
     if not selected:
-        if agent.conversation.messages:
-            from axon.session.interactive import render_restored_conversation
-            render_restored_conversation(agent.conversation, agent.session.active_session_id, ledger=agent.ledger, path=_session_file(agent, agent.session.active_session_id), title=_title(agent))
         return None
     if selected.startswith("__NEW_SESSION__:"):
         prompt_buf = selected.split(":", 1)[1].strip()

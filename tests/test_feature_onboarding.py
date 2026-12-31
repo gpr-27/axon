@@ -168,6 +168,13 @@ def test_wizard_retry_with_new_key(axon_home: Path) -> None:
     assert 'DEEPSEEK_API_KEY="good-key"' in (axon_home / ".env").read_text(encoding="utf-8")
 
 
+def test_custom_endpoint_url_can_be_typed_again(capsys: pytest.CaptureFixture[str]) -> None:
+    io = FakeIO(answers=["127.0.0.1:9999", "http://127.0.0.1:9999/v1", "", "", ""])
+    preset = ob._ask_custom_endpoint(io)
+    assert preset is not None and preset.id == "local" and preset.base_url == "http://127.0.0.1:9999/v1"
+    assert "Enter a full http(s) URL" in capsys.readouterr().out
+
+
 def test_non_tty_without_provider_prints_instructions(capsys: pytest.CaptureFixture[str]) -> None:
     code, res = ob.run_setup([], interactive=False)
     assert code == 1 and res is None
@@ -234,3 +241,10 @@ def test_setup_does_not_warn_about_the_key_it_is_about_to_ask_for(monkeypatch: p
     assert environment_summary() == (0, [])
     monkeypatch.setattr(doctor, "run_diagnostics", lambda *_a: report + "\n" + row("ripgrep", f"{doctor.WARN} too old"))
     assert environment_summary()[0] == 1
+
+
+def test_the_setup_points_at_the_page_where_a_key_is_made(capsys: pytest.CaptureFixture[str]) -> None:
+    io = FakeIO(answers=["openai"], secrets=[])
+    ob.run_setup([], io=io, verify_fn=lambda *a, **k: (True, "OK"), interactive=True, detect_local=lambda: {})
+    assert "Get a key: https://platform.openai.com/api-keys" in capsys.readouterr().out
+

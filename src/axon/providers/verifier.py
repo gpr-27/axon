@@ -20,6 +20,7 @@ from axon.providers.transport import (
     chat_completions_url,
     default_headers,
     extract_error_detail,
+    host_of,
     is_agentrouter,
     is_azure,
     is_local_url,
@@ -97,9 +98,9 @@ def verify_api_key(
         try:
             resp = httpx.post(endpoint, headers=headers, json=payload, timeout=timeout, trust_env=not net.is_loopback(endpoint))
         except httpx.TimeoutException:
-            return False, f"Connection timed out ({timeout}s) connecting to {endpoint}"
-        except Exception as e:
-            return False, f"Connection error: {e}"
+            return False, f"No answer from {host_of(endpoint)} in {timeout:.0f} seconds"
+        except Exception:
+            return False, f"Could not reach {host_of(endpoint)} (check the address and your network)"
         if resp.status_code < 500 or attempt == attempts - 1:
             break
         time.sleep(0.5 * (attempt + 1))

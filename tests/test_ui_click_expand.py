@@ -354,3 +354,13 @@ def test_the_inline_prompt_has_the_mouse_only_while_something_is_typed(monkeypat
         assert m.key(gives_back) == "" and m.away
         m.follow(frame, True)
         assert state[-1] is False
+
+
+def test_with_click_to_expand_on_the_prompt_still_selects_and_places_the_cursor(monkeypatch):
+    monkeypatch.setattr(plat, "term_size", lambda *a, **k: (80, 30))
+    cm = ClickMap(None)
+    cm.frame_top = 20
+    assert [cm.in_prompt(k) for k in ("mouse:0:5:21:M", "mouse:32:9:21:M", "mouse:0:9:21:m")] == ["", "select:1:4:1:8:0", "select:1:4:1:8:1"]
+    assert [cm.in_prompt(k) for k in ("mouse:0:5:21:M", "mouse:0:5:21:m")] == ["", "click:1:4"]
+    assert [cm.in_prompt(k) for k in ("mouse:0:5:3:M", "mouse:32:5:21:M", "mouse:64:5:21:M")] == ["", "", ""]   # not the prompt's
+

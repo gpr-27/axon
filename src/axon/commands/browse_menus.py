@@ -28,7 +28,7 @@ def skills_menu(agent: Any) -> None:
         items = []
         for name, skill in sorted(mgr.skills.items()):
             items.append(SelectItem(label=name, value=(name, skill.scope, True),
-                                    hint=f"{skill.scope} · {skill.description[:50]}"))
+                                    hint=f"{skill.scope} · {skill.description}"))
         for name, skill in sorted(getattr(mgr, "disabled", {}).items()):
             items.append(SelectItem(label=name, value=(name, skill.scope, False), hint=f"{skill.scope} · disabled"))
         return items
@@ -96,7 +96,7 @@ def agents_menu(agent: Any) -> None:
         for d in sorted(_load_agent_defs(ws), key=lambda x: (str(x.source) != "builtin", x.name)):
             builtin = str(d.source) == "builtin"
             items.append(SelectItem(label=d.name, value=(d.name, builtin),
-                                    hint=("built-in · " if builtin else "") + (d.description or "")[:50]))
+                                    hint=("built-in · " if builtin else "") + (d.description or "")))
         return items
 
     def actions_for(value: tuple[str, bool]) -> list[Action]:
@@ -131,7 +131,7 @@ def plugins_menu(agent: Any) -> None:
         for p in pl.load_plugins(ws):
             state = "enabled" if p.enabled else "disabled"
             items.append(SelectItem(label=p.title, value=(p.name, p.enabled, bool(p.marketplace or p.record)),
-                                    hint=f"{state} · {p.scope}" + (f" · {p.description[:40]}" if p.description else "")))
+                                    hint=f"{state} · {p.scope}" + (f" · {p.description}" if p.description else "")))
         return items
 
     def actions_for(value: tuple[str, bool, bool]) -> list[Action]:
@@ -172,7 +172,7 @@ def hooks_menu(agent: Any, hooks: list[dict[str, Any]]) -> None:
     def rows() -> list[SelectItem]:
         items = []
         for number, h in enumerate(hooks, 1):
-            summary = str(h.get("command", "")).replace("\n", " ")[:50]
+            summary = str(h.get("command", ""))
             items.append(SelectItem(label=f"{h.get('event')} {h.get('matcher') or '*'}", value=number,
                                     hint=summary))
         return items
@@ -212,12 +212,12 @@ def sessions_menu(agent: Any) -> None:
 
     def actions_for(session_id: str) -> list[Action]:
         return [Action("Resume", lambda: dispatch_command(f"/resume {session_id}", agent), "switch to it"),
-                Action("Delete", lambda: handle_session_delete(store, session_id), "moves it to the trash",
+                Action("Delete", lambda: handle_session_delete(store, session_id, agent=agent), "moves it to the trash",
                        confirm="Delete this session? It goes to the trash.")]
 
     def extra() -> list[Action]:
         return [Action("Restore deleted sessions", lambda: dispatch_command("/restore", agent)),
-                Action("Delete every session", lambda: handle_session_delete(store, "--all"),
+                Action("Delete every session", lambda: handle_session_delete(store, "--all", agent=agent),
                        confirm="Move every session of this workspace to the trash?")]
 
     if not store.list_recent(limit=None):
@@ -241,12 +241,12 @@ def navigator(agent: Any) -> None:
         items = []
         for category in order:
             for c in sorted(by_category.get(category, []), key=lambda x: x.name):
-                items.append(SelectItem(label=f"/{c.name}", value=c.name, hint=c.description[:70], group=category,
+                items.append(SelectItem(label=f"/{c.name}", value=c.name, hint=c.description, group=category,
                                         search=" ".join(c.aliases)))
         builtin = {c.name for c in visible_commands()}
         for name, description in list_command_names(ws_of(agent), agent):
             if name.lstrip("/") not in builtin:
-                items.append(SelectItem(label=name, value=name.lstrip("/"), hint=description[:70],
+                items.append(SelectItem(label=name, value=name.lstrip("/"), hint=description,
                                         group="Custom commands and skills"))
         return items
 

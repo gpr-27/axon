@@ -159,8 +159,9 @@ def _osc_link(tok: str) -> str:
 
 class Line:
     """One row. ``cont``: the row above ran over the right edge into this one; ``lead`` is then the rail or
-    indentation repeated in front of it when the window got narrower (it is not part of the text)."""
-    __slots__ = ("cells", "_text", "tag", "cont", "width", "live", "lead")
+    indentation repeated in front of it when the window got narrower (it is not part of the text). ``more``: what a
+    narrower window cut off (the end of a frame or band), for when it gets wider again."""
+    __slots__ = ("cells", "_text", "tag", "cont", "width", "live", "lead", "more")
 
     def __init__(self, width: int, cont: bool = False, tag: int | None = None) -> None:
         self.cells: list[Cell] | None = []
@@ -169,6 +170,7 @@ class Line:
         self.cont = cont
         self.width = width            # columns of the window it was printed for
         self.lead: list[Cell] = []
+        self.more: list[Cell] = []
         self.live = False             # a spinner row: redrawn all the time, never part of a block
 
     def text(self) -> str:
@@ -397,17 +399,19 @@ class Page:
                 group.append(self.lines[i])
                 i += 1
             first = group[0]
-            if len(group) == 1 and self._fits(first, cols):
+            if len(group) == 1 and not first.more and self._fits(first, cols):
                 new = [first]
             else:
                 cells: list[Cell] = []
                 for g in group:
-                    cells += g.cells if g.cells is not None else parse_cells(g.text())[len(g.lead):]
+                    cells += (g.cells if g.cells is not None else parse_cells(g.text())[len(g.lead):]) + g.more
                 new = []
                 lead = [] if first.live else leading(cells, cols // 3)
-                for k, part in enumerate(split_cells(cells, cols, hard=first.live, lead=len(lead))):
+                parts = split_cells(cells, cols, hard=first.live, lead=len(lead))
+                for k, part in enumerate(parts):
                     ln = Line(first.width, cont=k > 0, tag=first.tag)
                     ln.cells, ln.live, ln.lead = part, first.live, lead if k else []
+                    ln.more = cells[len(part):] if len(parts) == 1 else []
                     new.append(ln)
             if follow is not None and found is None and any(g is follow for g in group):
                 found = new[0]

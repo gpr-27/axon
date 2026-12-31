@@ -22,6 +22,7 @@ from typing import Any
 from axon import childenv
 
 from axon.features import FeatureCommand
+from axon.tools.base import plural
 
 MAX_DIFF_CHARS = 14_000
 CONVENTIONAL_TYPES = ("feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert")
@@ -191,6 +192,7 @@ def _theme() -> dict[str, str]:
 
 
 def _out(text: str = "") -> None:
+    text = "\n".join("  " + row if row else row for row in text.split("\n"))      # indented like every other report
     try:
         print(text, flush=True)
     except UnicodeEncodeError:
@@ -211,6 +213,12 @@ def _bar(n: int, total: int, width: int = 20) -> str:
     if total <= 0 or n <= 0:
         return ""
     return _block_char() * max(1, round(width * n / total))
+
+
+def _shown(root: Path, beside: str = "") -> str:
+    """The folder for a heading: short enough to stay on its row instead of wrapping in the middle of a name."""
+    from axon.ui.theme import shorten_path, term_width
+    return shorten_path(str(root), max(20, term_width() - 16 - len(beside)))
 
 
 def _is_tty() -> bool:
@@ -247,7 +255,7 @@ def _require_repo(agent: Any) -> Path | None:
         return None
     root = repo_root(_ws(agent))
     if root is None:
-        _out(f"{c['ROSE']}Not inside a git repository: {_ws(agent)}{c['RST']}")
+        _out(f"{c['ROSE']}Not inside a git repository (git init starts one).{c['RST']}")
     return root
 
 
@@ -256,7 +264,7 @@ def _print_changes(title: str, changes: list[FileChange], c: dict[str, str], lim
         return
     add = sum(x.added for x in changes)
     dele = sum(x.deleted for x in changes)
-    _out(f"  {c['BOLD']}{title}{c['RST']} {c['DIM']}({len(changes)} files, {c['RST']}"
+    _out(f"  {c['BOLD']}{title}{c['RST']} {c['DIM']}({plural(len(changes), 'file')}, {c['RST']}"
          f"{c['DIFF_ADD']}+{add}{c['RST']} {c['DIFF_DEL']}-{dele}{c['RST']}{c['DIM']}){c['RST']}")
     width = min(60, max(len(x.path) for x in changes))
     for x in changes[:limit]:
@@ -447,11 +455,11 @@ def handle_commit(agent: Any, arg: str) -> None:
         return
     staged = staged_changes(root)
     unstaged = numstat(root)
-    _out(f"{c['BOLD']}{c['CYAN']}Commit{c['RST']}  {c['DIM']}{st.branch or '(detached)'} · {root}{c['RST']}")
+    _out(f"{c['BOLD']}{c['CYAN']}Commit{c['RST']}  {c['DIM']}{st.branch or '(detached)'} · {_shown(root, st.branch or '(detached)')}{c['RST']}")
     _print_changes("Staged", staged, c)
     _print_changes("Unstaged (tracked)", unstaged, c)
     if st.untracked:
-        _out(f"  {c['DIM']}{len(st.untracked)} untracked file(s) will not be included{c['RST']}")
+        _out(f"  {c['DIM']}{plural(len(st.untracked), 'untracked file')} will not be included{c['RST']}")
     if not staged:
         if not unstaged:
             _out(f"{c['GOLD']}Nothing to commit.{c['RST']}")
@@ -621,7 +629,7 @@ def handle_git(agent: Any, arg: str) -> None:
     if root is None:
         return
     st = repo_status(root)
-    _out(f"{c['BOLD']}{c['CYAN']}Git{c['RST']}  {c['DIM']}{root}{c['RST']}")
+    _out(f"{c['BOLD']}{c['CYAN']}Git{c['RST']}  {c['DIM']}{_shown(root)}{c['RST']}")
     track = ""
     if st.upstream:
         track = f" -> {st.upstream}  " + (f"{c['MINT']}ahead {st.ahead}{c['RST']} " if st.ahead else "") \
@@ -746,7 +754,7 @@ def handle_changes(agent: Any, arg: str) -> None:
               f"{c['DIFF_DEL']}{del_c * max(n_del, 1 if x.deleted else 0)}{c['RST']}"
         _out(f"  {c['SLATE']}{x.status}{c['RST']} {x.path:<{width}}  {c['DIFF_ADD']}+{x.added:<5}{c['RST']}"
              f"{c['DIFF_DEL']}-{x.deleted:<5}{c['RST']} {bar}")
-    _out(f"  {c['DIM']}{len(changes)} file(s) · +{sum(x.added for x in changes)} "
+    _out(f"  {c['DIM']}{plural(len(changes), 'file')} · +{sum(x.added for x in changes)} "
          f"-{sum(x.deleted for x in changes)}{c['RST']}")
 
 

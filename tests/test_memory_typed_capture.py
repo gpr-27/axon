@@ -57,6 +57,14 @@ def test_these_texts_would_be_saved_if_they_were_read() -> None:
     assert am.extract_facts(RULE) and am.extract_facts(EVIL) and am.extract_facts(EVIL2)
 
 
+def test_a_no_for_now_is_not_kept_for_good_however_it_is_written() -> None:
+    from axon.memory.extract import by_rules
+    for now in ("do not push", "don't push", "Do not change anything after that."):
+        assert not by_rules(now), now
+    for lasting in ("Do not push to main without asking", "use pytest, not unittest"):
+        assert [f.text for f in by_rules(lasting)] == [lasting[0].upper() + lasting[1:]]
+
+
 @pytest.mark.parametrize("kw", [{}, {"typed_text": EVIL}, {"origin": "user"}, {"typed_text": EVIL, "origin": "browser"},
                                 {"typed_text": EVIL, "origin": "scheduler"}])
 def test_nothing_is_saved_without_both_typed_text_and_a_user(agent: Any, workspace: Path, kw: dict[str, str]) -> None:

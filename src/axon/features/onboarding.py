@@ -225,8 +225,9 @@ class SetupIO:
         return val or default
 
     def secret(self, prompt: str) -> str:
+        from axon.providers.keystore import clean_key
         try:
-            return self.secret_fn(safe_text(f"  {prompt}: ")).strip().strip("'\"")
+            return clean_key(self.secret_fn(safe_text(f"  {prompt}: ")))
         except (EOFError, KeyboardInterrupt):
             raise SetupCancelled() from None
 
@@ -568,8 +569,8 @@ def _wizard(args: argparse.Namespace, io: SetupIO, verify_fn: Callable[..., tupl
             _err(f"No API key found. Set {preset.env_var} in your environment or ~/.axon/.env.")
             return 2, None
         else:
-            if preset.docs_url:
-                _say(f"  {SLATE}Get a key: {preset.docs_url}{RST}")
+            if preset.key_url or preset.docs_url:
+                _say(f"  {SLATE}Get a key: {preset.key_url or preset.docs_url}{RST}")
             for _attempt in range(3):
                 key = io.secret(f"Paste your {preset.name} API key (input hidden)")
                 if not _usable(key):
@@ -582,7 +583,9 @@ def _wizard(args: argparse.Namespace, io: SetupIO, verify_fn: Callable[..., tupl
         while not args.skip_verify:
             verified, msg, latency = _verify(verify_fn, preset, key, base_url, model_for_check)
             if verified:
-                _ok(f"Key works {glyph('dot')} {latency * 1000:.0f} ms round trip")
+                from axon.providers.transport import is_local_url
+                _ok("A server on your own network: the key is kept without a test" if is_local_url(base_url)
+                    else f"Key works {glyph('dot')} {latency * 1000:.0f} ms round trip")
                 break
             _err(f"Verification failed after {latency:.1f}s: {msg}")
             if not interactive:
@@ -615,8 +618,8 @@ def _wizard(args: argparse.Namespace, io: SetupIO, verify_fn: Callable[..., tupl
     else:
         models = local.get(preset.id)
         if models is None and preset.id in LOCAL_PORTS and not _port_open(LOCAL_PORTS[preset.id]):
-            hint = "ollama serve" if preset.id == "ollama" else "start the server in LM Studio (Developer tab)"
-            _warn(f"{preset.name} is not answering on port {LOCAL_PORTS[preset.id]} - start it with: {hint}")
+            hint = "Start it with: ollama serve" if preset.id == "ollama" else "Start its server in LM Studio (Developer tab)."
+            _warn(f"{preset.name} is not answering on port {LOCAL_PORTS[preset.id]}. {hint}")
         else:
             verified = True
             _ok(f"{preset.name} needs no API key")
@@ -627,7 +630,7 @@ def _wizard(args: argparse.Namespace, io: SetupIO, verify_fn: Callable[..., tupl
     if not args.model and not installed and (key or not preset.requires_key) and (interactive or not args.skip_verify):
         from axon.providers.catalog import default_among, fetch_provider_models, offered_models
         if interactive:
-            _say(f"  {SLATE}Loading the models this key can use ...{RST}")
+            _say(f"  {SLATE}Loading the models{' this key can use' if key else ''} ...{RST}")
         live, _status = fetch_provider_models(preset, key, base_url)
     default_model = default_among(preset, live) if live else preset.default_model
     if args.model:
@@ -770,9 +773,12 @@ def _redirect_preset(preset: Any, url: str) -> Any:
 def _ask_custom_endpoint(io: SetupIO) -> Any:
     from axon.providers import endpoints as ep
     from axon.providers.transport import is_local_url
-    url = io.ask("Base URL (e.g. https://llm.example.com/v1)")
-    if not ep.valid_url(url):
-        _err("Enter a full http(s) URL.")
+    for _attempt in range(3):     # a typing slip must not throw away the whole setup
+        url = io.ask("Base URL (e.g. https://llm.example.com/v1)")
+        if ep.valid_url(url):
+            break
+        _err("Enter a full http(s) URL, such as https://llm.example.com/v1")
+    else:
         raise SetupCancelled()
     if w := ep.url_warning(url):
         _warn(w)

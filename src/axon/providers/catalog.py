@@ -34,6 +34,7 @@ class ProviderPreset:
     # Provider rejects non-standard message fields (reasoning_content, cache_control) in requests.
     strict_messages: bool = False
     docs_url: str = ""
+    key_url: str = ""       # the page where a key is made; docs_url explains the API and is shown when this is empty
     api_version: str | None = None
     # False: the endpoint silently drops the `tools` request field, so tools go into the prompt instead
     # (see providers/prompt_tools.py). Set per endpoint with `native_tools = false` in config.toml.
@@ -147,6 +148,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         env_var="AXON_API_KEY",
         env_vars=("AXON_API_KEY", "AGENTROUTER_API_KEY"),
         docs_url="https://agentrouter.org/console",
+        key_url="https://agentrouter.org/console/token",
     ),
     ProviderPreset(
         id="ollama",
@@ -197,6 +199,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         env_vars=("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         strict_messages=True,
         docs_url="https://ai.google.dev/gemini-api/docs/openai",
+        key_url="https://aistudio.google.com/apikey",
     ),
     ProviderPreset(
         id="openrouter",
@@ -218,6 +221,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         env_vars=("OPENROUTER_API_KEY",),
         namespaced_models=True,
         docs_url="https://openrouter.ai/docs",
+        key_url="https://openrouter.ai/settings/keys",
     ),
     ProviderPreset(
         id="openai",
@@ -230,6 +234,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         env_vars=("OPENAI_API_KEY",),
         strict_messages=True,
         docs_url="https://platform.openai.com/docs/api-reference/chat",
+        key_url="https://platform.openai.com/api-keys",
     ),
     ProviderPreset(
         id="anthropic",
@@ -252,6 +257,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         api_format="anthropic",
         auth_style="x-api-key",
         docs_url="https://docs.anthropic.com/en/api/messages",
+        key_url="https://platform.claude.com/settings/keys",
     ),
     ProviderPreset(
         id="xai",
@@ -264,6 +270,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         env_vars=("XAI_API_KEY",),
         strict_messages=True,
         docs_url="https://docs.x.ai/docs/api-reference",
+        key_url="https://console.x.ai",
     ),
     ProviderPreset(
         id="groq",
@@ -279,6 +286,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         namespaced_models=True,
         strict_messages=True,
         docs_url="https://console.groq.com/docs/openai",
+        key_url="https://console.groq.com/keys",
     ),
     ProviderPreset(
         id="mistral",
@@ -291,6 +299,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         env_vars=("MISTRAL_API_KEY",),
         strict_messages=True,
         docs_url="https://docs.mistral.ai/api/",
+        key_url="https://console.mistral.ai/api-keys",
     ),
     ProviderPreset(
         id="deepseek",
@@ -302,6 +311,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         models=["deepseek-chat", "deepseek-reasoner"],
         env_vars=("DEEPSEEK_API_KEY",),
         docs_url="https://api-docs.deepseek.com",
+        key_url="https://platform.deepseek.com/api_keys",
     ),
     ProviderPreset(
         id="together",
@@ -319,6 +329,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         env_vars=("TOGETHER_API_KEY",),
         namespaced_models=True,
         docs_url="https://docs.together.ai/docs/openai-api-compatibility",
+        key_url="https://api.together.ai/settings/api-keys",
     ),
     ProviderPreset(
         id="fireworks",
@@ -335,6 +346,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         env_vars=("FIREWORKS_API_KEY",),
         namespaced_models=True,
         docs_url="https://docs.fireworks.ai/tools-sdks/openai-compatibility",
+        key_url="https://app.fireworks.ai/settings/users/api-keys",
     ),
     ProviderPreset(
         id="cerebras",
@@ -347,6 +359,7 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
         env_vars=("CEREBRAS_API_KEY",),
         strict_messages=True,
         docs_url="https://inference-docs.cerebras.ai",
+        key_url="https://cloud.cerebras.ai",
     ),
     ProviderPreset(
         id="bizneuro",

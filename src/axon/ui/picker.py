@@ -211,6 +211,7 @@ class Selector:
         self.refresh_items(keep_index=keep_index)
 
     def refresh_items(self, keep_index: bool = False) -> None:
+        first = 0
         if self.filter_fn is not None:
             self.items = list(self.filter_fn(self.query))
         elif self.query:
@@ -218,10 +219,13 @@ class Selector:
             words, groups = self.query.lower().split(), list(dict.fromkeys(it.group for it in found))
             # within each group, what has the words in its name comes before what only mentions them
             self.items = sorted(found, key=lambda it: (groups.index(it.group), not all(w in it.label.lower() for w in words)))
+            # and the cursor starts on what is called that ("openai": not the local server that mentions it higher up)
+            named = [i for i, it in enumerate(self.items) if words and all(w in it.label.lower() for w in words)]
+            first = next((i for i in named if self.items[i].label.lower().lstrip("/").startswith(words[0])), named[0] if named else 0)
         else:
             self.items = list(self._base)
         if not keep_index:
-            self.index = 0
+            self.index = first
         self.index = max(0, min(self.index, len(self.items) - 1)) if self.items else 0
 
     def current(self) -> SelectItem | None:
@@ -289,8 +293,8 @@ class Selector:
         n = len(self.items)
         column = self._hint_column(width)
         below = self.whole_hints and any(it.hint and column + 4 + plat.str_width(it.hint) > width for it in self.items)
-        if below:
-            visible = max(2, visible // max(1 + len(self._below(it, width)) for it in self.items))
+        if below:      # as many as the window's rows hold, not the row limit divided by their height
+            visible = max(2, min(visible, (rows - reserved - 2) // max(1 + len(self._below(it, width)) for it in self.items)))
         start = max(0, min(self.index - visible // 2, n - visible))
         end = min(n, start + visible)
         while not below and end - start > 3 and end - start + len({it.group for it in self.items[start:end]} - {None, ""}) > rows - reserved - 2:
@@ -343,7 +347,8 @@ class Selector:
             body = badge + label
             if it.hint and hint:
                 gap = max(2, self._hint_column(width) - plat.str_width(badge + it.label))
-                body += " " * gap + f"{DARK_SLATE if not selected else SLATE}{it.hint}{RST}"
+                hint_text = it.hint.replace("\r", "").replace("\n", " ")        # a row is one line; the frame cuts it with "…"
+                body += " " * gap + f"{DARK_SLATE if not selected else SLATE}{hint_text}{RST}"
         mark = f"{MINT}{BOLD}{POINTER}{RST}" if selected else " "
         return f"  {mark} {body}"
 
@@ -508,8 +513,9 @@ def pick(options: list[str], title: str = "Select Option", current: str | None =
         if not interactive_in:
             return current or options[0]
         return _numbered_pick(options, title, idx)
+    blank = " " if current in options else ""       # beside the dot of the current one, so the names line up
     items = [SelectItem(label=" ".join(o.split()), value=o, hint=(hints or {}).get(o, ""),
-                        badge=(f"{MINT}●{RST}" if o == current else "")) for o in options]
+                        badge=(f"{MINT}●{RST}" if o == current else blank)) for o in options]
     chosen = Selector(items, title=title, index=idx).run()
     return chosen.value if isinstance(chosen, SelectItem) else None
 

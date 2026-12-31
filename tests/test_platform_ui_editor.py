@@ -16,6 +16,7 @@ from axon import platform as plat
 from axon.ui import input as ui_input
 from axon.ui.input import EditorState, layout_rows, read_input
 from axon.ui.picker import SelectItem, Selector, pick
+from axon.ui.theme import strip_ansi
 
 
 @pytest.fixture
@@ -197,6 +198,16 @@ def test_pick_interactive_and_digit_shortcut(keys) -> None:
     assert pick(["x", "y", "z"]) == "y"
 
 
+def test_pick_lines_up_names_and_hints_beside_the_current_one(monkeypatch) -> None:
+    from axon.ui import picker
+    seen: list[str] = []
+    monkeypatch.setattr(picker.plat, "is_interactive", lambda: True)
+    monkeypatch.setattr(picker.Selector, "run", lambda self: seen.extend(strip_ansi(row) for row in self._frame()[0]))
+    pick(["reflex", "quantum"], current="quantum", hints={"reflex": "fast", "quantum": "deep"})
+    reflex, quantum = [row for row in seen if "fast" in row or "deep" in row]
+    assert reflex.index("reflex") == quantum.index("quantum") and reflex.index("fast") == quantum.index("deep")
+
+
 def test_switcher_on_key_new_chat_with_prompt(keys, monkeypatch) -> None:
     import axon.ui.switcher as sw
     session = SimpleNamespace(active_session_id="s1", active_file=Path("s1.jsonl"))
@@ -330,3 +341,23 @@ def test_footer_agent_selection_opens_feed_and_routes_replies():
     text = "\n".join(f.build(100))
     assert "▸ Read x.ts" in text and "Message general-purpose" in text and "── general-purpose · Read x ──" in strip_ansi(text)
     assert f.nav("esc", True) and f.reply_to is None
+
+
+def test_filtering_puts_the_cursor_on_what_is_called_that() -> None:
+    from axon.ui.picker import SelectItem, Selector
+    s = Selector([SelectItem("LM Studio (Local)", "lm", hint="OpenAI-compatible", group="Local"),
+                  SelectItem("Azure OpenAI", "az", group="Cloud"), SelectItem("OpenAI", "oa", group="Cloud")])
+    s.query = "openai"
+    s.refresh_items()
+    assert s.current().value == "oa" and [it.value for it in s.items] == ["lm", "az", "oa"]   # the list itself keeps its groups
+
+
+def test_options_with_long_explanations_all_show_when_the_window_has_room(monkeypatch) -> None:
+    from axon import platform as plat
+    from axon.ui.picker import SelectItem, Selector
+    monkeypatch.setattr(plat, "term_size", lambda: (60, 30))
+    s = Selector([SelectItem(n, n, hint="a long explanation that cannot fit beside the name of the option " * 2) for n in "abcd"])
+    s.whole_hints = True
+    frame = "\n".join(strip_ansi(line) for line in s._frame()[0])
+    assert "more" not in frame and all(f" {n}" in frame for n in "abcd")
+

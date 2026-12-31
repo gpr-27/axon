@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -37,6 +38,7 @@ def wait_for(fn, timeout=20.0):
 @pytest.mark.parametrize("line,needle", [("/debug", "diagnos"), ("/review", "review"), ("/simplify", "simplif"),
                                          ("/security-review", "security")])
 def test_model_commands_run_as_chat_turns_and_free_the_lock(c, env, llm, line, needle):
+    subprocess.run(["git", "init", "-q", str(env.ws)], check=True)         # a review looks at the changes of a repository
     llm.enqueue([{"text": "Here is my answer."}])
     r = run(c, line)
     assert r["done"] and r["ok"] and r.get("chat") is True, r

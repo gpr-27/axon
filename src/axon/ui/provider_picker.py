@@ -17,6 +17,7 @@ from pydantic import SecretStr
 
 from axon import platform as plat
 from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, grouped_presets, is_provider_linked, live_models
+from axon.providers.keystore import clean_key
 from axon.providers.pricing import price_hint
 from axon.ui.picker import SelectItem, Selector, pick
 from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE, shorten_path
@@ -293,14 +294,14 @@ def _configure_and_apply_preset(agent: Agent, preset: ProviderPreset) -> bool:
         if api_key:
             print(f"  {MINT}✓ Using existing API key ({env_var}){RST}")
         else:
-            if getattr(preset, "docs_url", ""):
-                print(f"  {SLATE}Get a key at {preset.docs_url}{RST}")
+            if preset.key_url or preset.docs_url:
+                print(f"  {SLATE}Get a key at {preset.key_url or preset.docs_url}{RST}")
             if not _stdin_is_tty():
                 print(f"  {ROSE}No terminal to read the API key from.{RST} {SLATE}Set {env_var} "
                       f"(or run /keys {preset.id} <key>) and try again.{RST}\n")
                 return False
             try:
-                entered = getpass.getpass(f"  {BOLD}{WHITE}API key for {preset.name} ({env_var}, hidden): {RST}").strip()
+                entered = clean_key(getpass.getpass(f"  {BOLD}{WHITE}API key for {preset.name} ({env_var}, hidden): {RST}"))
             except (KeyboardInterrupt, EOFError):
                 print(f"\n  {SLATE}Connection cancelled.{RST}\n")
                 return False

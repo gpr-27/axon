@@ -11,7 +11,7 @@ from typing import Any
 
 from axon.storage import axon_home as _axon_home
 from axon.commands.common import (
-    ask_text, confirm, err, estimate_tokens, fmt_tokens, header, hint, info, is_tty, ok, one_shot,
+    ask_text, clip, confirm, err, estimate_tokens, fmt_tokens, header, hint, info, is_tty, ok, one_shot,
     open_in_editor, section, usage, ws_of,
     typed_hint,
     typed_only,
@@ -1301,7 +1301,7 @@ def _prompt_menu(agent: Any, ws: Path) -> None:
     from axon.ui.picker import SelectItem
 
     def rows() -> list[Any]:
-        return [SelectItem(label=p.name, value=p, hint=(p.description[:50] + ("  " + "{{" + ", ".join(f.name for f in p.fields) + "}}" if p.fields else "")),
+        return [SelectItem(label=p.name, value=p, hint=(clip(p.description, 60) + ("  " + "{{" + ", ".join(f.name for f in p.fields) + "}}" if p.fields else "")),
                            badge={"project": "project", "global": "global", "starter": "starter"}[p.scope]) for p in pl.list_prompts(ws)]
 
     def edit(p: Any) -> None:

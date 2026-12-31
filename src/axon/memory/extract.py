@@ -52,7 +52,7 @@ _VALUE_HINT = re.compile(r"`[^`]+`|\b[\w.-]+/[\w./-]*|\b\w+[_.]\w+|\b\d")
 _ALWAYS = re.compile(r"(?i)^(?:from now on\b|always\b|never\b|(?:do not|don'?t) ever\b|(?:we|i)\s+(?:always|never|only)\b|every\b|each\b|all\b.{3,40}\b(?:must|need|are|should|go|use)\b)|\bmust(?: always| never| not)?\b|\bmake sure (?:that )?(?:every|all|each|to always)\b")
 _DONT = re.compile(r"(?i)^(?:do not|don'?t|avoid|no)\s+\w+")
 _DO = re.compile(r"(?i)^(?:use|prefer|keep|write|name|format|squash|run|start|put|store|follow|document|add|test|build|deploy|sort|indent|log|return|commit)\s+\w+")
-_GENERAL = re.compile(r"(?i)\b(?:every|all|any|each|always|never|new|without|instead of|rather than|not|over|before (?:you|a|an|every|each)|under \d|below \d|by hand|when \w+ing)\b"
+_GENERAL = re.compile(r"(?i)\b(?:every|all|any|each|always|never|new|without|instead of|rather than|(?<!do )not|over|before (?:you|a|an|every|each)|under \d|below \d|by hand|when \w+ing)\b"
                       r"|^(?:(?:do not|don'?t|avoid)\s+)?\w+\s+(?:(?!the\b|this\b|that\b|it\b|a\b|an\b)[\w-]+\s+){0,2}?(?!this\b|the\b)[\w-]*[a-rt-z]s\b"
                       r"|^(?:(?:do not|don'?t)\s+)?\w+\s+(?:\w+\s+){0,3}(?:for|in|with|as)\s+(?!this\b|the\b|it\b)\S+")
 _EVERY = re.compile(r"(?i)\b(?:every|all|any|each|always|never|whenever|by default|from now on|in general|before (?:every|each|any|\w+ing))\b")

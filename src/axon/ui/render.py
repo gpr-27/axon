@@ -2401,7 +2401,7 @@ class Spinner:
         elapsed = time.time() - (self.started_at or time.time())
         tip = ""
         if Spinner.draft_provider is not None and elapsed < 6:
-            tip = f"Type a message to queue it for the agent (sent between steps) {glyph('dot')} /btw asks a side question"
+            tip = f"Type a message to add to this task {glyph('dot')} /btw asks a side question"
         else:
             try:
                 from axon.features.tips import tip_engine
@@ -3251,6 +3251,7 @@ class Renderer:
         self._resp_raw.append(e.text)
         self._step_said += e.text
         self._turn_text = True
+        self._md.fit(_width(110) - (2 if self._md_railed else 0))
         self._md_out(self._md.feed(e.text))
         self.spinner.nudge()            # show the unfinished line now, not at the next 100 ms tick
 

@@ -106,6 +106,10 @@ def test_mask_never_reveals_the_key() -> None:
 
 # ─── keystore: source detection ────────────────────────────────────────────
 
+def test_a_typed_key_loses_what_arrows_and_paste_markers_leave_in_it() -> None:
+    assert ks.clean_key(' \x1b[200~"sk-abc123"\x1b[201~\x1b[D\x00 ') == "sk-abc123"
+
+
 def test_source_detection_env_project_user_config(home: Path, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (home / ".env").write_text(f'OPENAI_API_KEY="{KEY_A}"\n', encoding="utf-8")
     st = ks.key_status("OPENAI_API_KEY", ws)

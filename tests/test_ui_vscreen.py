@@ -8,6 +8,7 @@ import pytest
 
 from axon.ui import fullscreen, screen_log
 from axon.ui.fullscreen import Screen
+from axon.ui.markdown import MarkdownStream
 from axon.ui.vscreen import Page, plain
 
 
@@ -44,6 +45,28 @@ def test_a_long_row_wraps_and_joins_again_after_a_resize() -> None:
     assert texts(p)[:2] == ["abcdefghij", "klmno"]
     p.resize(30, 10)
     assert texts(p)[0] == "abcdefghijklmno"
+
+
+def test_a_frame_that_a_narrow_window_cuts_is_whole_again_in_a_wider_one() -> None:
+    box = ["╭" + "─" * 28 + "╮", "│ saved" + " " * 22 + "│", "│ a longer row of the box     │", "╰" + "─" * 28 + "╯"]
+    p = feed(page(40), "\n".join(box) + "\n")
+    for cols in (20, 14, 40):
+        p.resize(cols, 10)
+    assert [t for t in texts(p) if t] == box
+
+
+def test_an_answer_takes_the_new_width_of_the_window_from_its_next_paragraph_on() -> None:
+    md = MarkdownStream(width=60)
+    words = " ".join(f"word{i}" for i in range(30))
+    out = md.feed(words + " ")
+    md.fit(30)
+    out += md.feed("end\n\n")
+    md.fit(30)                                    # the renderer says it before every piece of the answer
+    out += md.feed(words) + md.flush()
+    rows = [plain(r) for r in out.split("\n")]
+    cut = next(i for i, r in enumerate(rows) if "end" in r)
+    assert " ".join(" ".join(rows).split()) == f"{words} end {words}"              # nothing lost or said twice
+    assert max(map(len, rows[:cut])) > 30 >= max(map(len, rows[cut + 1:]))
 
 
 def test_a_rail_is_repeated_in_front_of_wrapped_rows_and_not_kept_twice() -> None:

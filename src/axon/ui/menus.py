@@ -90,8 +90,10 @@ def _select(items: Sequence[SelectItem], title: str, subtitle: str = "", index: 
         chosen = show_detail(items, title, subtitle, body, index)
         return chosen if isinstance(chosen, SelectItem) else None
     long_list = len(items) > LONG_LIST
-    chosen = Selector(list(items), title=title, subtitle=subtitle, index=index,
-                      slash_filter=long_list, footer=FOOTER if long_list else FOOTER_SHORT).run()
+    menu = Selector(list(items), title=title, subtitle=subtitle, index=index,
+                    slash_filter=long_list, footer=FOOTER if long_list else FOOTER_SHORT)
+    menu.whole_hints = not long_list        # a short choice says what each option means in full, never half of it
+    chosen = menu.run()
     return chosen if isinstance(chosen, SelectItem) else None
 
 
@@ -101,11 +103,12 @@ def choose_value(title: str, options: Sequence[tuple[str, Any, str]], subtitle: 
     and marked with a dot."""
     items = []
     index = 0
+    blank = " " if current is not None and any(value == current for _label, value, _hint in options) else ""
     for position, (label, value, hint) in enumerate(options):
         is_current = current is not None and value == current
         if is_current:
             index = position
-        items.append(SelectItem(label=label, value=value, hint=hint, badge="●" if is_current else ""))
+        items.append(SelectItem(label=label, value=value, hint=hint, badge="●" if is_current else blank))
     chosen = _show(items, title, subtitle, index)
     return chosen.value if chosen is not None else None
 

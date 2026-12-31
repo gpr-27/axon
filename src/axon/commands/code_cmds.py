@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from axon.commands.common import (
-    confirm, err, git, header, info, is_tty, ok, one_shot, run_cmd, usage, ws_of,
+    clip, confirm, err, git, header, info, is_tty, ok, one_shot, run_cmd, usage, ws_of,
     typed_only,
 )
 from axon.commands.registry import CommandResult, command
@@ -68,6 +68,14 @@ def changed_files(ws: Path, args: list[str]) -> list[tuple[str, str]]:
         _, untracked = git(ws, "ls-files", "--others", "--exclude-standard")
         rows += [(f, "untracked") for f in untracked.splitlines() if f.strip()]
     return rows
+
+
+NO_REPO = "This folder is not a git repository (git init starts one)."
+
+
+def _no_repo(why: str) -> None:
+    """git's own "fatal: not a git repository" line says little to a person; anything else it says is kept."""
+    err(NO_REPO if not why.strip() or "not a git repository" in why.lower() else why.strip())
 
 
 def _diff_viewer(agent: Any, args: list[str]) -> CommandResult:
@@ -139,13 +147,13 @@ def handle_diff(agent: Any, arg: str) -> CommandResult:
     if is_tty() and target is not None:
         git_ok, why = git(ws, "rev-parse", "--git-dir")
         if git_ok != 0:
-            err(why.strip() or "Not a git repository.")
+            _no_repo(why)
             return CommandResult(handled=True)
         wb.run_changes_screen(agent, *target)
         return CommandResult(handled=True)
-    in_repo, _why = git(ws, "rev-parse", "--git-dir")
+    in_repo, why = git(ws, "rev-parse", "--git-dir")
     if in_repo != 0:       # outside a repo `git diff --cached` fails with a confusing "unknown option" message
-        err("Not a git repository.")
+        _no_repo(why)
         return CommandResult(handled=True)
     if target is not None and target[0] in ("commit", "branch"):
         # the text diff below only knows the working tree and the index: list the files of the asked-for target
@@ -245,6 +253,17 @@ def build_review_prompt(arg: str, base_prompt: str = _DEFAULT_REVIEW) -> tuple[s
     return prompt, label
 
 
+def _no_changes_here(agent: Any, named: bool) -> bool:
+    """Outside a git repository there are no changes to look at. Say so instead of paying for a model call, unless a
+    file or subject was named."""
+    code, why = git(ws_of(agent), "rev-parse", "--git-dir")
+    if code == 0 or named:
+        return False
+    _no_repo(why)
+    info("Name a file or a subject to have it looked at anyway.")
+    return True
+
+
 @command("review", category=CAT, description="Code review of the current changes (or a focus area)",
          aliases=("code-review",),
          usage="/review [low|medium|high|max] [--fix] [--comment] [--max-findings N|all] [focus | file | PR number]\n/review hunks [accept <id|all> | reject <id>]   edits made this session, hunk by hunk")
@@ -263,6 +282,8 @@ def handle_review(agent: Any, arg: str) -> CommandResult:
     except Exception:
         base = _DEFAULT_REVIEW
     prompt, label = build_review_prompt(arg, base)
+    if _no_changes_here(agent, "\n\nFocus: " in prompt or "\n\nReview pull request #" in prompt):
+        return CommandResult(handled=True)
     print(f"\n  {TEAL}▸ Code review{RST}{SLATE}{' · ' + label if label else ''}{RST}\n")
     agent.run_turn(prompt)
     return CommandResult(handled=True)
@@ -271,6 +292,8 @@ def handle_review(agent: Any, arg: str) -> CommandResult:
 @command("security-review", category=CAT, description="Security review of the branch's changes vs its base",
          usage="/security-review [focus]")
 def handle_security_review(agent: Any, arg: str) -> CommandResult:
+    if _no_changes_here(agent, bool(arg.strip())):
+        return CommandResult(handled=True)
     prompt = _SECURITY_REVIEW + (f"\n\nFocus: {arg.strip()}" if arg.strip() else "")
     print(f"\n  {TEAL}▸ Security review{RST}\n")
     agent.run_turn(prompt)
@@ -280,6 +303,8 @@ def handle_security_review(agent: Any, arg: str) -> CommandResult:
 @command("simplify", category=CAT, description="Simplify the changed code (reuse, dead code, efficiency) and apply fixes",
          usage="/simplify [focus]")
 def handle_simplify(agent: Any, arg: str) -> CommandResult:
+    if _no_changes_here(agent, bool(arg.strip())):
+        return CommandResult(handled=True)
     prompt = _SIMPLIFY + (f"\n\nFocus: {arg.strip()}" if arg.strip() else "")
     print(f"\n  {TEAL}▸ Simplify{RST}\n")
     agent.run_turn(prompt)
@@ -387,7 +412,7 @@ def _pick_block(blocks: list[tuple[str, str]]) -> str | None:
     items = [SelectItem(label="All code blocks", value=-1)]
     for i, (lang, body) in enumerate(blocks):
         first = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
-        items.append(SelectItem(label=f"{i + 1}. {lang or 'text'}  {first[:60]}", value=i, hint=f"{len(body.splitlines())} lines"))
+        items.append(SelectItem(label=f"{i + 1}. {lang or 'text'}  {clip(first, 60)}", value=i, hint=f"{len(body.splitlines())} lines"))
     chosen = Selector(items, title="Copy code block").run()
     if chosen is None:
         return ""
@@ -470,11 +495,11 @@ def _recorded_outputs(agent: Any) -> list[dict[str, Any]]:
 def _output_menu(agent: Any, rows: list[Any]) -> bool:
     """Pick a stored tool output to view in full. False when there is nothing to pick from."""
     from axon.ui.menus import choose_value
-    options = [(f"#{n} {name}", n, f"{tgt[:50]} · {count} lines") for n, name, tgt, count in rows]
+    options = [(f"#{n} {name}", n, f"{clip(tgt, 50)} · {count} lines") for n, name, tgt, count in rows]
     if not options:
         for r in _recorded_outputs(agent)[-40:]:
             count = len(str(r["content"]).splitlines())
-            options.append((f"#{r['n']} {r['name']}", r["n"], f"{str(r['target'])[:50]} · {count} lines"))
+            options.append((f"#{r['n']} {r['name']}", r["n"], f"{clip(r['target'], 50)} · {count} lines"))
     if not options:
         return False
     options.reverse()  # newest first
@@ -748,7 +773,7 @@ def _past_side_questions(agent: Any) -> None:
         usage("/btw <question>   (a quick side question that is not added to the conversation)")
         return
     if is_tty():
-        i = choose_value("Side questions of this chat", [(" ".join(str(d["question"]).split())[:70], i, "") for i, d in enumerate(asked)],
+        i = choose_value("Side questions of this chat", [(clip(d["question"], 70), i, "") for i, d in enumerate(asked)],
                          subtitle="Enter shows the answer again")
         shown = [] if i is None else [asked[i]]
     else:

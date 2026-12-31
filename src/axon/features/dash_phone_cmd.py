@@ -15,17 +15,17 @@ HELP = "\n" + "\n".join((
     "  2. VPN. Pause the VPN on this computer and on the phone. On an iPhone, also turn off iCloud Private Relay for this network.",
     "  3. Firewall. Allow incoming connections for Axon (it runs as Python). On a Mac: System Settings > Network > Firewall > Options.",
     '  4. Warning. The phone does not know this computer\'s certificate. In Safari: Show Details, then "visit this website", then Visit Website. In Chrome: Advanced, then Proceed.',
-    "  5. The link starts with https:// and holds this computer's address. After a change of network it is a new one: type /phone.",
+    "  5. The link starts with https:// and holds this computer's address. After a change of network it is a new one: show the QR code again.",
     "  6. This computer must be awake with Axon open.",
-    "  7. A phone on another network, or on mobile data: /phone anywhere.",
+    "  7. A phone on another network, or on mobile data, needs \"From any other network\", the second choice of the phone menu.",
 )) + "\n"
-_HOW = "Phones: /phone devices lists them. Use a number from that list, a name or an id."
+_HOW = "Use a number from the list of paired phones, a name or an id."
 
 
 ANYWHERE = """To use Axon from a phone on another network (mobile data, another Wi-Fi), both devices join your own private network with Tailscale:
   1. On this computer: open Tailscale (tailscale.com/download) and turn it on. It is off or not installed now.
   2. On the phone: install the Tailscale app, sign in with the same account and turn it on.
-  3. Type /phone anywhere again and scan the code.
+  3. Choose "From any other network" once more and scan the code.
 Only your own devices can reach it; Axon is never put on the public internet."""
 
 
@@ -93,7 +93,7 @@ def _list(running: Any, store: DeviceStore) -> None:
             print("This computer is not on that network now. Phone access follows it to the next one; then type /phone for the new link.")
         print(f"Certificate fingerprint (SHA-256): {running.phone.fingerprint}")
     else:
-        print("\nPhone access is off here. /phone turns it on.")
+        print("\nPhone access is off here.")
     if not devs:
         print("No phone is paired.\n")
         return

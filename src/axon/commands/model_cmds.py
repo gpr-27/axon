@@ -19,9 +19,9 @@ CAT = "Model & Modes"
 _SMALL_HINTS = ("0.5b", "1.5b", "1b", "2b", "3b", "3.8b", "7b", "8b", "mini", "flash", "haiku", "lite", "nano")
 
 
-def _pick(options: list[str], title: str, current: str | None = None) -> str | None:
+def _pick(options: list[str], title: str, current: str | None = None, hints: dict[str, str] | None = None) -> str | None:
     from axon.ui.picker import pick
-    return pick(options, title=title, current=current)
+    return pick(options, title=title, current=current, hints=hints)
 
 
 def save_or_update_env_key(env_var: str, key_val: str, agent: Any = None) -> bool:
@@ -289,10 +289,9 @@ def handle_effort(agent: Any, arg: str) -> CommandResult:
     if not chosen:
         from axon.providers.model_caps import offered_efforts
         offered = offered_efforts(str(agent.settings.model), tuple(_EFFORTS))   # only what the model takes
-        opts = [f"{e:<9} {_EFFORT_DESC[e]}" for e in offered]
+        opts = list(offered)
         cur = _EFFORT_ALIASES.get(str(agent.settings.effort).lower(), "quantum")
-        sel = _pick(opts, "Reasoning effort", current=opts[offered.index(cur)] if cur in offered else opts[-1])
-        chosen = sel.split()[0] if sel else None
+        chosen = _pick(opts, "Reasoning effort", current=cur if cur in opts else opts[-1], hints=_EFFORT_DESC)
     if not chosen or chosen == agent.settings.effort:
         info(f"Effort unchanged: {agent.settings.effort}")
         return CommandResult(handled=True)
@@ -336,10 +335,8 @@ def handle_mode(agent: Any, arg: str) -> CommandResult:
         err(f"Unknown mode '{a}'. Valid: {', '.join(_MODES)}")
         return CommandResult(handled=True)
     if not chosen:
-        opts = [f"{m:<12} {_MODE_DESC[m]}" for m in _MODES]
         cur = agent.settings.mode if agent.settings.mode in _MODES else "default"
-        sel = _pick(opts, "Permission mode", current=opts[_MODES.index(cur)])
-        chosen = sel.split()[0] if sel else None
+        chosen = _pick(_MODES, "Permission mode", current=cur, hints=_MODE_DESC)
     if chosen:
         set_mode(agent, chosen)
     return CommandResult(handled=True)

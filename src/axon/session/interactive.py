@@ -101,8 +101,24 @@ def _match_title(recent: list[Any], arg: str) -> tuple[str | None, list[str]]:
     return None, matches
 
 
-def handle_session_delete(store: SessionStore, session_id: str = "") -> None:
+def forget_deleted_chat(agent: Any, before: str) -> bool:
+    """The chat in memory was deleted (the store has opened a new one): start fresh, so that what was deleted is
+    neither used nor saved again. True when it was."""
+    if agent.session.active_session_id == before:
+        return False
+    agent.reset_for_new_session(agent.session.active_session_id)
+    return True
+
+
+def handle_session_delete(store: SessionStore, session_id: str = "", agent: Any = None) -> None:
     """Delete one session (id, unique prefix, or picker) or all with --all."""
+    before = store.active_session_id
+    _delete_sessions(store, session_id)
+    if agent is not None and forget_deleted_chat(agent, before):
+        print(f"  {SLATE}That was the chat you are in, so a new one is open.{RST}\n")
+
+
+def _delete_sessions(store: SessionStore, session_id: str) -> None:
     recent = store.list_recent(limit=None)
     if not recent:
         print(f"\n  {SLATE}No saved sessions found to delete.{RST}\n")
@@ -226,10 +242,10 @@ def pick_session(recent: list[Any], active_id: str = "", project: str = "", stor
         for m in metas:
             star = f"{GOLD}★{RST}" if getattr(m, "is_starred", False) else " "
             tags = " ".join(f"#{t}" for t in getattr(m, "tags", []) or [])
-            hint = f"{_fmt_ts(m.created_at)} · {m.message_count} msgs{render.cost_note(getattr(m, 'total_cost', 0.0))}"
+            hint = f"{_fmt_ts(m.created_at)} · {plural(m.message_count, 'msg')}{render.cost_note(getattr(m, 'total_cost', 0.0))}"
             if state["all"] and getattr(m, "workspace", ""):
                 hint = f"{Path(m.workspace).name} · {hint}"
-            out.append(SelectItem(label=(m.first_prompt or m.session_id)[:70], value=m, hint=hint, badge=star,
+            out.append(SelectItem(label=truncate(" ".join((m.first_prompt or m.session_id).split()), 70), value=m, hint=hint, badge=star,
                                   search=f"{m.session_id} {tags} {m.model} {getattr(m, 'workspace', '')}"))
         return out
 
@@ -302,7 +318,9 @@ def handle_resume(agent: Agent, session_id: str = "") -> None:
             chosen = pick_session(recent, store.active_session_id)
 
     if not chosen:
-        print(f"\n  {SLATE}(Session unchanged: {store.active_session_id}){RST}\n")
+        from axon import platform as plat
+        if not plat.is_interactive():      # in a terminal the menu just closes, like every other one
+            print(f"\n  {SLATE}(Session unchanged){RST}\n")
         return
     from axon.commands.workspace_cmds import stop_loops
     stop_loops(agent)                # scheduled prompts belong to the session that asked for them

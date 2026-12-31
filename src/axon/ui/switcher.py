@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from axon import platform as plat
 from axon.session.store import DashboardSession, clean_session_topic, load_dashboard_sessions
+from axon.tools.base import plural
 from axon.ui.picker import SelectItem, Selector
 from axon.ui.render import cost_note
 from axon.ui.theme import BOLD, CYAN, DARK_SLATE, GOLD, MINT, RST, SLATE, WHITE, sanitize
@@ -147,7 +148,7 @@ def run_session_dashboard(agent: Agent) -> str | None:
     def subtitle() -> str:
         total = sum(s.total_cost for s in sessions)
         toks = sum(s.total_tokens for s in sessions)
-        return f"{len(sessions)} chats{cost_note(total)} · {_fmt_tokens(toks)} tok"
+        return f"{plural(len(sessions), 'chat')}{cost_note(total)} · {_fmt_tokens(toks)} tok"
 
     def refresh(sel: Selector) -> None:
         nonlocal sessions
@@ -210,18 +211,18 @@ def run_session_dashboard(agent: Agent) -> str | None:
                 sel.flash(f"✓ Tag set to #{clean}" if session.tags else "✓ Tag removed")
             return True
         if key in ("d", "delete"):
-            if sel.confirm(f"Delete chat “{session.title}” permanently?"):
+            if sel.confirm(f"Delete chat “{session.title}”? It goes to the trash."):
                 agent.session.delete_session(session.id)
                 state["active"] = agent.session.active_session_id
                 refresh(sel)
                 sel.flash("✓ Chat deleted")
             return True
         if key == "D":
-            if sel.confirm(f"Delete ALL {len(sessions)} chats permanently?"):
+            if sel.confirm(f"Delete all {plural(len(sessions), 'chat')}? They go to the trash."):
                 count = agent.session.delete_all_sessions()
                 state["active"] = agent.session.active_session_id
                 refresh(sel)
-                sel.flash(f"✓ Deleted {count} chats")
+                sel.flash(f"✓ Deleted {plural(count, 'chat')}")
             return True
         return False
 

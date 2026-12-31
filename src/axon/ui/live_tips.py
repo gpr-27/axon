@@ -79,7 +79,7 @@ def _rules() -> list[TipRule]:
                 lambda f: f"ctx {f.context_pct:.0f}%: /compact frees space" if f.context_pct else "Context is filling up: /compact frees space",
                 command="compact"),
         TipRule("wait-long", "queue", _waiting_long,
-                lambda f: "Esc stops the turn; type to queue a message that is sent between steps"),
+                lambda f: "Esc stops the turn; or type a message to add to this task"),
         TipRule("tool-trace", "transcript", _tool_running,
                 lambda f: "ctrl+o opens the full transcript; alt+l changes trace detail", command="transcript"),
         TipRule("many-mcp", "tools", lambda v, f, n: f.mcp_tools >= MANY_MCP_TOOLS,
@@ -89,7 +89,7 @@ def _rules() -> list[TipRule]:
         TipRule("subagents", "subagents", lambda v, f, n: bool(v.subagents),
                 lambda f: "/subagents shows what each background agent is doing", command="subagents"),
         TipRule("queue-early", "queue", _model_busy,
-                lambda f: "Type a message to queue it (sent between steps); /btw asks a side question"),
+                lambda f: "Type a message to add to this task; /btw asks a side question"),
         TipRule("mode-cycle", "mode", lambda v, f, n: True,
                 lambda f: f"shift+tab cycles permission modes{_mode_label(f)}"),
     ]

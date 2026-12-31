@@ -105,7 +105,7 @@ ACTION_MENU = {
     "batch": "Runs many independent prompts at once, and lists, checks or retries them.",
     "dream": "Reviews memory and proposes changes; nothing changes until you apply one.",
     "eval": "Runs the golden test suite against the current model, or shows past runs.",
-    "phone": "Shows a QR code to open Axon on your phone on the same Wi-Fi, or turns phone access off.",
+    "phone": "Opens Axon on your phone: on the same Wi-Fi, on the phone's hotspot, or from any other network.",
     "telemetry": "Shows or changes OpenTelemetry trace export (off by default).",
 }
 
@@ -144,7 +144,9 @@ OVERRIDES: dict[str, list[Choice]] = {
               ch("Show status", "--status"), ch("Cancel the running dream", "--cancel")],
     "eval": [ch("Run the suite", "run", hint="paid: calls the current model"), ch("List past runs", "list"),
              ch("Show a run…", "show", "Run id"), ch("Rerun what failed…", "rerun-failed", "Run id")],
-    "phone": [ch("Show the QR code", hint="same network only"), ch("Turn phone access off", "stop")],
+    "phone": [ch("Show the QR code", hint="same Wi-Fi, or this computer on the phone's hotspot"), ch("From any other network", "anywhere", hint="through your own Tailscale network"),
+              ch("Paired phones", "devices"), ch("Remove a paired phone…", "revoke", "Its number, name or id"),
+              ch("Help", "help", hint="when the phone does not open the page"), ch("Turn phone access off", "stop")],
     "telemetry": [ch("Show status", "status"), ch("Turn on", "on"), ch("Turn off", "off"), ch("Send a test trace", "test")],
     "autofix": [ch("Run it", hint="uses the checks it detects"), ch("Run one command…", ask="Command to run and fix"),
                 ch("Limit the rounds…", "--max", "Maximum rounds")],
@@ -372,8 +374,8 @@ def run_usage_menu(agent: Any, command: Any) -> Any:
     action_text = ACTION_MENU.get(command.name, "")
     for position, choice in enumerate(choices):
         if action_text and not choice.words and not choice.ask and choice.label == f"/{command.name}":
-            choices[position] = Choice(label="Run it", words="", hint=action_text[:60])
-    options = [(c.label, c, c.hint[:60]) for c in choices]
+            choices[position] = Choice(label="Run it", words="", hint=action_text)
+    options = [(c.label, c, c.hint) for c in choices]
     if action_text:
         options.append(("Cancel", None, ""))
     subtitle = action_text or command.description
@@ -506,7 +508,7 @@ def next_steps(command: Any) -> list[Step]:
     steps = []
     for choice in usage_choices(command.name, command.usage or "")[1:]:
         line = f"/{command.name} {choice.words}".strip() + (" {}" if choice.ask else "")
-        steps.append(Step(choice.label, line, choice.hint[:60], choice.ask.strip("[]")))
+        steps.append(Step(choice.label, line, choice.hint, choice.ask.strip("[]")))
     return steps
 
 
@@ -516,7 +518,7 @@ def run_next_menu(agent: Any, command: Any) -> None:
     steps = next_steps(command)
     if not steps:
         return
-    options = [(s.label, s, s.hint[:60]) for s in steps]
+    options = [(s.label, s, s.hint) for s in steps]
     while True:
         picked = choose_value("What next?", options, subtitle=f"after /{command.name} · Esc to leave")
         if picked is None:
