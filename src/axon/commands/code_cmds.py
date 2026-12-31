@@ -253,6 +253,17 @@ def build_review_prompt(arg: str, base_prompt: str = _DEFAULT_REVIEW) -> tuple[s
     return prompt, label
 
 
+def _no_changes_here(agent: Any, named: bool) -> bool:
+    """Outside a git repository there are no changes to look at. Say so instead of paying for a model call, unless a
+    file or subject was named."""
+    code, why = git(ws_of(agent), "rev-parse", "--git-dir")
+    if code == 0 or named:
+        return False
+    _no_repo(why)
+    info("Name a file or a subject to have it looked at anyway.")
+    return True
+
+
 @command("review", category=CAT, description="Code review of the current changes (or a focus area)",
          aliases=("code-review",),
          usage="/review [low|medium|high|max] [--fix] [--comment] [--max-findings N|all] [focus | file | PR number]\n/review hunks [accept <id|all> | reject <id>]   edits made this session, hunk by hunk")
@@ -271,6 +282,8 @@ def handle_review(agent: Any, arg: str) -> CommandResult:
     except Exception:
         base = _DEFAULT_REVIEW
     prompt, label = build_review_prompt(arg, base)
+    if _no_changes_here(agent, "\n\nFocus: " in prompt or "\n\nReview pull request #" in prompt):
+        return CommandResult(handled=True)
     print(f"\n  {TEAL}▸ Code review{RST}{SLATE}{' · ' + label if label else ''}{RST}\n")
     agent.run_turn(prompt)
     return CommandResult(handled=True)
@@ -279,6 +292,8 @@ def handle_review(agent: Any, arg: str) -> CommandResult:
 @command("security-review", category=CAT, description="Security review of the branch's changes vs its base",
          usage="/security-review [focus]")
 def handle_security_review(agent: Any, arg: str) -> CommandResult:
+    if _no_changes_here(agent, bool(arg.strip())):
+        return CommandResult(handled=True)
     prompt = _SECURITY_REVIEW + (f"\n\nFocus: {arg.strip()}" if arg.strip() else "")
     print(f"\n  {TEAL}▸ Security review{RST}\n")
     agent.run_turn(prompt)
@@ -288,6 +303,8 @@ def handle_security_review(agent: Any, arg: str) -> CommandResult:
 @command("simplify", category=CAT, description="Simplify the changed code (reuse, dead code, efficiency) and apply fixes",
          usage="/simplify [focus]")
 def handle_simplify(agent: Any, arg: str) -> CommandResult:
+    if _no_changes_here(agent, bool(arg.strip())):
+        return CommandResult(handled=True)
     prompt = _SIMPLIFY + (f"\n\nFocus: {arg.strip()}" if arg.strip() else "")
     print(f"\n  {TEAL}▸ Simplify{RST}\n")
     agent.run_turn(prompt)

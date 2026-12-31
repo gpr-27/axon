@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -399,7 +400,7 @@ def test_prompt_cache_stats_and_cost_line(agent: Agent, capsys):
     assert not prompt_cache_stats(agent, now=1000.0)["warm"]
     agent.ledger.record("deepseek-v4-flash", Usage(input=1000, output=10, cache_read=900))
     dispatch_command("/cost", agent)
-    assert "Prompt cache (main)" in capsys.readouterr().out
+    assert "Main chat's cache" in capsys.readouterr().out
 
 
 # ─── copy / export / btw / tasks ───────────────────────────────────────────
@@ -565,13 +566,17 @@ def test_editor_argv_uses_platform_editor(monkeypatch):
 
 # ─── review / effort / autocompact / aliases / focus ───────────────────────
 
-def test_review_prompt_flags_and_new_review_commands(agent: Agent):
+def test_review_prompt_flags_and_new_review_commands(agent: Agent, capsys):
     from axon.commands.code_cmds import build_review_prompt
     p, label = build_review_prompt("high --fix --max-findings 3 auth module")
     assert "fix every finding" in p and "do not modify files" not in p and "at most 3 findings" in p
     assert "Focus: auth module" in p and "high" in label
     p2, _ = build_review_prompt("42 --comment")
     assert "gh pr diff 42" in p2 and "inline review comment" in p2
+    for line in ("/security-review", "/code-review low", "/simplify"):
+        dispatch_command(line, agent)                        # no repository, so no changes: no paid call
+    assert not agent.conversation.messages and capsys.readouterr().out.count("not a git repository") == 3
+    subprocess.run(["git", "init", "-q", str(agent.settings.workspace)], check=True)
     dispatch_command("/security-review", agent)
     dispatch_command("/code-review low", agent)
     dispatch_command("/simplify parser", agent)

@@ -703,7 +703,7 @@ def handle_cost(agent: Any, arg: str) -> CommandResult:
     if cache["calls"]:
         warm = f"{MINT}warm{RST}" if cache["warm"] else f"{SLATE}cold{RST}"
         cause = f" · last miss: {cache['last_miss_cause']}" if cache["last_miss_cause"] else ""
-        kv("Prompt cache (main)", f"{cache['hit_ratio'] * 100:.0f}% of input read from cache · {cache['hits']} hit / "
+        kv("Main chat's cache", f"{cache['hit_ratio'] * 100:.0f}% of input read from cache · {cache['hits']} hit / "
                                   f"{cache['misses']} miss · {warm}{SLATE}{cause}{RST}")
     try:
         cf = Decimal(str(ledger.uncached_counterfactual(model) if model else ledger.uncached_counterfactual()))

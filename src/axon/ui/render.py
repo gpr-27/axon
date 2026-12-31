@@ -3251,6 +3251,7 @@ class Renderer:
         self._resp_raw.append(e.text)
         self._step_said += e.text
         self._turn_text = True
+        self._md.fit(_width(110) - (2 if self._md_railed else 0))
         self._md_out(self._md.feed(e.text))
         self.spinner.nudge()            # show the unfinished line now, not at the next 100 ms tick
 

@@ -105,7 +105,7 @@ ACTION_MENU = {
     "batch": "Runs many independent prompts at once, and lists, checks or retries them.",
     "dream": "Reviews memory and proposes changes; nothing changes until you apply one.",
     "eval": "Runs the golden test suite against the current model, or shows past runs.",
-    "phone": "Shows a QR code to open Axon on your phone on the same Wi-Fi, or turns phone access off.",
+    "phone": "Opens Axon on your phone: on the same Wi-Fi, on the phone's hotspot, or from any other network.",
     "telemetry": "Shows or changes OpenTelemetry trace export (off by default).",
 }
 
@@ -144,7 +144,9 @@ OVERRIDES: dict[str, list[Choice]] = {
               ch("Show status", "--status"), ch("Cancel the running dream", "--cancel")],
     "eval": [ch("Run the suite", "run", hint="paid: calls the current model"), ch("List past runs", "list"),
              ch("Show a run…", "show", "Run id"), ch("Rerun what failed…", "rerun-failed", "Run id")],
-    "phone": [ch("Show the QR code", hint="same network only"), ch("Turn phone access off", "stop")],
+    "phone": [ch("Show the QR code", hint="same Wi-Fi, or this computer on the phone's hotspot"), ch("From any other network", "anywhere", hint="through your own Tailscale network"),
+              ch("Paired phones", "devices"), ch("Remove a paired phone…", "revoke", "Its number, name or id"),
+              ch("Help", "help", hint="when the phone does not open the page"), ch("Turn phone access off", "stop")],
     "telemetry": [ch("Show status", "status"), ch("Turn on", "on"), ch("Turn off", "off"), ch("Send a test trace", "test")],
     "autofix": [ch("Run it", hint="uses the checks it detects"), ch("Run one command…", ask="Command to run and fix"),
                 ch("Limit the rounds…", "--max", "Maximum rounds")],

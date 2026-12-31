@@ -981,6 +981,11 @@ class MarkdownStream:
         self._item_lead = ""                       # indent of the text of the list item being written
 
     # public API ---------------------------------------------------------------
+    def fit(self, width: int) -> None:
+        """The window may have another width now. An open paragraph is partly printed already, so it keeps its own."""
+        if self._para is None:
+            self.width = max(20, width)
+
     def feed(self, text: str) -> str:
         if not text:
             return ""

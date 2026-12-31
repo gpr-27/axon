@@ -267,7 +267,7 @@ def ask_approval(tool_name: str, args: dict[str, Any], reason: str = "", waiting
                          SelectItem("No, keep planning", value="deny", hint="tab to say what to change · n · esc")]
             elif rule:
                 items.append(SelectItem(f"Yes, always allow {_clean(rule)}", value="rule",
-                                        hint="saved for this project (.axon/settings.local.json)"))
+                                        hint="in this project"))
 
             pick = f"1-{len(items)} quick pick"                   # the letters stand beside the choices
             comments = None if tool_name in _NO_COMMENT_TOOLS else _CommentField(f"↑↓ move · enter choose · tab comment · {pick}")
