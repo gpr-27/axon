@@ -99,10 +99,23 @@ PROVIDER_PRICING: dict[str, dict[str, dict[str, float]]] = {
         "o3-pro": _oai(20.0, 80.0),
         "o4-mini": _oai(1.10, 4.40, 0.275),
     },
-    "gemini": {
+    "gemini": {     # ai.google.dev/gemini-api/docs/pricing on 2026-12-31; the "latest" names cost what they point to that day
+        "gemini-4-carbon": _oai(4.0, 20.0, 0.20),
+        "gemini-4-neon": _oai(3.0, 15.0, 0.15),
+        "gemini-4-hydrogen": _oai(1.50, 7.50, 0.075),
+        "gemini-helium": _oai(1.50, 7.50, 0.075),
+        "gemini-3.8-flash": _oai(1.50, 7.50, 0.15),       # from 2027-01-01; half of it until then
+        "gemini-3.6-flash": _oai(1.50, 7.50, 0.15),       # the same
+        "gemini-flash-latest": _oai(1.50, 7.50, 0.15),
+        "gemini-3.5-flash-lite": _oai(0.30, 2.50, 0.03),
+        "gemini-flash-lite-latest": _oai(0.30, 2.50, 0.03),
+        "gemini-3.1-pro-preview": _oai(2.0, 12.0, 0.20),
+        "gemini-pro-latest": _oai(2.0, 12.0, 0.20),
+        "gemini-3.1-flash-lite": _oai(0.25, 1.50, 0.025),
+        "gemini-3-flash-preview": _oai(0.50, 3.0, 0.05),
         "gemini-2.5-pro": _oai(1.25, 10.0, 0.31),
         "gemini-2.5-flash": _oai(0.30, 2.50, 0.075),
-        "gemini-2.5-flash-lite": _oai(0.10, 0.40, 0.025),
+        "gemini-2.5-flash-lite": _oai(0.10, 0.40, 0.01),
         "gemini-2.0-flash": _oai(0.10, 0.40, 0.025),
         "gemini-2.0-flash-lite": _oai(0.075, 0.30),
         "gemini-1.5-pro": _oai(1.25, 5.0, 0.3125),
