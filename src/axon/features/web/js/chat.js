@@ -1309,7 +1309,7 @@ function buildComposer(C) {
     const m = v.slice(0, pos).match(/@([^\s@]*)$/);
     if (m) {
       const q = m[1]; clearTimeout(C.ft);
-      C.ft = setTimeout(async () => { try { const d = await api('/api/files/search?q=' + encodeURIComponent(q || '.')); showPop(d.files.slice(0, 12).map(f => ({ label: f.split('/').pop(), value: f, hint: f })), 'file'); } catch (e) { closePop(); } }, 120);
+      C.ft = setTimeout(async () => { try { const d = await api('/api/files/search?q=' + encodeURIComponent(q || '.')); showPop(d.files.slice(0, 12).map(f => ({ label: f.split('/').pop(), value: f, hint: f.includes('/') ? f : '' })), 'file'); } catch (e) { closePop(); } }, 120);
       return;
     }
     closePop();

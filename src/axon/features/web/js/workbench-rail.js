@@ -209,7 +209,10 @@ function wbFooter(C) {
   const root = h('div', { class: 'cfoot' }, model, effort, mode, typeof helpTip === 'function' ? helpTip('mode') : null, h('span', { style: 'flex:1' }), ring);
   C.foot = { root, model, effort, mode, ring };
   model.addEventListener('click', async () => {
-    let d; try { d = await api('/api/models?session=' + encodeURIComponent(C.sid)); } catch (e) { toast(e.message); return; }
+    const wait = wbMenu(model, [{ head: 'Loading…' }], { up: true });      // the list comes from the providers and can take seconds
+    let d; try { d = await api('/api/models?session=' + encodeURIComponent(C.sid)); } catch (e) { wait.close(); toast(e.message); return; }
+    if (!wait.el.isConnected) return;                                       // closed (Esc, a click elsewhere) while it loaded
+    wait.close();
     const cur = (C.st && C.st.model) || d.current || '';
     const groups = d.groups && d.groups.length ? d.groups : [{ id: 'all', name: 'Model', active: true, models: d.models }];
     // Another provider's model needs its provider switched too; the provider in use only needs /model.

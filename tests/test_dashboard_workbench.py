@@ -377,6 +377,13 @@ def test_menu_hints_do_not_use_the_chat_marker_class():
     assert ".wbmenu .mhint" in WORKBENCH_CSS and ".wbmenu .mk" not in WORKBENCH_CSS + APP_CSS
 
 
+def test_the_model_menu_says_it_is_loading_and_stays_closed_if_closed_meanwhile():
+    """The model list comes from the providers and took seconds with nothing on screen; Escape then did not stop it opening."""
+    body = APP_JS.split("function wbFooter(C)")[1].split("effort.addEventListener")[0]
+    assert body.index("'Loading\u2026'") < body.index("api('/api/models")
+    assert "if (!wait.el.isConnected) return;" in body
+
+
 def test_header_chip_follows_the_changes_panel_figures():
     assert "function wbSyncGit" in APP_JS and APP_JS.count("wbSyncGit(d)") >= 2
 
