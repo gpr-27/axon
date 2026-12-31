@@ -261,14 +261,16 @@ def test_mouse_setting_off_emits_no_mouse_or_cpr_sequences(axon_env: AxonEnv) ->
 
 
 def test_by_default_the_mouse_is_left_to_the_terminal(axon_env: AxonEnv) -> None:
-    """Default: no mouse capture, so the wheel scrolls the terminal's history and drag selects text."""
+    """Default: the mouse is the prompt's only while something is typed there; else the wheel scrolls the terminal's
+    history and drag selects text."""
     axon_env.llm.enqueue(*tool_turn("echo hi", "DEFAULT-DONE"))
     s = TermPty(["--mode", "bypass"], {**axon_env.env}, axon_env.workspace, rows=ROWS, cols=COLS)
     try:
         s.ready(timeout=20)
+        assert MOUSE_ON not in s.raw_since(0) and "\x1b[6n" not in s.raw_since(0)
         s.turn("go")
         raw = s.raw_since(0)
-        assert MOUSE_ON not in raw and "\x1b[6n" not in raw
+        assert raw.rfind(MOUSE_OFF) > raw.rfind(MOUSE_ON)            # given back when the message is sent
         assert "click a block to expand" not in s.screen
     finally:
         s.close()

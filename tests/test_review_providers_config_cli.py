@@ -85,6 +85,26 @@ def test_keyless_custom_endpoint_gets_no_key(workspace: Path, monkeypatch) -> No
         apply_endpoint_overrides({})
 
 
+def test_a_provider_picked_for_a_run_is_reached_at_its_own_address_with_its_own_key(workspace: Path, monkeypatch) -> None:
+    """Your own server is saved, then --provider, the SDK or the Chrome panel asks for another provider: no key goes to the other side."""
+    from axon.providers.registry import provider_for
+    own, openai = 'base_url = "https://llm.corp.example/v1"\nmodel = "corp-1"\napi_key = "corp-key"\n', "https://api.openai.com/v1"
+
+    def sent(toml: str, **over) -> tuple[str, str]:
+        _write(Path.home() / ".axon" / "config.toml", toml)
+        s = Settings.load({"workspace": workspace, **over}, require_api_key=False)
+        made = provider_for(s.model, s).settings
+        return made.base_url, made.api_key.get_secret_value()
+
+    assert sent(own) == ("https://llm.corp.example/v1", "corp-key")
+    assert sent(own, provider="openai", model="gpt-5") == (openai, "")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-own")
+    assert sent(own, provider="openai", model="gpt-5") == (openai, "sk-openai-own")
+    assert sent('provider = "gemini"\n' + own, provider="openai", model="gpt-5") == (openai, "sk-openai-own")
+    assert sent('provider = "openai"\n' + own, provider="openai", model="gpt-5")[0] == "https://llm.corp.example/v1"      # saved for OpenAI: a proxy
+    assert sent(own, provider="openai", model="gpt-5", base_url="https://proxy.example/v1")[0] == "https://proxy.example/v1"
+
+
 # ─── anthropic provider: no shell credentials to third-party hosts, /v1 base URLs ───────────────
 
 def _anthropic(base_url: str, key: str = "") -> AnthropicProvider:

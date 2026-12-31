@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from axon.features.dash_common import DashError
+from axon.providers.transport import same_server
 
 if TYPE_CHECKING:  # pragma: no cover
     from axon.features.dashboard import DashServer
@@ -193,7 +194,7 @@ def test_key(preset_id: str, key: str, base_url: str, model: str) -> dict[str, A
     p = _preset(preset_id)
     k = (key or "").strip()
     # The saved key belongs to this provider's own address: never send it to another host the person typed.
-    if not k and (not base_url or _same_host(base_url, p.base_url)):
+    if not k and (not base_url or same_server(base_url, p.base_url)):
         k = find_api_key(list(p.env_vars)) or ""
     local = _is_local(base_url or p.base_url)
     if p.requires_key and not k and not local:
@@ -203,14 +204,6 @@ def test_key(preset_id: str, key: str, base_url: str, model: str) -> dict[str, A
         return {"ok": ok, "message": _redact(msg, k)}
     ok, msg = verify_api_key(p, k, base_url or None, model or p.default_model)
     return {"ok": bool(ok), "message": _redact(msg or ("The key works." if ok else "The provider refused it."), k)}
-
-
-def _same_host(a: str, b: str) -> bool:
-    from urllib.parse import urlparse
-    try:
-        return (urlparse(a).hostname or "").lower() == (urlparse(b).hostname or "").lower()
-    except Exception:
-        return False
 
 
 def _probe_local(base_url: str, key: str) -> tuple[bool, str]:
@@ -242,7 +235,7 @@ def _probe_local(base_url: str, key: str) -> tuple[bool, str]:
 def list_models(preset_id: str, base_url: str) -> dict[str, Any]:
     from axon.providers.catalog import default_among, fetch_provider_models, find_api_key, get_models_for_provider
     p = _preset(preset_id)
-    k = (find_api_key(list(p.env_vars)) or "") if (not base_url or _same_host(base_url, p.base_url)) else ""
+    k = (find_api_key(list(p.env_vars)) or "") if (not base_url or same_server(base_url, p.base_url)) else ""
     live, status = (None, None)
     if k or not p.requires_key:
         try:
@@ -253,9 +246,18 @@ def list_models(preset_id: str, base_url: str) -> dict[str, Any]:
     return {"models": models[:400], "live": bool(live), "status": status, "default": default_among(p, live), "prices": _prices(p.id, models[:400])}
 
 
+def own_endpoint(settings: Any) -> tuple[Any, list[str] | None]:
+    """Your own address, when it is the one in use and has no saved name: (a preset for it, the models it lists)."""
+    from axon.providers.catalog import ProviderPreset, fetch_provider_models
+    base, cur = (getattr(settings, "base_url", "") or "").strip(), getattr(settings, "model", "") or ""
+    preset = ProviderPreset(id="custom", name="Custom endpoint", description=f"Your own address: {base}", category="Custom", base_url=base.rstrip("/"),
+                            default_model=cur, models=[cur] if cur else [], env_var="AXON_API_KEY", requires_key=False)
+    return preset, fetch_provider_models(preset, _secret(settings).strip(), base, timeout=3.0)[0]
+
+
 def current_models(srv: "DashServer", rt: Any = None) -> dict[str, Any]:
     """The models of the provider this chat is using (its own live list when it has one), never every provider's."""
-    from axon.providers.catalog import ProviderPreset, fetch_provider_models, find_preset_by_url, get_models_for_provider
+    from axon.providers.catalog import fetch_provider_models, find_preset_by_url, get_models_for_provider
     s = rt.agent.settings if rt is not None else srv.settings_obj()
     cur = getattr(s, "model", "") or ""
     base = (getattr(s, "base_url", "") or "").strip()
@@ -264,9 +266,7 @@ def current_models(srv: "DashServer", rt: Any = None) -> dict[str, Any]:
     live = False
     try:
         if preset is None and base:
-            preset = ProviderPreset(id="custom", name="Custom endpoint", description="", category="Custom", base_url=base.rstrip("/"),
-                                    default_model=cur, models=[cur] if cur else [], env_var="AXON_API_KEY", requires_key=False)
-            got, _st = fetch_provider_models(preset, _secret(s).strip(), base, timeout=3.0)
+            preset, got = own_endpoint(s)
         elif preset is not None:
             got = None
             if preset.requires_key or preset.id not in ("ollama", "lmstudio"):
@@ -345,7 +345,7 @@ def apply_choice(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
         except ValueError as e:
             raise DashError(str(e), 400) from None
         _mask_everywhere(key)
-    effective_key = key or (_saved_key(preset) if (pid == "custom" or not base or _same_host(base, _preset(pid).base_url)) else None)
+    effective_key = key or (_saved_key(preset) if (pid == "custom" or not base or same_server(base, _preset(pid).base_url)) else None)
     if pid != "custom" and model in ("", preset.default_model):
         from axon.providers.catalog import default_among, fetch_provider_models
         model = default_among(preset, fetch_provider_models(preset, effective_key or "", timeout=4.0)[0])
@@ -393,7 +393,7 @@ def _migrate_custom_key(srv: "DashServer", base: str, kvar: str) -> None:
         return
     try:
         cur = (getattr(srv.settings_obj(), "base_url", "") or "").strip()
-        if not cur or find_preset_by_url(cur) is not None or not _same_host(cur, base):
+        if not cur or find_preset_by_url(cur) is not None or not same_server(cur, base):
             return
         legacy = find_api_key(["AXON_API_KEY"])
         if legacy:

@@ -7,7 +7,6 @@ so a panel that is closed or reloaded comes back and follows it from the last ev
 from __future__ import annotations
 
 import dataclasses
-import re
 from typing import Any, Callable
 
 from axon.features import browser_bridge as bb
@@ -56,7 +55,7 @@ def runtime(server: Any, chat_id: str, new: bool = False, model: str | None = No
     from axon.features.dash_runtime import Runtime
     from axon.features.sdk import build_agent
     daemon = server.daemon
-    provider = provider if isinstance(provider, str) and re.match(r"^[A-Za-z0-9_.-]{1,64}$", provider) else None
+    provider = bb.provider_id(provider)
     changes: dict[str, Any] = {k: v for k, v in (("model", model or None), ("effort", effort if effort in bb.EFFORTS else None),
                                                  ("provider", provider)) if v}
     choice = (changes.get("model"), changes.get("effort"), provider, server.library_rev)

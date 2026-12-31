@@ -309,6 +309,8 @@ def test_custom_endpoint_becomes_a_provider(home: Path) -> None:
     p = get_preset_by_id("my-gw")
     assert p is not None and p.category == "Custom" and p.env_var == "MY_GW_API_KEY" and p.default_model == "qwen3-coder"
     assert find_preset_by_url("https://llm.example.com/v1").id == "my-gw"
+    assert find_preset_by_url("https://llm.example.com:443/v1").id == "my-gw"
+    assert find_preset_by_url("https://llm.example.com:8443/v1") is None          # another server on the same host: not this name, not this key
     assert ks.resolve_target("MY_GW_API_KEY")[0].id == "my-gw"
     assert ep.reset_endpoint("my-gw") is not None
     assert get_preset_by_id("my-gw") is None

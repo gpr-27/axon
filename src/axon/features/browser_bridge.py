@@ -1506,6 +1506,11 @@ class _Turn:
                 pass            # a session that is just closing has nothing left to stop
 
 
+def provider_id(value: Any) -> str | None:
+    """The provider a panel chat asks for. "custom" is your own address without a name: what Axon uses when none is picked."""
+    return value if isinstance(value, str) and value != "custom" and re.match(r"^[A-Za-z0-9_.-]{1,64}$", value) else None
+
+
 class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
     embedded = False            # True inside a terminal session (/browser), which has connectors of its own
@@ -1629,7 +1634,7 @@ class BridgeServer(ThreadingHTTPServer):
         import dataclasses
         from axon.features.sdk import AxonSession
         model = model or None
-        provider = provider if isinstance(provider, str) and re.match(r"^[A-Za-z0-9_.-]{1,64}$", provider) else None
+        provider = provider_id(provider)
         effort = effort if effort in EFFORTS else None
         key = chat_id or "default"
         choice = (model, effort, provider, self.library_rev)
@@ -1703,6 +1708,12 @@ class BridgeServer(ThreadingHTTPServer):
                 pass
             active = catalog.find_preset_by_url(default_base) if default_base else None
             default_provider = active.id if active else ""
+            if default_base and active is None:
+                from axon.features.dash_providers import own_endpoint
+                own, listed = own_endpoint(st)
+                default_provider = own.id
+                providers.append({"id": own.id, "name": own.name, "category": own.category, "linked": True, "custom": False,
+                                  "models": list(listed or own.models), "prices": {}, "default_model": default_model, **key_state(own)})
             linked_ids = set()
             for p in list(catalog.PROVIDER_PRESETS):
                 try:

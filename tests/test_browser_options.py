@@ -114,6 +114,22 @@ def test_an_own_provider_that_does_not_answer_is_only_saved_when_asked(server, m
     assert ask(server, "/browser/options/endpoint", {"name": "groq", "url": "https://llm.example.com/v1"})[0] == 400
 
 
+def test_your_own_address_is_a_choice_and_the_first_one(server, monkeypatch):
+    """An address saved by the web page or in config.toml has no name: the panel offers it and starts with it."""
+    from axon.providers import catalog
+    monkeypatch.setattr(catalog, "fetch_provider_models", lambda preset, key="", base=None, timeout=3.0: (["corp-1", "corp-2"], 200))
+    storage.user_file("config.toml").parent.mkdir(parents=True, exist_ok=True)
+    storage.user_file("config.toml").write_text('base_url = "https://llm.corp.example/v1"\nmodel = "corp-1"\napi_key = "corp-key-0123456789"\n')
+    _, data = ask(server, "/browser/models?refresh=1")
+    row = next(p for p in data["providers"] if p["id"] == "custom")
+    assert data["default_provider"] == "custom" and row["linked"] and row["models"] == ["corp-1", "corp-2"] and row["default_model"] == "corp-1"
+    assert "https://llm.corp.example/v1" in row["about"] and not row["custom"] and "corp-key" not in json.dumps(data)
+    now = server.chat_session(True, "corp-2", None, "c1", "custom").agent.settings
+    assert (now.base_url, now.model, now.api_key.get_secret_value()) == ("https://llm.corp.example/v1", "corp-2", "corp-key-0123456789")
+    now = server.chat_session(True, "gpt-5", None, "c1", "openai").agent.settings            # another provider: its own address, no key of yours
+    assert now.base_url == "https://api.openai.com/v1" and "corp-key" not in now.api_key.get_secret_value()
+
+
 def _call(sid, model="m-1", cost=0.5):
     storage.record_usage(workspace=storage.axon_home(), session_id=sid, model=model, source="main", cost=cost,
                          usage={"input": 100, "output": 10, "cache_read": 50, "cache_write": 0})

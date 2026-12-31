@@ -146,7 +146,7 @@ const PAGES = {
     const find = input({ placeholder: 'Search providers', 'aria-label': 'Search providers' }), list = h('div', 'ax-form');
     const draw = () => {
       const want = find.value.trim().toLowerCase(), hits = modelSel.providers.filter((p) => (p.name + ' ' + p.id).toLowerCase().includes(want));
-      const part = (title, rows) => (rows.length ? [head(title), group(rows.map((p) => opt({ text: p.name, small: p.linked ? (p.key_from ? 'Key in ' + p.key_from : 'No key needed') : p.about, value: p.linked ? count(p.models.length, 'model') : '', click: go('provider', p.id) })))] : []);
+      const part = (title, rows) => (rows.length ? [head(title), group(rows.map((p) => opt({ text: p.name, small: p.linked && p.id !== 'custom' ? (p.key_from ? 'Key in ' + p.key_from : 'No key needed') : p.about, value: p.linked ? count(p.models.length, 'model') : '', click: go('provider', p.id) })))] : []);
       list.replaceChildren(...part('Ready', hits.filter((p) => p.linked)), ...part('Add a key', hits.filter((p) => !p.linked && p.needs_key)), ...part('Runs on this computer', hits.filter((p) => !p.linked && !p.needs_key)));
       if (!hits.length) list.append(h('div', 'ax-empty', modelSel.providers.length ? 'No provider has that name. You can add its address below.' : 'Axon has not sent its providers yet.'));
       list.append(group(opt({ icon: 'plus', text: 'Add another provider', small: 'Any address that speaks the OpenAI or Anthropic format', click: go('endpoint') })));

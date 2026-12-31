@@ -865,8 +865,8 @@ def find_preset_for_model(model_name: str) -> ProviderPreset | None:
 
 
 def find_preset_by_url(base_url: str) -> ProviderPreset | None:
-    """Find the provider preset matching a base URL (by host, then port for local servers)."""
-    from axon.providers.transport import host_of, is_agentrouter, is_azure, port_of
+    """Find the provider preset matching a base URL (by host and port)."""
+    from axon.providers.transport import host_of, is_agentrouter, is_azure, port_of, same_server
 
     if not base_url:
         return None
@@ -879,7 +879,7 @@ def find_preset_by_url(base_url: str) -> ProviderPreset | None:
     for p in PROVIDER_PRESETS:
         if p.id == "azure":
             continue
-        if host_of(p.base_url) == host and (p.requires_key or port_of(p.base_url) == port):
+        if same_server(p.base_url, base_url):
             return p
     if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
         if port == 11434:

@@ -622,6 +622,13 @@ class Settings(BaseSettings):
 
         # 6. CLI overrides (non-null)
         clean_overrides = {k: v for k, v in cli_overrides.items() if v is not None}
+        saved_url = str(merged.get("base_url") or "")
+        if clean_overrides.get("provider") and "base_url" not in clean_overrides and saved_url and _preset_owning_url(saved_url) is None:
+            # The saved address is your own server. A provider picked for this run is reached at its own address with its own
+            # key, unless the address was saved for that provider (a proxy).
+            if own := _address_of(clean_overrides["provider"], merged.get("provider") or os.environ.get("AXON_PROVIDER")):
+                merged["base_url"] = own
+                clean_overrides.setdefault("api_key", "")
         if "workspace" not in clean_overrides and "workspace" not in merged:
             clean_overrides["workspace"] = ws
         merged.update(clean_overrides)
@@ -732,6 +739,16 @@ def _is_loopback_url(url: str) -> bool:
     except ValueError:
         return False
     return host in ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+
+
+def _address_of(provider: Any, saved: Any) -> str:
+    """The address of *provider*; empty when it is unknown or the *saved* one."""
+    try:
+        from axon.providers.catalog import effective_base_url, get_preset_by_id
+        preset = get_preset_by_id(str(provider))
+        return "" if preset is None or preset is get_preset_by_id(str(saved or "")) else effective_base_url(preset)
+    except Exception:
+        return ""
 
 
 def _preset_owning_url(url: str) -> str | None:

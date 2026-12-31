@@ -65,6 +65,13 @@ def port_of(url: str | None) -> int | None:
         return None
 
 
+def same_server(a: str | None, b: str | None) -> bool:
+    """Same host and port: two servers on one computer are two servers, each with a key of its own."""
+    def at(url: str | None) -> tuple[str, int]:
+        return host_of(url), port_of(url) or (80 if str(url).strip().lower().startswith("http://") else 443)
+    return bool(host_of(a)) and at(a) == at(b)
+
+
 def is_agentrouter(url: str | None) -> bool:
     h = host_of(url)
     return any(h == d or h.endswith("." + d) for d in AGENTROUTER_HOSTS)

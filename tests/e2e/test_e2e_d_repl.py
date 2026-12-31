@@ -580,7 +580,7 @@ def test_slash_opens_command_menu(idle) -> None:
         m = s.mark()
         s.send("/")
         s.expect(r"/model\s+Switch active LLM", since=m)
-        s.expect("tab complete · enter run · esc dismiss", since=m)
+        s.expect("type to search all commands · enter run · esc dismiss", since=m)
 
 
 def test_slash_menu_filters_as_you_type(idle) -> None:
