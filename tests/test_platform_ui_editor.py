@@ -284,16 +284,19 @@ def test_the_list_under_the_prompt_has_main_and_what_runs():
     now = time.time()
     done = N(id="sub-1", status="completed", agent_type="explore", activity="", title="Scan", start_time=now - 50, elapsed_s=40, tokens_consumed=900,
              result_text="Three files.")
-    old = N(**{**vars(done), "id": "sub-0", "title": "Long ago", "start_time": now - 500})
     live = N(id="sub-2", status="running", agent_type="general-purpose", activity="Reading x.ts", title="Fix the table", start_time=now - 65,
              elapsed_s=0, tokens_consumed=2500)
-    work = WorkList(N(subagents=N(all_tasks=lambda: [old, done, live])))
-    main, first, second = (strip_ansi(r) for r in work.rows(100))
-    assert main.startswith("  ● main ") and work.hits == {0: "", 1: "sub-2", 2: "sub-1"}
+    work = WorkList(N(subagents=N(all_tasks=lambda: [done, live])))
+    main, first = (strip_ansi(r) for r in work.rows(100))                      # what has ended left at once
+    assert main.startswith("  ● main ") and work.hits == {0: "", 1: "sub-2"}
     assert first.startswith("  ○ general-purpose  Fix the table · Reading x.ts") and first.endswith("1m 05s · ↓ 2.5k tokens")
-    assert second.startswith("  ○ explore          Scan · Three files.") and second.endswith("done · 40s")     # stays for a moment
     assert all(len(strip_ansi(r)) <= 44 for r in work.rows(44)) and "tokens" not in strip_ansi(work.rows(44)[1])
-    assert WorkList(N(subagents=N(all_tasks=lambda: [old]))).rows(100) == []
+    work = WorkList(N(subagents=N(all_tasks=lambda: [done])))
+    assert work.rows(100) == []
+    work.open("sub-1")                                                         # the one on screen stays, until one goes back
+    seen = strip_ansi(work.rows(100)[1])
+    assert seen.startswith("  ● explore  Scan · Three files.") and seen.endswith("done · 40s")
+    assert work.back() and work.rows(100) == []
 
 
 def test_a_long_list_moves_with_the_choice():

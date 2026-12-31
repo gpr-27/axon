@@ -494,8 +494,8 @@ def test_every_kind_of_running_work_has_a_row_under_the_prompt(agent) -> None:
     assert work.running == 1 and rows[0].startswith("  ● main") and work.hits == {0: "", 1: shell.id}
     assert rows[1].startswith("  ○ shell  Watch the files · no output yet") and "tokens" not in rows[1]
     BG.kill(shell.id)
-    until(lambda: strip_ansi(work.rows(100)[1]).split(" · ")[-2].endswith("stopped"))      # it stays for a moment, then it goes
-    assert work.running == 0 and work.nav("down", True) and work.nav("x", True) and work.rows(100) == []
+    until(lambda: work.rows(100) == [])                  # it leaves as soon as it has ended
+    assert work.running == 0
 
 
 def test_the_end_of_background_work_is_one_plain_row(agent) -> None:

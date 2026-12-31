@@ -6,7 +6,7 @@ The rows under the prompt: the main conversation, the subagents and everything e
     ○ shell    Start the dev server · request 25 served                               13s
 
 The filled dot is the conversation on screen. The rows and their keys are the same while Axon waits and while it works.
-What has ended stays for a moment, so that one sees how it ended.
+What has ended leaves the list at once, unless it is the one on screen; the chat says how it ended, and /tasks lists it.
 """
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from axon.ui.subagent_monitor import _activity, _clock, _doing, _elapsed, _one_l
 from axon.ui.theme import BOLD, CYAN, ERROR, MUTED, RST, SUBTLE, SUCCESS, TEXT, glyph
 
 ROWS = 6                 # listed at once, the main row apart
-KEEP_ENDED_S = 30.0
 MAIN = ""                # the id of the main conversation
 _ENDED = {"completed": (SUCCESS, "done"), "exhausted": (MUTED, "step limit"), "cancelled": (MUTED, "stopped")}
 
@@ -52,8 +51,8 @@ class WorkList:
         return screen.viewing if screen is not None else self._peek
 
     def tasks(self) -> list[Any]:
-        """What runs or has just ended, subagents first. A row keeps its place when it ends."""
-        from axon.ui.agent_panel import LIVE, ended_at, task_rows
+        """What runs, subagents first, and the one on screen also after it has ended."""
+        from axon.ui.agent_panel import LIVE, task_rows
         try:
             rows = task_rows(self.agent)
         except Exception:                 # changed by another thread while it was read: the next frame has it
@@ -63,9 +62,9 @@ class WorkList:
             from axon.session import guide
             self._noted = states
             threading.Thread(target=guide.note, args=(self.agent, rows), name="axon-guide", daemon=True).start()
-        now, viewing = time.time(), self.viewing
+        viewing = self.viewing
         listed = [t for t in rows if getattr(t, "kind", "agent") != "schedule"
-                  and (t.status in LIVE or t.id == viewing or now - ended_at(t) < KEEP_ENDED_S)]
+                  and (t.status in LIVE or t.id == viewing)]
         return sorted(listed, key=lambda t: (getattr(t, "kind", "agent") != "agent", t.start_time or float("inf")))
 
     def task(self, ident: str) -> Any:
