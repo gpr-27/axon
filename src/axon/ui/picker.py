@@ -293,8 +293,8 @@ class Selector:
         n = len(self.items)
         column = self._hint_column(width)
         below = self.whole_hints and any(it.hint and column + 4 + plat.str_width(it.hint) > width for it in self.items)
-        if below:
-            visible = max(2, visible // max(1 + len(self._below(it, width)) for it in self.items))
+        if below:      # as many as the window's rows hold, not the row limit divided by their height
+            visible = max(2, min(visible, (rows - reserved - 2) // max(1 + len(self._below(it, width)) for it in self.items)))
         start = max(0, min(self.index - visible // 2, n - visible))
         end = min(n, start + visible)
         while not below and end - start > 3 and end - start + len({it.group for it in self.items[start:end]} - {None, ""}) > rows - reserved - 2:

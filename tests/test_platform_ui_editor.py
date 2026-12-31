@@ -350,3 +350,14 @@ def test_filtering_puts_the_cursor_on_what_is_called_that() -> None:
     s.query = "openai"
     s.refresh_items()
     assert s.current().value == "oa" and [it.value for it in s.items] == ["lm", "az", "oa"]   # the list itself keeps its groups
+
+
+def test_options_with_long_explanations_all_show_when_the_window_has_room(monkeypatch) -> None:
+    from axon import platform as plat
+    from axon.ui.picker import SelectItem, Selector
+    monkeypatch.setattr(plat, "term_size", lambda: (60, 30))
+    s = Selector([SelectItem(n, n, hint="a long explanation that cannot fit beside the name of the option " * 2) for n in "abcd"])
+    s.whole_hints = True
+    frame = "\n".join(strip_ansi(line) for line in s._frame()[0])
+    assert "more" not in frame and all(f" {n}" in frame for n in "abcd")
+
