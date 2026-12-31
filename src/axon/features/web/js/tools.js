@@ -296,7 +296,8 @@ function cycleMode() {
   if (!sel) {   // the composer footer has a mode button instead of a select
     const C = UI.chat; if (!C || !C.foot || !UI.active || UI.active.route !== 'chat' || typeof WB_MODES === 'undefined') return false;
     const i = WB_MODES.findIndex(m => m[0] === ((C.st && C.st.mode) || 'default')), nx = WB_MODES[(i + 1) % WB_MODES.length];
-    confirmBypass(C, nx[0]).then((go) => go && runCmd(C, '/mode ' + nx[0]).then(() => toast('Mode: ' + nx[1]))).catch((e) => toast(e.message)); return true;
+    // Declining "Runs without asking" goes on to the next mode: stopping there would leave the cycle stuck in Auto.
+    confirmBypass(C, nx[0]).then((go) => { const to = go ? nx : WB_MODES[0]; return runCmd(C, '/mode ' + to[0]).then(() => toast('Mode: ' + to[1])); }).catch((e) => toast(e.message)); return true;
   }
   if (sel.disabled) return false;
   const opts = [...sel.options].filter(o => !o.disabled); if (opts.length < 2) return false;

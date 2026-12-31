@@ -59,6 +59,19 @@ def test_declining_keeps_the_mode_and_asks_again_next_time():
     assert out == "false,false,2"
 
 
+@needs_node
+def test_declining_during_the_shift_tab_cycle_goes_on_to_the_asking_mode():
+    """"Keep asking first" from Auto used to leave Auto on, and every next Shift+Tab asked the same question again."""
+    out = _node(_fn("cycleMode") + """
+    const sent = []; const UI = { chat: { sid: 'a', st: { mode: 'auto' }, foot: {} }, active: { route: 'chat' } };
+    const WB_MODES = [['default', 'Asks first'], ['acceptEdits', 'Edits allowed'], ['plan', 'Plan only'], ['auto', 'Auto'], ['bypass', 'Runs without asking']];
+    const phoneMay = () => true, activePane = () => ({ querySelector: () => null }), toast = () => {};
+    const confirmBypass = () => Promise.resolve(false), runCmd = (C, line) => { sent.push(line); return Promise.resolve(); };
+    cycleMode(); setTimeout(() => console.log(sent.join(',')), 5);
+    """)
+    assert out == "/mode default"
+
+
 def test_every_place_that_sets_the_mode_asks_first():
     for needle in ("confirmBypass(C, v)", "confirmBypass(C, nx[0])", "confirmBypass(C, sel.value)",
                    "confirmBypass(UI.chat, modeSel.value)", "confirmBypass(UI.chat, v)"):
