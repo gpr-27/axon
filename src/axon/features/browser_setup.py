@@ -273,8 +273,13 @@ def main(argv: list[str]) -> int:
     return setup(not p.parse_args(argv).no_open)
 
 
+def _in_tests() -> bool:
+    """Some tests run every command there is: that must not set up a real browser."""
+    return bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+
 def _command(agent: Any, arg: str) -> None:
-    if os.environ.get("PYTEST_CURRENT_TEST"):       # the command sweep runs every command: it must not set up a real browser
+    if _in_tests():
         print(f"Sets up {FOLDER}: `axon chrome`.")
         return
     setup("--no-open" not in arg)

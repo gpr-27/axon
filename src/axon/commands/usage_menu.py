@@ -29,7 +29,7 @@ from typing import Any
 from axon.ui.menus import ask_text, choose_value, confirm
 
 OWN_MENU = {
-    "agents": "subagent browser", "config": "settings panel", "effort": "effort picker",
+    "agents": "subagent browser", "chrome": "asks before it opens Chrome", "config": "settings panel", "effort": "effort picker",
     "endpoint": "endpoint manager", "export": "clipboard or file picker", "find": "fuzzy file finder",
     "help": "command navigator", "hooks": "hook browser", "keys": "key manager", "marketplace": "store browser",
     "mcp": "server browser", "memory": "memory picker", "menu": "command navigator", "mode": "mode picker",

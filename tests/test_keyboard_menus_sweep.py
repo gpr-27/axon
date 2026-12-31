@@ -49,6 +49,10 @@ def sweeps(tmp_path_factory):
     from fakes import FakeProvider
     patch.setattr("axon.agent.loop.make_provider", lambda *a, **k: FakeProvider([]))
     patch.setattr("axon.providers.registry.provider_for", lambda *a, **k: FakeProvider([]))   # /fast, /model switch the main one
+    from axon.features import browser_setup as bs        # /chrome as a person sees it, with no browser touched
+    for name, stub in (("_in_tests", lambda: False), ("_may_open", lambda: True), ("find_browser", lambda: (bs.BROWSERS[0], "chrome")),
+                       ("prepare", lambda b: ""), ("open_all", lambda b, program: None)):
+        patch.setattr(bs, name, stub)
     try:
         work = tmp_path_factory.mktemp("sweep-work")
         yield {"text": menu_sweep.sweep(work, False), "tty": menu_sweep.sweep(work, True),

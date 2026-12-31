@@ -169,10 +169,20 @@ function wbToolbar() {
   const more = h('button', { class: 'tbi', type: 'button', title: 'More', 'aria-label': 'More', 'aria-haspopup': 'menu', onclick: (e) => wbMoreMenu(e.currentTarget) }, wbIco('more'));
   return h('div', { class: 'tools tbicons' }, axViews(), more);
 }
+// /chrome does all that a program may do and opens Chrome's page and the folder; the steps left for the person stay here.
+async function chromeModal() {
+  const body = h('div', { 'aria-live': 'polite' }, h('p', { class: 'muted' }, 'Axon can work in your Chrome tabs: read a page, click, fill in forms. Chrome\'s extensions page and a window with one folder will open.'));
+  mgModal('Axon in Chrome', body, [{ label: 'Close', fn: (close) => close() }, { label: 'Set it up', cls: 'primary', fn: async (close, acts) => {
+    acts.lastChild.disabled = true; body.append(h('p', { role: 'status' }, 'Getting Axon ready...'));
+    try { const r = await api('/api/commands/run', { session: '', line: '/chrome' }); body.replaceChildren(h('p', { style: 'white-space:pre-line' }, h('div', { html: r.html || '' }).textContent.trim() || r.message)); acts.lastChild.remove(); }
+    catch (e) { body.lastChild.textContent = e.message; acts.lastChild.disabled = false; }
+  } }]);
+}
 async function wbMoreMenu(anchor) {
   const C = UI.chat; const st = (C && C.st) || {};
   const items = [{ label: 'Progress', run: () => togglePanel('right') }, { label: 'Browser (preview a local dev server)', need: 'control', run: () => wbToggle('browser') }, { label: 'Terminal', need: 'control', run: () => wbToggle('terminal') }, '-', { label: 'Search commands and pages', hint: IS_MAC_WB() ? '⌘K' : 'Ctrl+K', run: () => openPalette() },
     IS_LOOPBACK_WB() ? { label: 'Open on your phone (QR code)', run: () => phoneModal() } : null,
+    IS_LOOPBACK_WB() ? { label: 'Set up Axon in Chrome', run: () => chromeModal() } : null,
     { label: 'Theme: switch light or dark', run: () => toggleTheme() }, { label: 'Keyboard shortcuts', hint: '?', run: () => helpModal() }, { label: 'Welcome and setup guide', run: () => welcomeOpen(true) }];
   const panels = [];
   const live = (st.background || []).filter(b => b.status === 'running').length;

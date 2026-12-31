@@ -116,7 +116,7 @@ COMMANDS: dict[str, str] = {
 }
 # /model is not here on purpose: it saves the model and its provider as the default of every chat on the computer.
 # Never from a phone: they decide who may use Axon, what it may do without asking, and which keys it has.
-COMPUTER_COMMANDS = frozenset({"phone", "vault", "open", "mode", "permissions", "trust", "login", "logout", "keys", "sandbox"})
+COMPUTER_COMMANDS = frozenset({"phone", "chrome", "vault", "open", "mode", "permissions", "trust", "login", "logout", "keys", "sandbox"})
 
 
 # ─── routes ─────────────────────────────────────────────────────────────────

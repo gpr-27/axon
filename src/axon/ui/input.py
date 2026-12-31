@@ -270,7 +270,7 @@ ALL_SLASH_COMMANDS: list[tuple[str, str, str, str, bool]] = [
 # what a bare "/" lists; every other command is found by typing some of its letters
 EVERYDAY_COMMANDS = ("/model", "/provider", "/keys", "/effort", "/resume", "/clear", "/compact", "/rewind", "/context", "/usage",
                      "/memory", "/skills", "/agents", "/tasks", "/mcp", "/permissions", "/changes", "/commit", "/review", "/trace",
-                     "/fullscreen", "/config", "/help", "/exit")
+                     "/open", "/phone", "/chrome", "/fullscreen", "/config", "/help", "/exit")
 
 _MODE_LABELS = {
     "default": ("manual mode on", SLATE, "⏵"),
