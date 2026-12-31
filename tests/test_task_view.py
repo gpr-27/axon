@@ -220,6 +220,25 @@ def test_blocks_open_in_a_view_with_the_same_click(team, screen):
     assert shown(screen) == place                                                       # opened, and where one was
 
 
+def test_a_block_opened_at_the_lower_edge_comes_into_sight(team, screen):
+    screen.view(team.task.id)
+    long = "\n\n".join(f"paragraph {i}" for i in range(60))
+    team.task.live_agent.conversation.messages += [
+        {"role": "user", "content": [result("b", "120 total")]},
+        {"role": "assistant", "content": [{"type": "text", "text": long}, call("c", "wc -l tests/*", "Count the tests")]},
+        {"role": "user", "content": [result("c", "\n".join(f"line {i}" for i in range(30)))]},
+        {"role": "assistant", "content": [{"type": "text", "text": long}]}]
+    shown(screen)
+    uid = next(e.uid for e in screen.entries().values() if e.id == "c")
+    rows, body_h = screen._measure()
+    header = next(i for i, r in enumerate(rows) if r.tag == uid)
+    screen._set_top(header - body_h + 1, rows, body_h)                                  # its header is the last row in sight
+    assert "Count the tests" in shown(screen) and "line 0" not in shown(screen)
+    assert screen.toggle(uid) and "Count the tests" in shown(screen) and "line 3" in shown(screen)
+    top = screen.top
+    assert screen.toggle(uid) and screen.top == top                                     # closed again: nothing jumps
+
+
 def test_a_new_window_size_keeps_both_places(team, screen, monkeypatch):
     screen.write("".join(f"main row {i}\n" for i in range(100)))
     shown(screen)

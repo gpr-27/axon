@@ -823,7 +823,8 @@ class Screen:
         self._dirty.set()
 
     def toggle(self, tag: int | None) -> bool:
-        """Open or close a block; its first row stays where it is on the screen."""
+        """Open or close a block; its first row stays where it is on the screen, or goes up as far as it takes to see
+        what was opened at the lower edge."""
         with self.lock:
             entry = self.entries().get(tag) if tag is not None else None
             if entry is None or not self.openable(entry):
@@ -834,8 +835,9 @@ class Screen:
             self.toggled.symmetric_difference_update({tag})
             self._epoch += 1
             rows = self.rows()
-            at = next((i for i, r in enumerate(rows) if r.tag == tag), 0)
-            self._set_top(at - y if y >= 0 else at, rows, body_h)
+            mine = [i for i, r in enumerate(rows) if r.tag == tag] or [0]
+            at, shown = mine[0], min(mine[-1] + 1 - mine[0], 6, body_h)
+            self._set_top(max(at - y, at + shown - body_h) if y >= 0 else at, rows, body_h)
         self._dirty.set()
         return True
 
