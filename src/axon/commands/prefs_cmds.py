@@ -89,6 +89,8 @@ def handle_output_style(agent: Any, arg: str) -> CommandResult:
     if target is None:
         target = _choose("Output style", [(s.name, s.description) for s in styles], current)
         if target is None:
+            if is_tty():
+                return _done()                      # Esc closes the menu; the list below is for scripts
             header("Output styles", f"active: {current}")
             for s in styles:
                 mark = f"{MINT}●{RST}" if s.name == current else f"{DARK_SLATE}○{RST}"
@@ -219,6 +221,8 @@ def handle_theme(agent: Any, arg: str) -> CommandResult:
     current = str(getattr(agent.settings, "theme", "auto") or "auto")
     name = arg.strip().lower() or _choose("Theme", THEMES, current)
     if not name:
+        if is_tty():
+            return _done()
         header("Theme", f"current: {current}")
         for n, d in THEMES:
             print(f"    {MINT + '●' if n == current else DARK_SLATE + '○'}{RST} {WHITE}{n:<14}{RST} {SLATE}{d}{RST}")
@@ -361,6 +365,8 @@ def handle_color(agent: Any, arg: str) -> CommandResult:
     if not name:
         name = _choose("Prompt colour", [(n, "") for n in PROMPT_COLORS], current) or ""
     if not name:
+        if is_tty():
+            return _done()
         swatches = "  ".join(f"{code}■{RST} {n}" if code else f"□ {n}" for n, code in PROMPT_COLORS.items())
         header("Prompt colour", f"current: {current}")
         print(f"    {swatches}\n")
@@ -623,6 +629,8 @@ def handle_release_notes(agent: Any, arg: str) -> CommandResult:
             return _done()
     else:
         pick = _choose("Release notes", [(v, (b.splitlines() or [''])[0].lstrip("-* ")) for v, b in entries], entries[0][0]) if len(entries) > 1 else None
+        if pick is None and len(entries) > 1 and is_tty():
+            return _done()
         chosen = [e for e in entries if e[0] == pick] or entries[:1]
     for v, body in chosen:
         _print_notes(v, body)
