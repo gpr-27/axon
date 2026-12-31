@@ -209,14 +209,14 @@ def steps(b: Browser) -> str:
     window = {"darwin": "the Finder window", "win32": "the Explorer window"}.get(sys.platform, "the window that opens")
     if sys.platform == "darwin":
         first = f'Turn on "Developer mode", {b.switch} of the page that opens in {b.name}.'
-        other = "its path is copied: press Cmd+Shift+G in the file window and paste it"
+        other = "Its path is copied: in the file window press Cmd+Shift+G, then paste."
     else:
         first = f'In {b.name}, paste {PAGE} into the address bar (it is copied) and press Enter. Turn on "Developer mode", {b.switch} of that page.'
-        other = str(folder())
+        other = f"It is here: {folder()}"
     return (f"Two steps are left. {b.name} lets only you do them:\n"
             f"  1. {first}\n"
             f'  2. Drag the folder "{FOLDER}" from {window} onto that page.\n'
-            f'     Or press "Load unpacked" there and choose the folder ({other}).')
+            f'     Dragging does not work? Press "Load unpacked" there and choose the folder.\n     {other}')
 
 
 def setup(open_it: bool = True, wait: float = WAIT_SECONDS) -> int:

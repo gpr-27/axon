@@ -148,6 +148,28 @@ def test_a_question_that_a_sheet_covers_is_announced(world):
     assert c.done().ok and world.site.count("/clicked") == 1
 
 
+def test_a_new_version_is_taken_over_only_while_no_chat_is_open(world):
+    world.ext("globalThis.realDisk = diskVersion; globalThis.reloads = 0; diskVersion = async () => '99.0.0'; chrome.runtime.reload = () => { reloads += 1; }; 1")
+    try:
+        p = _panel(world)
+        world.ext("takeUpdate().then(() => 1)")
+        assert world.ext("reloads") == 0                            # the chat of this tab would lose its place
+        note = "[...document.querySelectorAll('.note')].map((n) => n.innerText).join('|')"
+        mine = p.eval("chrome.runtime.getManifest().version")
+        for disk, axon, said in (("99.0.0", "99.0.0", "Update now"), (mine, "99.0.0", "Run axon chrome in a terminal once"), (mine, "0.1.0", "is older than this panel"), (mine, mine, "")):
+            p.eval(f"(() => {{ for (const n of document.querySelectorAll('.note')) n.remove(); versionTold = false; diskVersion = async () => {disk!r}; return versionNote({{panel_version: {axon!r}}}).then(() => 1); }})()")
+            assert said in p.eval(note) and bool(p.eval(note)) == bool(said), (disk, axon)
+        p.close()
+        world.ext(f"chrome.tabs.remove({p.tab}).then(() => 1)")
+        wait_for(lambda: world.ext("panels.size") == 0, 20, "the end of the chat")
+        world.ext("takeUpdate().then(() => 1)")
+        assert world.ext("reloads") == 1
+        world.ext(f"diskVersion = async () => {mine!r}; takeUpdate().then(() => 1)")
+        assert world.ext("reloads") == 1 and world.ext("diskVersion = realDisk, diskVersion()") == mine
+    finally:
+        world.ext("diskVersion = realDisk; delete chrome.runtime.reload; 1")
+
+
 def test_the_first_page_connects_through_the_launcher_and_opens_axon(world, monkeypatch):
     """What a person sees right after the two steps of `axon chrome`."""
     from axon.features import browser_setup as bs
