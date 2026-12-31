@@ -105,6 +105,27 @@ def test_a_provider_picked_for_a_run_is_reached_at_its_own_address_with_its_own_
     assert sent(own, provider="openai", model="gpt-5", base_url="https://proxy.example/v1")[0] == "https://proxy.example/v1"
 
 
+@pytest.mark.parametrize("saved, model, goes_to", [
+    ("anthropic", "gpt-5", "openai"), ("anthropic", "openai/gpt-5", "openai"), ("openai", "haiku", "anthropic"), ("openai", "groq/llama-3.3-70b-versatile", "groq"),
+    ("openai", "ft:gpt-4o-mini:org::id", "openai"), ("anthropic", "claude-next", "anthropic"), ("gemini", "my-tuned-model", "gemini"),
+    ("openrouter", "openai/gpt-9", "openrouter"), ("agentrouter", "gpt-9", "agentrouter"), ("azure", "gpt-9", "azure"), ("cerebras", "gpt-oss-9", "cerebras"),
+])
+def test_model_alone_brings_its_provider_along(workspace: Path, monkeypatch, saved: str, model: str, goes_to: str) -> None:
+    """`axon --model gpt-5` with Anthropic saved asks OpenAI, as /model does. A router may serve any name, so it keeps it."""
+    from axon.providers.catalog import get_preset_by_id
+    from axon.providers.registry import provider_for
+    from axon.providers.transport import host_of
+    home = get_preset_by_id(saved)
+    _write(Path.home() / ".axon" / "config.toml", f'provider = "{saved}"\nbase_url = "{home.base_url}"\nmodel = "{home.default_model}"\napi_key = "key-of-{saved}"\n')
+    s = Settings.load({"workspace": workspace, "model": model}, require_api_key=False)
+    made = provider_for(s.model, s).settings
+    assert host_of(made.base_url) == host_of(get_preset_by_id(goes_to).base_url) and s.model == model.removeprefix(f"{goes_to}/")
+    assert (made.api_key.get_secret_value() == f"key-of-{saved}") is (goes_to == saved)
+    monkeypatch.setenv("AXON_PROVIDER", saved)                                   # said for this run: nothing is moved
+    s = Settings.load({"workspace": workspace, "model": model}, require_api_key=False)
+    assert host_of(provider_for(s.model, s).settings.base_url) == host_of(home.base_url)
+
+
 # ─── anthropic provider: no shell credentials to third-party hosts, /v1 base URLs ───────────────
 
 def _anthropic(base_url: str, key: str = "") -> AnthropicProvider:

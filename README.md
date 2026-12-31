@@ -417,8 +417,9 @@ is not used; Axon's model comes from `/model`.
 
 ## Providers
 
-Pick a model with `/model`, or switch provider with `/provider` and `--provider <id>`. The endpoint
-and key follow the model you select. Keys are read from the environment, then from `~/.axon/.env`.
+Pick a model with `/model` or `--model <name>`, or switch provider with `/provider` and `--provider <id>`. The
+endpoint and key follow the model you select; `groq/<name>` names the provider too. Keys are read from the
+environment, then from `~/.axon/.env`.
 
 <!-- BEGIN GENERATED: providers -->
 | Preset id | Provider | Endpoint | API key variable(s) | Default model |

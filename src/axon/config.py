@@ -643,6 +643,10 @@ class Settings(BaseSettings):
             files = [extra_settings, *(src for _, src in reversed(json_layers)), proj_cfg, user_cfg]
             raise ConfigError(_explain_bad_values(e, files, cli_overrides)) from e
 
+        if clean_overrides.get("model") and not {"provider", "base_url"} & clean_overrides.keys() and not {"AXON_PROVIDER", "AXON_BASE_URL"} & os.environ.keys():
+            from axon.providers.registry import settings_for_run
+            settings = settings_for_run(settings)
+
         for w in warnings:
             _warn(w)
         if keyless:

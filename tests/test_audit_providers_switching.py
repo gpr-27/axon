@@ -267,6 +267,21 @@ def test_a_short_claude_name_goes_to_whoever_serves_claude(monkeypatch: pytest.M
     groq = get_preset_by_id("groq")
     assert preset_for_model_switch(groq.default_model, Settings(provider="groq", base_url=groq.base_url)) is groq       # "openai/gpt-oss-…"
     assert preset_for_model_switch("openai/gpt-5", Settings(provider="groq", base_url=groq.base_url)).id == "openai"    # not on its list
+
+
+def test_the_provider_in_front_of_a_model_gets_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    from axon.providers import catalog
+    from axon.providers.registry import asked_as
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    here = Settings(provider="bizneuro", base_url=get_preset_by_id("bizneuro").base_url)
+    for p in PROVIDER_PRESETS:
+        if p.id != "bizneuro" and p.category != "Custom":
+            assert preset_for_model_switch(f"{p.id}/new-1", here) is p and asked_as(p, f"{p.id}/new-1") == ("openrouter/new-1" if p.id == "openrouter" else "new-1")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-1")                        # its names start with a company too
+    assert preset_for_model_switch("deepseek/new-1", here).id == "openrouter" and preset_for_model_switch("groq/new-1", here).id == "groq"
+    groq = get_preset_by_id("groq")
+    monkeypatch.setitem(catalog._live_cache, ("groq", groq.base_url), (0.0, ["groq/compound"], ""))
+    assert asked_as(groq, "groq/compound") == "groq/compound"
     assert preset_for_model_switch("haiku", Settings(base_url="https://unnamed.example.com/v1")) is None
 
 

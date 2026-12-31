@@ -822,6 +822,9 @@ def split_provider_prefix(model_name: str) -> tuple[ProviderPreset | None, str]:
     return preset, rest
 
 
+_ROUTER_AUTHORS = frozenset({"openai", "anthropic", "google", "deepseek", "x-ai"})      # OpenRouter's names start with these too
+
+
 def find_preset_for_model(model_name: str) -> ProviderPreset | None:
     """Find the provider preset that naturally hosts this model id."""
     m_clean = (model_name or "").strip()
@@ -839,7 +842,7 @@ def find_preset_for_model(model_name: str) -> ProviderPreset | None:
     if prefixed is not None and prefixed.category == "Custom":
         return prefixed
     if prefixed is not None and prefixed.id != "openrouter":
-        if rest in prefixed.models or prefixed.id in ("ollama", "lmstudio", "agentrouter", "azure"):
+        if rest in prefixed.models or m_clean.split("/", 1)[0].lower() not in _ROUTER_AUTHORS:
             return prefixed
         family = find_preset_for_model(rest) if "/" not in rest else None
         if family is not None and family.id == prefixed.id:

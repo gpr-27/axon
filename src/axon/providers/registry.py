@@ -394,7 +394,8 @@ def preset_for_model_switch(model: str, settings: Any) -> ProviderPreset | None:
         return active                       # its own list comes first: OpenRouter and Groq have models named openai/…
     prefixed, _rest = split_provider_prefix(model)
     if prefixed is not None and (active is None or prefixed.id != active.id):
-        return find_preset_for_model(model)
+        named = find_preset_for_model(model)
+        return prefixed if named is None or (named.id == "openrouter" and not resolve_api_key(named)) else named
     saved = find_custom_model_preset(model)
     if saved is not None:
         return saved
@@ -403,6 +404,13 @@ def preset_for_model_switch(model: str, settings: Any) -> ProviderPreset | None:
     if active is not None and active.category == "Custom":
         return active
     return find_preset_for_model(model)
+
+
+def asked_as(preset: ProviderPreset, model: str) -> str:
+    """What *preset* calls the model: "groq/llama-3" is its "llama-3", while "groq/compound" is a name on its own list."""
+    if preset.id == "openrouter" or not model.lower().startswith(f"{preset.id}/") or model in preset.models or model in live_models(preset):
+        return model
+    return model[len(preset.id) + 1:]
 
 
 def settings_for_model(model: str, settings: Any) -> Any:
@@ -422,6 +430,23 @@ def settings_for_model(model: str, settings: Any) -> Any:
         return settings
     changes = {"provider": target.id, "base_url": effective_base_url(target), "api_key": SecretStr("")}
     return settings.model_copy(update=changes)
+
+
+_VENDORS = frozenset({"anthropic", "openai", "gemini", "xai", "mistral", "deepseek"})      # each serves only its own models
+
+
+def settings_for_run(settings: Any) -> Any:
+    """``--model`` without ``--provider``: the provider and its key follow the model, as with /model. Only where the name
+    alone decides: "openai/gpt-5", or one vendor's model while another vendor is saved. A router may serve any name, and
+    its list is not read yet at the start, so the model stays there."""
+    here = active_preset(settings)
+    if here is None or here.namespaced_models or find_preset_by_url(settings.base_url) is None:
+        return settings
+    target = preset_for_model_switch(settings.model, settings)
+    if target is None or not (split_provider_prefix(settings.model)[0] or {here.id, target.id} <= _VENDORS):
+        return settings
+    moved = settings_for_model(settings.model, settings.model_copy(update={"model": ""}))
+    return moved.model_copy(update={"model": asked_as(target, settings.model)})
 
 
 def resolve_route(model: str, settings: Any) -> Route:

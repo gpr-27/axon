@@ -91,7 +91,7 @@ def switch(agent: Any, model: str) -> bool:
     try:
         from axon.commands.common import update_settings
         from axon.commands.model_cmds import _key_for_preset, _target_preset
-        from axon.providers.registry import provider_for
+        from axon.providers.registry import asked_as, provider_for
         from pydantic import SecretStr
         st = agent.settings
         saved = {"model": st.model, "base_url": st.base_url, "provider": getattr(st, "provider", None), "api_key": st.api_key}
@@ -99,8 +99,7 @@ def switch(agent: Any, model: str) -> bool:
         changes = dict(saved)
         chosen = model
         if preset is not None:
-            if preset.id != "openrouter" and chosen.lower().startswith(f"{preset.id}/"):
-                chosen = chosen[len(preset.id) + 1:]
+            chosen = asked_as(preset, chosen)
             changes.update(base_url=preset.base_url, provider=preset.id)
             changes["api_key"] = SecretStr((_key_for_preset(preset) or "local") if getattr(preset, "requires_key", True) else "local")
         changes["model"] = chosen

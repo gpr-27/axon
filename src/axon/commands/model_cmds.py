@@ -82,7 +82,7 @@ def switch_model(agent: Any, chosen: str, preset: Any = None, persist: bool = Tr
     """Switch model (and endpoint/key when the model belongs to another provider).
 
     ``persist=False`` keeps the change to this session (used by /fast)."""
-    from axon.providers.registry import provider_for
+    from axon.providers.registry import asked_as, provider_for
     if preset is None:
         preset = _target_preset(agent, chosen)
     prev_model = str(getattr(agent.settings, "model", "") or "")
@@ -97,8 +97,7 @@ def switch_model(agent: Any, chosen: str, preset: Any = None, persist: bool = Tr
     key: SecretStr = agent.settings.api_key
     if preset is not None:
         provider_id = preset.id
-        if preset.id != "openrouter" and chosen.lower().startswith(f"{preset.id}/"):
-            chosen = chosen[len(preset.id) + 1:]
+        chosen = asked_as(preset, chosen)
         base_url = preset.base_url
         if getattr(preset, "requires_key", True):
             var = preset.env_var or "AXON_API_KEY"
