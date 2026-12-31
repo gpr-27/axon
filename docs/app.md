@@ -39,7 +39,11 @@ button runs the same slash command as in the terminal (`/mcp approve`, `/plugin 
 and shows its output under the list; destructive ones ask first. Chats started in the app connect your MCP servers.
 Servers from a project's `.mcp.json` wait for Approve. Hooks, plugins and `.axon/mcp.json` servers that a folder
 brings stay off until you press "Trust this folder" on that page, after reading the list of what would run. An MCP
-server that asks for input shows a form in the chat. `@file`, `@agent-name` and `@server:uri` work in the composer.
+server that asks for input shows a form in the chat, and one that needs a sign-in has a `Sign in` button. `@file`, `@agent-name` and `@server:uri` work in the composer.
+
+Beside a chat stand its task list, its subagents and everything that runs in the background (commands, monitors, MCP calls,
+scheduled jobs), then what fills the context, your connectors and the changed files. A click on one of them opens the Tasks panel,
+where each can be stopped; `/tasks` in the message box lists them too.
 
 ## First run, starting points and recent projects
 

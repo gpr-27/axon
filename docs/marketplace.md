@@ -81,6 +81,10 @@ installed](#controlling-what-is-installed); the automatic behaviour is under [Au
 
 `remove` deletes the entry from your config files and its stored sign-in; keys stay in `~/.axon/.env`.
 
+The web page (Extensions > Marketplace) and the Axon panel in Chrome do the same: `Install` shows the provider's steps and a form
+for the keys, and `Sign in` opens the provider's page in a new tab. When several connectors can share one sign-in, one button signs
+in to all of them. Sign in on the computer that runs Axon, because the provider answers there.
+
 ### The public registry
 
 `/marketplace search <words>` also looks in the [official MCP registry](https://registry.modelcontextprotocol.io), where thousands
