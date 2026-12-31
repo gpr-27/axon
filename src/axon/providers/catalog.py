@@ -791,7 +791,7 @@ def resolve_model_alias(model: str, *, preset: ProviderPreset | None = None, mod
     family = _ALIAS_FAMILY[key]
     resolved = MODEL_ALIASES[key]
     if preset is not None and preset.id != "anthropic":
-        hosted = [m for m in preset.models if family in m.lower().rsplit("/", 1)[-1] and "claude" in m.lower()]
+        hosted = [m for m in [*preset.models, *live_models(preset)] if family in m.lower().rsplit("/", 1)[-1] and "claude" in m.lower()]
         if hosted:
             resolved = hosted[0]
     return resolved + (ONE_M_SUFFIX if one_m else "")

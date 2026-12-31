@@ -389,11 +389,12 @@ def preset_for_model_switch(model: str, settings: Any) -> ProviderPreset | None:
     model moves to that provider; otherwise the model family decides.
     """
     active = active_preset(settings)
+    model = resolve_model_alias(model, preset=active)        # "haiku" goes to whoever serves that Claude model
+    if active is not None and (model in active.models or model in live_models(active)):
+        return active                       # its own list comes first: OpenRouter and Groq have models named openai/…
     prefixed, _rest = split_provider_prefix(model)
     if prefixed is not None and (active is None or prefixed.id != active.id):
         return find_preset_for_model(model)
-    if active is not None and (model in active.models or model in live_models(active)):
-        return active
     saved = find_custom_model_preset(model)
     if saved is not None:
         return saved

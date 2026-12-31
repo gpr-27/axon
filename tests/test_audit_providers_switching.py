@@ -252,6 +252,24 @@ def test_switch_model_to_saved_custom_model_changes_endpoint(home: Path, monkeyp
     assert provider_for("claude-fancy", agent.settings, failover=False) is not None
 
 
+def test_a_short_claude_name_goes_to_whoever_serves_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    from axon.providers import catalog
+
+    def on(pid: str) -> str:
+        return preset_for_model_switch("haiku", Settings(provider=pid, base_url=get_preset_by_id(pid).base_url)).id
+    add_gateway()
+    assert [on(p) for p in ("openai", "anthropic", "openrouter", "my-gw")] == ["anthropic", "anthropic", "anthropic", "my-gw"]
+    router = get_preset_by_id("openrouter")                        # its own list, once read, says that it has one
+    monkeypatch.setitem(catalog._live_cache, ("openrouter", router.base_url), (0.0, ["x-ai/grok-4", "anthropic/claude-haiku-4.5"], ""))
+    settings = Settings(provider="openrouter", base_url=router.base_url)
+    assert on("openrouter") == "openrouter" and dict(resolve_route("haiku", settings).aliases) == {"haiku": "anthropic/claude-haiku-4.5"}
+    assert preset_for_model_switch("anthropic/claude-haiku-4.5", settings) is router                      # as the web page's model menu asks for it
+    groq = get_preset_by_id("groq")
+    assert preset_for_model_switch(groq.default_model, Settings(provider="groq", base_url=groq.base_url)) is groq       # "openai/gpt-oss-…"
+    assert preset_for_model_switch("openai/gpt-5", Settings(provider="groq", base_url=groq.base_url)).id == "openai"    # not on its list
+    assert preset_for_model_switch("haiku", Settings(base_url="https://unnamed.example.com/v1")) is None
+
+
 @pytest.mark.parametrize("way", ["typed", "picked"])
 def test_another_model_of_the_same_provider_stays_at_your_own_address(home: Path, monkeypatch: pytest.MonkeyPatch, way: str) -> None:
     """OpenAI through a proxy of your own: its models are asked there, and its key never goes to OpenAI."""
