@@ -2,7 +2,11 @@
 import os
 import threading
 import time
+from types import SimpleNamespace as N
 
+import pytest
+
+from axon.ui import fullscreen
 from axon.ui.fullscreen import Screen
 from axon.ui.vscreen import Page, plain
 
@@ -114,3 +118,48 @@ def test_printed_text_cannot_reach_the_clipboard_or_the_terminal_settings() -> N
         for tok in page.tokens(seq):
             page.feed(tok)
     assert sent == ["\x1b]0;axon\x07", "\x1b]9;done\x07"]
+
+
+@pytest.mark.parametrize("mode, tmux_mouse, works, full", [
+    ("auto", None, True, True), ("auto", "on", True, True), ("auto", "off", True, False), ("auto", None, False, False),
+    ("fullscreen", "off", True, True), ("fullscreen", None, False, False), ("inline", None, True, False)])
+def test_full_screen_is_the_default_where_its_mouse_works(monkeypatch, mode, tmux_mouse, works, full) -> None:
+    monkeypatch.setattr(fullscreen, "unsupported", lambda: "" if works else "no mouse")
+    monkeypatch.setattr(fullscreen.subprocess, "run", lambda *a, **k: N(stdout=f"{tmux_mouse}\n"))
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1/default,1,0") if tmux_mouse else monkeypatch.delenv("TMUX", raising=False)
+    assert fullscreen.wanted(N(terminal_mode=mode)) is full
+
+
+@pytest.fixture
+def screen(monkeypatch):
+    r, w = os.pipe()
+    monkeypatch.setattr(fullscreen, "_size", lambda fd: (80, 24))
+    s = Screen(N(), fd=w)
+    monkeypatch.setattr(fullscreen, "_SCREEN", s)
+    yield s
+    os.close(r), os.close(w)
+
+
+def shown(s: Screen) -> str:
+    return "\n".join(plain(row).rstrip() for row in s.compose()[0])
+
+
+def test_an_answered_question_leaves_the_conversation(screen) -> None:
+    screen.write("before\nhalf a row")
+    take_back = fullscreen.passing("\nMay it run?\n  $ rm x\n")
+    assert "May it run?" in shown(screen)
+    screen.write("after\n")
+    take_back()
+    assert "\n".join(t for t in shown(screen).splitlines()[:6] if t).startswith("before\nhalf a row\nafter")
+    assert "rm x" not in shown(screen)
+
+
+def test_two_clicks_copy_a_word_and_three_the_row(screen, monkeypatch) -> None:
+    copied: list[str] = []
+    monkeypatch.setattr("axon.ui.clipboard.copy_to_clipboard", lambda text: copied.append(text) or True)
+    screen.write("see src/app.py: it works\n")
+    assert "app.py" in shown(screen)
+    for _ in range(3):
+        for kind in ("press", "release"):
+            screen.on_mouse(N(kind=kind, button=0, x=8, y=1))
+    assert copied == ["src/app.py", "see src/app.py: it works"]
