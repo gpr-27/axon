@@ -597,10 +597,11 @@ def test_doctor_command(axon_env: AxonEnv) -> None:
 
 @parallel
 def test_release_notes_current_version(axon_env: AxonEnv) -> None:
-    """/release-notes shows the current version's entry."""
+    """/release-notes shows the current version's entry, or where to read it when the notes are not bundled."""
     import axon
+    from axon.commands.prefs_cmds import changelog_path
     out = cmd(axon_env, "/release-notes").output
-    assert axon.__version__ in out
+    assert (axon.__version__ if changelog_path().is_file() else "No release notes are bundled") in out
 
 
 @parallel

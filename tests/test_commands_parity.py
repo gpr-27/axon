@@ -492,11 +492,15 @@ def test_purge_project_requires_confirmation(workspace: Path, isolate_user_home:
         purge("everything")
 
 
-def test_release_notes(agent: Agent, capsys):
-    from axon.commands.prefs_cmds import changelog_path, parse_changelog
+def test_release_notes(agent: Agent, capsys, tmp_path, monkeypatch):
+    from axon.commands import prefs_cmds
     import axon
-    entries = parse_changelog(changelog_path().read_text(encoding="utf-8"))
-    assert entries[0][0] == axon.__version__ and entries[0][1].strip() and "## " not in entries[0][1]
+    notes = tmp_path / "CHANGELOG.md"                      # the real one is not in the repository
+    monkeypatch.setattr(prefs_cmds, "changelog_path", lambda: notes)
+    dispatch_command("/release-notes", agent)
+    assert "No release notes are bundled" in capsys.readouterr().out
+    notes.write_text(f"# Changelog\n\n## Unreleased\n\n## {axon.__version__}\n\n- New.\n\n## 0.1.0\n\n- Old.\n", encoding="utf-8")
+    assert prefs_cmds.parse_changelog(notes.read_text(encoding="utf-8")) == [(axon.__version__, "- New."), ("0.1.0", "- Old.")]
     dispatch_command("/release-notes", agent)
     assert f"Axon {axon.__version__}" in capsys.readouterr().out
     dispatch_command("/release-notes 9.9", agent)

@@ -9,7 +9,7 @@ See every step: every LLM call, tool, token, cache hit and cent.
 
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](https://www.python.org/)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-5ed2c8.svg)](https://github.com/gpr-27/axon/blob/main/docs/windows.md)
-[![Version](https://img.shields.io/badge/version-0.35.2-b4a0ff.svg)](https://github.com/gpr-27/axon/blob/main/src/axon/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.35.2-b4a0ff.svg)](https://github.com/gpr-27/axon/releases)
 [![Docs](https://img.shields.io/badge/docs-reference-86de8c.svg)](https://github.com/gpr-27/axon/blob/main/docs/)
 [![CI](https://github.com/gpr-27/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/gpr-27/axon/actions/workflows/ci.yml)
 
@@ -863,7 +863,7 @@ axon/
 | [docs/marketplace.md](https://github.com/gpr-27/axon/blob/main/docs/marketplace.md) | Browsing and installing connectors, skills and plugins; the catalog format |
 | [docs/windows.md](https://github.com/gpr-27/axon/blob/main/docs/windows.md) | PowerShell and cmd specifics, shells, troubleshooting |
 | [docs/testing.md](https://github.com/gpr-27/axon/blob/main/docs/testing.md) | Running and writing tests |
-| [CHANGELOG](https://github.com/gpr-27/axon/blob/main/src/axon/CHANGELOG.md) | Release notes (also shown by `/release-notes`) |
+| [Releases](https://github.com/gpr-27/axon/releases) | Every version; `/release-notes` in Axon says what changed |
 
 ## Contributing
 

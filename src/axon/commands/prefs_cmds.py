@@ -616,7 +616,7 @@ def handle_release_notes(agent: Any, arg: str) -> CommandResult:
     except OSError:
         entries = []
     if not entries:
-        info("No release notes are bundled with this installation.")
+        info("No release notes are bundled with this installation. See https://github.com/gpr-27/axon/releases")
         return _done()
     a = arg.strip().lower().lstrip("v")
     if a == "all":

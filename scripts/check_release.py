@@ -3,7 +3,7 @@
 
     python scripts/check_release.py dist/*            # what CI and scripts/release.py run
 
-A member must match the allow-list below (folder and extension) and, inside a git checkout, be a tracked file: an
+A member must match the allow-list below (folder and extension) and, inside a git checkout, be a tracked file (the release notes are the one exception): an
 untracked note in src/axon/ has an allowed extension but must still never ship. Every member is scanned for key
 shapes, and by gitleaks as well when it is installed. A finding prints the archive, file, line and kind, never the
 value. Values that only look like keys are listed by SHA-256 in ``KNOWN_FAKES``. Standard library only.
@@ -166,6 +166,9 @@ def members(archive: Path) -> list[tuple[str, bytes | None]]:
     return out
 
 
+_UNTRACKED = "src/axon/CHANGELOG.md"       # the release notes: shipped, but kept out of the repository
+
+
 def check_archive(archive: Path, tracked: set[str] | None = None, gitleaks: str | None = None) -> list[Finding]:
     label = archive.name
     if label.endswith(".whl"):
@@ -196,7 +199,7 @@ def check_archive(archive: Path, tracked: set[str] | None = None, gitleaks: str 
                 found.append(Finding(label, name, 0, "file is not on the allow-list"))
             elif tracked is not None and not _GENERATED.fullmatch(name):
                 source = f"src/{name}" if kind == "wheel" else name
-                if source not in tracked:
+                if source not in tracked and source != _UNTRACKED:
                     found.append(Finding(label, name, 0, "file is not tracked by git"))
             if gitleaks:
                 # Numbered folders: a member name is never used as a path outside tmp.

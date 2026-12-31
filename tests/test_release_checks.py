@@ -83,7 +83,7 @@ def test_stray_and_link_in_sdist_fail(tmp_path):
 
 
 def test_untracked_file_with_an_allowed_name_fails(tmp_path):
-    found = check.check_archive(wheel(tmp_path, {**CLEAN, "axon/scratch.py": b"1\n"}),
+    found = check.check_archive(wheel(tmp_path, {**CLEAN, "axon/scratch.py": b"1\n", "axon/CHANGELOG.md": b"## 1\n"}),
                                 tracked={f"src/{n}" for n in CLEAN})
     assert [(f.path, f.kind) for f in found] == [("axon/scratch.py", "file is not tracked by git")]
 

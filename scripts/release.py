@@ -92,7 +92,8 @@ def preflight(ver: str, index: str, allow_branch: bool) -> None:
         die("uncommitted changes to tracked files:\n  " + "\n  ".join(dirty) + "\ncommit them first")
     if out(["git", "tag", "--list", f"v{ver}"]):
         die(f"tag v{ver} already exists")
-    log = (ROOT / "src" / "axon" / "CHANGELOG.md").read_text(encoding="utf-8")
+    notes = ROOT / "src" / "axon" / "CHANGELOG.md"           # not in git: only the owner's computer has it
+    log = notes.read_text(encoding="utf-8") if notes.is_file() else ""
     if not re.search(rf"^## {re.escape(ver)}\s*$", log, re.M):
         die(f"src/axon/CHANGELOG.md has no '## {ver}' heading")
     for name in ("README.md", "docs/windows.md"):

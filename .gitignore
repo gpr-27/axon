@@ -9,6 +9,9 @@
 .axon/
 sessions/
 
+# ── Release notes: kept on the owner's computer, shipped in the PyPI package ─
+src/axon/CHANGELOG.md
+
 # ── Python ─────────────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]

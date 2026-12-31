@@ -49,7 +49,7 @@ Homepage = "https://github.com/gpr-27/axon"
 Repository = "https://github.com/gpr-27/axon"
 Documentation = "https://github.com/gpr-27/axon/tree/main/docs"
 Issues = "https://github.com/gpr-27/axon/issues"
-Changelog = "https://github.com/gpr-27/axon/blob/main/src/axon/CHANGELOG.md"
+Changelog = "https://github.com/gpr-27/axon/releases"
 
 [project.scripts]
 axon = "axon.cli:main"
