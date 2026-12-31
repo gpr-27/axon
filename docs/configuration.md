@@ -94,6 +94,9 @@ native_tools = false               # optional: see "Gateways that drop tools" be
 /endpoint native-tools <name> true|false
 ```
 
+A model name stays at your own address, whether you saved a name for it or not: `/model gpt-5` asks your gateway
+for `gpt-5`. With the provider in front, `/model openai/gpt-5`, it goes to that provider.
+
 #### Gateways that drop tools
 
 Some OpenAI-compatible gateways accept the `tools` field and then ignore it, so every model answers
