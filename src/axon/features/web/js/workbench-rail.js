@@ -209,6 +209,7 @@ function wbFooter(C) {
   const root = h('div', { class: 'cfoot' }, model, effort, mode, typeof helpTip === 'function' ? helpTip('mode') : null, h('span', { style: 'flex:1' }), ring);
   C.foot = { root, model, effort, mode, ring };
   model.addEventListener('click', async () => {
+    if (!phoneMay('control')) { toast(PHONE_ONLY_HERE); return; }
     const wait = wbMenu(model, [{ head: 'Loading…' }], { up: true });      // the list comes from the providers and can take seconds
     let d; try { d = await api('/api/models?session=' + encodeURIComponent(C.sid)); } catch (e) { wait.close(); toast(e.message); return; }
     if (!wait.el.isConnected) return;                                       // closed (Esc, a click elsewhere) while it loaded
@@ -234,7 +235,7 @@ function wbFooter(C) {
     show(0);
   });
   effort.addEventListener('click', () => { const cur = (C.st && C.st.effort) || ''; wbMenu(effort, [{ head: 'Effort' }, ...[['reflex', 'Low'], ['balanced', 'Medium'], ['synapse', 'High'], ['quantum', 'Highest']].map(([v, l]) => ({ label: l, on: effortWord(cur).startsWith(l), run: async () => { try { await runCmd(C, '/effort ' + v); toast('Effort: ' + l); } catch (e) { toast(e.message); } } }))], { up: true }); });
-  mode.addEventListener('click', () => { const cur = (C.st && C.st.mode) || 'default';
+  mode.addEventListener('click', () => { if (onPhone()) { toast('The permission mode is changed on the computer, not from a phone.'); return; } const cur = (C.st && C.st.mode) || 'default';
     wbMenu(mode, [{ head: 'Permission mode' }, ...WB_MODES.map(([v, w, d]) => ({ label: w, hint: d, on: v === cur, cls: 'mode-' + v, run: async () => { try { if (!(await confirmBypass(C, v))) return; await runCmd(C, '/mode ' + v); toast('Mode: ' + w); } catch (e) { toast(e.message); } } }))], { up: true }); });
   return root;
 }

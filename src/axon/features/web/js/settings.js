@@ -65,7 +65,7 @@ async function providersTab(body, from) {
   const cbase = h('input', { type: 'text', placeholder: 'http://localhost:8080/v1', 'aria-label': 'Endpoint URL', value: ''}), cmodel = h('input', { type: 'text', placeholder: 'model name', 'aria-label': 'Model name' }), ckey = h('input', { type: 'password', autocomplete: 'off', placeholder: 'API key (leave empty if it needs none)', 'aria-label': 'API key' });
   const cout = h('div');
   const customCard = h('div', { class: 'card' }, h('h3', null, 'Your own endpoint'), h('p', { class: 'muted' }, 'Any OpenAI-compatible server: a local model, a gateway or a proxy.'),
-    h('div', { class: 'formrow' }, cbase, cmodel), h('div', { class: 'formrow' }, ckey),
+    h('div', { class: 'formrow' }, cbase, cmodel), onPhone() ? h('p', { class: 'muted' }, 'Keys are added on the computer.') : h('div', { class: 'formrow' }, ckey),
     h('div', { class: 'formrow' }, h('button', { class: 'btn', onclick: async () => { note(cout, 'Testing...'); try { const r = await api('/api/provider/test', { preset: 'agentrouter', key: ckey.value, base_url: cbase.value, model: cmodel.value }); note(cout, r.message, r.ok ? 'ok' : 'bad'); } catch (e) { note(cout, e.message, 'bad'); } } }, 'Test'),
       h('button', { class: 'btn primary', onclick: async () => { try { const r = await api('/api/provider/apply', { preset: 'custom', base_url: cbase.value, model: cmodel.value, key: ckey.value }); ckey.value = ''; note(cout, r.message, 'ok'); toast(r.message); viewSettings('providers'); } catch (e) { note(cout, e.message, 'bad'); } } }, 'Use this endpoint')), cout);
   body.append(h('details', { class: 'adv' }, h('summary', null, 'Advanced: connection details and your own endpoint'), h('p', { class: 'muted' }, 'Endpoint in use: ', h('code', null, cur.base_url || 'default')), customCard));
@@ -86,7 +86,8 @@ function providerRow(p, note, after) {
   const loadModels = h('button', { class: 'btn', onclick: () => load('') }, 'Load models');
   det.append(h('div', { style: 'padding:8px 12px 12px' },
     p.notice ? notice(p.notice, 'warn') : null,
-    p.requires_key ? h('div', { class: 'formrow' }, key, h('button', { class: 'btn', onclick: async () => { if (!key.value.trim()) return note(out, 'Paste a key first.', 'warn'); try { const r = await api('/api/provider/key', { preset: p.id, key: key.value }); key.value = ''; await load('Key saved on this computer (' + r.key_source + '). '); } catch (e) { note(out, e.message, 'bad'); } } }, 'Save key')) : null,
+    p.requires_key && onPhone() ? h('p', { class: 'muted' }, 'Keys are added on the computer.') : null,
+    p.requires_key && !onPhone() ? h('div', { class: 'formrow' }, key, h('button', { class: 'btn', onclick: async () => { if (!key.value.trim()) return note(out, 'Paste a key first.', 'warn'); try { const r = await api('/api/provider/key', { preset: p.id, key: key.value }); key.value = ''; await load('Key saved on this computer (' + r.key_source + '). '); } catch (e) { note(out, e.message, 'bad'); } } }, 'Save key')) : null,
     h('div', { class: 'formrow' }, h('label', { class: 'muted' }, 'Model'), model, dl, loadModels),
     h('details', { class: 'adv' }, h('summary', null, 'Advanced'), h('div', { class: 'formrow' }, h('label', { class: 'muted' }, 'Endpoint URL'), base)),
     h('div', { class: 'formrow' }, h('button', { class: 'btn', onclick: async () => { note(out, 'Testing the key...'); try { const r = await api('/api/provider/test', { preset: p.id, key: key.value, base_url: base.value, model: model.value }); note(out, r.message, r.ok ? 'ok' : 'bad'); } catch (e) { note(out, e.message, 'bad'); } } }, 'Test'),
@@ -109,7 +110,8 @@ async function preferencesTab(body, only) {
     else { ctl = h('input', { type: 'text', value: s.value == null ? '' : String(s.value), onchange: (e) => save(e.target.value), 'aria-label': s.label }); }
     const label = s.key === 'theme' ? 'Terminal colour theme' : s.label;
     if (s.key === 'theme') ctl.setAttribute('aria-label', label);
-    return h('div', { class: 'formrow', style: 'justify-content:space-between;border-bottom:1px solid var(--line);padding:8px 0;margin:0' }, s.key === 'theme' ? h('label', null, label, h('span', { class: 'muted', style: 'display:block;font-size:13px' }, 'For the terminal app. The web app\'s own colours are in Appearance.')) : h('label', null, label), ctl);
+    const fixed = s.key === 'mode' && onPhone(); if (fixed) ctl.disabled = true;
+    return h('div', { class: 'formrow', style: 'justify-content:space-between;border-bottom:1px solid var(--line);padding:8px 0;margin:0' }, fixed ? h('label', null, label, h('span', { class: 'muted', style: 'display:block;font-size:13px' }, 'Changed on the computer, not from a phone.')) : s.key === 'theme' ? h('label', null, label, h('span', { class: 'muted', style: 'display:block;font-size:13px' }, 'For the terminal app. The web app\'s own colours are in Appearance.')) : h('label', null, label), ctl);
   })), res);
 }
 // The words the composer and status bar use for a stored setting value.
@@ -134,11 +136,11 @@ async function detailsTab(body, rulesOnly) {
     rule.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
     const rows = (perms.rules || []).map(r => h('div', { class: 'formrow', style: 'justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0;margin:0' },
       h('span', null, h('b', null, { allow: 'Allow', ask: 'Always ask', deny: 'Deny' }[r.kind] || r.kind), ' ', h('code', null, r.rule), ' ', h('span', { class: 'muted' }, r.source)),
-      h('button', { class: 'mini', type: 'button', 'aria-label': 'Remove ' + r.kind + ' rule ' + r.rule, onclick: () => run('/permissions remove ' + r.kind + ' ' + r.rule) }, 'Remove')));
+      onPhone() ? null : h('button', { class: 'mini', type: 'button', 'aria-label': 'Remove ' + r.kind + ' rule ' + r.rule, onclick: () => run('/permissions remove ' + r.kind + ' ' + r.rule) }, 'Remove')));
     permsCard.replaceChildren(h('h3', null, 'Permissions'),
       h('dl', { class: 'kv' }, h('dt', null, 'mode'), h('dd', null, perms.mode), h('dt', null, 'extra folders'), h('dd', null, perms.additional_dirs.join('\n') || '(none)'), h('dt', null, 'shell sandbox'), h('dd', null, perms.sandbox ? 'on' : 'off')),
       h('h3', { style: 'margin-top:14px' }, 'Rules'), rows.length ? h('div', null, ...rows) : h('p', { class: 'muted' }, 'No rules yet. The permission mode above decides what Axon asks about.'),
-      h('div', { class: 'formrow', style: 'margin-top:10px' }, kind, rule, h('button', { class: 'btn primary', type: 'button', onclick: add }, 'Add rule')), out,
+      onPhone() ? h('p', { class: 'muted' }, 'Rules are added and removed on the computer.') : h('div', { class: 'formrow', style: 'margin-top:10px' }, kind, rule, h('button', { class: 'btn primary', type: 'button', onclick: add }, 'Add rule')), out,
       h('p', { class: 'muted' }, 'Rules are saved in this folder\'s .axon/settings.local.json. Deny beats Always ask, and Always ask beats Allow.'));
   };
   if (rulesOnly) body.append(permsCard); else body.append(h('div', { class: 'card' }, h('dl', { class: 'kv' }, ...Object.entries(d.settings || {}).flatMap(([k, v]) => [h('dt', null, k), h('dd', null, typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v))]))));

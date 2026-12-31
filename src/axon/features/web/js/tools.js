@@ -291,7 +291,7 @@ function ownsKeys(t) { return !!(t && (t.tagName === 'INPUT' || t.tagName === 'T
 function activePane() { return (UI.active && UI.active.pane) || document; }
 // Shift+Tab cycles the permission mode and Ctrl+P opens the model picker, as in the terminal app.
 function cycleMode() {
-  if (!phoneMay('control')) return false;
+  if (onPhone()) return false;                 // the mode is changed on the computer only
   const sel = activePane().querySelector('select[aria-label="Permission mode"]');
   if (!sel) {   // the composer footer has a mode button instead of a select
     const C = UI.chat; if (!C || !C.foot || !UI.active || UI.active.route !== 'chat' || typeof WB_MODES === 'undefined') return false;
