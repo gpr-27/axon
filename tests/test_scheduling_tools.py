@@ -25,7 +25,6 @@ from tests.test_core_helpers import make_agent
 @pytest.fixture
 def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
-    monkeypatch.setattr("axon.storage.axon_home", lambda: tmp_path / "home" / ".axon")
     ws = tmp_path / "ws"
     ws.mkdir()
     a = make_agent(FakeProvider([]), ws)

@@ -332,7 +332,7 @@ def test_read_pdf_size_limit_has_a_clear_message(workspace: Path, monkeypatch: p
 @pytest.mark.skipif(not (shutil.which("pdfseparate") and shutil.which("pdfunite") and shutil.which("pdfinfo")), reason="poppler not installed")
 def test_read_pdf_page_range_sends_only_those_pages(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from axon import storage
-    monkeypatch.setattr(storage, "axon_home", lambda: workspace / "home")
+    monkeypatch.setenv("AXON_HOME", str(workspace / "home"))       # not the function: a module imported meanwhile would keep it
     make_pdf(workspace / "d.pdf", [f"alpha {i}" for i in range(1, 6)])
     ctx = _ctx(workspace, True)
     out = create_default_registry().get("Read").run({"path": "d.pdf", "pages": "2-3"}, ctx)

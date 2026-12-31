@@ -138,7 +138,7 @@ def test_the_approval_card_says_in_words_what_a_rule_covers():
     out = _node(_fn("ruleCovers") + """
 console.log(JSON.stringify(['Bash(git status:*)', 'Bash(a && b)', 'Edit(./notes.txt)', 'Edit', 'Edit(//tmp/x)', 'WebFetch(domain:example.com)', 'Git(diff:*)', 'mcp__a-b__c', ''].map(ruleCovers)));""")
     assert json.loads(out) == ["commands that start with \u201cgit status\u201d", "exactly this command", "changes to notes.txt", "every file change in this project",
-                               "changes to /tmp/x", "every address on example.com", "every git diff", "every use of mcp__a-b__c", ""]
+                               "changes to /tmp/x", "every address on example.com", "every git diff", "every use of a-b \u203a c", ""]
 
 
 def test_turn_controls_are_one_hover_button():
