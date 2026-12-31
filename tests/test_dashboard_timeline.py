@@ -57,6 +57,17 @@ console.log(JSON.stringify([e.chips, g.chips, b.chips, axRunning('Bash', {comman
     assert run_bash == "Running “sleep 2”" and run_read == "Reading /w/README.md" and run_mcp.startswith("Called do it")
 
 
+def test_a_call_that_never_ran_does_not_go_on_saying_it_waits():
+    src = "\n".join(_fn(n) for n in ("axQ", "relPath", "axPath", "axRunning", "axNotRun"))
+    ax_sent = re.search(r"^const AX_SENT = \{.*?^\};\n", APP_JS, re.S | re.M).group(0)
+    out = _node("const state = {};\n" + ax_sent + src + """
+console.log(JSON.stringify([axNotRun('Bash', {command: 'touch a', description: 'Make a'}), axNotRun('Bash', {command: 'ls'}), axNotRun('Write', {file_path: 'n.txt'}), axNotRun('mcp__t__pick', {})]));
+""")
+    assert json.loads(out) == ["Did not run: Make a", "Did not run “ls”", "Did not write n.txt", "Did not call pick on the t server"]
+    for name in ("approvalDone", "syncAsks"):       # a stop, a timeout or a restart ends the request without an answer
+        assert "axNotRun(" in _fn(name)
+
+
 def test_parallel_and_step_times_come_from_the_tool_clock():
     funcs = "\n".join(_fn(n) for n in ("groupTotal", "stepToolTime"))
     out = _node(funcs + """

@@ -1009,7 +1009,7 @@ function syncAsks(C, st) {
   for (const [id, ap] of Object.entries(C.aps || {})) {
     if (open.has(id) || ap.done || (ap.ev.seq || 0) > st.seq) continue;
     ap.done = true; const c = askCard(C, ap.ev); if (c) c.remove();
-    if (ap.row && ap.row.dataset.state === 'wait') { ap.row.classList.remove('hp'); setToolState(ap.row, 'stop'); permNote(ap.row, 'Not answered', true); }
+    if (ap.row && ap.row.dataset.state === 'wait') { ap.row.classList.remove('hp'); setToolState(ap.row, 'stop'); permNote(ap.row, 'Not answered', true); ap.row.querySelector('.ta').textContent = axNotRun(ap.row.axName, ap.row.axIn); }
   }
   for (const a of open.values()) {
     const known = C.aps && C.aps[a.id];
@@ -1084,7 +1084,7 @@ function approvalDone(C, ev, ts) {
   row.classList.remove('hp'); row.axApproved = ts;
   const st = row.axStep; if (st) { st.waiting = Math.max(0, st.waiting - 1); if (!st.waiting) { st.hp = false; st.el.classList.remove('hp'); delete st.time.dataset.paused; if (ts != null && ap.ts != null) st.time.dataset.sub = String((+st.time.dataset.sub || 0) + Math.max(0, ts - ap.ts)); } }
   permNote(row, ASK_ENDED[ev.by] || (CHOICE_NOTE[ev.choice] || 'You answered') + (String(ev.by || '').startsWith('a phone') ? ' on ' + ev.by : ''), ev.choice === 'deny');
-  if (ev.choice === 'deny') { row.classList.add('denied'); setToolState(row, 'bad'); }
+  if (ev.choice === 'deny') { row.classList.add('denied'); setToolState(row, 'bad'); row.querySelector('.ta').textContent = axNotRun(row.axName, row.axIn); }
   else { setToolState(row, 'run'); row.querySelector('.ta').textContent = RUNNING_WORD(row.axName, row.axIn); if (ts != null) row.querySelector('.td').dataset.t0 = ts; }
 }
 function elicitCard(C, ev) {
@@ -1167,7 +1167,11 @@ async function finishTurn(C, ev, ts, how) {
     cur.art.querySelectorAll('.step .mk.run, .step .mk.wait, .tool .mk.run, .tool .mk.wait').forEach(m => setMk(m, 'stop'));
     cur.art.querySelectorAll('.fib i.run, .fib i.wait').forEach(i => { i.className = 'stop'; });
     cur.art.querySelectorAll('.approve').forEach(a => a.remove()); C.dock?.replaceChildren();
-    for (const c of Object.values(cur.tools)) if (c.axText == null) c.axPanes.out.replaceChildren(h('span', { class: 'muted' }, 'No result: the turn ended first.'));
+    for (const c of Object.values(cur.tools)) if (c.axText == null) {
+      c.axPanes.out.replaceChildren(h('span', { class: 'muted' }, 'No result: the turn ended first.'));
+      if (c.dataset.state === 'wait') c.querySelector('.ta').textContent = axNotRun(c.axName, c.axIn);
+      if (c.dataset.state === 'wait' || c.dataset.state === 'run') setToolState(c, 'stop');
+    }
     cur.art.querySelectorAll('.hp').forEach(a => a.classList.remove('hp'));
     cur.art.querySelectorAll('.pgroup .ptitle').forEach(g => { g.textContent = g.textContent.replace(/^\d+ of (\d+) calls running in parallel$/, '$1 calls').replace(/^(\d+) calls running in parallel$/, '$1 calls'); });
     cur.art.querySelectorAll('.pgroup[data-state=run]').forEach(g => { g.dataset.state = 'stop'; });

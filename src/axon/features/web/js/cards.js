@@ -136,6 +136,11 @@ function axRunning(name, input, asking) {
   }
   return s.replace(/^Ran /, 'Running ').replace(/^Read /, 'Reading ').replace(/^Wrote /, 'Writing ').replace(/^Edited /, 'Editing ').replace(/^Searched /, 'Searching ').replace(/^Listed /, 'Listing ').replace(/^Fetched /, 'Fetching ');
 }
+// A call that was stopped or refused before it ran must not go on saying that it waits.
+function axNotRun(name, input) {
+  const i = input || {}; if (name === 'Bash' && i.description) return 'Did not run: ' + i.description;
+  const s = axRunning(name, i, true); return s.startsWith('Wants to ') ? 'Did not ' + s.slice(9) : 'Did not run';
+}
 // One duration format for the whole turn view. Nothing known -> nothing shown; under 0.1 s -> "<0.1s".
 function axDur(s) {
   if (s == null || s === '' || !isFinite(s) || s < 0) return '';
