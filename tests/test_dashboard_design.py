@@ -113,3 +113,9 @@ def test_only_web_links_become_links(text: str):
 def test_a_half_written_reply_does_not_break():
     assert "<pre><code>x = 1</code></pre>" in _md("Here:\n```py\nx = 1")
     assert "**bo" in _md("some **bo")
+
+
+def test_an_open_disclosure_has_only_the_drawn_chevron():
+    """app.css writes "-" into an open summary's marker; the drawn chevron must blank it or a dash shows inside."""
+    css, _ = asset("app.css")
+    assert 'details[open]>summary::before{content:"";' in css

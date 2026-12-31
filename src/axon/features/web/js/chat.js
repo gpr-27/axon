@@ -939,7 +939,9 @@ const CHOICE_NOTE = { once: 'You allowed this once', always: 'You allowed this k
 const PERM_SRC = { rule: 'a saved rule', mode: 'the current mode', hook: 'a hook', user: 'you', invariant: 'a built-in safety rule', 'no-approver': 'no approver available', delegation: 'delegation' };
 function permInfo(card, ev) {
   const src = PERM_SRC[ev.source] || ev.source || '';
-  const line = (ev.outcome === 'deny' ? 'Denied' : 'Allowed') + (src ? ' because ' + src : '') + (ev.reason ? ': ' + ev.reason : '') + (ev.approval ? ' (you chose: ' + ev.approval + ')' : '');
+  // your own answer is not the reason: the reason is why it asked (the terminal says "approved by you (once)")
+  const line = ev.source === 'user' ? (ev.outcome === 'deny' ? 'Declined by you' : 'Approved by you' + (ev.approval ? ' (' + ev.approval + ')' : '')) + (ev.reason ? '. Why it asked: ' + ev.reason : '')
+    : (ev.outcome === 'deny' ? 'Denied' : 'Allowed') + (src ? ' because ' + src : '') + (ev.reason ? ': ' + ev.reason : '') + (ev.approval ? ' (you chose: ' + ev.approval + ')' : '');
   const p = card.axPanes.why.querySelector('.perm'); if (p) p.textContent = line;
   card.axWhyText = (card.axWhyText ? card.axWhyText + '\n' : '') + line;
   // who decided, on the row itself: the rule that matched, the mode in force, a hook, or you
@@ -1009,7 +1011,7 @@ function syncAsks(C, st) {
   for (const [id, ap] of Object.entries(C.aps || {})) {
     if (open.has(id) || ap.done || (ap.ev.seq || 0) > st.seq) continue;
     ap.done = true; const c = askCard(C, ap.ev); if (c) c.remove();
-    if (ap.row && ap.row.dataset.state === 'wait') { ap.row.classList.remove('hp'); setToolState(ap.row, 'stop'); permNote(ap.row, 'Not answered', true); }
+    if (ap.row && ap.row.dataset.state === 'wait') { ap.row.classList.remove('hp'); setToolState(ap.row, 'stop'); permNote(ap.row, 'Not answered', true); ap.row.querySelector('.ta').textContent = axNotRun(ap.row.axName, ap.row.axIn); }
   }
   for (const a of open.values()) {
     const known = C.aps && C.aps[a.id];
@@ -1084,7 +1086,7 @@ function approvalDone(C, ev, ts) {
   row.classList.remove('hp'); row.axApproved = ts;
   const st = row.axStep; if (st) { st.waiting = Math.max(0, st.waiting - 1); if (!st.waiting) { st.hp = false; st.el.classList.remove('hp'); delete st.time.dataset.paused; if (ts != null && ap.ts != null) st.time.dataset.sub = String((+st.time.dataset.sub || 0) + Math.max(0, ts - ap.ts)); } }
   permNote(row, ASK_ENDED[ev.by] || (CHOICE_NOTE[ev.choice] || 'You answered') + (String(ev.by || '').startsWith('a phone') ? ' on ' + ev.by : ''), ev.choice === 'deny');
-  if (ev.choice === 'deny') { row.classList.add('denied'); setToolState(row, 'bad'); }
+  if (ev.choice === 'deny') { row.classList.add('denied'); setToolState(row, 'bad'); row.querySelector('.ta').textContent = axNotRun(row.axName, row.axIn); }
   else { setToolState(row, 'run'); row.querySelector('.ta').textContent = RUNNING_WORD(row.axName, row.axIn); if (ts != null) row.querySelector('.td').dataset.t0 = ts; }
 }
 function elicitCard(C, ev) {
@@ -1167,7 +1169,11 @@ async function finishTurn(C, ev, ts, how) {
     cur.art.querySelectorAll('.step .mk.run, .step .mk.wait, .tool .mk.run, .tool .mk.wait').forEach(m => setMk(m, 'stop'));
     cur.art.querySelectorAll('.fib i.run, .fib i.wait').forEach(i => { i.className = 'stop'; });
     cur.art.querySelectorAll('.approve').forEach(a => a.remove()); C.dock?.replaceChildren();
-    for (const c of Object.values(cur.tools)) if (c.axText == null) c.axPanes.out.replaceChildren(h('span', { class: 'muted' }, 'No result: the turn ended first.'));
+    for (const c of Object.values(cur.tools)) if (c.axText == null) {
+      c.axPanes.out.replaceChildren(h('span', { class: 'muted' }, 'No result: the turn ended first.'));
+      if (c.dataset.state === 'wait') c.querySelector('.ta').textContent = axNotRun(c.axName, c.axIn);
+      if (c.dataset.state === 'wait' || c.dataset.state === 'run') setToolState(c, 'stop');
+    }
     cur.art.querySelectorAll('.hp').forEach(a => a.classList.remove('hp'));
     cur.art.querySelectorAll('.pgroup .ptitle').forEach(g => { g.textContent = g.textContent.replace(/^\d+ of (\d+) calls running in parallel$/, '$1 calls').replace(/^(\d+) calls running in parallel$/, '$1 calls'); });
     cur.art.querySelectorAll('.pgroup[data-state=run]').forEach(g => { g.dataset.state = 'stop'; });
@@ -1305,7 +1311,7 @@ function buildComposer(C) {
     const m = v.slice(0, pos).match(/@([^\s@]*)$/);
     if (m) {
       const q = m[1]; clearTimeout(C.ft);
-      C.ft = setTimeout(async () => { try { const d = await api('/api/files/search?q=' + encodeURIComponent(q || '.')); showPop(d.files.slice(0, 12).map(f => ({ label: f.split('/').pop(), value: f, hint: f })), 'file'); } catch (e) { closePop(); } }, 120);
+      C.ft = setTimeout(async () => { try { const d = await api('/api/files/search?q=' + encodeURIComponent(q || '.')); showPop(d.files.slice(0, 12).map(f => ({ label: f.split('/').pop(), value: f, hint: f.includes('/') ? f : '' })), 'file'); } catch (e) { closePop(); } }, 120);
       return;
     }
     closePop();

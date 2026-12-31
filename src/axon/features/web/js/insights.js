@@ -99,7 +99,8 @@ async function viewInsights(rest) {
         body.append(h('div', { class: 'formrow' }, sel), h('div', { class: 'card' }, h('h3', null, t.name + ', call ' + t.n + ' of ' + t.total), h('dl', { class: 'trail', style: 'grid-template-columns:110px 1fr' },
           h('dt', null, 'Why'), h('dd', null, t.rationale ? t.rationale.text + ' (' + t.rationale.source + ')' : 'not recorded'),
           h('dt', null, 'Input'), h('dd', null, pagedPre(JSON.stringify(t.input, null, 2), 'out')),
-          h('dt', null, 'Permission'), h('dd', null, p.outcome ? (p.outcome === 'deny' ? 'Denied' : 'Allowed') + ' because ' + (p.source || '?') + (p.reason ? ': ' + p.reason : '') + (p.approval ? ' (you chose ' + p.approval + ')' : '') : 'not recorded'),
+          h('dt', null, 'Permission'), h('dd', null, !p.outcome ? 'not recorded' : p.source === 'user' ? (p.outcome === 'deny' ? 'Declined by you' : 'Approved by you' + (p.approval ? ' (' + p.approval + ')' : '')) + (p.reason ? '. Why it asked: ' + p.reason : '')
+            : (p.outcome === 'deny' ? 'Denied' : 'Allowed') + ' because ' + (p.source || '?') + (p.reason ? ': ' + p.reason : '') + (p.approval ? ' (you chose ' + p.approval + ')' : '')),
           h('dt', null, 'Hooks'), h('dd', null, (t.hooks || []).length ? JSON.stringify(t.hooks) : 'none ran'),
           h('dt', null, 'Output'), h('dd', null, t.result ? h('div', null, pagedPre(t.result.preview || '', 'out'), h('div', { class: 'muted' }, t.result.lines + ' lines, ' + t.result.bytes + ' bytes, about ' + t.result.est_tokens + ' tokens' + (t.result.duration_s != null ? ', ' + dur(t.result.duration_s) : '') + (t.result.is_error ? ', error' : ''))) : 'not recorded'),
           h('dt', null, 'Then'), h('dd', null, t.next ? t.next.summary : 'not recorded'))));

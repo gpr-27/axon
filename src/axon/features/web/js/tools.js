@@ -291,12 +291,13 @@ function ownsKeys(t) { return !!(t && (t.tagName === 'INPUT' || t.tagName === 'T
 function activePane() { return (UI.active && UI.active.pane) || document; }
 // Shift+Tab cycles the permission mode and Ctrl+P opens the model picker, as in the terminal app.
 function cycleMode() {
-  if (!phoneMay('control')) return false;
+  if (onPhone()) return false;                 // the mode is changed on the computer only
   const sel = activePane().querySelector('select[aria-label="Permission mode"]');
   if (!sel) {   // the composer footer has a mode button instead of a select
     const C = UI.chat; if (!C || !C.foot || !UI.active || UI.active.route !== 'chat' || typeof WB_MODES === 'undefined') return false;
     const i = WB_MODES.findIndex(m => m[0] === ((C.st && C.st.mode) || 'default')), nx = WB_MODES[(i + 1) % WB_MODES.length];
-    confirmBypass(C, nx[0]).then((go) => go && runCmd(C, '/mode ' + nx[0]).then(() => toast('Mode: ' + nx[1]))).catch((e) => toast(e.message)); return true;
+    // Declining "Runs without asking" goes on to the next mode: stopping there would leave the cycle stuck in Auto.
+    confirmBypass(C, nx[0]).then((go) => { const to = go ? nx : WB_MODES[0]; return runCmd(C, '/mode ' + to[0]).then(() => toast('Mode: ' + to[1])); }).catch((e) => toast(e.message)); return true;
   }
   if (sel.disabled) return false;
   const opts = [...sel.options].filter(o => !o.disabled); if (opts.length < 2) return false;

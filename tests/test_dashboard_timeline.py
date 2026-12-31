@@ -57,6 +57,32 @@ console.log(JSON.stringify([e.chips, g.chips, b.chips, axRunning('Bash', {comman
     assert run_bash == "Running “sleep 2”" and run_read == "Reading /w/README.md" and run_mcp.startswith("Called do it")
 
 
+def test_a_call_that_never_ran_does_not_go_on_saying_it_waits():
+    src = "\n".join(_fn(n) for n in ("axQ", "relPath", "axPath", "axRunning", "axNotRun"))
+    ax_sent = re.search(r"^const AX_SENT = \{.*?^\};\n", APP_JS, re.S | re.M).group(0)
+    out = _node("const state = {};\n" + ax_sent + src + """
+console.log(JSON.stringify([axNotRun('Bash', {command: 'touch a', description: 'Make a'}), axNotRun('Bash', {command: 'ls'}), axNotRun('Write', {file_path: 'n.txt'}), axNotRun('mcp__t__pick', {})]));
+""")
+    assert json.loads(out) == ["Did not run: Make a", "Did not run “ls”", "Did not write n.txt", "Did not call pick on the t server"]
+    for name in ("approvalDone", "syncAsks"):       # a stop, a timeout or a restart ends the request without an answer
+        assert "axNotRun(" in _fn(name)
+
+
+def test_your_own_answer_is_not_given_as_the_reason_it_was_allowed():
+    src = re.search(r"^const PERM_SRC = .*?;\n", APP_JS, re.M).group(0) + _fn("permInfo")
+    out = _node(src + """
+const CHOICE_NOTE = {}, toolChip = () => {}, setToolState = () => {}, permNote = () => {};
+const say = (ev) => { const p = {}; permInfo({ axApproved: 1, classList: { add() {} }, axPanes: { why: { querySelector: () => p } } }, ev); return p.textContent; };
+console.log(JSON.stringify([say({ outcome: 'allow', source: 'user', approval: 'once', reason: 'this mode asks first' }), say({ outcome: 'deny', source: 'user' }), say({ outcome: 'allow', source: 'mode', reason: 'bypass' })]));
+""")
+    assert json.loads(out) == ["Approved by you (once). Why it asked: this mode asks first", "Declined by you", "Allowed because the current mode: bypass"]
+
+
+def test_a_task_row_has_one_link_to_its_subagent():
+    """A live Task card already has "View subagents", relabelled when the subagent starts; the saved-transcript pass added a second."""
+    assert "let a = card.querySelector('.next a.plink');" in APP_JS
+
+
 def test_parallel_and_step_times_come_from_the_tool_clock():
     funcs = "\n".join(_fn(n) for n in ("groupTotal", "stepToolTime"))
     out = _node(funcs + """

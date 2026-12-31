@@ -455,8 +455,11 @@ function subagentEvent(C, ev) {
     for (const [card, idx, i] of cards) {
       const r = (d.subagents || []).find(x => x.parent_step && !x.parent_step.inferred && ((card.axId && x.parent_step.call_id === card.axId) || (x.parent_step.entry === i && x.parent_step.tool === idx))); if (!r || !r.session_id) continue;
       if (card.querySelector('.sa-open')) continue;
-      const a = h('a', { class: 'plink sa-open', href: '#/agent/' + encodeURIComponent(r.session_id), title: (r.type ? r.type + ' · ' : '') + r.title + ' · ' + saStatusLabel(r), onclick: (e) => { e.stopPropagation(); } }, 'Open subagent ' + r.index);
-      (card.querySelector('.p-why') || card.querySelector('summary')).append(' ', a);
+      // a card drawn live already has its "View subagents" link: it becomes this one, not a second one beside it
+      let a = card.querySelector('.next a.plink');
+      if (!a) (card.querySelector('.p-why') || card.querySelector('summary')).append(' ', a = h('a', { class: 'plink' }));
+      Object.assign(a, { href: '#/agent/' + encodeURIComponent(r.session_id), title: (r.type ? r.type + ' · ' : '') + r.title + ' · ' + saStatusLabel(r), textContent: 'Open subagent ' + r.index });
+      a.classList.add('sa-open'); a.addEventListener('click', (e) => e.stopPropagation());
       if (!card.querySelector('.sa-hist')) card.append(saHistory(sid, r));
     }
   }

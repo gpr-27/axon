@@ -4,7 +4,7 @@
 .phone-fp{font:12px/1.7 ui-monospace,Menlo,monospace;overflow-wrap:anywhere;user-select:all;margin:0 0 10px}
 .phone-dev{border-top:1px solid var(--line);padding:8px 0}
 .phone-cap{display:flex;gap:6px;align-items:baseline;padding:4px 0;font-size:14px}
-html.no-control .cfoot .fw:not(.fw-effort){pointer-events:none}
+html.no-control .cfoot .fw:not(.fw-effort):not(.fw-model):not(.fw-mode){pointer-events:none}   /* model and mode answer a tap by saying why not */
 /* the model stays with the computer: regenerating with another one would forget the turn and then be refused */
 html.no-control .mxa button[aria-haspopup="menu"]{display:none}
 html.no-control .approve[id^="ap-"] .acts .btn:not(.primary):not(.danger){display:none}

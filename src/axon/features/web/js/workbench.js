@@ -216,7 +216,7 @@ async function wbRename(C) {
   const input = h('input', { type: 'text', class: 'search', value: cur, maxlength: 64, 'aria-label': 'Chat name' });
   const ok = await wbConfirm('Rename this chat', [input], 'Rename', false);
   if (!ok || !input.value.trim()) return;
-  try { const r = await api('/api/workbench/session_rename', { session: C.sid, title: input.value }); C.meta = Object.assign(C.meta || {}, { title: r.title }); if (C.tab) setTabTitle(C.tab, r.title.slice(0, 26)); wbTitleSync(); } catch (e) { toast(e.message); }
+  try { const r = await api('/api/workbench/session_rename', { session: C.sid, title: input.value }); C.meta = Object.assign(C.meta || {}, { title: r.title }); if (C.tab) setTabTitle(C.tab, r.title.slice(0, 26)); wbTitleSync(); axReload(); } catch (e) { toast(e.message); }
 }
 function wbDelete(C) {
   return mgDelete([C.sid], { after: (d, back) => { if (back || d.deleted.length) { location.hash = back ? '#/chat/' + encodeURIComponent(C.sid) : '#/chat'; route(); } axReload(); } });

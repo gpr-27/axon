@@ -340,6 +340,13 @@ def test_usage_custom_dates_only_count_that_range(c, env):
     assert c.json("/api/manage/usage?period=2020-01-01..2020-01-02")["empty"] is True
 
 
+def test_the_usage_page_offers_today(c, env):
+    d = c.json("/api/manage/usage?period=today")
+    assert d["period_key"] == "today" and len(d["by_day"]) == 1
+    from axon.features.dash_js_manage import JS_MANAGE
+    assert "['today', 'Today']" in JS_MANAGE
+
+
 def test_usage_csv_every_table_and_formula_safety(c, env):
     for t in dash_manage.USAGE_TABLES:
         r = c.json(f"/api/manage/usage/csv?table={t}&scope=all&period=all")

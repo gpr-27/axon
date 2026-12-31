@@ -302,7 +302,7 @@ async function viewSessions() {
         h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: () => mgRestore(trash.items, () => { load(true, true); loadTrash(); }) }, 'Restore all ' + trash.items.length),
           h('button', { class: 'btn danger', type: 'button', onclick: () => forever(trash.items) }, 'Delete all forever')));
       for (const t of trash.items) trashBody.append(h('div', { class: 'mg-trow' },
-        h('span', { class: 'mg-ttl' }, h('div', { class: 'ti' }, t.title || t.id), h('div', { class: 'meta muted' }, (state.sessionScope === 'all' && t.project ? t.project + ' · ' : '') + 'deleted ' + age(t.deleted_at) + ' · ' + t.files + ' items')),
+        h('span', { class: 'mg-ttl' }, h('div', { class: 'ti' }, t.title || t.id), h('div', { class: 'meta muted' }, (state.sessionScope === 'all' && t.project ? t.project + ' · ' : '') + 'deleted ' + age(t.deleted_at) + ' · ' + t.files + (t.files === 1 ? ' file' : ' files'))),
         h('button', { class: 'btn', type: 'button', onclick: () => mgRestore([t], () => { load(true, true); loadTrash(); }) }, 'Restore'),
         h('button', { class: 'btn danger', type: 'button', onclick: () => forever([t]) }, 'Delete forever')));
     }
@@ -488,7 +488,7 @@ async function viewOverview() {
     head.append(h('div', null, h('h1', null, 'Usage'), h('div', { class: 'sub' }, d.period_label + ' in ' + (state.scope === 'all' ? 'all projects' : pname))),
       h('div', { class: 'controls' },
         seg([['project', 'This project'], ['all', 'All projects']], state.scope, v => state.scope = v, 'Which projects'),
-        h('div', { class: 'seg', role: 'group', 'aria-label': 'Period' }, [['7d', '7 days'], ['30d', '30 days'], ['90d', '90 days'], ['all', 'All time'], ['custom', 'Custom']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(state.period === v), onclick: () => { if (v === 'custom') { state.period = 'custom'; custom.hidden = false; if (!state.from) { fromIn.focus(); } else redo(); } else { state.period = v; redo(); } } }, l))),
+        h('div', { class: 'seg', role: 'group', 'aria-label': 'Period' }, [['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['90d', '90 days'], ['all', 'All time'], ['custom', 'Custom']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(state.period === v), onclick: () => { if (v === 'custom') { state.period = 'custom'; custom.hidden = false; if (!state.from) { fromIn.focus(); } else redo(); } else { state.period = v; redo(); } } }, l))),
         csvBtn, h('button', { class: 'btn', type: 'button', onclick: () => shareModal({ kind: 'overview', period: usagePeriod(), scope: state.scope }) }, 'Share')));
     main.insertBefore(custom, body);
     body.replaceChildren();
