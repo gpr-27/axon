@@ -131,7 +131,7 @@ class PinnedFooter:
             self.on_edit(hit[0])
         elif op is not None:
             from axon.agent import queue_ops
-            self.notice(queue_ops.apply(self.agent, op, hit[0])[1])
+            self.notice(queue_ops.apply(self.agent, op, hit[0])[1].replace(f" #{hit[0]}", ""))       # no number stands beside it
         elif self._work_at < 0 or not self.work.click(row - self._at - self._work_at):
             if row < self._at or self.on_click is None:
                 return False

@@ -64,12 +64,11 @@ class ShellRow(_Row):
         killed = bool(by) or state.endswith(("code -15", "code -9"))
         self.status = "running" if state == "running" else ("completed" if state.endswith("code 0") else "cancelled" if killed else "error")
         self.stopped_by = "lead" if by and by != "the user" else ""
-        self.error_msg = state if self.status == "error" else None
         self._times(float(shell.started or 0.0), float(getattr(shell, "ended_at", 0.0) or 0.0))
         tail = self.transcript(4_000)
         self.activity = tail[-1] if tail else "no output yet"
-        if self.status == "completed":
-            self.result_text = f"exit code 0: {tail[-1]}" if tail else state
+        self.error_msg = f"{state.replace('exited with', 'exit')}{': ' + tail[-1] if tail else ''}" if self.status == "error" else None
+        self.result_text = (tail[-1] if tail else "finished") if self.status == "completed" else ""
 
     def transcript(self, chars: int = 200_000) -> list[str]:
         """The newest lines it printed, out of the last *chars* characters: this is read for every frame."""
