@@ -337,6 +337,7 @@ def test_full_control_still_keeps_the_mode_and_the_keys_on_the_computer(phone, s
     server.phone.store.set_caps(phone.id, EVERYTHING)
     assert phone.ask("POST", "/api/settings/set", {"key": "mode", "value": "bypass"})[0] == 403
     assert phone.ask("POST", "/api/provider/key", {"provider": "openai", "key": "x"})[0] == 403
+    assert phone.ask("POST", "/api/provider/apply", {"preset": "openai", "model": "gpt-4o", "key": "sk-x"})[0] == 403   # it saves a typed key
     assert phone.ask("GET", "/api/fs/dirs")[0] == 200                                                             # and the owner's choice works
 
 

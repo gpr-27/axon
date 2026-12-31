@@ -190,6 +190,8 @@ def gate_post(srv: Any, device: Device, route: str, body: dict[str, Any]) -> Non
     """Checked with the body, before the route runs. :func:`check_route` has already passed."""
     if route == "/api/settings/set" and body.get("key") == "mode":
         raise DashError("The permission mode is changed on the computer, not from a phone.", 403)
+    if route == "/api/provider/apply" and str(body.get("key") or "").strip():      # it saves a typed key, as /api/provider/key does
+        raise DashError("Keys are added on the computer, not from a phone.", 403)
     if route in ("/api/chat/send", "/api/chat/queue/edit", "/api/subagent/say", "/api/subagent/tell"):
         check_text(srv, device, str(body.get("text") or ""))
     if route == "/api/chat/send" and body.get("input"):        # a resent message: what runs is the stored text
