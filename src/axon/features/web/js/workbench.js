@@ -174,7 +174,8 @@ async function wbMoreMenu(anchor) {
     IS_LOOPBACK_WB() ? { label: 'Open on your phone (QR code)', run: () => phoneModal() } : null,
     { label: 'Theme: switch light or dark', run: () => toggleTheme() }, { label: 'Keyboard shortcuts', hint: '?', run: () => helpModal() }, { label: 'Welcome and setup guide', run: () => welcomeOpen(true) }];
   const panels = [];
-  panels.push({ label: 'Tasks', hint: (st.background || []).length ? String(st.background.length) + ' running' : 'scheduled and background', run: () => wbOpen('tasks') });
+  const live = (st.background || []).filter(b => b.status === 'running').length;
+  panels.push({ label: 'Tasks', hint: live ? live + ' running' : 'scheduled and background', run: () => wbOpen('tasks') });
   if ((st.todos || []).length) panels.push({ label: 'Plan and todos', hint: String(st.todos.length), run: () => wbOpen('plan') });
   const mem = WB.ctx && WB.ctx.lists && WB.ctx.lists.memory_files || [];
   if (mem.length) panels.push({ label: 'Memory', hint: String(mem.length), run: () => wbOpen('memory') });

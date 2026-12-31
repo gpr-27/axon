@@ -42,8 +42,8 @@ brings stay off until you press "Trust this folder" on that page, after reading 
 server that asks for input shows a form in the chat, and one that needs a sign-in has a `Sign in` button. `@file`, `@agent-name` and `@server:uri` work in the composer.
 
 Beside a chat stand its task list, its subagents and everything that runs in the background (commands, monitors, MCP calls,
-scheduled jobs), then what fills the context, your connectors and the changed files. A click on one of them opens the Tasks panel,
-where each can be stopped; `/tasks` in the message box lists them too.
+scheduled jobs), then what fills the context, your connectors and the changed files. A click opens the panel with more about it.
+`/tasks` in the message box lists all of it, also what ended earlier, with a button to stop each one.
 
 ## First run, starting points and recent projects
 
