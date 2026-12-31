@@ -70,6 +70,14 @@ def changed_files(ws: Path, args: list[str]) -> list[tuple[str, str]]:
     return rows
 
 
+NO_REPO = "This folder is not a git repository (git init starts one)."
+
+
+def _no_repo(why: str) -> None:
+    """git's own "fatal: not a git repository" line says little to a person; anything else it says is kept."""
+    err(NO_REPO if not why.strip() or "not a git repository" in why.lower() else why.strip())
+
+
 def _diff_viewer(agent: Any, args: list[str]) -> CommandResult:
     """Interactive diff: Up/Down choose a file, Enter shows its diff, a attaches it to the next prompt."""
     from axon.ui.picker import SelectItem, Selector
@@ -139,13 +147,13 @@ def handle_diff(agent: Any, arg: str) -> CommandResult:
     if is_tty() and target is not None:
         git_ok, why = git(ws, "rev-parse", "--git-dir")
         if git_ok != 0:
-            err(why.strip() or "Not a git repository.")
+            _no_repo(why)
             return CommandResult(handled=True)
         wb.run_changes_screen(agent, *target)
         return CommandResult(handled=True)
-    in_repo, _why = git(ws, "rev-parse", "--git-dir")
+    in_repo, why = git(ws, "rev-parse", "--git-dir")
     if in_repo != 0:       # outside a repo `git diff --cached` fails with a confusing "unknown option" message
-        err("Not a git repository.")
+        _no_repo(why)
         return CommandResult(handled=True)
     if target is not None and target[0] in ("commit", "branch"):
         # the text diff below only knows the working tree and the index: list the files of the asked-for target

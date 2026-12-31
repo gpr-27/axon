@@ -248,7 +248,7 @@ def _require_repo(agent: Any) -> Path | None:
         return None
     root = repo_root(_ws(agent))
     if root is None:
-        _out(f"{c['ROSE']}Not inside a git repository: {_ws(agent)}{c['RST']}")
+        _out(f"{c['ROSE']}Not inside a git repository (git init starts one).{c['RST']}")
     return root
 
 
