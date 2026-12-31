@@ -337,8 +337,8 @@ def _settings_key(settings: Any) -> str:
 def resolve_api_key(preset_or_base_url: ProviderPreset | str | None, settings: Any = None) -> str:
     """API key for a provider: its own env vars (process env, then ~/.axon/.env), else settings.api_key.
 
-    settings.api_key is only reused when settings.base_url belongs to the same provider (or is a
-    custom endpoint), so a key configured for one vendor is never sent to another vendor.
+    settings.api_key is only reused when settings.base_url belongs to the same provider, so a key
+    configured for one vendor, or for an address of your own, is never sent to another vendor.
     Local providers return "" when no key is configured.
     """
     if isinstance(preset_or_base_url, ProviderPreset):
@@ -360,9 +360,7 @@ def resolve_api_key(preset_or_base_url: ProviderPreset | str | None, settings: A
         return fallback
     settings_url = str(getattr(settings, "base_url", "") or "") if settings is not None else ""
     owner = find_preset_by_url(settings_url) if settings_url else None
-    if owner is None or owner.id == preset.id:
-        return fallback
-    return ""
+    return fallback if owner is not None and owner.id == preset.id else ""
 
 
 def _strips_own_prefix(preset: ProviderPreset) -> bool:
@@ -437,8 +435,10 @@ def resolve_route(model: str, settings: Any) -> Route:
     explicit_preset = get_preset_by_id(str(explicit)) if isinstance(explicit, str) and explicit.strip() else None
 
     aliases: tuple[tuple[str, str], ...] = ()
+    unowned = False
     if is_model_alias(model):
         host = explicit_preset or url_preset
+        unowned = host is None       # an address nobody saved a name for: it gets its own key, not Anthropic's
         resolved = resolve_model_alias(model, preset=host, mode=getattr(settings, "mode", None))
         bare_resolved, _ = split_context_suffix(resolved)
         _pricing.note_alias(model, bare_resolved)
@@ -489,7 +489,9 @@ def resolve_route(model: str, settings: Any) -> Route:
     else:
         api_format = "openai"
 
-    key = resolve_api_key(preset, settings) if preset is not None else resolve_api_key(None, settings)
+    key = resolve_api_key(None if unowned else preset, settings)
+    if not key and route_base == base_url:
+        key = resolve_api_key(None, settings)       # the configured key belongs to the configured address
     return Route(preset=preset, base_url=route_base, api_key=key, api_format=api_format, model_prefix=prefix, aliases=aliases)
 
 
@@ -550,8 +552,8 @@ def _build_provider(model: str, settings: Any) -> Provider:
     current_key = _settings_key(settings)
     if route.api_key and route.api_key != current_key:
         updates["api_key"] = SecretStr(route.api_key)
-    elif not route.api_key and current_key and route.preset is not None and _settings_key_belongs_elsewhere(route, settings):
-        updates["api_key"] = SecretStr("")
+    elif not route.api_key and current_key and "base_url" in updates:
+        updates["api_key"] = SecretStr("")          # it was given for another address
     eff_settings = settings.model_copy(update=updates) if updates and hasattr(settings, "model_copy") else settings
 
     pid = route.provider_id
@@ -573,11 +575,6 @@ def _build_provider(model: str, settings: Any) -> Provider:
     if route.api_format == "anthropic":
         return AnthropicProvider(eff_settings, model_prefix=route.model_prefix, aliases=aliases)
     return OpenAICompatProvider(eff_settings, model_prefix=route.model_prefix, preset=route.preset, aliases=aliases)
-
-
-def _settings_key_belongs_elsewhere(route: Route, settings: Any) -> bool:
-    owner = find_preset_by_url(str(getattr(settings, "base_url", "") or ""))
-    return owner is not None and route.preset is not None and owner.id != route.preset.id
 
 
 def known_models() -> list[str]:

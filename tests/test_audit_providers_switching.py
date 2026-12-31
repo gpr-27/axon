@@ -252,6 +252,28 @@ def test_switch_model_to_saved_custom_model_changes_endpoint(home: Path, monkeyp
     assert provider_for("claude-fancy", agent.settings, failover=False) is not None
 
 
+@pytest.mark.parametrize("way", ["typed", "picked"])
+def test_another_model_of_the_same_provider_stays_at_your_own_address(home: Path, monkeypatch: pytest.MonkeyPatch, way: str) -> None:
+    """OpenAI through a proxy of your own: its models are asked there, and its key never goes to OpenAI."""
+    from axon.commands import model_cmds
+    from axon.ui import model_picker
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(model_cmds, "update_settings", lambda agent, **ch: setattr(agent, "settings", agent.settings.model_copy(update=ch)))
+    proxy = "https://proxy.example.com/v1"
+    agent = agent_for(provider="openai", base_url=proxy, model="gpt-4o")
+    assert model_cmds.unknown_model_names(agent, "my-own-model") is None          # the proxy names its models itself
+    if way == "typed":
+        assert model_cmds.switch_model(agent, "gpt-4.1")
+    else:
+        assert model_picker._apply_model_selection(agent, get_preset_by_id("openai"), "gpt-4.1")
+    now = agent.provider.settings
+    assert (agent.settings.model, now.base_url, now.api_key.get_secret_value()) == ("gpt-4.1", proxy, "k")
+    assert model_cmds.switch_model(agent, "claude-sonnet-4-5") and agent.settings.base_url == proxy        # a gateway may serve any model
+    assert model_cmds.switch_model(agent, "openai/gpt-4.1")                                               # the provider in front: OpenAI itself
+    now = agent.provider.settings
+    assert "api.openai.com" in now.base_url and now.api_key.get_secret_value() != "k"
+
+
 def test_removing_custom_endpoint_forgets_models_and_provider(home: Path) -> None:
     add_gateway()
     ep.add_models("my-gw", ["a", "b"])

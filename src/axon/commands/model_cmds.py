@@ -68,8 +68,12 @@ def _verify_and_save(preset: Any, env_var: str, key: str, agent: Any = None) -> 
 def _target_preset(agent: Any, chosen: str) -> Any:
     """The provider that should serve *chosen*, or None to keep the current one."""
     try:
+        from axon.providers.catalog import find_preset_by_url
         from axon.providers.registry import preset_for_model_switch
-        return preset_for_model_switch(chosen, agent.settings)
+        s = agent.settings
+        if find_preset_by_url(s.base_url) is None:       # your own address may serve any model, whatever provider it was set up for
+            s = s.model_copy(update={"provider": None})
+        return preset_for_model_switch(chosen, s)
     except Exception:
         return None
 
@@ -156,10 +160,10 @@ def unknown_model_names(agent: Any, name: str) -> list[str] | None:
     custom model, a model family (claude-, gpt-, org/model, name:tag ...) nor an alias accounts for it. Local
     servers, custom endpoints and URLs Axon has no list for choose their own names, so anything goes there."""
     try:
-        from axon.providers.catalog import discover_models, is_model_alias
+        from axon.providers.catalog import discover_models, find_preset_by_url, is_model_alias
         from axon.providers.registry import active_preset, known_models, preset_for_model_switch
         active = active_preset(agent.settings)
-        if active is None or active.category != "Popular Cloud" or not active.requires_key:
+        if active is None or active.category != "Popular Cloud" or not active.requires_key or find_preset_by_url(agent.settings.base_url) is None:
             return None
         discover_models(active, agent)      # a model only the provider itself lists stays on this provider
         if is_model_alias(name) or preset_for_model_switch(name, agent.settings) is not None:

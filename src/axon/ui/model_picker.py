@@ -4,11 +4,12 @@ pricing; a final "+ Connect" tab opens the provider connector.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from axon import platform as plat
 from axon.providers.catalog import (
-    ProviderPreset, discover_models, get_linked_providers, get_models_for_provider, get_preset_by_id, prefetch_models,
+    ProviderPreset, discover_models, find_preset_by_url, get_linked_providers, get_models_for_provider, get_preset_by_id, prefetch_models,
 )
 from axon.providers.pricing import price_hint
 from axon.ui.picker import SelectItem, Selector, pick
@@ -138,6 +139,8 @@ def _apply_model_selection(agent: Agent, preset: ProviderPreset, selected_option
         if not key and is_active_preset(agent.settings, preset):
             cur = agent.settings.api_key
             key = cur.get_secret_value() if hasattr(cur, "get_secret_value") else str(cur or "")
+    if is_active_preset(agent.settings, preset) and find_preset_by_url(agent.settings.base_url) is None:
+        preset = replace(preset, base_url=agent.settings.base_url)      # your proxy for this provider stays, and so does its key
     return apply_provider(agent, preset, model, key)
 
 

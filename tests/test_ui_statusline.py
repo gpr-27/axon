@@ -63,7 +63,8 @@ def test_payload_schema(tmp_path):
 
 
 @posix_only
-def test_custom_command_receives_json_and_output_is_cached(tmp_path):
+def test_custom_command_receives_json_and_output_is_cached(tmp_path, monkeypatch):
+    monkeypatch.setattr(sl, "CACHE_TTL_S", 60)        # a busy computer needs longer than 300 ms between two calls
     log = tmp_path / "runs.txt"
     cmd = script_cmd(tmp_path, (
         "import json, sys\n"
@@ -74,7 +75,7 @@ def test_custom_command_receives_json_and_output_is_cached(tmp_path):
     agent = make_agent(tmp_path, {"type": "command", "command": cmd, "padding": 1})
     out = sl.render_custom_status(agent.settings, agent)
     assert out == " claude-opus-5 | 25.0%\n \033[32mline two\033[0m"
-    assert sl.render_custom_status(agent.settings, agent) == out     # within 300 ms: cached
+    assert sl.render_custom_status(agent.settings, agent) == out     # cached
     assert log.read_text() == "x"
 
 

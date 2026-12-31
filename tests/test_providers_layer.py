@@ -565,6 +565,36 @@ def test_resolve_api_key_prefers_provider_env_and_never_leaks(monkeypatch):
     assert resolve_api_key(get_preset_by_id("gemini"), settings) == "g-key"
     custom = Settings(base_url="https://llm.internal.example/v1", api_key=SecretStr("c-key"))
     assert resolve_api_key(None, custom) == "c-key"
+    monkeypatch.delenv("GOOGLE_API_KEY")
+    assert resolve_api_key(get_preset_by_id("gemini"), custom) == ""           # web search asks this: the key of your own server is not Google's
+    assert resolve_api_key(get_preset_by_id("gemini"), custom.model_copy(update={"provider": "gemini"})) == ""
+
+
+@pytest.mark.parametrize("own_url", ["https://llm.internal.example/v1", "http://127.0.0.1:4000"])
+def test_a_key_goes_only_to_the_address_it_was_given_for(monkeypatch, own_url):
+    """An address without a saved name has a key of its own. It never goes to a vendor, and a vendor's key never goes there."""
+    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    own = Settings(base_url=own_url, model="my-model", api_key=SecretStr("c-key"))
+
+    def sent(model, settings=own):
+        made = provider_for(model, settings).settings
+        return made.base_url, made.api_key.get_secret_value()
+
+    for model in ("my-model", "haiku", "sonnet", "gpt-5", "claude-haiku-4-5"):
+        assert sent(model) == (own_url, "c-key"), model
+    assert sent("openai/gpt-5") == ("https://api.openai.com/v1", "")
+    assert sent("anthropic/claude-haiku-4-5") == ("https://api.anthropic.com", "")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "o-key")
+    for model in ("my-model", "haiku", "sonnet", "gpt-5", "claude-haiku-4-5"):
+        assert sent(model) == (own_url, "c-key"), model
+    assert sent("openai/gpt-5") == ("https://api.openai.com/v1", "o-key")
+    assert sent("haiku", own.model_copy(update={"provider": "anthropic"})) == (own_url, "a-key")      # you chose this address for Anthropic
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert sent("haiku", own.model_copy(update={"provider": "anthropic"})) == (own_url, "c-key")
+    keyless = own.model_copy(update={"api_key": SecretStr("local")})
+    assert sent("haiku", keyless) == (own_url, "local") and sent("my-model", keyless) == (own_url, "local")
 
 
 def test_provider_for_explicit_prefix_routes_to_vendor(monkeypatch):
