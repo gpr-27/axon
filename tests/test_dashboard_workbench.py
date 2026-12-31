@@ -384,6 +384,11 @@ def test_the_model_menu_says_it_is_loading_and_stays_closed_if_closed_meanwhile(
     assert "if (!wait.el.isConnected) return;" in body
 
 
+def test_renaming_from_the_chat_title_menu_updates_the_chat_list_at_once():
+    body = APP_JS.split("async function wbRename(C) {")[1].split("\n}")[0]
+    assert "axReload()" in body
+
+
 def test_header_chip_follows_the_changes_panel_figures():
     assert "function wbSyncGit" in APP_JS and APP_JS.count("wbSyncGit(d)") >= 2
 
