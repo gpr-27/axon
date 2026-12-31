@@ -82,6 +82,27 @@ def test_delete_without_id_is_refused_without_a_terminal(agent: Agent, capsys) -
     assert [m.session_id for m in agent.session.list_recent(limit=None)] == before
 
 
+def test_delete_of_the_current_chat_starts_a_new_one(agent: Agent, capsys) -> None:
+    """The deleted chat stayed in memory: it went to the model again with the next message and was saved anew."""
+    agent.run_turn("remember PINEAPPLE")
+    gone = agent.session.active_session_id
+    dispatch_command(f"/delete {gone}", agent)
+    assert not agent.conversation.messages and agent.session.active_session_id != gone
+    agent.run_turn("hi")
+    assert "PINEAPPLE" not in str(agent.conversation.messages)
+
+
+def test_closing_the_chat_list_redraws_nothing(agent: Agent, capsys, monkeypatch) -> None:
+    """Esc in /sessions cleared the screen and printed the chat again as "Restored chat"."""
+    import axon.ui.switcher as switcher
+    from axon.cli import _open_session_switcher
+    agent.run_turn("hello")
+    capsys.readouterr()
+    monkeypatch.setattr(switcher, "run_session_dashboard", lambda _agent: None)
+    assert _open_session_switcher(agent, None) is None
+    assert capsys.readouterr().out == "" and agent.conversation.messages
+
+
 # ─── /prompt ───────────────────────────────────────────────────────────────
 
 def test_prompt_template_args_keep_spaces_and_quotes() -> None:

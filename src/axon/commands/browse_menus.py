@@ -212,12 +212,12 @@ def sessions_menu(agent: Any) -> None:
 
     def actions_for(session_id: str) -> list[Action]:
         return [Action("Resume", lambda: dispatch_command(f"/resume {session_id}", agent), "switch to it"),
-                Action("Delete", lambda: handle_session_delete(store, session_id), "moves it to the trash",
+                Action("Delete", lambda: handle_session_delete(store, session_id, agent=agent), "moves it to the trash",
                        confirm="Delete this session? It goes to the trash.")]
 
     def extra() -> list[Action]:
         return [Action("Restore deleted sessions", lambda: dispatch_command("/restore", agent)),
-                Action("Delete every session", lambda: handle_session_delete(store, "--all"),
+                Action("Delete every session", lambda: handle_session_delete(store, "--all", agent=agent),
                        confirm="Move every session of this workspace to the trash?")]
 
     if not store.list_recent(limit=None):

@@ -101,8 +101,24 @@ def _match_title(recent: list[Any], arg: str) -> tuple[str | None, list[str]]:
     return None, matches
 
 
-def handle_session_delete(store: SessionStore, session_id: str = "") -> None:
+def forget_deleted_chat(agent: Any, before: str) -> bool:
+    """The chat in memory was deleted (the store has opened a new one): start fresh, so that what was deleted is
+    neither used nor saved again. True when it was."""
+    if agent.session.active_session_id == before:
+        return False
+    agent.reset_for_new_session(agent.session.active_session_id)
+    return True
+
+
+def handle_session_delete(store: SessionStore, session_id: str = "", agent: Any = None) -> None:
     """Delete one session (id, unique prefix, or picker) or all with --all."""
+    before = store.active_session_id
+    _delete_sessions(store, session_id)
+    if agent is not None and forget_deleted_chat(agent, before):
+        print(f"  {SLATE}That was the chat you are in, so a new one is open.{RST}\n")
+
+
+def _delete_sessions(store: SessionStore, session_id: str) -> None:
     recent = store.list_recent(limit=None)
     if not recent:
         print(f"\n  {SLATE}No saved sessions found to delete.{RST}\n")

@@ -110,10 +110,10 @@ def handle_sessions(agent: Any, arg: str) -> CommandResult:
     parts = arg.strip().split(maxsplit=1)
     sub = parts[0].lower() if parts else ""
     if sub in ("delete", "rm", "del", "remove"):
-        handle_session_delete(agent.session, parts[1] if len(parts) > 1 else "")
+        handle_session_delete(agent.session, parts[1] if len(parts) > 1 else "", agent=agent)
     elif sub == "clear":
         if confirm("Delete ALL saved sessions of this workspace?", default=not is_tty()):
-            handle_session_delete(agent.session, "--all")
+            handle_session_delete(agent.session, "--all", agent=agent)
     elif is_tty():
         from axon.commands.browse_menus import sessions_menu
         sessions_menu(agent)
@@ -130,7 +130,7 @@ def handle_delete(agent: Any, arg: str) -> CommandResult:
         # Without a terminal the picker would silently take its first entry (the latest session).
         usage("/delete <session-id> | /delete --all   (the picker needs an interactive terminal)")
         return CommandResult(handled=True)
-    handle_session_delete(agent.session, arg.strip())
+    handle_session_delete(agent.session, arg.strip(), agent=agent)
     return CommandResult(handled=True)
 
 
