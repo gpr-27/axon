@@ -43,7 +43,7 @@ def test_connectors_are_added_and_signed_in_from_the_panel(world, google):
     wait_for(lambda: "Results" in _sheet(p) and "Cannot be used from Axon yet" in _sheet(p), what="figma in the results")
     assert not p.eval("[...document.querySelectorAll('.lib-row button')].some((b) => b.textContent === 'Add')")
     p.eval("(() => { const s = document.querySelector('.lib-search input'); s.value = 'google workspace'; s.dispatchEvent(new Event('input')); return 1; })()")
-    wait_for(lambda: "sign in once" in _sheet(p), what="google in the results")
+    wait_for(lambda: "Gmail" in _sheet(p) and "Figma" not in _sheet(p), what="google in the results")
     _press(p, "Add")
     assert "Open console.cloud.google.com and choose" in _sheet(p) and "/mcp login" not in _sheet(p)
     p.eval("(() => { for (const i of document.querySelectorAll('.lib-form input[type=password]')) i.value = 'id-1.apps.googleusercontent.com';"
