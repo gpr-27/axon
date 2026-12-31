@@ -350,6 +350,7 @@ body.dock-open .drawer-scrim{display:block;position:fixed;inset:0;background:rgb
 /* rows */
 .tsteps details.tool,.tsteps details.tool[open]{margin:0;padding:0;border:0;border-radius:0;background:none}
 .tsteps details>summary::before{display:none}
+.tsteps details.sa-hist>summary::before{display:block}
 .tsteps details.tool>summary.xrow{display:flex;flex-wrap:wrap;align-items:center;column-gap:8px;min-height:28px;padding:1px 8px 1px 4px;border-radius:0;background:none;font:400 13px/1.5 var(--font-ui);color:var(--ink2);cursor:pointer;list-style:none}
 .tsteps details.tool>summary.xrow::-webkit-details-marker{display:none}
 .tsteps details.tool>summary.xrow:hover{background:none}

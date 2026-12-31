@@ -939,7 +939,9 @@ const CHOICE_NOTE = { once: 'You allowed this once', always: 'You allowed this k
 const PERM_SRC = { rule: 'a saved rule', mode: 'the current mode', hook: 'a hook', user: 'you', invariant: 'a built-in safety rule', 'no-approver': 'no approver available', delegation: 'delegation' };
 function permInfo(card, ev) {
   const src = PERM_SRC[ev.source] || ev.source || '';
-  const line = (ev.outcome === 'deny' ? 'Denied' : 'Allowed') + (src ? ' because ' + src : '') + (ev.reason ? ': ' + ev.reason : '') + (ev.approval ? ' (you chose: ' + ev.approval + ')' : '');
+  // your own answer is not the reason: the reason is why it asked (the terminal says "approved by you (once)")
+  const line = ev.source === 'user' ? (ev.outcome === 'deny' ? 'Declined by you' : 'Approved by you' + (ev.approval ? ' (' + ev.approval + ')' : '')) + (ev.reason ? '. Why it asked: ' + ev.reason : '')
+    : (ev.outcome === 'deny' ? 'Denied' : 'Allowed') + (src ? ' because ' + src : '') + (ev.reason ? ': ' + ev.reason : '') + (ev.approval ? ' (you chose: ' + ev.approval + ')' : '');
   const p = card.axPanes.why.querySelector('.perm'); if (p) p.textContent = line;
   card.axWhyText = (card.axWhyText ? card.axWhyText + '\n' : '') + line;
   // who decided, on the row itself: the rule that matched, the mode in force, a hook, or you

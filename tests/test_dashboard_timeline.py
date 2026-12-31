@@ -68,6 +68,21 @@ console.log(JSON.stringify([axNotRun('Bash', {command: 'touch a', description: '
         assert "axNotRun(" in _fn(name)
 
 
+def test_your_own_answer_is_not_given_as_the_reason_it_was_allowed():
+    src = re.search(r"^const PERM_SRC = .*?;\n", APP_JS, re.M).group(0) + _fn("permInfo")
+    out = _node(src + """
+const CHOICE_NOTE = {}, toolChip = () => {}, setToolState = () => {}, permNote = () => {};
+const say = (ev) => { const p = {}; permInfo({ axApproved: 1, classList: { add() {} }, axPanes: { why: { querySelector: () => p } } }, ev); return p.textContent; };
+console.log(JSON.stringify([say({ outcome: 'allow', source: 'user', approval: 'once', reason: 'this mode asks first' }), say({ outcome: 'deny', source: 'user' }), say({ outcome: 'allow', source: 'mode', reason: 'bypass' })]));
+""")
+    assert json.loads(out) == ["Approved by you (once). Why it asked: this mode asks first", "Declined by you", "Allowed because the current mode: bypass"]
+
+
+def test_a_task_row_has_one_link_to_its_subagent():
+    """A live Task card already has "View subagents", relabelled when the subagent starts; the saved-transcript pass added a second."""
+    assert "let a = card.querySelector('.next a.plink');" in APP_JS
+
+
 def test_parallel_and_step_times_come_from_the_tool_clock():
     funcs = "\n".join(_fn(n) for n in ("groupTotal", "stepToolTime"))
     out = _node(funcs + """
