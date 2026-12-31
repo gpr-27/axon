@@ -30,7 +30,7 @@ def _plain(text: object) -> str:
 
 
 _SAVE, _RESTORE = "\0337", "\0338"
-HINT = "Add a message · read between two steps · / commands · esc stops the turn"
+HINT = "Add a message to this task · / commands · esc stops the turn"
 _QUEUE_ROWS = 6                       # of the waiting messages, above the input
 _QUEUE_BUTTONS = ("now", "edit", "up", "drop")
 
