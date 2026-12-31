@@ -1934,7 +1934,9 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
         return True
 
     if line.startswith("#") and "\n" not in line and len(line) > 1 and not line.startswith("#!"):
-        _quick_memory(agent, line)
+        from axon.commands.common import folded_output
+        with folded_output():
+            _quick_memory(agent, line)
         return True
 
     if getattr(agent, "busy", False) and not from_queue:

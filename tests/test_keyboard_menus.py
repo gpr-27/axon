@@ -551,3 +551,14 @@ def test_every_command_is_catalogued() -> None:
     from axon.commands.usage_menu import menu_kind
     missing = sorted(c.name for c in visible_commands() if not menu_kind(c.name))
     assert not missing, f"add these to axon.commands.usage_menu: {missing}"
+
+
+@pytest.mark.parametrize("at", [0, 7, 14])
+def test_a_list_with_group_headings_fits_a_small_window(monkeypatch, at) -> None:
+    from axon.ui import picker
+    monkeypatch.setattr(picker.plat, "term_size", lambda: (80, 24))
+    items = [picker.SelectItem(label=f"entry {i}", value=i, group=f"Group {i // 3}") for i in range(15)]
+    menu = picker.Selector(items, title="Memory", filterable=True, max_visible=20)
+    menu.index = at
+    rows, *_ = menu._frame()
+    assert len(rows) <= 22 and any(f"entry {at}" in r for r in rows) and "esc cancel" in rows[-1]

@@ -293,6 +293,8 @@ class Selector:
             visible = max(2, visible // max(1 + len(self._below(it, width)) for it in self.items))
         start = max(0, min(self.index - visible // 2, n - visible))
         end = min(n, start + visible)
+        while not below and end - start > 3 and end - start + len({it.group for it in self.items[start:end]} - {None, ""}) > rows - reserved - 2:
+            start, end = (start, end - 1) if end - self.index > self.index - start else (start + 1, end)      # the headings take rows too
         if not self.items:
             lines.append(f"    {SLATE}No matches{(' for “' + self.query + '”') if self.query else ''}.{RST}")
         last_group = None
