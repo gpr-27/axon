@@ -291,7 +291,7 @@ def test_no_tip_in_the_first_seconds_of_a_turn() -> None:
 def test_long_wait_tip_explains_esc_and_queueing() -> None:
     live, clock = make_live()
     start_step(live)
-    assert tip_at(live, clock, 7) == "Esc stops the turn; type to queue a message that is sent between steps"
+    assert tip_at(live, clock, 7) == "Esc stops the turn; or type a message to add to this task"
 
 
 def test_tool_running_tip_names_trace_and_transcript() -> None:

@@ -58,7 +58,7 @@ def test_spinner_hint_is_ascii_under_axon_ascii(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(render.Spinner, "draft_provider", lambda: "")
     spinner = render.Spinner()
     spinner.started_at = time.time()
-    assert "queue it" in spinner.hint_line() and spinner.hint_line().isascii()
+    assert "add to this task" in spinner.hint_line() and spinner.hint_line().isascii()
 
 
 def test_run_with_spinner_writes_only_ascii_under_axon_ascii(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:

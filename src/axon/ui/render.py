@@ -2401,7 +2401,7 @@ class Spinner:
         elapsed = time.time() - (self.started_at or time.time())
         tip = ""
         if Spinner.draft_provider is not None and elapsed < 6:
-            tip = f"Type a message to queue it for the agent (sent between steps) {glyph('dot')} /btw asks a side question"
+            tip = f"Type a message to add to this task {glyph('dot')} /btw asks a side question"
         else:
             try:
                 from axon.features.tips import tip_engine
