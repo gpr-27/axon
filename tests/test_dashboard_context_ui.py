@@ -2,8 +2,14 @@
 right-hand Context panel links to it."""
 from __future__ import annotations
 
+import json
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "e2e"))
 sys.path.insert(0, str(Path(__file__).parent))
@@ -39,6 +45,23 @@ def test_all_sections_routes_and_classes():
         assert cls in JS_CONTEXT and "." + cls in CONTEXT_CSS, cls
     assert "position:sticky" in CONTEXT_CSS and "@media (max-width:760px)" in CONTEXT_CSS
     assert "'#/context/'" in JS_CONTEXT and "hlLine(" in JS_CONTEXT and "aria-expanded" in JS_CONTEXT
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node runs the page script")
+def test_a_side_panel_says_loading_and_shows_the_error_of_another_chat():
+    """Context took seconds to read and the panel stayed blank; an error on a second chat left the first chat's numbers."""
+    fn = re.search(r"^function pnMount\(.*?^}\n", APP_JS, re.S | re.M).group(0)
+    code = """
+let now = 'a'; const AX = { sub: '' }, WB = { nodes: {} }, wbIsOpen = () => false, axChatId = () => now, errorBox = (m) => 'error:' + m;
+const h = (t, a, ...k) => k.join('');
+const body = { shown: [], classList: { add() {} }, firstChild: null, scrollTop: 0, querySelectorAll: () => [], contains: () => false, replaceChildren(...c) { this.shown.push(c.join('')); } };
+const read = async (sid) => { if (sid === 'b') throw new Error('nope'); return { sid }; };
+(async () => { const P = { body }; const show = () => P.onShow(); globalThis.setInterval = () => 0;
+  await pnMount(P, 'context', 1000, read, (sid) => 'chat ' + sid); now = 'b'; await show(); console.log(JSON.stringify(body.shown)); process.exit(0); })();
+"""
+    p = subprocess.run(["node", "-"], input=fn + code, capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == ["Loading…", "chat a", "Loading…", "error:nope"]
 
 
 def test_router_opens_the_inspector():

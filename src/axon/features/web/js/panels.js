@@ -8,13 +8,15 @@ function pnMount(P, key, every, read, draw) {
     if (busy) { again = true; return; }
     const sid = axChatId(), at = sid + '/' + (key === 'agents' ? AX.sub : '');
     if (!sid) { seen = ''; P.body.replaceChildren(h('p', { class: 'ax-note' }, 'Open a chat, then this panel has something to show.')); return; }
+    const here = () => seen.startsWith('["' + at + '"');   // what is on screen is already this chat's
     busy = true;
+    if (!here()) P.body.replaceChildren(h('p', { class: 'ax-note', 'aria-busy': 'true' }, 'Loading…'));      // reading can take seconds
     let d, err = ''; try { d = await read(sid); } catch (e) { err = e.message; }
     busy = false;
     if (again) { again = false; return show(force); }
     const now = JSON.stringify([at, err, d]); if (now === seen && !force) return;
-    if (!force && seen.startsWith('["' + at + '"') && P.body.contains(document.activeElement) && document.activeElement.matches('button,a,summary')) return;
-    if (err && seen) return;                                   // offline: the panel stays as it was
+    if (!force && here() && P.body.contains(document.activeElement) && document.activeElement.matches('button,a,summary')) return;
+    if (err && here()) return;                                 // offline: the panel stays as it was
     seen = now;
     const open = [...P.body.querySelectorAll('details[open]')].map(x => x.dataset.k), y = P.body.scrollTop;
     P.body.replaceChildren(...(err ? [errorBox(err)] : [].concat(draw(sid, d, () => show(true))).filter(Boolean)));
