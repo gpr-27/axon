@@ -201,7 +201,16 @@ def b_usage(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] |
         if su.added is not None:
             rows.append(("Code changes", f"+{su.added}  -{su.removed}  in {su.edited_files} file" + ("" if su.edited_files == 1 else "s")))
         blocks.append(kv(*rows))
-        blocks.append(h("Breakdown"))
+        if su.parts:
+            total = [sum(p.total(k) for p in su.parts) for k in ("input", "output", "cache_read")]
+            blocks.append(h("Who used it", "the main chat, each subagent, and what Axon asks beside them"))
+            blocks.append(table(["Who", "Model", "Calls", "Tools", "Input", "Output", "Cached", "Time", "Cost"],
+                                [[p.name + ({"running": " (running)", "error": " (failed)"}.get(p.status, "")), p.models, str(len(p.calls)),
+                                  str(p.tools.total() or "-"), tok(p.total("input")), tok(p.total("output")), tok(p.total("cache_read")),
+                                  dur(p.api_s) if p.api_s else "-", usd(p.cost, 4) + ("" if p.priced else "*")] for p in su.parts]
+                                + [["Total", "", str(su.calls), str(sum(p.tools.total() for p in su.parts) or "-"), *map(tok, total),
+                                    dur(su.api_s) if su.api_s is not None else "-", usd(su.total_cost, 4)]], right=(2, 3, 4, 5, 6, 7, 8)))
+        blocks.append(h("By model"))
         blocks.append(table(["Model", "Input", "Output", "Cache read", "Cache write", "Cost"],
                             [[m.model, tok(m.input), tok(m.output), tok(m.cache_read), tok(m.cache_write), usd(m.cost, 4) + ("" if m.priced else "*")]
                              for m in su.models], right=(1, 2, 3, 4, 5),

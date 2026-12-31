@@ -281,12 +281,13 @@ def models_cmd(agent: Any, token: str, action: str = "", names: Sequence[str] = 
 
 def show_models(preset: Any) -> int:
     from axon.providers.catalog import discover_models, get_models_for_provider
+    from axon.providers.pricing import price_hint
     discover_models(preset)
     models = get_models_for_provider(preset)
     saved = set(ep.saved_models(preset.id))
     header(f"{preset.name} models", f"{len(models)} offered by /model")
     for model in models:
-        tag = f"{SLATE}saved{RST}" if model in saved else ""
+        tag = f"{SLATE}{' · '.join(x for x in ('saved' if model in saved else '', price_hint(model, preset.id)) if x)}{RST}"
         print(f"    {WHITE}{model}{RST} {tag}")
     if not models:
         info("No models yet. Import them with /endpoint models " + preset.id + " import, or add one by name.")

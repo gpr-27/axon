@@ -495,8 +495,8 @@ class Selector:
         return self.current()
 
 
-def pick(options: list[str], title: str = "Select Option", current: str | None = None) -> str | None:
-    """Choose one string from options. Non-TTY: returns `current` (or the first option)."""
+def pick(options: list[str], title: str = "Select Option", current: str | None = None, hints: dict[str, str] | None = None) -> str | None:
+    """Choose one string from options; *hints* says something more about some of them. Non-TTY: returns `current` (or the first option)."""
     if not options:
         return None
     idx = options.index(current) if (current and current in options) else 0
@@ -508,7 +508,8 @@ def pick(options: list[str], title: str = "Select Option", current: str | None =
         if not interactive_in:
             return current or options[0]
         return _numbered_pick(options, title, idx)
-    items = [SelectItem(label=" ".join(o.split()), value=o, badge=(f"{MINT}●{RST}" if o == current else "")) for o in options]
+    items = [SelectItem(label=" ".join(o.split()), value=o, hint=(hints or {}).get(o, ""),
+                        badge=(f"{MINT}●{RST}" if o == current else "")) for o in options]
     chosen = Selector(items, title=title, index=idx).run()
     return chosen.value if isinstance(chosen, SelectItem) else None
 

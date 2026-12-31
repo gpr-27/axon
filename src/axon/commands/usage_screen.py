@@ -15,17 +15,19 @@ import contextlib
 import io
 import json
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from axon import platform as plat
+from axon.commands.usage_parts import Part, session_parts
 from axon.ui.picker import Selector
 from axon.tools.base import plural
 from axon.ui.theme import (
     BOLD, CYAN, DARK_SLATE, GOLD, GRAY_BG, MINT, RST, ROSE, SLATE, TEAL, WHITE,
-    display_width, glyph, middle_ellipsis, pad, truncate, wrap_ansi,
+    display_width, glyph, middle_ellipsis, pad, strip_ansi, truncate, wrap_ansi,
 )
 
 TABS = ["Status", "Config", "Usage", "Stats", "Context"]
@@ -75,16 +77,16 @@ def _fit(text: str, width: int) -> str:
 
 
 def table_rows(headers: list[str], rows: list[list[str]], width: int, indent: int = 2,
-               drop: tuple[int, ...] = ()) -> list[str]:
+               drop: tuple[int, ...] = (), keep: int = 12) -> list[str]:
     """A table whose first column flexes: it is shortened (middle ellipsis) to fit *width*; the columns
-    listed in *drop* (last first) disappear when even that is not enough. Numbers align right."""
+    listed in *drop* (last first) disappear when that would leave it less than *keep* columns. Numbers align right."""
     cols = list(range(len(headers)))
     drop_order = list(drop)
     while True:
         widths = {c: max([display_width(headers[c])] + [display_width(r[c]) for r in rows]) for c in cols}
         fixed = sum(widths[c] for c in cols[1:]) + 2 * (len(cols) - 1) + indent
         room = width - fixed
-        if room >= min(widths[0], 12) or not drop_order:
+        if room >= min(widths[0], keep) or not drop_order:
             break
         cols.remove(drop_order.pop())
     first_w = max(6, min(widths[0], room))
@@ -128,12 +130,13 @@ class ModelRow:
 class SessionUsage:
     total_cost: Decimal | None = None
     calls: int = 0
-    api_s: float | None = None         # time spent waiting for the provider (main agent, from the traces)
+    api_s: float | None = None         # time spent waiting for the provider, all calls added up
     wall_s: float | None = None        # first request to now
     added: int | None = None           # lines added / removed by the edit tools (None: no edit recorded)
     removed: int | None = None
     edited_files: int = 0
     models: list[ModelRow] = field(default_factory=list)
+    parts: list[Part] = field(default_factory=list)      # main chat, each subagent, titles, ...; [] when no chat file has them
 
 
 def _is_ledger(obj: Any) -> bool:
@@ -183,11 +186,16 @@ def session_usage(agent: Any, now: float | None = None) -> SessionUsage:
     now = time.time() if now is None else now
     out = SessionUsage()
     ledger = session_ledger(agent)
-    if ledger is not None and ledger.entries:
-        out.total_cost = Decimal(str(ledger.total()))
-        out.calls = len(ledger.entries)
+    try:
+        out.parts = session_parts(agent)
+    except Exception:                                    # a damaged chat file: the totals below still come from the ledger
+        out.parts = []
+    calls = [c for p in out.parts for c in p.calls] or (ledger.entries if ledger is not None else [])
+    if calls:
+        out.total_cost = sum((Decimal(str(c.cost)) for c in calls), Decimal("0"))
+        out.calls = len(calls)
         rows: dict[str, ModelRow] = {}
-        for e in ledger.entries:
+        for e in calls:
             m = rows.setdefault(e.model, ModelRow(e.model))
             m.calls += 1
             m.input += e.usage.input
@@ -219,6 +227,19 @@ def session_usage(agent: Any, now: float | None = None) -> SessionUsage:
                     edits = True
                     added, removed = added + got[0], removed + got[1]
                     files.add(got[2])
+    if out.parts:                    # the chat's files know its subagents and what happened before it was resumed
+        api = sum(p.api_s for p in out.parts)
+        seen_llm = api > 0
+        edits, added, removed, files = False, 0, 0, set()
+        for name, inp in (e for p in out.parts for e in p.edits):
+            try:
+                got = _edit_counts(name, inp)
+            except Exception:
+                got = None
+            if got is not None:
+                edits = True
+                added, removed = added + got[0], removed + got[1]
+                files.add(got[2])
     out.api_s = api if seen_llm else None
     if edits:
         out.added, out.removed, out.edited_files = added, removed, len(files)
@@ -440,6 +461,35 @@ def _geo_line(agent: Any) -> str:
         return ""
 
 
+def part_lines(su: SessionUsage, width: int) -> list[str]:
+    """The main chat, every subagent and what runs beside them, a row each and their sum; then the tools they used."""
+    heads = ["Who", "Model", "Calls", "Tools", "Input", "Output", "Cached", "Time", "Cost"]
+    rows = []
+    for p in su.parts:
+        state = {"running": f"{CYAN}running{RST} ", "error": f"{ROSE}failed{RST} "}.get(p.status, "")
+        rows.append([p.name, p.models, str(len(p.calls)), str(p.tools.total() or "-"), tok(p.total("input")), tok(p.total("output")),
+                     tok(p.total("cache_read")), state + (dur(p.api_s) if p.api_s else "-"), usd(p.cost) + ("" if p.priced else "*")])
+    subs = [p for p in su.parts if p.kind == "subagent"]
+    rows.append(["Total", "", str(su.calls), str(sum(p.tools.total() for p in su.parts) or "-"),
+                 *(tok(sum(p.total(k) for p in su.parts)) for k in ("input", "output", "cache_read")), dur(su.api_s), usd(su.total_cost)])
+    if len(subs) > 1:
+        rows.append(["  of it subagents", "", str(sum(len(p.calls) for p in subs)), str(sum(p.tools.total() for p in subs) or "-"),
+                     *(tok(sum(p.total(k) for p in subs)) for k in ("input", "output", "cache_read")),
+                     dur(sum(p.api_s for p in subs)), usd(sum(p.cost for p in subs))])
+    out = table_rows(heads, rows, width, indent=4, drop=(3, 6, 5, 7, 4, 1), keep=30)
+    at = len(su.parts) + 1                   # the headings, then a row for each part
+    out[at] = f"{WHITE}{BOLD}{strip_ansi(out[at])}{RST}"
+    main, helpers = su.parts[0].tools, sum((p.tools for p in subs), Counter())
+    if main or helpers:
+        out.append("")
+        top = (main + helpers).most_common()
+        trows = [[k, str(main[k] or "-"), str(helpers[k] or "-"), str(v)] for k, v in top[:12]]
+        out += table_rows(["Tool", "Main chat", "Subagents", "Calls"], trows, width, indent=4)
+        if len(top) > 12:
+            out.append(f"    {DARK_SLATE}and {plural(len(top) - 12, 'more tool')}{RST}")
+    return out
+
+
 def usage_lines(agent: Any, width: int) -> list[str]:
     """Body of the Usage tab (without the autocompact warning, which the screen pins above it)."""
     out: list[str] = []
@@ -452,7 +502,7 @@ def usage_lines(agent: Any, width: int) -> list[str]:
             out.append(_fit(f"    {SLATE}{pad(label, 15)}{RST} {value}", width))
         kv("Total cost", f"{WHITE}{BOLD}{usd(su.total_cost)}{RST}  {SLATE}{plural(su.calls, 'API call')}{RST}")
         wall = dur(su.wall_s)
-        kv("API duration", f"{WHITE}{dur(su.api_s)}{RST}  {SLATE}provider wait{RST}"
+        kv("API duration", f"{WHITE}{dur(su.api_s)}{RST}  {SLATE}waiting for the provider, all calls added up{RST}"
            if su.api_s is not None else f"{SLATE}n/a (no timed call recorded){RST}")
         kv("Wall duration", f"{WHITE}{wall}{RST}  {SLATE}since first call{RST}" if su.wall_s is not None
            else f"{SLATE}n/a{RST}")
@@ -465,6 +515,9 @@ def usage_lines(agent: Any, width: int) -> list[str]:
         if geo:
             kv("Inference geo", geo)
         out.append("")
+        if su.parts:
+            out += part_lines(su, width)
+            out.append("")
         heads = ["Model", "Input", "Output", "Cache read", "Cache write", "Cost"]
         trows = [[m.model, tok(m.input), tok(m.output), tok(m.cache_read), tok(m.cache_write),
                   usd(m.cost) + ("" if m.priced else "*")] for m in su.models]
@@ -548,7 +601,7 @@ def usage_lines(agent: Any, width: int) -> list[str]:
             out.append("")
             top = sorted(c.tools.items(), key=lambda kv: (-kv[1]["tokens7"], -kv[1]["calls7"]))[:6]
             rows = [[k, str(int(v["calls24"])), str(int(v["calls7"])), dur(v["secs7"]), tok(v["tokens7"])] for k, v in top]
-            out += table_rows(["Tool", "Calls 24h", "Calls 7d", "Time 7d", "Fed back 7d"], rows, width, indent=4,
+            out += table_rows(["Tool (main chats)", "Calls 24h", "Calls 7d", "Time 7d", "Fed back 7d"], rows, width, indent=4,
                               drop=(3, 1))
             out.append(f"    {DARK_SLATE}tools are not billed; \"fed back\" is result tokens sent to the model "
                        f"({APPROX}){RST}"[: max(20, width * 3)])

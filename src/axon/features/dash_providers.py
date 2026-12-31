@@ -199,7 +199,7 @@ def list_models(preset_id: str, base_url: str) -> dict[str, Any]:
         except Exception:
             live, status = None, None
     models = list(live) if live else get_models_for_provider(p)
-    return {"models": models[:400], "live": bool(live), "status": status, "default": default_among(p, live)}
+    return {"models": models[:400], "live": bool(live), "status": status, "default": default_among(p, live), "prices": _prices(p.id, models[:400])}
 
 
 def current_models(srv: "DashServer", rt: Any = None) -> dict[str, Any]:
@@ -237,6 +237,12 @@ def current_models(srv: "DashServer", rt: Any = None) -> dict[str, Any]:
     return {"models": models[:400], "current": cur, "live": live, "groups": _model_groups(rt, preset, models[:400])}
 
 
+def _prices(provider: str, models: list[str]) -> dict[str, str]:
+    """What each model costs, in words; a model nobody publishes a price for is left out."""
+    from axon.providers.pricing import price_hint
+    return {m: hint for m in models if (hint := price_hint(m, provider))}
+
+
 def _model_groups(rt: Any, active: Any, active_models: list[str]) -> list[dict[str, Any]]:
     """One group per connected provider, the one in use first: the tabs of the terminal's picker."""
     from axon.providers.catalog import get_linked_providers, get_models_for_provider, is_chat_model_id, prefetch_models
@@ -251,6 +257,8 @@ def _model_groups(rt: Any, active: Any, active_models: list[str]) -> list[dict[s
                 groups.append({"id": p.id, "name": p.name, "active": False, "models": names[:400]})
     except Exception:
         pass      # the provider in use is still listed
+    for g in groups:
+        g["prices"] = _prices(g["id"], g["models"])
     return groups
 
 

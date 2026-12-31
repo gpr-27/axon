@@ -17,6 +17,7 @@ from pydantic import SecretStr
 
 from axon import platform as plat
 from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, grouped_presets, is_provider_linked, live_models
+from axon.providers.pricing import price_hint
 from axon.ui.picker import SelectItem, Selector, pick
 from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE, shorten_path
 
@@ -313,7 +314,8 @@ def _configure_and_apply_preset(agent: Agent, preset: ProviderPreset) -> bool:
         return False
     while True:
         selection = pick(models + [CUSTOM_MODEL_OPTION, RANDOM_MODEL_OPTION], title=f"Model for {preset.name}",
-                         current=preset.default_model if preset.default_model in models else (models[0] if models else None))
+                         current=preset.default_model if preset.default_model in models else (models[0] if models else None),
+                         hints={m: price_hint(m, preset.id) for m in models})
         if not selection:
             print(f"\n  {SLATE}Connection cancelled.{RST}\n")
             return False

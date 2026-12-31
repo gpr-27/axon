@@ -281,3 +281,79 @@ def test_the_prompt_stays_while_a_command_runs_and_shows_what_is_typed_for_later
     assert "what you type now is read when it is done" in shown(screen)
     screen.show_frame(prompt, ["  ❯ next"], (0, 4))
     assert screen._resting is None and "read when it is done" not in shown(screen)
+
+
+def test_the_button_says_what_came_in_and_goes_to_the_end(team, screen):
+    from types import SimpleNamespace as N
+
+    from axon.ui import render
+    screen.write("".join(f"main row {i}\n" for i in range(100)))
+    assert "(click)" not in shown(screen)
+    screen.scroll(-40)
+    assert " Jump to bottom (click) " in shown(screen)
+    screen.write("a command prints\n")
+    assert " New output (click) " in shown(screen)
+    render._TRANSCRIPT.append(N(uid=987_654, kind="text", status="ok", body="hello", keep=False))
+    screen.write("hello\n")
+    try:
+        rows = shown(screen).splitlines()
+        y = next(i for i, r in enumerate(rows) if " 1 new message (click) " in r)
+        x = rows[y].index("1 new message")
+        assert rows[y].startswith("main row")                       # it lies on the text, which stays readable beside it
+        screen._on_text(N(kind="press", button=0, x=2, y=y + 1))     # beside the button: the text
+        screen._on_text(N(kind="release", button=0, x=2, y=y + 1))
+        assert not screen.follow
+        screen._on_text(N(kind="press", button=0, x=x + 1, y=y + 1))
+        assert screen.follow and "(click)" not in shown(screen) and "hello" in shown(screen)
+        screen.scroll(-40)
+        assert " Jump to bottom (click) " in shown(screen)           # what was seen is not new any more
+    finally:
+        render._TRANSCRIPT.pop()
+
+
+def test_a_git_row_shows_its_arguments_as_typed():
+    from axon.ui.render import tool_target
+    assert tool_target("Git", {"subcommand": "log", "args": ["-n", "3"]}) == "log -n 3" and tool_target("Git", {}) == "status"
+
+
+def test_the_wheel_moves_a_row_at_a_time_and_a_fast_turn_faster(team, screen):
+    from types import SimpleNamespace as N
+    screen.write("".join(f"main row {i}\n" for i in range(200)))
+    shown(screen)
+    end = screen.top
+    screen.on_mouse(N(kind="wheel-up", button=0, x=1, y=1))
+    steps = []
+    while screen._glide():
+        steps.append(end - screen.top)
+    assert steps == [1, 2, 3]
+    for _ in range(20):
+        screen.on_mouse(N(kind="wheel-up", button=0, x=1, y=1))
+    screen._glide()
+    assert end - screen.top == 3 + 15
+    screen.on_mouse(N(kind="wheel-down", button=0, x=1, y=1))              # turned back: the rest of the way up is dropped
+    while screen._glide():
+        pass
+    assert end - screen.top == 15
+
+
+def test_a_new_trace_level_redraws_the_chat_on_screen(team, screen, monkeypatch, tmp_path):
+    from types import SimpleNamespace as N
+
+    from axon import cli
+    monkeypatch.setattr(cli, "_session_file", lambda *a: None)
+    monkeypatch.setattr(fullscreen.sys, "stdout", screen)
+    agent = N(conversation=Conversation([{"role": "user", "content": "list it"},
+                                         {"role": "assistant", "content": [call("z", "ls src", "List the sources")]},
+                                         {"role": "user", "content": [result("z", "lexer.py")]}]),
+              session=N(active_session_id="s"), renderer=N(trace_level="normal"))
+    screen.agent = agent
+    fullscreen.redraw(agent, "Trace level normal: x")
+    assert "$ ls src" in shown(screen)
+    assert "Turn 1" not in shown(screen)
+    agent.renderer.trace_level = "detailed"
+    fullscreen.redraw(agent, "Trace level detailed: x")
+    text = shown(screen)
+    assert "Turn 1" in text and "Trace level detailed" in text and "Trace level normal" not in text
+    screen.write("a command printed this\n")
+    fullscreen.redraw(agent, "Redrawn")                          # Ctrl+L only paints again
+    assert "a command printed this" in shown(screen)

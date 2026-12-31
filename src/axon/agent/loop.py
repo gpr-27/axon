@@ -1890,7 +1890,13 @@ class Agent(ToolExecution, ModelCalls, Compacting, TurnHooks):
             except Exception:
                 fingerprint = None
             context_tokens = self.context.projected_tokens(self.conversation, system_blocks, tool_schemas)
-            turn, outcome, err = self._call_model(system_blocks, tool_schemas, iterations)
+            speak = "" if self.is_subagent else follow_up.speak_between(raw_prompt, iterations == 1)
+            unsay = self._merge_user_note(speak) if speak else None      # for this request only: it is not part of the chat
+            try:
+                turn, outcome, err = self._call_model(system_blocks, tool_schemas, iterations)
+            finally:
+                if unsay is not None:
+                    unsay()
             if turn is not None:
                 total_usage = total_usage + turn.usage
                 try:

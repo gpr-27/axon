@@ -639,7 +639,9 @@ def _wizard(args: argparse.Namespace, io: SetupIO, verify_fn: Callable[..., tupl
         if live:
             _ok(f"{len(live)} model{'s' if len(live) != 1 else ''} available from {preset.name}")
         names = [m for m in dict.fromkeys(installed or [default_model, *(offered_models(preset, live) if live else preset.models)]) if m]
-        choices = [Choice(m, m, hint=("installed" if m in installed else ("default" if m == default_model else ""))) for m in names]
+        from axon.providers.pricing import price_hint
+        choices = [Choice(m, m, hint=" · ".join(x for x in ("installed" if m in installed else "default" if m == default_model else "",
+                                                            price_hint(m, preset.id)) if x)) for m in names]
         choices.append(Choice("Other (type a model id)", "__custom__"))
         picked = io.choose("Model", choices, 0)
         model = io.ask("Model id") if picked == "__custom__" else str(picked)

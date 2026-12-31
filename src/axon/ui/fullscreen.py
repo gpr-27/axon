@@ -51,6 +51,7 @@ MOUSE_OFF = "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
 ENTER = "\x1b[?1049h\x1b[0m\x1b[2J\x1b[H\x1b[?25l\x1b[?2004h"
 LEAVE = "\x1b[?2026l\x1b[?2004l" + MOUSE_OFF + "\x1b[r\x1b[0m\x1b[?1049l\x1b[?25h"
 FRAME_S = 0.04               # at most 25 frames a second
+GLIDE_S = 0.016              # ... and 60 while the wheel turns
 PICKED_S = 1.0               # how long copied text stays marked
 # Threads that print beside the turn: their rows do not belong to the block the renderer is drawing.
 _SIDE_THREADS = frozenset({"axon-spinner", "InFlightInputListener", "InstantCommand"})
@@ -174,14 +175,16 @@ def passing(text: str) -> Callable[[], None] | None:
 
 
 def redraw(agent: Any, note: str = "") -> None:
-    """The REPL wants the conversation drawn again: another chat was opened from the web page (*note*), or Ctrl+L.
+    """The REPL wants the conversation drawn again: another chat was opened from the web page or the trace level
+    changed (*note* says it), or Ctrl+L.
     A new window width needs nothing, the page refits itself."""
     screen = _SCREEN
     if screen is None:
         return
-    if note.startswith("Chat opened"):
+    if note.startswith(("Chat opened", "Trace level")):
         from axon.cli import _session_file
-        screen.view("")
+        if note.startswith("Chat opened"):
+            screen.view("")
         sys.stdout.write("\x1b[2J\x1b[H\n")
         screen.show_history(agent.conversation, path=_session_file(agent, agent.session.active_session_id))
         print(f"  {T.MUTED}{note}{T.RST}\n")
@@ -291,8 +294,10 @@ class Screen:
         self.top = 0
         self.follow = True
         self._anchor: tuple[Any, int] | None = None
-        self._seen = 0                           # how much there was when the view last was at the end
-        self._places: dict[str, tuple[int, bool, Any, int]] = {}      # ... of what is not on screen now
+        self._seen = (0, 0)                      # how much there was, and how many answers, when the view last was at the end
+        self._jump: tuple[int, int, int] | None = None     # window row and columns of "Jump to bottom" while it is shown
+        self._places: dict[str, tuple[int, bool, Any, tuple[int, int]]] = {}      # ... of what is not on screen now
+        self._wheel = 0                          # rows the wheel still has to move the view, a few in each frame
         self._epoch = 0
         self._cold: tuple[Any, int, list[Row], set[int]] = (None, 0, [], set())
         self._rows: list[Row] = []
@@ -552,7 +557,7 @@ class Screen:
             return False
         with self.lock:
             here = not self._placed
-            top, follow, anchor, seen = (self.top, self.follow, self._anchor, self._seen) if here else self._places.get("", (0, True, None, 0))
+            top, follow, anchor, seen = (self.top, self.follow, self._anchor, self._seen) if here else self._places.get("", (0, True, None, (0, 0)))
             self.cols, self.height = cols, height
             new = self.page.resize(cols, height, anchor[0] if anchor and not follow else None)
             anchor = (new, 0) if new is not None else None
@@ -610,7 +615,7 @@ class Screen:
             return
         self._places[self._placed] = (self.top, self.follow, self._anchor, self._seen)
         self._placed = now
-        self.top, self.follow, self._anchor, self._seen = self._places.pop(now, (0, True, None, 0))
+        self.top, self.follow, self._anchor, self._seen = self._places.pop(now, (0, True, None, (0, 0)))
         self.browsing, self.sel = False, None
         self._press = self._drag = None
         self._picked = (None, 0.0)
@@ -812,13 +817,32 @@ class Screen:
         self.top = self._place(rows, body_h)
         return rows, body_h
 
+    def _turn_wheel(self, delta: int) -> None:
+        with self.lock:
+            self._wheel = delta + (self._wheel if self._wheel * delta > 0 else 0)
+        self._dirty.set()
+
+    def _glide(self) -> bool:
+        """Move the view on by a part of what the wheel asked for: one row at a time looks smooth, a fast turn goes faster."""
+        with self.lock:
+            left = self._wheel
+            if left:
+                step = -(-abs(left) // 4) * (1 if left > 0 else -1)
+                self.scroll(step)
+                self._wheel = left - step
+                if self.follow or not self.top:           # at an end: the rest has nowhere to go
+                    self._wheel = 0
+            return bool(left)
+
     def scroll(self, delta: int) -> None:
         with self.lock:
+            self._wheel = 0
             rows, body_h = self._measure()
             self._set_top(self.top + delta, rows, body_h)
         self._dirty.set()
 
     def to_end(self) -> None:
+        self._wheel = 0
         self.follow = True
         self._dirty.set()
 
@@ -955,10 +979,10 @@ class Screen:
     def on_mouse(self, ev: Any) -> str | None:
         """Scroll, select, open a block. A click in the panel of a menu or the prompt comes back as a key for its reader."""
         if ev.kind == "wheel-up":
-            self.scroll(-3)
+            self._turn_wheel(-3)
             return None
         if ev.kind == "wheel-down":
-            self.scroll(3)
+            self._turn_wheel(3)
             return None
         if ev.button != 0 or ev.kind not in ("press", "drag", "release"):
             return None
@@ -985,7 +1009,9 @@ class Screen:
             spot = (self.top + ev.y - 1, ev.x - 1) if ev.y <= body_h else None
             if ev.kind == "press":
                 self._press, self._drag = spot, None
-                if ev.y == self.height and not self.follow:       # the hint row: jump to the end
+                jump = self._jump
+                if jump and ev.y - 1 == jump[0] and jump[1] <= ev.x - 1 < jump[2] or ev.y == self.height and not self.follow:
+                    self._press = None                            # the button on the text, or the hint row
                     self.to_end()
                 return
             if self._press is None:
@@ -1073,8 +1099,8 @@ class Screen:
                     f"{d} esc back{T.RST}")
         if not self.follow:
             what = f"{hidden} row{'s' if hidden != 1 else ''} below{', new output' if new else ''}"
-            key = "" if self.focus() == "menu" else "end or "
-            return f"  {T.PRIMARY}{what}{T.RST} {T.MUTED}{d} {key}click here to jump to the latest{T.RST}"
+            key = "" if self.focus() == "menu" else f" {T.MUTED}{d} end jumps to the bottom{T.RST}"
+            return f"  {T.PRIMARY}{what}{T.RST}{key}"
         if self._opened:
             return ""
         what = f"click opens a block {d} ctrl+o with the keys {d} wheel scrolls {d} drag copies {d} f2 mouse off"
@@ -1091,7 +1117,8 @@ class Screen:
                 body_h = max(1, len(rows))       # a new chat: the choices stand right under the question, not at the far end
             self.top = self._place(rows, body_h)
             self._rows, self._body_h = rows, body_h
-            printed = self.task_view.grown if self._placed and self.task_view is not None else self.page.dropped + len(self.page.lines)
+            printed = (self.task_view.grown if self._placed and self.task_view is not None else self.page.dropped + len(self.page.lines),
+                       sum(e.kind == "text" for e in self.entries().values()))
             if self.follow:
                 self._seen = printed
             span = self._span()
@@ -1104,7 +1131,10 @@ class Screen:
                     text = self._highlight(text, k, span)
                 out.append(text)
             out += [""] * (body_h - len(out))
-            hint = self._hint(max(0, len(rows) - self.top - body_h), printed > self._seen)
+            self._jump = None
+            if not self.follow and body_h > 2:
+                out[-1] = self._jump_button(out[-1], body_h - 1, printed[1] - self._seen[1], printed[0] > self._seen[0])
+            hint = self._hint(max(0, len(rows) - self.top - body_h), printed[0] > self._seen[0])
             offset = len(out)
             out += panel
             out.append(hint)
@@ -1113,6 +1143,18 @@ class Screen:
             if cursor is None or self.browsing or offset + cursor[0] >= h:
                 return out, None
             return out, (offset + cursor[0], min(cursor[1], w - 1))
+
+    def _jump_button(self, text: str, row: int, answers: int, new: bool) -> str:
+        """The lowest row of the text with the button on it that goes to the end, and says what came in meanwhile."""
+        what = f"{answers} new message{'s' if answers != 1 else ''}" if answers > 0 else "New output" if new else "Jump to bottom"
+        label = f" {what} (click) {T.glyph('down')} "
+        at = (self.cols - plat.str_width(label)) // 2
+        if at < 1:
+            return text
+        self._jump = (row, at, at + plat.str_width(label))
+        cells = parse_cells(text)
+        cells += parse_cells(" " * max(0, self._jump[2] - len(cells)))
+        return render_cells(cells[:at] + parse_cells(f"{T.GRAY_PILL}{T.BOLD}{label}{T.RST}") + cells[self._jump[2]:])
 
     @staticmethod
     def _mark(text: str) -> str:
@@ -1164,15 +1206,16 @@ class Screen:
             self._dirty.clear()
             if self._stop.is_set():
                 return
-            t0 = time.monotonic()
+            t0, gliding = time.monotonic(), False
             try:
                 self._check_size()
+                gliding = self._glide()
                 self.paint()
                 self.error = ""
             except Exception as e:  # noqa: BLE001 - one bad frame must not end the display; the next one repaints it all
                 self.error = f"{type(e).__name__}: {e}"
                 self._last, self._last_cursor = [], None
-            self._stop.wait(max(0.0, FRAME_S - (time.monotonic() - t0)))
+            self._stop.wait(max(0.0, (GLIDE_S if gliding else FRAME_S) - (time.monotonic() - t0)))
 
     def _pump_loop(self) -> None:
         """Keep the mouse working while nothing reads keys (a command runs, a turn is starting). Typed keys are kept

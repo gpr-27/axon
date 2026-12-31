@@ -2232,10 +2232,16 @@ def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
     last_interrupt = 0.0
     logged_session = str(getattr(agent.session, "active_session_id", "") or "")
     layout_width = term_width()
+    drawn_level = getattr(renderer, "trace_level", "")
     while True:
         if term_width() != layout_width and sys.stdout.isatty():
             layout_width = term_width()   # resized while a turn was running: tidy up before the prompt
             _redraw_for_new_size(agent, renderer, log)
+        if (level := getattr(renderer, "trace_level", "")) != drawn_level:       # /trace, alt+l, /config: the chat on screen follows
+            drawn_level = level
+            if agent.conversation.messages and sys.stdout.isatty():
+                from axon.config import TRACE_LEVEL_SAYS
+                _redraw_for_new_size(agent, renderer, log, note=f"Trace level {level}: {TRACE_LEVEL_SAYS.get(level, '')}")
         if not _serve_page_requests(agent, renderer, log):
             return 0
         from axon.ui.repl_inbox import INBOX

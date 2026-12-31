@@ -118,6 +118,9 @@ def fetch_provider_models(preset: "ProviderPreset", api_key: str, base_url: str 
         try:
             from axon.providers import model_caps
             model_caps.record(items)    # capabilities / lifecycle / supported_parameters the list publishes
+            from axon.providers import pricing
+            pricing.record_listed(preset.id, items)
+            pricing.sync_catalog(wait=min(timeout, 4.0))
         except Exception:
             pass
         ids = [str(it.get("id") or it.get("name") or "") if isinstance(it, dict) else str(it) for it in items]

@@ -10,6 +10,7 @@ from axon import platform as plat
 from axon.providers.catalog import (
     ProviderPreset, discover_models, get_linked_providers, get_models_for_provider, get_preset_by_id, prefetch_models,
 )
+from axon.providers.pricing import price_hint
 from axon.ui.picker import SelectItem, Selector, pick
 from axon.ui.provider_picker import (
     CUSTOM_MODEL_OPTION,
@@ -26,18 +27,6 @@ if TYPE_CHECKING:
     from axon.agent.loop import Agent
 
 _CONNECT = "__connect__"
-
-
-def _price_hint(model: str) -> str:
-    try:
-        from axon.providers import PRICING
-        p = PRICING.get(model)
-    except Exception:
-        p = None
-    if not p:
-        return ""
-    cache = f" · ${p['cache_read']:.2f} cached" if "cache_read" in p else ""
-    return f"${p['input']:.2f} in · ${p['output']:.2f} out /1M{cache}"
 
 
 def _lifecycle_hint(model: str) -> str:
@@ -74,7 +63,7 @@ def run_model_picker(agent: Agent) -> bool:
         out = []
         for m in get_models_for_provider(p, agent):
             is_cur = active_tab and m == agent.settings.model
-            out.append(SelectItem(label=m, value=(p, m), hint=("active · " if is_cur else "") + _price_hint(m) + _lifecycle_hint(m),
+            out.append(SelectItem(label=m, value=(p, m), hint=("active · " if is_cur else "") + price_hint(m, p.id) + _lifecycle_hint(m),
                                   badge=f"{MINT}●{RST}" if is_cur else " "))
         out.append(SelectItem(label=CUSTOM_MODEL_OPTION, value=(p, CUSTOM_MODEL_OPTION), badge=" "))
         out.append(SelectItem(label=RANDOM_MODEL_OPTION, value=(p, RANDOM_MODEL_OPTION), badge=" "))
@@ -167,7 +156,8 @@ def _fallback_model_picker(agent: Agent) -> bool:
     discover_models(preset, agent)
     m_options = list(get_models_for_provider(preset, agent)) + [CUSTOM_MODEL_OPTION, RANDOM_MODEL_OPTION]
     model = pick(m_options, title=f"Select Model for {preset.name}",
-                 current=agent.settings.model if agent.settings.model in m_options else None)
+                 current=agent.settings.model if agent.settings.model in m_options else None,
+                 hints={m: price_hint(m, preset.id) for m in m_options})
     if not model:
         return False
     return _apply_model_selection(agent, preset, model)

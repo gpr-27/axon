@@ -222,7 +222,7 @@ function wbFooter(C) {
     };
     const tabs = h('div', { class: 'mtabs', role: 'tablist' });
     const menu = wbMenu(model, [{ node: groups.length > 1 ? tabs : h('div', { class: 'mh' }, groups[0].name) },
-      ...groups.flatMap((g, i) => g.models.map(m => ({ label: m, on: g.active && m === cur, cls: 'mm mm' + i, run: pick(g, m) })))], { cls: 'models' });
+      ...groups.flatMap((g, i) => g.models.map(m => ({ label: m, hint: (g.prices || {})[m] || '', on: g.active && m === cur, cls: 'mm mm' + i, run: pick(g, m) })))], { cls: 'models' });
     const show = (i) => {
       menu.el.querySelectorAll('.mm').forEach(b => { b.hidden = !b.classList.contains('mm' + i); });
       [...tabs.children].forEach((t, j) => t.setAttribute('aria-selected', String(i === j)));

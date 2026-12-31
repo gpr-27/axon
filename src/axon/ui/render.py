@@ -1237,7 +1237,8 @@ def _tool_target(name: str, inp: dict[str, Any]) -> str:
         what = f"{_first(inp, 'pattern', default='*')}" if name == "Glob" else f"\"{_first(inp, 'pattern', 'Query')}\""
         return what + (f" in {base}" if base not in ("", ".", "./") else "")
     if name == "Git":
-        return f"{_first(inp, 'subcommand', default='status')} {_first(inp, 'args')}".strip()
+        args = inp.get("args")
+        return " ".join([str(_first(inp, "subcommand", default="status")), *map(str, args if isinstance(args, list) else [args or ""])]).strip()
     if name in ("WebSearch", "DeepResearch", "TableSearch"):
         return f"\"{_one_line(_first(inp, 'query'), 80)}\""
     if name == "WebFetch":

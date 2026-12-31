@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Mapping
@@ -353,6 +354,10 @@ def price_for(model: str, provider: str | None = None) -> PriceQuote:
     if not model:
         return _zero(model, priced=False, local=False, source="")
 
+    if provider and (provider, model) not in user_priced:
+        hit = published_rates(provider, model)
+        if hit:
+            return _quote(model, hit, provider)
     tables: list[tuple[str, Mapping[str, dict[str, float]]]] = []
     if provider == "agentrouter" or provider is None:
         tables.append(("agentrouter", AGENTROUTER_PRICING))
@@ -376,7 +381,24 @@ def price_for(model: str, provider: str | None = None) -> PriceQuote:
 
     if provider is None and _looks_local(model):
         return _zero(model, priced=True, local=True, source="local")
+    for pid in ([] if provider else _RESELLER_FALLBACK):      # which provider served it was not recorded
+        hit = published_rates(pid, model)
+        if hit:
+            return _quote(model, hit, pid)
     return _zero(model, priced=False, local=False, source="")
+
+
+def price_hint(model: str, provider: str | None = None) -> str:
+    """What a model costs, for a list of models: "$0.30 in · $2.50 out /1M · $0.03 cached"; "" when nobody says."""
+    def usd(v: Decimal) -> str:
+        return f"${v:.2f}" if v * 100 == int(v * 100) else f"${float(v):.4g}"
+    q = price_for(model, provider)
+    if not q.priced:
+        return ""
+    if q.local or not (q.input or q.output):
+        return "free"
+    cached = f" · {usd(q.cache_read)} cached" if q.cache_read != q.input else ""
+    return f"{usd(q.input)} in · {usd(q.output)} out /1M{cached}"
 
 
 def _usage_parts(usage: Any) -> tuple[int, int, int, int, int]:
@@ -444,6 +466,118 @@ def cost_breakdown(model: str, usage: Any, *, provider: str | None = None) -> di
 
 def is_priced(model: str, provider: str | None = None) -> bool:
     return price_for(model, provider).priced
+
+
+# ─── Published prices ──────────────────────────────────────────────────────
+# Prices that need no update of Axon: the ones a provider puts in its own model list, and for the providers whose list
+# has none the public catalog models.dev, read at most once a day and kept in ~/.axon/cache/model-prices.json.
+user_priced: list[tuple[str, str]] = []      # (provider, model) with a price in the user's config.toml: it wins
+_listed: dict[str, dict[str, dict[str, float]]] = {}
+_catalog: dict[str, dict[str, dict[str, float]]] | None = None
+_catalog_sync: threading.Thread | None = None
+_CATALOG_URL = "https://models.dev/api.json"
+_CATALOG_MAX_AGE = 86400.0
+_CATALOG_NAMES = {"gemini": "google", "together": "togetherai", "fireworks": "fireworks-ai", "openai": "openai", "anthropic": "anthropic",
+                  "xai": "xai", "groq": "groq", "mistral": "mistral", "deepseek": "deepseek", "cerebras": "cerebras",
+                  "openrouter": "openrouter"}
+
+
+def _rates(inp: Any, out: Any, read: Any = None, write: Any = None, per: float = 1.0) -> dict[str, float] | None:
+    """Rates per 1M tokens, or None when they are not prices (OpenRouter writes -1 for "depends on the model")."""
+    try:
+        vals = [None if v is None else round(float(v) * per, 6) for v in (inp, out, read, write)]
+    except (TypeError, ValueError):
+        return None
+    if vals[0] is None or vals[1] is None or any(v is not None and not 0 <= v < 1e6 for v in vals):
+        return None
+    d = {"input": vals[0], "output": vals[1], "cache_write": vals[3] or 0.0}
+    if vals[2] is not None:
+        d["cache_read"] = vals[2]
+    return d
+
+
+def record_listed(provider: str, items: Any) -> None:
+    """Remember the prices in a provider's own /models list (called when the list is read)."""
+    found = {}
+    for it in items if isinstance(items, list) else []:
+        p = it.get("pricing") if isinstance(it, dict) else None
+        if not isinstance(p, dict):
+            continue
+        if "prompt" in p:                       # OpenRouter's form: dollars per token
+            r = _rates(p.get("prompt"), p.get("completion"), p.get("input_cache_read"), p.get("input_cache_write"), 1e6)
+        elif provider == "together":            # dollars per 1M tokens
+            r = _rates(p.get("input"), p.get("output"))
+        else:
+            r = None
+        if r:
+            found[str(it.get("id") or "").lower()] = r
+    if found:
+        _listed[provider] = found
+
+
+def _catalog_file() -> Any:
+    from axon.storage import axon_home
+    return axon_home() / "cache" / "model-prices.json"
+
+
+def _read_catalog() -> dict[str, dict[str, dict[str, float]]]:
+    global _catalog
+    if _catalog is None:
+        try:
+            data = json.loads(_catalog_file().read_text(encoding="utf-8"))
+            _catalog = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            _catalog = {}
+    return _catalog
+
+
+def published_rates(provider: str, model: str) -> dict[str, float] | None:
+    name = model.strip().lower().removeprefix("models/")
+    for table in (_listed.get(provider), _read_catalog().get(provider)):
+        if isinstance(table, dict) and isinstance(table.get(name), dict):
+            return table[name]
+    return None
+
+
+def _fetch_catalog() -> None:
+    global _catalog
+    try:
+        import urllib.request
+        from axon.session.store import atomic_write_text
+        from axon.storage import cache_dir
+        with urllib.request.urlopen(urllib.request.Request(_CATALOG_URL, headers={"User-Agent": "axon-pricing"}), timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        found: dict[str, dict[str, dict[str, float]]] = {}
+        for pid, name in _CATALOG_NAMES.items():
+            for mid, m in ((data.get(name) or {}).get("models") or {}).items():
+                c = m.get("cost") if isinstance(m, dict) else None
+                r = _rates(c.get("input"), c.get("output"), c.get("cache_read"), c.get("cache_write")) if isinstance(c, dict) else None
+                if r:
+                    found.setdefault(pid, {})[str(mid).lower()] = r
+        if found:
+            _catalog = found
+            cache_dir()
+            atomic_write_text(_catalog_file(), json.dumps(found))
+    except Exception:
+        pass                 # the prices of yesterday, or the built-in ones, are used
+
+
+def sync_catalog(wait: float = 0.0) -> None:
+    """Read the public price catalog when the saved one is older than a day: beside this thread, waiting at most *wait* s."""
+    global _catalog_sync
+    if _network_disabled():
+        return
+    if _catalog_sync is None:
+        try:
+            fresh = time.time() - _catalog_file().stat().st_mtime < _CATALOG_MAX_AGE
+        except OSError:
+            fresh = False
+        if fresh:
+            return
+        _catalog_sync = threading.Thread(target=_fetch_catalog, name="axon-price-catalog", daemon=True)     # one try per process
+        _catalog_sync.start()
+    if wait:
+        _catalog_sync.join(wait)
 
 
 # ─── AgentRouter live pricing feed ─────────────────────────────────────────

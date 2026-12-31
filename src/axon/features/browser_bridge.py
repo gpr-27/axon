@@ -1695,6 +1695,7 @@ class BridgeServer(ThreadingHTTPServer):
         default_provider = ""
         try:
             from axon.providers import catalog, endpoints
+            from axon.providers.pricing import price_hint
             try:
                 endpoints.apply_endpoint_overrides()   # picks up providers added since Axon started
             except Exception:
@@ -1721,6 +1722,7 @@ class BridgeServer(ThreadingHTTPServer):
                 providers.append({"id": p.id, "name": p.name.split(" (")[0] if "(" in p.name else p.name,
                                   "category": str(p.category), "linked": linked,
                                   "custom": bool(endpoints.is_custom(p)), "models": models,
+                                  "prices": {m: x for m in models if (x := price_hint(m, p.id))},
                                   "default_model": default or (models[0] if models else "")})
         except Exception:
             providers = []

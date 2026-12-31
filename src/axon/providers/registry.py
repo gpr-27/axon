@@ -203,7 +203,7 @@ def get_context_window(model: str, default: int | None = None) -> int:
 
 CONTEXT_LIMIT_CHOICES = (128_000, 256_000, 1_000_000)
 
-_user_priced: list[tuple[str, str]] = []
+_user_priced = _pricing.user_priced
 _user_context_before: dict[str, int | None] = {}
 
 
@@ -562,6 +562,8 @@ def _build_provider(model: str, settings: Any) -> Provider:
     if pid and "/" in model and model.split("/", 1)[0].lower() == pid:
         # "anthropic/claude-opus-4-8" goes on the wire (and into the ledger) as the bare id
         _pricing.note_route(model.split("/", 1)[1], pid)
+    if pid in _pricing._CATALOG_NAMES:
+        _pricing.sync_catalog()
     if pid == "agentrouter":
         _pricing.sync_agentrouter_pricing_async(route.base_url)
 

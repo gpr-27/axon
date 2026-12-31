@@ -12,6 +12,9 @@ SAY_SOMETHING = "[Your last reply was empty. Go on with the task: call a tool, o
 CALL_AGAIN = "[Your last tool call could not be read. Make it again, with one valid JSON object of arguments.]"
 DO_IT_NOW = ("[Your last reply announced a next step, but no tool was called. If the task needs that step, take it now. "
              "If you are finished or waiting for the user, say so in one sentence.]")
+_BETWEEN_CALLS = re.compile(r"\b(?:after|before|between|with|for|following) (?:\w+ )?(?:every|each|all|any)\b.{0,30}\b(?:calls?|tools?|steps?|commands?|results?|one)\b|"
+                            r"\bbetween (?:the )?(?:\w+ )?(?:calls|tools|steps|commands)\b|\bone (?:by one|after (?:another|the other))\b|\bthen (?:another|the next) tool\b",
+                            re.IGNORECASE | re.DOTALL)
 
 _ANNOUNCED = re.compile(
     r"(?:(?:ok|okay|sure|great|good|perfect|alright|right|understood|got it|now|next|first|then|so)[,.!:]?\s+)*"
@@ -31,3 +34,14 @@ def announces_a_step(text: str) -> bool:
         return False
     last = re.split(r"(?<=[.!:])\s+(?=[A-Z])", text)[-1]
     return len(last) <= 300 and bool(_ANNOUNCED.match(last))
+
+
+def speak_between(request: str, first: bool) -> str:
+    """What goes with each model request of a turn whose *request* wants words between the calls; else "".
+    A model that was silent in this chat before copies that and forgets a rule far above, so it is said every time."""
+    if not _BETWEEN_CALLS.search(request):
+        return ""
+    now = ("Begin this reply with a sentence for the user that says what you call first, then make that one call." if first else
+           "Begin this reply with text for the user about the result that just came, in the words they asked for if they gave any. "
+           "After that text, in the same reply, make the next call if one is left.")
+    return f"<system-reminder>The user wants to read something between the tool calls. {now} A reply that has a call but no text is wrong here.</system-reminder>"

@@ -542,7 +542,8 @@ function renderModelPicker() {
   sel.textContent = '';
   const pr = currentProvider();
   const list = pr ? pr.models : modelSel.models.map((m) => m.id);
-  for (const m of list) { const o = el('option', null, m); o.value = m; sel.appendChild(o); }
+  const prices = (pr && pr.prices) || {};
+  for (const m of list) { const o = el('option', null, prices[m] ? m + ' · ' + prices[m] : m); o.value = m; sel.appendChild(o); }
   if (modelSel.model && !list.includes(modelSel.model)) { const o = el('option', null, modelSel.model); o.value = modelSel.model; sel.insertBefore(o, sel.firstChild); }
   sel.value = modelSel.model;
   const row = $('effortRow');
@@ -580,7 +581,7 @@ async function loadModels(force) {
     const models = Array.isArray(j.models) ? j.models.filter((m) => m && m.id).map((m) => ({ id: String(m.id), label: String(m.label || m.id) })) : [];
     const providers = Array.isArray(j.providers) ? j.providers.filter((p) => p && p.id).map((p) => ({
       id: String(p.id), name: String(p.name || p.id), linked: !!p.linked, custom: !!p.custom,
-      models: Array.isArray(p.models) ? p.models.map(String) : [], default_model: String(p.default_model || ''),
+      models: Array.isArray(p.models) ? p.models.map(String) : [], prices: p.prices || {}, default_model: String(p.default_model || ''),
     })) : [];
     if (!models.length && !providers.length) throw new Error('no models');
     modelSel.providers = providers;
