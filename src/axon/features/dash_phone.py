@@ -300,7 +300,7 @@ class PhoneAccess:
                 return self.url
             if self.active:
                 self.stop()
-            self._listen(want, int(self.server.port) + PREFERRED_PORT_OFFSET)
+            self._listen(want, self.port or int(self.server.port) + PREFERRED_PORT_OFFSET)      # the port it had: a phone keeps its link
             self.cert, self._ctx, self._chosen = cert, ctx, ip is not None
             return self.url
 
@@ -391,7 +391,7 @@ class PhoneAccess:
     def _move(self, ip: str) -> None:
         cert, old = dash_tls.ensure(ip), self._sock
         ctx = dash_tls.server_context(cert)
-        self._listen(ip, int(self.server.port) + PREFERRED_PORT_OFFSET)      # if this fails, the next look tries again
+        self._listen(ip, self.port)      # if this fails, the next look tries again
         self.cert, self._ctx = cert, ctx
         self._left.discard(ip)
         if old is not None:

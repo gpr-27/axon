@@ -597,6 +597,15 @@ def test_phones_come_back_after_phone_access_was_off(srv):
     assert srv.phone.port == port and phone.ask("GET", "/api/info")[0] == 200
 
 
+def test_a_phone_keeps_its_link_when_the_usual_port_was_taken(srv, monkeypatch):
+    monkeypatch.setattr(dash_phone, "PREFERRED_PORT_OFFSET", 70_000)        # no such port: like one that another program has
+    phone = Phone(srv).pair()
+    monkeypatch.setattr(dash_phone, "PREFERRED_PORT_OFFSET", phone.port + 1 - srv.port)         # the usual one is free now
+    srv.phone.stop()
+    srv.phone.start("127.0.0.1")
+    assert srv.phone.port == phone.port and phone.ask("GET", "/api/info")[0] == 200
+
+
 def test_a_phone_cannot_manage_phones_or_raise_its_own_rights(srv):
     for caps in (None, ["read", "chat", "approve", "files", "control"]):
         phone = Phone(srv).pair(caps=caps)
