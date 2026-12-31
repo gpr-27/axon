@@ -10,6 +10,7 @@ from axon import storage
 from axon.agent.subagent import SubagentManager
 from axon.session import activity, guide, layout
 from axon.session.store import SessionStore
+from axon.tools.shell import BACKGROUND
 
 
 @pytest.fixture
@@ -19,6 +20,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("AXON_HOME", str(h))
     monkeypatch.delenv("AXON_SESSION_PASSPHRASE", raising=False)
     monkeypatch.setattr(guide, "_CHATS", {})
+    monkeypatch.setattr(BACKGROUND, "_shells", {})          # commands of earlier tests are not this chat's
     return h
 
 

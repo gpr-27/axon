@@ -25,13 +25,14 @@ import sys
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import parse_qsl, urlsplit
 
 from axon.errors import ToolError
 from axon.features import browser_policy
+from axon.local_server import LocalServer
 from axon.tools.base import Tool, ToolContext
 
 DEFAULT_PORT = 8799
@@ -1511,7 +1512,7 @@ def provider_id(value: Any) -> str | None:
     return value if isinstance(value, str) and value != "custom" and re.match(r"^[A-Za-z0-9_.-]{1,64}$", value) else None
 
 
-class BridgeServer(ThreadingHTTPServer):
+class BridgeServer(LocalServer):
     daemon_threads = True
     embedded = False            # True inside a terminal session (/browser), which has connectors of its own
     daemon: Any = None          # the daemon that hosts this bridge: panel chats are then its sessions

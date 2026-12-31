@@ -337,6 +337,7 @@ def test_the_web_app_reads_a_finished_command_in_one_turn_nobody_typed(workspace
     agent = make_agent(FakeProvider(scripted(
         ("Bash", {"command": "sleep 1; echo built", "description": "build", "run_in_background": True}),
         "Started.", "The build finished.")), workspace, mode="bypass")
+    threads = threading.active_count()                # earlier tests may have left some
     rt = Runtime("k", agent, workspace)
     rt.attach()
 
@@ -347,7 +348,7 @@ def test_the_web_app_reads_a_finished_command_in_one_turn_nobody_typed(workspace
         until(lambda: len(events("turn_end")) == 2 and not rt.busy, 20)
         assert [e["text"] for e in events("user")] == ["start the build"]
         assert sum(") finished after" in e["message"] for e in events("note")) == 1
-        assert threading.active_count() < 50
+        assert threading.active_count() < threads + 50
     finally:
         rt.close()
 
@@ -441,20 +442,22 @@ def test_stop_inside_adopt_queues_nothing_and_wakes_nobody(agent, monkeypatch) -
     assert not notices(agent) and not woken
 
 
-def test_a_command_that_keeps_restarting_stops_waking_the_lead(agent, monkeypatch) -> None:
+def test_a_command_that_keeps_restarting_stops_waking_the_lead(agent, monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(shell_notices, "MAX_AUTO_WAKES", 2)
     woken: list[int] = []
 
     def wake() -> None:
         woken.append(1)
         items = agent.message_queue.pop_turn()
-        agent.provider = FakeProvider(scripted(("Bash", {"command": "true", "description": "again",
-                                                         "run_in_background": True}), "Restarted."))
+        over = tmp_path / f"turn-{len(woken)}-is-over"       # a command that ends earlier is read in the turn itself
+        agent.provider = FakeProvider(scripted(("Bash", {"command": f"until [ -e {shlex.quote(str(over))} ]; do sleep 0.05; done",
+                                                         "description": "again", "run_in_background": True}), "Restarted."))
         agent._model_written_prompt = True
         agent.run_turn(queued_turn_text(agent, items))
+        over.touch()
     agent.on_agent_message = wake
     tool(agent, "Bash", command="true", run_in_background=True)
-    until(lambda: len(woken) == 2)
+    until(lambda: len(woken) == 2 and notices(agent))
     time.sleep(2.5)
     assert len(woken) == 2 and notices(agent), "the last one waits for the next turn"
     agent.provider = FakeProvider(scripted("ok"))

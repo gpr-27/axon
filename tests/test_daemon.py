@@ -56,6 +56,24 @@ def _attach(work: Path, resume: str = "") -> tuple[cl.Terminal, io.StringIO]:
     return term, out
 
 
+def test_opening_a_server_does_not_look_up_the_name_of_this_computer(tmp_path, monkeypatch):
+    """Python's own web server does. Where that takes half a minute, the daemon was given up before it was open."""
+    import socket
+
+    from axon.features.browser_bridge import BridgeServer
+    from axon.features.dashboard import DashServer
+    from axon.features.server import AxonServer
+    from axon.mcp.oauth import _CallbackServer
+    monkeypatch.setenv("AXON_HOME", str(tmp_path / "axon"))
+    asked = []
+    monkeypatch.setattr(socket, "getfqdn", lambda *a: asked.append(a) or "localhost")
+    for server in (DashServer(0, tmp_path), BridgeServer(("127.0.0.1", 0), "t"), AxonServer(("127.0.0.1", 0), "t")):
+        assert server.server_port == server.server_address[1]
+        server.server_close()
+    _CallbackServer(0).close()
+    assert asked == []
+
+
 def test_one_daemon_and_clients_share_a_turn(home):
     first = daemon.start(workspace=home, chrome=False)
     assert daemon.start(workspace=home, chrome=False).port == first.port

@@ -1853,7 +1853,7 @@ def _first_run_mode_notice(agent: Any) -> None:
     if fullscreen.active() is not None:
         lines.append((SLATE, "Click a step to open it, scroll with the wheel, drag to copy. /fullscreen off goes back to plain scrolling."))
     for colour, text in lines:
-        for row in textwrap.wrap(text, max(30, term_width() - 4), break_on_hyphens=False):
+        for row in textwrap.wrap(text, max(30, term_width() - 4), break_on_hyphens=False, break_long_words=False):
             print(f"  {colour}{row}{RST}")
     print()
     try:

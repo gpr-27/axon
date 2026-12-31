@@ -17,7 +17,7 @@ import shutil
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -165,7 +165,7 @@ def _human(n: int) -> str:
 
 
 def _iso(t: float) -> str:
-    return datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
+    return datetime.fromtimestamp(t, timezone.utc).astimezone().isoformat(timespec="seconds")     # by way of UTC: Windows refuses 0 otherwise
 
 
 def load_index(folder: Path) -> list[dict[str, Any]]:

@@ -47,7 +47,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -55,6 +55,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from axon.context.messages import split_notices
 from axon.features.dash_common import DashError
 from axon.features.server import is_loopback
+from axon.local_server import LocalServer
 from axon.untrusted import unwrap
 
 DEFAULT_PORT = 8787
@@ -1294,7 +1295,7 @@ class _TimedReader(io.RawIOBase):
                 self.sock.settimeout(self.timeout)         # the answer is written with the usual limit
 
 
-class DashServer(ThreadingHTTPServer):
+class DashServer(LocalServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 256            # the default of 5 reset most of 200 simultaneous connections (two tabs and a few streams are plenty, a burst is not)

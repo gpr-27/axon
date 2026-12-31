@@ -152,7 +152,7 @@ def collect(home: Path, ws: Path | None) -> dict[str, Any]:
     for rows in (everywhere, *(p["memories"] for p in found)):
         for i, r in enumerate(rows):
             rows[i] = {**r, "chat": _chat(home, str(r.get("chat") or ""), chats)} if r.get("chat") else {k: v for k, v in r.items() if k != "chat"}
-    agents = [{"agent": p.parent.name, "file": str(p.relative_to(home)), "changed": datetime.fromtimestamp(p.stat().st_mtime).date().isoformat()}
+    agents = [{"agent": p.parent.name, "file": p.relative_to(home).as_posix(), "changed": datetime.fromtimestamp(p.stat().st_mtime).date().isoformat()}
               for p in sorted((home / "agent-memory").glob("*/*.md"))]
     return {"about": "Everything Axon remembers. Axon writes this file; change a memory with /memory or in its own file.",
             "count": len(everywhere) + sum(len(p["memories"]) for p in found) + len(agents),
@@ -168,7 +168,7 @@ def _chat(home: Path, sid: Any, known: dict[str, dict[str, str]]) -> dict[str, s
         page = next((d / "README.md" for d in (home / "projects").glob("*/sessions/" + re.sub(r"([*?[])", r"[\1]", sid)) if (d / "README.md").is_file()), None)
         if page is not None:
             title = str(_read(page.with_name("chat.json")).get("title") or "")
-            known[sid] = {"id": sid, **({"title": title} if title else {}), "page": str(page.relative_to(home))}
+            known[sid] = {"id": sid, **({"title": title} if title else {}), "page": page.relative_to(home).as_posix()}
     return known[sid]
 
 

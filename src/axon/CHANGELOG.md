@@ -60,6 +60,7 @@
 - Terminal: an answer follows the width of the window while it is written, and frames that a narrow window cut are whole again in a wider one. With `mouse_click_expand` the mouse still selects in the prompt.
 - `/review`, `/security-review`, `/simplify`, `/diff`, `/commit` and `/pr` say so when the folder is not a git repository, instead of an error of git or a paid model call.
 - Memory: "do not push" said for now is no longer kept as a rule for good.
+- Starting: the web page, the phone page, the background service, Axon in Chrome and the sign-in of a connector no longer wait until the computer has looked up its own name. Where that is slow it took up to half a minute, and the background service gave up ("The daemon did not start").
 
 ## 0.35.2
 

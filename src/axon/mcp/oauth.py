@@ -23,7 +23,7 @@ import secrets
 import threading
 import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 import httpx
 
 from axon import notices
+from axon.local_server import LocalServer
 from axon.mcp.config import ServerSpec, normalize_url
 from axon.mcp.callback_page import failure_page, success_page
 from axon.mcp.state import login_command
@@ -207,7 +208,7 @@ class _CallbackServer:
                 pass
 
         try:
-            self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            self.server = LocalServer(("127.0.0.1", port), Handler)
         except OSError as e:
             raise OAuthError(f"cannot listen on callback port {port}: {e}") from e
         self.port = self.server.server_address[1]

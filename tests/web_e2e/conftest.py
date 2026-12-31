@@ -26,6 +26,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 @pytest.fixture(scope="session")
 def browser(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Browser]:
+    if why := why_unavailable():                 # the scenarios use this fixture too
+        pytest.skip(why)
     b = Browser(tmp_path_factory.mktemp("browser-profile"))
     yield b
     b.close()
