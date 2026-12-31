@@ -116,12 +116,11 @@ async function cxRegenerate(C, art, model) {
 }
 async function cxModelMenu(C, art, anchor) {
   let d; try { d = await api('/api/models?session=' + cxEnc(C)); } catch (e) { toast(e.message); return; }
-  const cur = d.current || (C.st && C.st.model) || ''; let names = [];
-  try { const pv = await api('/api/providers'); const act = (pv.providers || []).find(p => p.active); if (act && (act.models || []).length) names = act.models; } catch (e) { /* use the list below */ }
-  if (!names.length) names = (d.models || d.available || []).map(m => (typeof m === 'string' ? m : m.id || m.name)).filter(Boolean);
-  names = [...new Set(names.filter(m => m && m !== cur))].slice(0, 30);
+  const cur = d.current || (C.st && C.st.model) || '';
+  let names = (d.models || d.available || []).map(m => (typeof m === 'string' ? m : m.id || m.name)).filter(Boolean);
+  names = [...new Set(names.filter(m => m && m !== cur))];
   if (!names.length) { toast('No other model is set up. Add one in Settings > Providers.'); return; }
-  wbMenu(anchor, [{ head: 'Regenerate with (now: ' + cur + ')' }, ...names.map(m => ({ label: m, run: () => cxRegenerate(C, art, m) }))]);
+  wbMenu(anchor, [{ head: 'Regenerate with (now: ' + cur + ')' }, ...names.map(m => ({ label: m, run: () => cxRegenerate(C, art, m) }))], { cls: 'models' });
 }
 async function cxBookmark(C, art, btn) {
   try {

@@ -144,7 +144,7 @@ def switch_model(agent: Any, chosen: str, preset: Any = None, persist: bool = Tr
 def _curated(agent: Any) -> list[tuple[str, str, str]]:
     try:
         from axon.providers.catalog import get_curated_model_choices
-        return list(get_curated_model_choices(agent.settings.base_url))
+        return list(get_curated_model_choices(agent.settings.base_url, agent))
     except Exception:
         return []
 
@@ -156,11 +156,12 @@ def unknown_model_names(agent: Any, name: str) -> list[str] | None:
     custom model, a model family (claude-, gpt-, org/model, name:tag ...) nor an alias accounts for it. Local
     servers, custom endpoints and URLs Axon has no list for choose their own names, so anything goes there."""
     try:
-        from axon.providers.catalog import is_model_alias
+        from axon.providers.catalog import discover_models, is_model_alias
         from axon.providers.registry import active_preset, known_models, preset_for_model_switch
         active = active_preset(agent.settings)
         if active is None or active.category != "Popular Cloud" or not active.requires_key:
             return None
+        discover_models(active, agent)      # a model only the provider itself lists stays on this provider
         if is_model_alias(name) or preset_for_model_switch(name, agent.settings) is not None:
             return None
         import difflib
@@ -235,7 +236,9 @@ def handle_provider(agent: Any, arg: str = "") -> CommandResult:
         return CommandResult(handled=True, success=False)
     key = pp.find_key(preset)
     if key or not preset.requires_key:
-        return CommandResult(handled=True, success=pp.apply_provider(agent, preset, preset.default_model, key))
+        from axon.providers.catalog import default_among, discover_models
+        model = default_among(preset, discover_models(preset, agent))
+        return CommandResult(handled=True, success=pp.apply_provider(agent, preset, model, key))
     return CommandResult(handled=True, success=pp._configure_and_apply_preset(agent, preset))
 
 

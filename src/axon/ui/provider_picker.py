@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import SecretStr
 
 from axon import platform as plat
-from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, grouped_presets, is_provider_linked
+from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, grouped_presets, is_provider_linked, live_models
 from axon.ui.picker import SelectItem, Selector, pick
 from axon.ui.theme import BOLD, DARK_SLATE, GOLD, MINT, ROSE, RST, SLATE, WHITE, shorten_path
 
@@ -192,7 +192,7 @@ def apply_provider(agent: Agent, preset: ProviderPreset, model: str, api_key: st
     return True
 
 
-def choose_model_option(preset: ProviderPreset, option: str) -> str | None:
+def choose_model_option(preset: ProviderPreset, option: str, models: list[str] | None = None) -> str | None:
     """Resolve the special custom/random options into a concrete model name."""
     if option.startswith("✏️"):
         if not _stdin_is_tty():
@@ -203,7 +203,8 @@ def choose_model_option(preset: ProviderPreset, option: str) -> str | None:
             typed = ""
         return typed or None
     if option.startswith("🎲"):
-        avail = [m for m in preset.models if m]
+        from axon.providers.catalog import get_models_for_provider
+        avail = models or get_models_for_provider(preset)
         chosen = random.choice(avail) if avail else preset.default_model
         print(f"  {GOLD}🎲 Random model: {BOLD}{chosen}{RST}")
         return chosen
@@ -223,7 +224,7 @@ def _provider_items(agent: Agent) -> list[SelectItem]:
         badge = f"{MINT}✓{RST}" if linked else f"{DARK_SLATE}○{RST}"
         hint = ("active · " if active else ("linked · " if linked else "")) + p.description
         items.append(SelectItem(label=p.name, value=p, hint=hint, group=p.category, badge=badge,
-                                search=" ".join([p.id, p.category, *p.models])))
+                                search=" ".join([p.id, p.category, *(live_models(p) or p.models)])))
     return items
 
 
@@ -316,7 +317,7 @@ def _configure_and_apply_preset(agent: Agent, preset: ProviderPreset) -> bool:
         if not selection:
             print(f"\n  {SLATE}Connection cancelled.{RST}\n")
             return False
-        model = choose_model_option(preset, selection)
+        model = choose_model_option(preset, selection, models)
         if not model:       # the custom-model prompt was cancelled (or there is no terminal to type in)
             print(f"\n  {SLATE}Connection cancelled.{RST}\n")
             return False
@@ -346,6 +347,8 @@ def _models_for(preset: ProviderPreset, api_key: str | None) -> list[str] | None
             models = list(fetch_local_ollama_models(preset.base_url))
         except Exception:
             models = []
+        if models:
+            return models
     elif api_key or not preset.requires_key:
         from axon.providers.catalog import fetch_provider_models
         print(f"  {SLATE}Loading the models this key can use…{RST}", end="", flush=True)
@@ -358,10 +361,7 @@ def _models_for(preset: ProviderPreset, api_key: str | None) -> list[str] | None
         if live:
             print(f"  {MINT}✓ {len(live)} chat model{'s' if len(live) != 1 else ''} available{RST}")
             return live
-    for m in preset.models:
-        if m not in models:
-            models.append(m)
-    return models
+    return list(preset.models)
 
 
 def _verify(preset: ProviderPreset, key: str, model: str) -> tuple[bool, str]:

@@ -15,8 +15,10 @@ def advisor_models(agent: Any) -> list[str]:
     """Every model of every linked provider (the advisor may belong to another provider than the main model)."""
     out: list[str] = []
     try:
-        from axon.providers.catalog import get_linked_providers, get_models_for_provider
-        for p in get_linked_providers(agent):
+        from axon.providers.catalog import get_linked_providers, get_models_for_provider, prefetch_models
+        linked = get_linked_providers(agent)
+        prefetch_models(linked, agent)
+        for p in linked:
             out += [m for m in get_models_for_provider(p, agent) if m not in out]
     except Exception:
         pass

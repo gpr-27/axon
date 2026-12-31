@@ -84,17 +84,21 @@ def looks_like_auth_failure(text: str) -> bool:
 
 
 def providers_view(srv: "DashServer") -> dict[str, Any]:
-    from axon.providers.catalog import PROVIDER_PRESETS, endpoint_notice, is_provider_linked
+    from axon.providers.catalog import PROVIDER_PRESETS, default_among, endpoint_notice, is_provider_linked, live_models, offered_models, prefetch_models
     cur = current_choice(srv)
+    connected = set()
+    for p in PROVIDER_PRESETS:
+        with contextlib.suppress(Exception):
+            if is_provider_linked(p):
+                connected.add(p.id)
+    prefetch_models([p for p in PROVIDER_PRESETS if p.id in connected])
     rows = []
     for p in PROVIDER_PRESETS:
         has, src = _key_source(p)
-        try:
-            linked = is_provider_linked(p)
-        except Exception:
-            linked = False
+        linked = p.id in connected
+        live = live_models(p)
         rows.append({"id": p.id, "name": p.name, "description": p.description, "category": p.category, "base_url": p.base_url,
-                     "default_model": p.default_model, "models": list(p.models)[:60], "env_var": p.env_var or "", "requires_key": p.requires_key,
+                     "default_model": default_among(p, live), "models": offered_models(p, live)[:400], "env_var": p.env_var or "", "requires_key": p.requires_key,
                      "key_set": has, "key_source": src, "linked": linked, "docs_url": p.docs_url, "notice": endpoint_notice(p),
                      "active": bool(cur["preset"] == p.id), "api_format": p.api_format})
     return {"providers": rows, "current": cur, "custom_notice": endpoint_notice(None, cur["base_url"])}
@@ -185,7 +189,7 @@ def _probe_local(base_url: str, key: str) -> tuple[bool, str]:
 
 
 def list_models(preset_id: str, base_url: str) -> dict[str, Any]:
-    from axon.providers.catalog import fetch_provider_models, find_api_key, get_models_for_provider
+    from axon.providers.catalog import default_among, fetch_provider_models, find_api_key, get_models_for_provider
     p = _preset(preset_id)
     k = (find_api_key(list(p.env_vars)) or "") if (not base_url or _same_host(base_url, p.base_url)) else ""
     live, status = (None, None)
@@ -195,7 +199,7 @@ def list_models(preset_id: str, base_url: str) -> dict[str, Any]:
         except Exception:
             live, status = None, None
     models = list(live) if live else get_models_for_provider(p)
-    return {"models": models[:400], "live": bool(live), "status": status, "default": p.default_model}
+    return {"models": models[:400], "live": bool(live), "status": status, "default": default_among(p, live)}
 
 
 def current_models(srv: "DashServer", rt: Any = None) -> dict[str, Any]:
@@ -275,7 +279,6 @@ def apply_choice(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
         if base:
             import dataclasses
             preset = dataclasses.replace(preset, base_url=base.rstrip("/"))
-        model = model or preset.default_model
     if key:
         from axon.providers.catalog import save_api_key
         try:
@@ -284,6 +287,9 @@ def apply_choice(srv: "DashServer", body: dict[str, Any]) -> dict[str, Any]:
             raise DashError(str(e), 400) from None
         _mask_everywhere(key)
     effective_key = key or (_saved_key(preset) if (pid == "custom" or not base or _same_host(base, _preset(pid).base_url)) else None)
+    if pid != "custom" and model in ("", preset.default_model):
+        from axon.providers.catalog import default_among, fetch_provider_models
+        model = default_among(preset, fetch_provider_models(preset, effective_key or "", timeout=4.0)[0])
     applied = 0
     out = io.StringIO()
     with srv.lock:

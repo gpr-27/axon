@@ -769,7 +769,7 @@ SECRET_FORMATS = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
     r"|\b(?:sk-[A-Za-z0-9_\-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9+/=]{16,}|npm_[A-Za-z0-9]{30,}"
     r"|ya29\.[A-Za-z0-9_\-]{20,}|pypi-[A-Za-z0-9_\-]{16,}|xapp-[A-Za-z0-9\-]{10,}|xox[abeprs]-[A-Za-z0-9\-]{10,}|gsk_[A-Za-z0-9]{20,}"
-    r"|AIza[0-9A-Za-z_\-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,}"
+    r"|AIza[0-9A-Za-z_\-]{30,}|AQ\.[0-9A-Za-z_\-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,}"
     r"|AKIA[0-9A-Z]{16}\b|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})")
 _KEY_NAME = r"(?:api|access|private|secret|signing)[_-]?key|secret|token|passwo?r?d|passphrase|credential|authorization|cookie"
 _KEY_FIELD = re.compile(rf"(?i)(?:{_KEY_NAME}|[_-]key$|^key$|^auth$)")

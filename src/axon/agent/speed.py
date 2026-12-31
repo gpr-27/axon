@@ -145,9 +145,10 @@ def fast_model_for(agent: Any, *, ask: bool = False) -> str | None:
         return small
     models: list[str] = []
     try:
-        from axon.providers.catalog import get_models_for_provider, get_preset_by_id
+        from axon.providers.catalog import discover_models, get_models_for_provider, get_preset_by_id
         preset = get_preset_by_id(pid) if pid else None
         if preset is not None:
+            discover_models(preset, agent)
             models = [m for m in get_models_for_provider(preset, agent) if m != cur]
     except Exception:
         models = []

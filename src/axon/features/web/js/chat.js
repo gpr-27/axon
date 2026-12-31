@@ -436,10 +436,10 @@ function modelPicker(C) {
   sel.dataset.cur = cur;
   sel.append(h('option', { value: cur }, cur || 'model...'));
   // Only the provider in use is listed; every other provider sits behind one link, so the list stays short.
-  Promise.all([api('/api/models?session=' + encodeURIComponent(C.sid)), api('/api/providers').catch(() => null)]).then(([d, pv]) => {
+  api('/api/models?session=' + encodeURIComponent(C.sid)).then(d => {
     const cm = d.current || cur; sel.dataset.cur = cm;
     const opt = (m) => h('option', { value: m, selected: m === cm }, m);
-    const active = pv && (pv.providers || []).find(p => p.active);
+    const active = (d.groups || []).find(g => g.active);
     const names = active && (active.models || []).length ? [...new Set([cm, ...active.models].filter(Boolean))] : [cm].filter(Boolean);
     const kids = [];
     if (active && names.length) kids.push(h('optgroup', { label: active.name }, ...names.map(opt))); else kids.push(...names.map(opt));
@@ -1221,6 +1221,8 @@ function buildComposer(C) {
   const checkReady = async () => {
     try {
       const r = await api('/api/provider/ready?session=' + encodeURIComponent(C.sid)); banner.hidden = r.ready;
+      // a new chat has no state of its own: its footer follows the model chosen in Settings
+      if (!C.st && r.current && r.current.model) { for (const o of [state.info, UI.status]) if (o) o.model = r.current.model; wbFooterDraw(C); }
       if (!r.ready) banner.replaceChildren(h('b', null, 'Chat is not set up yet. '), r.reason + ' ', h('a', { class: 'btn primary', href: '#/settings/providers' }, 'Open Providers'));
     } catch (e) { /* the status pill shows connection problems */ }
   };

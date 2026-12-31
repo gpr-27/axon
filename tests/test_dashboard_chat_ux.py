@@ -128,7 +128,8 @@ const a = effortWord('quantum'); state.trace = 'detailed'; console.log(a + '|' +
 
 def test_model_picker_lists_current_provider_first_and_links_to_providers():
     pick = _fn("modelPicker")
-    assert "/api/providers" in pick and "active.models" in pick
+    assert "/api/models" in pick and "active.models" in pick
+    assert "/api/providers" not in pick, "the provider's own list, not the built-in one"
     assert "Set up another provider..." in pick and "#/settings/providers" in pick
     assert "for (const p of pv.providers)" not in pick, "only the provider in use is listed; the others sit behind the link"
 

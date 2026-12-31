@@ -1701,21 +1701,27 @@ class BridgeServer(ThreadingHTTPServer):
                 pass
             active = catalog.find_preset_by_url(default_base) if default_base else None
             default_provider = active.id if active else ""
+            linked_ids = set()
             for p in list(catalog.PROVIDER_PRESETS):
                 try:
-                    linked = bool(catalog.is_provider_linked(p))
+                    if catalog.is_provider_linked(p):
+                        linked_ids.add(p.id)
                 except Exception:
-                    linked = False
+                    pass
+            catalog.prefetch_models([p for p in catalog.PROVIDER_PRESETS if p.id in linked_ids])
+            for p in list(catalog.PROVIDER_PRESETS):
+                linked = p.id in linked_ids
                 try:
                     models = list(catalog.get_models_for_provider(p)) if linked else list(p.models or [])
                 except Exception:
                     models = list(p.models or [])
-                if p.default_model and p.default_model not in models:
-                    models.insert(0, p.default_model)
+                default = catalog.default_among(p, catalog.live_models(p))
+                if default and default not in models:
+                    models.insert(0, default)
                 providers.append({"id": p.id, "name": p.name.split(" (")[0] if "(" in p.name else p.name,
                                   "category": str(p.category), "linked": linked,
                                   "custom": bool(endpoints.is_custom(p)), "models": models,
-                                  "default_model": p.default_model or (models[0] if models else "")})
+                                  "default_model": default or (models[0] if models else "")})
         except Exception:
             providers = []
         providers.sort(key=lambda x: (not x["linked"], not x["custom"], x["name"].lower()))

@@ -72,7 +72,10 @@ def fetch_local_lmstudio_models(base_url: str = "http://localhost:1234/v1", time
 
 # Model ids a provider lists that are not chat models (speech, TTS, safety classifiers, embeddings, images).
 _NON_CHAT_MARKERS = ("whisper", "tts", "orpheus", "prompt-guard", "safeguard", "embed", "moderation", "transcribe",
-                     "dall-e", "image", "audio", "rerank", "distil-whisper", "veo", "imagen", "sora", "video")
+                     "dall-e", "image", "audio", "rerank", "distil-whisper", "veo", "imagen", "sora", "video",
+                     # Google and OpenAI list these too, but they do not answer on the chat endpoint
+                     "aqa", "-live", "lyria", "nano-banana", "genie", "deep-research", "antigravity", "gemini-decision",
+                     "robotics", "gemini-omni", "computer-use", "realtime", "babbage", "davinci")
 
 
 def is_chat_model_id(model_id: str) -> bool:
@@ -182,11 +185,12 @@ PROVIDER_PRESETS: list[ProviderPreset] = [
     ProviderPreset(
         id="gemini",
         name="Google Gemini",
-        description="Google AI Studio Gemini 2.5 Pro / Flash (OpenAI-compatible endpoint)",
+        description="Google AI Studio Gemini Pro / Flash (OpenAI-compatible endpoint)",
         category="Popular Cloud",
         base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-        default_model="gemini-2.5-flash",
-        models=["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
+        # Google's own names for its newest models: numbered ones stay listed after Google closes them to new keys.
+        default_model="gemini-flash-latest",
+        models=["gemini-flash-latest", "gemini-pro-latest", "gemini-flash-lite-latest"],
         env_vars=("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         strict_messages=True,
         docs_url="https://ai.google.dev/gemini-api/docs/openai",
@@ -588,7 +592,32 @@ def get_linked_providers(agent: Any = None) -> list[ProviderPreset]:
 
 
 _LIVE_TTL = 600.0
-_live_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
+_LIVE_RETRY = 60.0      # after a failed read, so an offline computer does not wait at every list
+# (provider, url) -> (fresh until, models, the key they were read with)
+_live_cache: dict[tuple[str, str], tuple[float, list[str], str]] = {}
+
+
+def live_models(preset: "ProviderPreset") -> list[str]:
+    """The provider's own list as last read by ``discover_models``; [] when it was not read. No network."""
+    hit = _live_cache.get((preset.id, effective_base_url(preset)))
+    return list(hit[1]) if hit else []
+
+
+def offered_models(preset: "ProviderPreset", live: list[str] | None) -> list[str]:
+    """What to offer: the provider's own list, or the built-in one when it could not be read. The models you set for
+    your own endpoint always stay."""
+    from axon.providers.endpoints import is_custom
+    if live and not is_custom(preset):
+        return list(live)
+    return list(dict.fromkeys([*preset.models, *(live or [])]))
+
+
+def default_among(preset: "ProviderPreset", live: list[str] | None) -> str:
+    """The provider's default model, or the first one it lists when it no longer has that default."""
+    from axon.providers.endpoints import is_custom
+    if not live or preset.default_model in live or (preset.default_model and is_custom(preset)):
+        return preset.default_model
+    return live[0]
 
 
 def _preset_key(preset: "ProviderPreset", agent: Any = None) -> str:
@@ -613,17 +642,18 @@ def discover_models(preset: "ProviderPreset", agent: Any = None, *, force: bool 
         return []   # local servers are queried live on every listing already
     url = effective_base_url(preset)
     ck = (preset.id, url)
-    hit = _live_cache.get(ck)
-    if hit and not force and time.monotonic() - hit[0] < _LIVE_TTL:
-        return list(hit[1])
     key = _preset_key(preset, agent)
     if preset.requires_key and not key:
         return []
+    hit = _live_cache.get(ck)
+    if hit and hit[2] != key:
+        hit = None          # another key may use other models
+    if hit and not force and time.monotonic() < hit[0]:
+        return list(hit[1])
     live, _status = fetch_provider_models(preset, key, url, timeout=timeout)
-    if live:
-        _live_cache[ck] = (time.monotonic(), list(live))
-        return list(live)
-    return list(hit[1]) if hit else []
+    found = list(live or (hit[1] if hit else []))
+    _live_cache[ck] = (time.monotonic() + (_LIVE_TTL if live else _LIVE_RETRY), found, key)
+    return list(found)
 
 
 def prefetch_models(presets: list["ProviderPreset"], agent: Any = None, wait: float = 3.0) -> None:
@@ -640,8 +670,8 @@ def prefetch_models(presets: list["ProviderPreset"], agent: Any = None, wait: fl
 
 
 def get_models_for_provider(preset: ProviderPreset, agent: Any = None) -> list[str]:
-    """Models for one provider: live local models, user-saved custom models, the preset's curated list, then
-    any other models the provider has listed (cached by ``discover_models``). Models the user deleted are left out."""
+    """Models for one provider: installed local models, the ones the user saved, then the provider's own list (read by
+    ``discover_models``), or the built-in list when there is none. Models the user deleted are left out."""
     models: list[str] = []
     seen: set[str] = set()
 
@@ -656,6 +686,7 @@ def get_models_for_provider(preset: ProviderPreset, agent: Any = None) -> list[s
     elif preset.id == "lmstudio":
         for m in fetch_local_lmstudio_models(preset.base_url):
             add(m)
+    installed = bool(models)
 
     for cm in _load_custom_models():
         if isinstance(cm, dict) and cm.get("provider") == preset.id:
@@ -663,10 +694,7 @@ def get_models_for_provider(preset: ProviderPreset, agent: Any = None) -> list[s
         elif isinstance(cm, str) and preset.id == "agentrouter":
             add(cm.strip())
 
-    for m in preset.models:
-        add(m)
-    cached = _live_cache.get((preset.id, effective_base_url(preset)))
-    for m in (cached[1] if cached else []):
+    for m in ([] if installed else offered_models(preset, live_models(preset))):
         add(m)
     try:
         from axon.providers.endpoints import hidden_models
@@ -676,7 +704,7 @@ def get_models_for_provider(preset: ProviderPreset, agent: Any = None) -> list[s
     return [m for m in models if m not in hidden]
 
 
-def get_curated_model_choices(active_base_url: str = "") -> list[tuple[str, str, str]]:
+def get_curated_model_choices(active_base_url: str = "", agent: Any = None) -> list[tuple[str, str, str]]:
     """(model_id, provider_label, display) across linked providers, active provider first."""
     active_preset = find_preset_by_url(active_base_url) if active_base_url else None
     custom_prov_ids = {
@@ -693,6 +721,7 @@ def get_curated_model_choices(active_base_url: str = "") -> list[tuple[str, str,
         linked_presets.remove(active_preset)
         linked_presets.insert(0, active_preset)
 
+    prefetch_models(linked_presets, agent)
     choices: list[tuple[str, str, str]] = []
     seen_models: set[str] = set()
     for p in linked_presets:

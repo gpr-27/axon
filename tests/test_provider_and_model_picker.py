@@ -74,7 +74,7 @@ def test_get_models_for_provider_separates_models_cleanly():
     gemini = get_preset_by_id("gemini")
     assert gemini is not None
     gemini_models = get_models_for_provider(gemini)
-    assert "gemini-2.0-flash" in gemini_models
+    assert "gemini-flash-latest" in gemini_models
     assert "deepseek-v4-flash" not in gemini_models
 
 

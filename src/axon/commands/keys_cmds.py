@@ -335,6 +335,12 @@ def _save(agent: Any, ws: Path, preset: Any, var: str, key: str, scope: str, tes
              f"Use --project to replace that one, or /keys remove {var} --project.")
     if refresh_agent_key(agent, ws):
         print(f"  {MINT}✓ This session now uses the new key.{RST}\n")
+    if preset is not None and tested is not None and tested.ok:
+        from axon.providers.catalog import discover_models
+        found = discover_models(preset, agent)
+        if found:
+            print(f"  {MINT}✓ Loaded {len(found)} model{'s' if len(found) != 1 else ''} from {preset.name}{RST}"
+                  f"{SLATE}{typed_only(' · /model to choose one')}{RST}\n")
     return 0
 
 

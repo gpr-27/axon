@@ -1261,7 +1261,16 @@ def _resolve_api_key(settings: Settings, interactive: bool = True) -> Settings:
     if not _stdin_is_tty():
         raise ConfigError(missing_key_message(settings))
     entered = _prompt_for_key(settings)
-    return settings.model_copy(update={"api_key": SecretStr(entered)})
+    settings = settings.model_copy(update={"api_key": SecretStr(entered)})
+    from axon.providers.catalog import default_among, discover_models, find_preset_by_url
+    preset = find_preset_by_url(settings.base_url)
+    if preset is not None and settings.model == preset.default_model:
+        model = default_among(preset, discover_models(preset))
+        if model != settings.model:     # the provider retired the built-in default
+            from axon.ui.provider_picker import save_provider_choice
+            save_provider_choice(preset, model)
+            settings = settings.model_copy(update={"model": model})
+    return settings
 
 
 def _stdin_is_tty() -> bool:

@@ -20,6 +20,7 @@ from axon.providers.catalog import (
     find_preset_by_url,
     find_preset_for_model,
     get_preset_by_id,
+    live_models,
     is_model_alias,
     resolve_model_alias,
     split_context_suffix,
@@ -76,6 +77,7 @@ MODEL_CONTEXT_LIMITS: dict[str, int] = {
     "o3": 200_000,
     "o4-mini": 200_000,
     # Google
+    "gemini": 1_048_576,
     "gemini-2.5": 1_048_576,
     "gemini-2.0": 1_048_576,
     "gemini-1.5-pro": 2_097_152,
@@ -132,6 +134,7 @@ MODEL_MAX_OUTPUT: dict[str, int] = {
     "o1": 100_000,
     "o3": 100_000,
     "o4-mini": 100_000,
+    "gemini": 65_536,
     "gemini-2.5": 65_536,
     "gemini-2.0": 8_192,
     "gemini-1.5": 8_192,
@@ -391,7 +394,7 @@ def preset_for_model_switch(model: str, settings: Any) -> ProviderPreset | None:
     prefixed, _rest = split_provider_prefix(model)
     if prefixed is not None and (active is None or prefixed.id != active.id):
         return find_preset_for_model(model)
-    if active is not None and model in active.models:
+    if active is not None and (model in active.models or model in live_models(active)):
         return active
     saved = find_custom_model_preset(model)
     if saved is not None:

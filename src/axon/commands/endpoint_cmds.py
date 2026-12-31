@@ -280,7 +280,8 @@ def models_cmd(agent: Any, token: str, action: str = "", names: Sequence[str] = 
 
 
 def show_models(preset: Any) -> int:
-    from axon.providers.catalog import get_models_for_provider
+    from axon.providers.catalog import discover_models, get_models_for_provider
+    discover_models(preset)
     models = get_models_for_provider(preset)
     saved = set(ep.saved_models(preset.id))
     header(f"{preset.name} models", f"{len(models)} offered by /model")

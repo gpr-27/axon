@@ -13,7 +13,7 @@ except ImportError:  # pragma: no cover
     import httpx2 as httpx  # type: ignore[no-redef]
 
 from axon.providers import net
-from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, get_preset_by_id
+from axon.providers.catalog import PROVIDER_PRESETS, ProviderPreset, default_among, fetch_provider_models, get_preset_by_id
 from axon.providers.transport import (
     anthropic_messages_url,
     azure_chat_url,
@@ -84,6 +84,11 @@ def verify_api_key(
         return False, "API key is empty or a placeholder"
 
     test_model = model or (preset.default_model if preset else "deepseek-v4-flash")
+    live = None
+    if preset is not None and test_model == preset.default_model:
+        # Nobody chose this model: when the provider has retired it, a good key must not look like a bad one.
+        live, _status = fetch_provider_models(preset, clean_key, active_url, timeout=timeout)
+        test_model = default_among(preset, live)
     endpoint, headers, payload = build_ping_request(preset, clean_key, active_url, test_model)
     # A server error says nothing about the key; AgentRouter in particular answers valid requests with an
     # intermittent 500, so retry those a few times before reporting (never as "bad key").
@@ -102,6 +107,8 @@ def verify_api_key(
         return True, "OK"
     if resp.status_code == 429:
         return True, "OK (the key was accepted; the provider is rate limiting right now)"
+    if resp.status_code == 404 and live:      # it read the list, so the address is right; a listed model can be closed to new keys
+        return True, f"OK (the key was accepted, but it cannot use {test_model}; choose another model)"
     try:
         msg = extract_error_detail(resp.json())
     except Exception:

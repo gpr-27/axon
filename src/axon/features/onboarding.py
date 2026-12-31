@@ -621,19 +621,25 @@ def _wizard(args: argparse.Namespace, io: SetupIO, verify_fn: Callable[..., tupl
             verified = True
             _ok(f"{preset.name} needs no API key")
 
-    # 4. model
+    # 4. model: the provider's own list for this key, the built-in one when it has none or does not answer
+    installed = local.get(preset.id) or []
+    live = None
+    if not args.model and not installed and (key or not preset.requires_key) and (interactive or not args.skip_verify):
+        from axon.providers.catalog import default_among, fetch_provider_models, offered_models
+        if interactive:
+            _say(f"  {SLATE}Loading the models this key can use ...{RST}")
+        live, _status = fetch_provider_models(preset, key, base_url)
+    default_model = default_among(preset, live) if live else preset.default_model
     if args.model:
         model = args.model
     elif not interactive:
-        model = (local.get(preset.id) or [preset.default_model])[0]
+        model = (installed or [default_model])[0]
     else:
         _heading(4, total, "Default model")
-        installed = local.get(preset.id) or []
-        names: list[str] = []
-        for m in [*installed, preset.default_model, *preset.models]:
-            if m and m not in names:
-                names.append(m)
-        choices = [Choice(m, m, hint=("installed" if m in installed else ("default" if m == preset.default_model else ""))) for m in names]
+        if live:
+            _ok(f"{len(live)} model{'s' if len(live) != 1 else ''} available from {preset.name}")
+        names = [m for m in dict.fromkeys(installed or [default_model, *(offered_models(preset, live) if live else preset.models)]) if m]
+        choices = [Choice(m, m, hint=("installed" if m in installed else ("default" if m == default_model else ""))) for m in names]
         choices.append(Choice("Other (type a model id)", "__custom__"))
         picked = io.choose("Model", choices, 0)
         model = io.ask("Model id") if picked == "__custom__" else str(picked)

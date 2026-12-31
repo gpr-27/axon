@@ -164,6 +164,7 @@ def _fallback_model_picker(agent: Agent) -> bool:
     if chosen == connect:
         return run_provider_picker(agent)
     preset = linked[options.index(chosen)]
+    discover_models(preset, agent)
     m_options = list(get_models_for_provider(preset, agent)) + [CUSTOM_MODEL_OPTION, RANDOM_MODEL_OPTION]
     model = pick(m_options, title=f"Select Model for {preset.name}",
                  current=agent.settings.model if agent.settings.model in m_options else None)

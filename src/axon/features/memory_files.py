@@ -103,7 +103,7 @@ def one_line(text: str, limit: int = 0) -> str:
 _SECRET_LABELS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"), "private key"),
     (re.compile(r"\bsk-(?:ant-|proj-|or-v1-|live-|test-)?[A-Za-z0-9_\-]{16,}"), "API key (sk-…)"),
-    (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), "Google API key"),
+    (re.compile(r"\b(?:AIza|AQ\.)[0-9A-Za-z_\-]{30,}"), "Google API key"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}|\bglpat-[A-Za-z0-9_\-]{20,}"), "git host token"),
     (re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}"), "Slack token"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AWS access key"),

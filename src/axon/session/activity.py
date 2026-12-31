@@ -86,7 +86,7 @@ REDACTED = "[REDACTED]"
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"), REDACTED),
     (re.compile(r"\bsk-(?:ant-|proj-|or-v1-|live-|test-)?[A-Za-z0-9_\-]{16,}"), REDACTED),
-    (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), REDACTED),
+    (re.compile(r"\b(?:AIza|AQ\.)[0-9A-Za-z_\-]{30,}"), REDACTED),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}"), REDACTED),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{30,}"), REDACTED),
     (re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}"), REDACTED),
