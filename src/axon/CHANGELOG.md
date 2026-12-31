@@ -44,6 +44,7 @@
 - Web page: "Model and keys" lists the providers that are ready first, and can remove a saved key or a provider you added. Usage has a Today view, the vault a Delete button.
 - Web page and phone: a stopped or refused step says that it did not run, your own approval reads "Approved by you", the model menu and side panels say when they are loading, a new name of a chat shows in the list at once, and declining "Runs without asking" goes on to "Asks first".
 - Phone: a key can no longer be saved from a phone, and what only the computer may change says so. The `/phone` menu shows all three ways to connect.
+- Fixed: after Axon changed a file of a local page and opened it again in Chrome, Chrome could show its saved copy from before the change. It is loaded fresh now, with its scripts and styles; "Reload" in the web page's preview loads the page fresh too.
 - Fixed: after you deleted the chat you were in, its text was still sent to the model with your next message.
 - Terminal: menus line up and no longer cut their text in the middle of a word, a filter starts on the entry with that name, and Esc just closes a menu. In setup a mistyped address is asked again, and "Get a key" opens the page where keys are made.
 - Terminal: an answer follows the width of the window while it is written, and frames that a narrow window cut are whole again in a wider one. With `mouse_click_expand` the mouse still selects in the prompt.

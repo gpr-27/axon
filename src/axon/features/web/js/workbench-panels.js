@@ -225,7 +225,9 @@ function wbBrowser(P) {
   const input = h('input', { type: 'text', class: 'br-url', placeholder: 'localhost:3000', 'aria-label': 'Address', spellcheck: 'false', autocomplete: 'off' });
   const msg = h('div', { class: 'br-msg' }); const chips = h('div', { class: 'br-ports' });
   const stage = h('div', { class: 'br-stage' }, h('div', { class: 'wt-empty' }, h('strong', null, 'Preview a local app'), h('p', { class: 'muted' }, 'Type the address of a dev server running on this computer (localhost or 127.0.0.1 with a port). Any that Axon finds are listed above. It opens in a sandboxed frame.')));
-  const reload = h('button', { class: 'wpb', type: 'button', title: 'Reload', 'aria-label': 'Reload', onclick: () => { if (BR.frame) { BR.frame.src = 'about:blank'; setTimeout(() => { BR.frame.src = BR.url; }, 30); } } }, wbIco('reload'));
+  const reload = h('button', { class: 'wpb', type: 'button', title: 'Reload', 'aria-label': 'Reload', onclick: () => {
+    if (!BR.frame) return; const u = new URL(BR.url); u.searchParams.set('reload', Date.now());      // the same address could come from the browser's cache, which keeps the page as it was before a change
+    BR.frame.src = u.href; } }, wbIco('reload'));
   const ext = h('button', { class: 'wpb', type: 'button', title: 'Open in a new tab', 'aria-label': 'Open in a new tab', onclick: () => { if (BR.url) window.open(BR.url, '_blank', 'noopener,noreferrer'); } }, wbIco('external'));
   P.body.append(h('div', { class: 'br-bar' }, h('form', { class: 'br-form', onsubmit: (e) => { e.preventDefault(); go(input.value); } }, input), reload, ext), chips, msg, stage);
   const go = (raw) => {

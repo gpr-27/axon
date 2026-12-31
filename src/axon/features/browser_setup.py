@@ -6,7 +6,6 @@ in the store (STORE_ID), the store page opens instead, and one click is left."""
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import plistlib
 import shutil
@@ -128,22 +127,15 @@ def refresh() -> None:
         pass                     # the panel says which version runs
 
 
-def report_file() -> Path:
-    return storage.state_path("browser_extension.json")
-
-
 def report(version: Any) -> None:
     """The extension is there: it says so through the launcher when it is added or updated."""
     if isinstance(version, str) and 0 < len(version) <= 20 and version.replace(".", "").isdigit():
-        bb._write_private(report_file(), json.dumps({"version": version, "seen": int(time.time())}))
+        storage.write_state("browser_extension", {"version": version, "seen": int(time.time())})
 
 
 def last_report() -> dict[str, Any]:
-    try:
-        got = json.loads(report_file().read_text(encoding="utf-8"))
-        return got if isinstance(got, dict) and isinstance(got.get("seen"), (int, float)) else {}
-    except (OSError, ValueError):
-        return {}
+    got = storage.read_state("browser_extension")
+    return got if isinstance(got, dict) and isinstance(got.get("seen"), (int, float)) else {}
 
 
 def prepare(b: Browser) -> str:

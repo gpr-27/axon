@@ -5,9 +5,12 @@ search looked only at that cut list, and each click waited for the advertisement
 """
 from __future__ import annotations
 
+import os
 import socket
 import threading
 import time
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import browser_harness as bh
 import pytest
@@ -442,3 +445,32 @@ def test_a_model_that_says_nothing_after_a_click_leaves_a_plain_sentence(world, 
     panel.send("open HTML Images")
     bh.wait_for(lambda: "Clicked “HTML Images”." in panel.steps(), 40, "the sentence")
     assert "no response" not in panel.steps() and world.site.count("/html_images") == 1
+
+
+def test_a_page_of_this_computer_is_shown_as_its_files_are_now(world, tmp_path, monkeypatch):
+    """Chrome shows its saved copy of a file that is days old without asking the server: Axon fixed a page and then saw the old one."""
+    monkeypatch.setattr(SimpleHTTPRequestHandler, "log_message", lambda *a: None)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(tmp_path)))
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    origin = f"http://127.0.0.1:{srv.server_port}"
+    world.ext("chrome.storage.local.set({siteLevels: {'%s': 'full', '%s': 'full'}}).then(() => 1)" % (origin, world.site.origin()))
+    panel = world.panel(world.tab("/"))
+
+    def put(heading: str, script: str) -> None:
+        for name, text in (("index.html", f"<!doctype html><title>App</title><h1>{heading}</h1><p id=p></p><script src=app.js></script>"), ("app.js", f"p.textContent = '{script}'")):
+            (tmp_path / name).write_text(text, encoding="utf-8")
+            os.utime(tmp_path / name, (time.time() - 864000,) * 2)
+
+    def look(address: str) -> str:
+        assert world.call("navigate", {"url": f"{origin}/{address}"}, panel).done().ok
+        return world.call("read", {"mode": "text"}, panel).done().ok
+
+    try:
+        for heading, script, address in (("Red", "one", "index.html"), ("Blue", "one", "index.html"), ("Blue", "two", "index.html"),      # the page, then only its script
+                                         ("Blue", "two", "index.html#end"), ("Green", "three", "index.html#end")):                       # the address that is open, with a #
+            put(heading, script)
+            seen = look(address)
+            assert heading in seen and script in seen, (heading, script, address, seen)
+    finally:
+        srv.shutdown()
+        srv.server_close()

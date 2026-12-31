@@ -198,7 +198,7 @@ def test_s28_c_write_run_look_fix_and_look_again(world, axon_env, fake_llm):
     try:
         term.expect("Ask anything|›|>", 60)
         term.sendline(f"/browser {bridge_port}")
-        term.expect("Axon in Chrome (is|bridge|started|listening)|NativeMessaging|side panel|bridge", 60)
+        term.expect("Axon in Chrome is running at", 60)
         time.sleep(1)
         token_files = wait_for(lambda: list(axon_env.axon_home.rglob("*token*")), 20, "the bridge token")
         token = token_files[0].read_text().strip()

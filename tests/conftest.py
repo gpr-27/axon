@@ -35,9 +35,11 @@ from axon.session.ledger import Ledger
 
 @pytest.fixture(autouse=True)
 def fresh_process_switches(monkeypatch: pytest.MonkeyPatch) -> None:
-    """What one test switches on for the whole process must not reach the next: the browser tools, `axon -p`."""
+    """What one test switches on for the whole process must not reach the next: the browser tools, `axon -p`, "run from a shell"."""
     from axon.features import browser_bridge
+    from axon.mcp import state
     from axon.ui import render
+    monkeypatch.setattr(state, "_session", {"interactive": None})
     monkeypatch.setattr(browser_bridge, "TOOLS", [])
     monkeypatch.setattr(render, "ONE_SHOT", False)
 

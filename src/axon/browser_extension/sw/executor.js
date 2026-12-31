@@ -613,6 +613,15 @@ async function waitComplete(tabId, ctx, timeout = 30000) {
   return t;
 }
 
+// Did Chrome show a copy it had saved? `files`: also its scripts and styles (one with a ? in its address has a version of its own).
+async function fromCache(tabId, origin, files) {
+  const main = (await listFrames(tabId))[0];
+  if (!main || main.origin !== origin) return false;
+  const r = await chrome.scripting.executeScript({ target: target(tabId, main), injectImmediately: true, args: [files], func: (files) => performance.getEntries().some((e) =>
+    (e.entryType === 'navigation' || (files && e.entryType === 'resource' && e.name.startsWith(location.origin + '/') && !e.name.includes('?'))) && !e.workerStart && !e.transferSize && e.decodedBodySize > 0) }).catch(() => null);
+  return !!(r && r[0] && r[0].result);
+}
+
 // What closing a tab would lose, in words for the person ('' when nothing is known to be lost): the page is asked the way
 // Chrome asks it before a tab is left.
 async function unsavedIn(tabId) {
@@ -785,11 +794,18 @@ const actions = {
     }
     if (!(await mayReadHere(u.href))) throw new ActionError('Axon has no permission for ' + u.origin);
     await begin(ctx);
+    const again = !!tab && tab.url === u.href, was = again && ((await listFrames(tab.id))[0] || {}).documentId;
     tab = tab ? await chrome.tabs.update(tab.id, { url: u.href }) : await chrome.tabs.create({ url: u.href, active: true });
     const before = ui.working();
     if (p.new_tab) { ui.own(tab.id, true); await groupTab(tab.id, panelId); } else ui.work(tab.id);
     scales.delete(tab.id); lastFill.delete(tab.id);
-    const done = await waitComplete(tab.id, ctx);
+    let done = await waitComplete(tab.id, ctx);
+    // The address that is open already means "load it again", and a page of this computer must show what was just changed in its files.
+    const local = /^(localhost|.+\.localhost|127\.[\d.]+|0\.0\.0\.0|\[::1\])$/.test(u.hostname);
+    if ((was && ((await listFrames(done.id))[0] || {}).documentId === was) || ((again || local) && await fromCache(done.id, u.origin, local))) {
+      await chrome.tabs.reload(done.id, { bypassCache: true });
+      done = await waitComplete(done.id, ctx);
+    }
     return 'Navigated to ' + (await aboutTab(done)) + '\ntab_id: ' + done.id + (before != null && before !== done.id ? '\nYou work in this tab now: a tool without tab_id uses it. The tab before is tab_id ' + before + '.' : '');
   },
   async read(p, ctx) {
