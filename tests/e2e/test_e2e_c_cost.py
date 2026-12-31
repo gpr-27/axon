@@ -224,14 +224,6 @@ def test_cost_calls_lists_each_call_cost(xenv: AxonEnv) -> None:
     assert f"{float(c2):.4f}" in text, text
 
 
-def test_pricing_command_lists_model_rates(xenv: AxonEnv) -> None:
-    """`/pricing gpt-4o` prints the per-1M input/output rates from pricing.py."""
-    rates = _rates("openai", "gpt-4o")
-    r = xenv.run(["-p", "/pricing gpt-4o"])
-    assert r.code == 0, str(r)
-    assert f"${rates['input']:.3f}" in r.output and f"${rates['output']:.3f}" in r.output, r.output
-
-
 def test_deepseek_prompt_cache_hit_tokens_are_priced_as_cache_reads(xenv: AxonEnv) -> None:
     """DeepSeek's own usage fields (prompt_cache_hit_tokens) are read as cache hits and priced at the cache rate."""
     env = {"AXON_PROVIDER": "deepseek", "AXON_MODEL": "deepseek-chat"}

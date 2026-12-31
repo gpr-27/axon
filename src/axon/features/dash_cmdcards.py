@@ -299,7 +299,7 @@ def b_cost(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] | 
                         tok(r.get("output", 0)), f"{tok(r.get('cache_read', 0))}/{tok(r.get('cache_write', 0))}",
                         usd(r.get("cost", 0), 5) + ("" if r.get("priced", True) else " (unpriced)")] for r in rows], right=(2, 3, 4, 5, 6)),
                 sub=getattr(agent.session, "active_session_id", "") or "",
-                actions=[act("Every call", "/cost calls"), act("Model prices", "/pricing"), act("What if another model", "/whatif")])
+                actions=[act("Every call", "/cost calls"), act("Model prices", "/model"), act("What if another model", "/whatif")])
 
 
 def b_status(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] | None:
@@ -425,11 +425,12 @@ def b_model(c: SimpleNamespace, arg: str, o: dict[str, str]) -> dict[str, Any] |
     models = list(active["models"]) if active else []
     if cur not in models:
         models = [cur] + models
-    opts = [(m, m, "current" if m == cur else "") for m in models]
+    prices = active.get("prices") or {} if active else {}
+    opts = [(m, m, " · ".join(x for x in ("current" if m == cur else "", prices.get(m, "")) if x)) for m in models]
     facts = [("Model", cur), ("Provider", active["name"] if active else "custom endpoint"), ("Endpoint", s.base_url), ("Effort", str(s.effort))]
     return card("Model", kv(*facts), pick("Switch model", cur, opts, "/model ") if len(opts) > 1 else text("This provider lists no other models.", "muted"),
                 pick("Reasoning effort", str(s.effort), [(e, e, d) for e, d in _EFFORT_HINTS], "/effort "),
-                actions=[act("Change provider or key", href="#/settings/providers"), act("Prices", "/pricing")])
+                actions=[act("Change provider or key", href="#/settings/providers")])
 
 
 _EFFORT_HINTS = [("reflex", "fast, minimal reasoning"), ("balanced", "standard depth"), ("synapse", "deep analysis"), ("quantum", "maximum reasoning")]

@@ -24,7 +24,7 @@ Every menu entry runs the same handler as the typed command (`/cost calls` and t
 The tables below are generated from the command registry by `scripts/gen_docs.py`.
 
 <!-- BEGIN GENERATED: commands-reference -->
-155 built-in commands in 15 groups.
+154 built-in commands in 15 groups.
 
 Contents: [Session](#session) · [Context & Cost](#context--cost) · [Model & Modes](#model--modes) · [Code & Review](#code--review) · [Agents, Skills & Tools](#agents-skills--tools) · [Memory & Project](#memory--project) · [System](#system) · [Code](#code) · [Features](#features) · [Getting started](#getting-started) · [Git](#git) · [Insight](#insight) · [Integrations](#integrations) · [Providers](#providers) · [Solve](#solve)
 
@@ -271,7 +271,6 @@ Keys, tokens and passwords are taken out of every format.
 | `/faq` | `/faqs` | Help for the current provider; AgentRouter's FAQ with /faq agentrouter |
 | `/payload` | `/breakdown` `/input` | Inspect the exact prompt sent to the model |
 | `/pin` |  | Keep a tool result in context in full (never trimmed or compacted away) |
-| `/pricing` | `/prices` | Per-model token prices (per 1M tokens) |
 | `/recap` |  | Short summary of the session so far (one LLM call) |
 | `/receipts` |  | Claims in the last answer (tests pass, no other callers...) matched to the tool calls behind them |
 | `/telemetry` |  | OpenTelemetry trace export (off by default): status, on, off, test |
@@ -365,14 +364,6 @@ The newest compact_keep_turns turns stay word for word; only older turns are sum
 ```text
 /pin                 list the pins and their token total
 /pin <path|id>        pin the result of a file the model read, or a tool-result id
-```
-
-</details>
-
-<details><summary><code>/pricing</code> usage</summary>
-
-```text
-/pricing [model filter]
 ```
 
 </details>

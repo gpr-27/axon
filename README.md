@@ -14,7 +14,7 @@ See every step: every LLM call, tool, token, cache hit and cent.
 [![CI](https://github.com/gpr-27/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/gpr-27/axon/actions/workflows/ci.yml)
 
 <!-- BEGIN GENERATED: counts -->
-155 slash commands · 36 built-in tools · 17 provider presets
+154 slash commands · 36 built-in tools · 17 provider presets
 <!-- END GENERATED: counts -->
 
 </div>
@@ -438,8 +438,8 @@ and key follow the model you select. Keys are read from the environment, then fr
 | `azure` | Azure OpenAI | `https://YOUR-RESOURCE.openai.azure.com` | `AZURE_OPENAI_API_KEY` | `gpt-4o` |
 <!-- END GENERATED: providers -->
 
-Any other OpenAI-compatible endpoint works with `--base-url` and `AXON_API_KEY`. Use `/pricing` to
-see per-model token prices and `/keys` to check which keys are configured.
+Any other OpenAI-compatible endpoint works with `--base-url` and `AXON_API_KEY`. Use `/model` to
+see the models of your key with their prices and `/keys` to check which keys are configured.
 
 ## Tracing
 
@@ -469,12 +469,12 @@ Related commands:
 ## Commands
 
 <!-- BEGIN GENERATED: commands-overview -->
-155 built-in commands. Run `/help` for the list or `/help <command>` for details; the full reference is in [docs/commands.md](docs/commands.md).
+154 built-in commands. Run `/help` for the list or `/help <command>` for details; the full reference is in [docs/commands.md](docs/commands.md).
 
 | Group | Commands |
 |---|---|
 | **Session** | `/activity` `/bookmark` `/bookmarks` `/branch` `/clear` `/delete` `/exit` `/export` `/history` `/library` `/loop` `/overview` `/project` `/rename` `/restore` `/resume` `/retitle` `/retry` `/rewind` `/search` `/sessions` `/star` `/tag` `/workbench` |
-| **Context & Cost** | `/autocompact` `/compact` `/context` `/cost` `/ctxdiff` `/ctxmap` `/faq` `/payload` `/pin` `/pricing` `/recap` `/receipts` `/telemetry` `/timeline` `/trail` `/unpin` `/usage` `/whatif` `/window` |
+| **Context & Cost** | `/autocompact` `/compact` `/context` `/cost` `/ctxdiff` `/ctxmap` `/faq` `/payload` `/pin` `/recap` `/receipts` `/telemetry` `/timeline` `/trail` `/unpin` `/usage` `/whatif` `/window` |
 | **Model & Modes** | `/advisor` `/effort` `/endpoint` `/fast` `/goal` `/keys` `/mode` `/model` `/permissions` `/plan` `/provider` `/thinking` `/trace` |
 | **Code & Review** | `/btw` `/copy` `/diff` `/find` `/output` `/paste` `/queue` `/review` `/security-review` `/simplify` `/test` `/todos` `/transcript` `/worktree` |
 | **Agents, Skills & Tools** | `/agent` `/agents` `/debug` `/explain` `/hooks` `/inspect` `/list-agents` `/main` `/marketplace` `/mcp` `/plugin` `/reload-plugins` `/reload-skills` `/skill-doctor` `/skills` `/stop` `/subagents` `/subtask` `/tasks` `/tell` `/tools` `/trust` |

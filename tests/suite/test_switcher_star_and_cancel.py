@@ -71,7 +71,7 @@ def test_dashboard_sessions_star_loaded(tmp_path: Path):
 def test_slash_commands_include_faq_and_utilities():
     cmd_names = [cmd[0] for cmd in ALL_SLASH_COMMANDS]
     assert "/faq" in cmd_names
-    assert "/pricing" in cmd_names
+    assert "/pricing" not in cmd_names          # removed: /model shows the prices of your models
     assert "/delete" in cmd_names
     assert "/thinking" in cmd_names
     assert "/paste" in cmd_names
@@ -86,10 +86,6 @@ def test_faq_command_dispatch():
     # /faq 402 topic
     res2 = dispatch_command(mock_agent, "/faq 402")
     assert res2.handled is True
-
-    # /pricing route
-    res3 = dispatch_command(mock_agent, "/pricing")
-    assert res3.handled is True
 
 
 def test_session_tag_update_and_removal(tmp_path: Path):
@@ -144,3 +140,11 @@ def test_active_session_preserves_tag_and_star_in_switcher(tmp_path: Path):
     assert active_s.tags == ["SULLI"]
     assert active_s.is_starred is True
 
+
+
+def test_a_bare_slash_lists_the_everyday_commands_and_typing_finds_the_rest(tmp_path: Path):
+    from axon.commands.registry import resolve_builtin
+    from axon.ui.input import EVERYDAY_COMMANDS, match_slash_commands, mid_prompt_matches
+    assert all(resolve_builtin(n) for n in EVERYDAY_COMMANDS)
+    assert tuple(c[0] for c in match_slash_commands("/", tmp_path)) == EVERYDAY_COMMANDS == tuple(c[0] for c in mid_prompt_matches("", tmp_path))
+    assert "/doctor" not in EVERYDAY_COMMANDS and match_slash_commands("doc", tmp_path)[0][0] == "/doctor"

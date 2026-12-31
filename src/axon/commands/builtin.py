@@ -24,7 +24,7 @@ from axon.commands.code_cmds import (  # noqa: F401
     handle_test, handle_todos,
 )
 from axon.commands.context_cmds import (  # noqa: F401
-    handle_compact, handle_context, handle_cost, handle_faq, handle_payload, handle_pricing, handle_window,
+    handle_compact, handle_context, handle_cost, handle_faq, handle_payload, handle_window,
 )
 from axon.commands.memory_cmds import (  # noqa: F401
     handle_init, handle_learn, handle_memory, handle_optimize, handle_prompt, quick_memory,

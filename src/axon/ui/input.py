@@ -218,7 +218,6 @@ ALL_SLASH_COMMANDS: list[tuple[str, str, str, str, bool]] = [
     ("/window", "core", "Context & Tokens", "Adjust sliding context window size (e.g. /window 10)", True),
     ("/cost", "core", "Context & Tokens", "Session cost ledger and prompt cache hits", False),
     ("/compare", "core", "Context & Tokens", "Ask 2 to 4 models the same question at once (read-only), with time, tokens and cost", True),
-    ("/pricing", "core", "Context & Tokens", "Model pricing matrix & cache discounts", False),
     ("/payload", "core", "Context & Tokens", "Inspect exact prompt payload and tool results", True),
     ("/history", "core", "History & Diff", "View all messages in the conversation", False),
     ("/diff", "core", "History & Diff", "View uncommitted git diff", False),
@@ -267,6 +266,11 @@ ALL_SLASH_COMMANDS: list[tuple[str, str, str, str, bool]] = [
     ("/clear", "core", "Session Control", "Clear the conversation and start fresh", False),
     ("/exit", "core", "Session Control", "Save and exit", False),
 ]
+
+# what a bare "/" lists; every other command is found by typing some of its letters
+EVERYDAY_COMMANDS = ("/model", "/provider", "/keys", "/effort", "/resume", "/clear", "/compact", "/rewind", "/context", "/usage",
+                     "/memory", "/skills", "/agents", "/tasks", "/mcp", "/permissions", "/changes", "/commit", "/review", "/trace",
+                     "/fullscreen", "/config", "/help", "/exit")
 
 _MODE_LABELS = {
     "default": ("manual mode on", SLATE, "⏵"),
@@ -494,13 +498,18 @@ def name_matches(q: str, name: str, cwd: Path | None = None) -> bool:
     return cmd is not None and any(_matches_name(q, a) for a in cmd.aliases)
 
 
+def _everyday(cmds: list[tuple[str, str, str, str, bool]]) -> list[tuple[str, str, str, str, bool]]:
+    by_name = {c[0]: c for c in cmds}
+    return [by_name[n] for n in EVERYDAY_COMMANDS if n in by_name]
+
+
 def mid_prompt_matches(query: str, cwd: Path | None = None) -> list[tuple[str, str, str, str, bool]]:
     """Commands for a /word partway through a prompt: only names starting with those letters. A plugin skill also
     matches on its bare name, so /deploy finds myplugin:deploy-app."""
     q = query.lower()
     cmds = ALL_SLASH_COMMANDS + registered_slash_commands(cwd)
     if not q:
-        return list(cmds)
+        return _everyday(cmds)
     return [c for c in cmds if c[0][1:].lower().startswith(q) or c[0][1:].lower().partition(":")[2].startswith(q)]
 
 
@@ -529,7 +538,7 @@ def match_slash_commands(query: str, cwd: Path | None = None) -> list[tuple[str,
     q = query.lower().lstrip("/")
     cmds = ALL_SLASH_COMMANDS + registered_slash_commands(cwd)
     if not q:
-        return list(cmds)
+        return _everyday(cmds)
     prefix = sorted((c for c in cmds if c[0][1:].lower().startswith(q)), key=lambda c: c[0][1:].lower() != q)
     words = [c for c in cmds if c not in prefix and _matches_name(q, c[0][1:])]
     aliases = _alias_match(q, cmds)
@@ -1416,6 +1425,8 @@ def render_popup(pop: Popup, cols: int, max_rows: int) -> list[str]:
         hint = "enter or tab insert · esc dismiss"
     elif pop.kind == "path":
         hint = "tab complete · esc dismiss"
+    if pop.kind == "slash" and not pop.query:
+        hint = "type to search all commands · " + hint.removeprefix("tab complete · ")
     if pop.kind == "file" and str(pop.items[pop.index]).endswith("/"):
         hint = "tab open folder · enter mention folder · esc dismiss"
     lines.append(f"    {DARK_SLATE}{'  '.join(more) + ('  ·  ' if more else '')}{hint}{RST}")

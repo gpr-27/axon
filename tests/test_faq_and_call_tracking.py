@@ -180,12 +180,6 @@ def test_dispatch_command_routes_faq():
     r2 = dispatch_command(agent, "/faqs 402")
     assert r2.handled is True
 
-    r3 = dispatch_command(agent, "/pricing")
-    assert r3.handled is True
-
-    r4 = dispatch_command(agent, "/prices")
-    assert r4.handled is True
-
 
 def test_handle_cost_calls_view(capsys):
     """Verify /cost calls renders the itemized call history."""

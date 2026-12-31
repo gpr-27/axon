@@ -372,11 +372,6 @@ def _sessions(c: Ctx) -> None:
     assert "active" in c.out and "Total:" in c.out, c.out
 
 
-def _pricing(c: Ctx) -> None:
-    assert re.search(r"gpt-4o\s+\$2\.500\s+\$10\.000", c.o(0)), c.o(0)
-    assert "claude" not in c.o(0).lower(), c.o(0)
-
-
 def _faq(c: Ctx) -> None:
     assert "401 Unauthorized" in c.out and "402" not in c.out.split("Topics:")[0], c.out
 
@@ -520,7 +515,6 @@ CASES: list[Case] = [
     Case("serve", ["/serve"], _serve),
     Case("setup", ["/setup"], _setup_cmd),
     Case("sessions", ["/sessions"], _sessions, seed=True),
-    Case("pricing", ["/pricing gpt-4o"], _pricing),
     Case("faq", ["/faq 401"], _faq),
     Case("provider", ["/provider"], _provider),
     Case("debug", [["--verbose", "-p", "--continue", "/debug"]], _debug, seed=True, replies=[[{"text": "DEBUG-REPLY"}]]),

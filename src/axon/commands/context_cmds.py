@@ -1,4 +1,4 @@
-"""Context & cost commands: /context /payload /compact /window /cost /pricing /faq /analytics."""
+"""Context & cost commands: /context /payload /compact /window /cost /faq /analytics."""
 from __future__ import annotations
 
 import json
@@ -724,7 +724,7 @@ def handle_cost(agent: Any, arg: str) -> CommandResult:
             kv("Workspace total", f"{fmt_usd(ws_ledger.total(), 4)} across {plural(chats, 'session')}")
     except Exception:
         pass
-    typed_hint("    /cost calls lists every API call · /pricing shows model rates")
+    typed_hint("    /cost calls lists every API call · /model shows model prices")
     print()
     return CommandResult(handled=True)
 
@@ -735,34 +735,6 @@ def _pricing_table() -> dict[str, dict[str, float]]:
         return dict(PRICING)
     except Exception:
         return {}
-
-
-@command("pricing", category=CAT, description="Per-model token prices (per 1M tokens)", aliases=("prices",),
-         usage="/pricing [model filter]")
-def handle_pricing(agent: Any, arg: str) -> CommandResult:
-    table_data = _pricing_table()
-    flt = arg.strip().lower()
-    cur = agent.settings.model if isinstance(getattr(getattr(agent, "settings", None), "model", None), str) else ""
-    rows = []
-    for name, p in sorted(table_data.items(), key=lambda kv_: (kv_[0] != cur, kv_[0])):
-        if flt and flt not in name.lower():
-            continue
-        if not isinstance(p, dict):
-            continue
-        mark = f"{MINT}●{RST} " if name == cur else "  "
-        def f(k: str) -> str:
-            v = p.get(k)
-            return f"${float(v):.3f}" if isinstance(v, (int, float)) else f"{DARK_SLATE}—{RST}"
-        rows.append([mark + f"{WHITE}{name}{RST}", f(("input")), f("output"), f("cache_read"), f("cache_write")])
-    header("Model pricing", "USD per 1M tokens")
-    if not rows:
-        print(f"    {SLATE}No pricing data{(' matching ' + flt) if flt else ''}.{RST}\n")
-        return CommandResult(handled=True)
-    table(rows[:60], ["Model", "Input", "Output", "Cache read", "Cache write"])
-    if len(rows) > 60:
-        typed_hint(f"    … {len(rows) - 60} more; filter with /pricing <text>")
-    print()
-    return CommandResult(handled=True)
 
 
 # ─── AgentRouter FAQ ────────────────────────────────────────────────────────

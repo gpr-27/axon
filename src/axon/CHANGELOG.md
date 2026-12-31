@@ -10,6 +10,8 @@
 - Background work: `/tasks` lists everything that runs and what ran earlier. An MCP call shows the progress its server reports, and after two minutes it goes on in the background.
 - Models come from the provider: with a key set, every model list (terminal, setup, web page, Chrome panel) shows what the provider lists for that key. The built-in list is only used when the provider has no list or does not answer. A retired default model no longer makes a good key look refused, and saving a key loads its models at once.
 - Prices: every list of models (terminal, setup, web page, Chrome panel) shows what each one costs. They come from the provider's own list when it has them, else from the public catalog models.dev, read at most once a day (nothing about you is sent; `AXON_NO_PRICING_SYNC=1` turns it off). Prices in your `config.toml` win.
+- Terminal: `/` lists the commands of every day; typing a few letters still searches all of them, with skills and plugins.
+- Removed: `/pricing` (and `/prices`), a fixed list of models you may have no key for. `/model` shows the prices of yours.
 - `/usage` shows who used what in the chat: a row for the main chat, each subagent and Axon's own small calls (titles, suggestions) with model, calls, tools, tokens, time and cost, their total, and the tools each side used. It also works for a resumed chat, where the time was missing.
 - Terminal: while you read further up, a button on the text says "Jump to bottom", "New output" or "1 new message"; a click on it, or `End`, goes there.
 - Terminal: the wheel moves the full-screen view a row at a time, up to 60 times a second, instead of three rows at most 25 times.

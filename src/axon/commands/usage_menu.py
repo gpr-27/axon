@@ -112,7 +112,7 @@ ACTION_MENU = {
 REPORT_MENU = {
     "bookmarks", "activity", "add-dir", "autocompact", "budget", "changes", "context", "cost", "diff", "doctor", "env",
     "ctxdiff", "faq", "git", "goal", "history", "insights", "keybindings", "library", "list-agents", "plan-resume",
-    "pin", "plans", "pricing", "project", "receipts", "queue", "stats", "status", "storage", "subagents", "tasks", "todos",
+    "pin", "plans", "project", "receipts", "queue", "stats", "status", "storage", "subagents", "tasks", "todos",
     "unpin", "whatif", "window", "files", "trail", "timeline", "ctxmap", "overview", "vault",
 }
 
@@ -410,7 +410,7 @@ NEXT_STEPS: dict[str, list[Step]] = {
                step("Switch model", "/model"), step("Change permission mode", "/mode"), step("Sessions", "/sessions"),
                step("Storage", "/storage"), step("Settings", "/settings")],
     "cost": [step("Every API call", "/cost calls"), step("This project", "/cost --project"),
-             step("Every project", "/cost --all"), step("Model prices", "/pricing"),
+             step("Every project", "/cost --all"), step("Model prices", "/model"),
              step("Set a spending limit", "/budget"), step("Usage over time", "/stats")],
     "context": [step("Why each block is there", "/context --why"), step("Per-tool token sizes", "/context all"),
                 step("Compact the conversation", "/compact"), step("Change the context limit", "/context limit"),
@@ -437,8 +437,6 @@ NEXT_STEPS: dict[str, list[Step]] = {
                  step("Sessions", "/sessions")],
     "project": [step("Memory files", "/memory"), step("Sessions", "/sessions"), step("Storage", "/storage"),
                 step("Everything saved", "/library")],
-    "pricing": [step("Filter by model name", "/pricing {}", "", "Model name"), step("Switch model", "/model"),
-                step("Session cost", "/cost")],
     "todos": [step("Background tasks", "/tasks"), step("Saved plans", "/plans"), step("Goal", "/goal")],
     "plans": [step("Resume the latest unfinished plan", "/plan-resume"),
               step("Plan and run a task", "/plan-run {}", "", "What should the plan do?"),
@@ -497,7 +495,7 @@ NEXT_STEPS: dict[str, list[Step]] = {
     "ctxmap": [step("Context usage", "/context"), step("Compact the conversation", "/compact"), step("Pin a result", "/pin")],
     "receipts": [step("Full transcript", "/transcript"), step("Changes made", "/changes"), step("Run the project checks", "/verify")],
     "files": [step("Full transcript", "/transcript"), step("Where everything is kept", "/storage")],
-    "whatif": [step("Every priced model", "/whatif all"), step("Model prices", "/pricing"), step("Cost breakdown", "/cost")],
+    "whatif": [step("Every priced model", "/whatif all"), step("Model prices", "/model"), step("Cost breakdown", "/cost")],
 }
 
 
@@ -570,7 +568,7 @@ def footer_hint(command: Any) -> str:
         word = st.line.split()[0].lstrip("/") if st.line.split() else ""
         if word and word != command.name and word not in names:
             names.append(word)
-    if "usage" not in names and command.name in {"cost", "stats", "status", "context", "budget", "window", "autocompact", "pricing"}:
+    if "usage" not in names and command.name in {"cost", "stats", "status", "context", "budget", "window", "autocompact"}:
         names.insert(0, "usage")
     return ("related: " + " · ".join(names[:5])) if names else ""
 
