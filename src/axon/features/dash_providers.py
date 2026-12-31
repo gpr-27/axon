@@ -99,7 +99,7 @@ def providers_view(srv: "DashServer") -> dict[str, Any]:
         live = live_models(p)
         rows.append({"id": p.id, "name": p.name, "description": p.description, "category": p.category, "base_url": p.base_url,
                      "default_model": default_among(p, live), "models": offered_models(p, live)[:400], "env_var": p.env_var or "", "requires_key": p.requires_key,
-                     "key_set": has, "key_source": src, "linked": linked, "docs_url": p.docs_url, "notice": endpoint_notice(p),
+                     "key_set": has, "key_source": src, "linked": linked, "docs_url": p.key_url or p.docs_url, "notice": endpoint_notice(p),
                      "active": bool(cur["preset"] == p.id), "api_format": p.api_format})
     return {"providers": rows, "current": cur, "custom_notice": endpoint_notice(None, cur["base_url"])}
 

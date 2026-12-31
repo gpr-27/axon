@@ -146,6 +146,11 @@ def _preset_label(preset: Any) -> str:
     return getattr(preset, "name", "") or "custom variable"
 
 
+def _key_page(preset: Any) -> str:
+    """Where a key for this provider is made ('' when unknown)."""
+    return getattr(preset, "key_url", "") or getattr(preset, "docs_url", "")
+
+
 # ─── listing / where ───────────────────────────────────────────────────────
 
 def _key_rows(ws: Path) -> list[tuple[Any, ks.KeyStatus]]:
@@ -273,8 +278,8 @@ def set_key(agent: Any, ws: Path, token: str, key: str = "", *, scope: str = "us
         if not interactive:
             usage(f"/keys set {getattr(preset, 'id', var)} <api-key>   (or run it in a terminal for a hidden prompt)")
             return 2
-        if getattr(preset, "docs_url", ""):
-            print(f"  {SLATE}Get a key: {preset.docs_url}{RST}")
+        if _key_page(preset):
+            print(f"  {SLATE}Get a key: {_key_page(preset)}{RST}")
         key = ask_secret(f"New API key for {_preset_label(preset)} ({var}, input hidden, Enter cancels):")
         ks.register_secret(key)
     if not ks.usable(key):
@@ -579,8 +584,8 @@ def _provider_actions(agent: Any, ws: Path, preset: Any, choose: Any) -> None:
         opts.append(("Remove key", "remove", " + ".join(ks.SOURCE_LABELS[s] for s, _ in files)))
     elif st.source == "env":
         opts.append(("Remove key", "remove-env", "set in your shell - shows how"))
-    if getattr(preset, "docs_url", ""):
-        opts.append(("Where do I get a key?", "docs", preset.docs_url))
+    if _key_page(preset):
+        opts.append(("Where do I get a key?", "docs", _key_page(preset)))
     opts.append(("Back", None, ""))
     action = choose(opts, title=preset.name, subtitle=f"{st.var} · {st.masked or 'not set'}")
     if action == "set":
@@ -590,7 +595,7 @@ def _provider_actions(agent: Any, ws: Path, preset: Any, choose: Any) -> None:
     elif action in ("remove", "remove-env"):
         remove_key(agent, ws, preset.id, interactive=True)
     elif action == "docs":
-        info(f"Create a key for {preset.name} at {preset.docs_url}")
+        info(f"Create a key for {preset.name} at {_key_page(preset)}")
 
 
 # ─── entry points ──────────────────────────────────────────────────────────

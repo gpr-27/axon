@@ -569,8 +569,8 @@ def _wizard(args: argparse.Namespace, io: SetupIO, verify_fn: Callable[..., tupl
             _err(f"No API key found. Set {preset.env_var} in your environment or ~/.axon/.env.")
             return 2, None
         else:
-            if preset.docs_url:
-                _say(f"  {SLATE}Get a key: {preset.docs_url}{RST}")
+            if preset.key_url or preset.docs_url:
+                _say(f"  {SLATE}Get a key: {preset.key_url or preset.docs_url}{RST}")
             for _attempt in range(3):
                 key = io.secret(f"Paste your {preset.name} API key (input hidden)")
                 if not _usable(key):
