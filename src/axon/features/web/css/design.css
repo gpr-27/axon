@@ -135,7 +135,7 @@ input[type=text],input[type=search],input[type=password],.formrow input[type=tex
 details.tool,details.think{margin:2px 0;border:0;border-radius:10px;background:transparent}
 details>summary{padding:6px 10px;gap:9px;border-radius:10px;align-items:center;font-size:13.5px;color:var(--ink2)}
 details>summary::before{content:"";flex:none;width:6px;height:6px;margin:0 2px 0 1px;border-right:1.6px solid var(--ink2);border-bottom:1.6px solid var(--ink2);transform:rotate(-45deg);transition:transform .14s ease-out;opacity:.7}
-details[open]>summary::before{transform:rotate(45deg) translate(-1px,-1px)}
+details[open]>summary::before{content:"";transform:rotate(45deg) translate(-1px,-1px)}
 details>summary:hover{background:var(--raised);color:var(--ink)}
 details[open].tool,details[open].think{background:var(--raised);padding-bottom:10px;margin:6px 0}
 details[open]>summary:hover{background:transparent}
