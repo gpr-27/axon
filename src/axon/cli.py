@@ -1428,14 +1428,14 @@ def _open_session_switcher(agent: Any, renderer: Any) -> str | None:
         prompt_buf = selected.split(":", 1)[1].strip()
         new_id = agent.reset_for_new_session()
         if not prompt_buf:
-            print(f"  {MINT}Started fresh session ({new_id}){RST}\n")
+            _say(f"  {MINT}Started fresh session ({new_id}){RST}\n")
         return prompt_buf or None
     try:
         agent.session.open(selected)
         agent._titled, agent._title = None, None
         if callable(getattr(agent, "_bind_checkpoints", None)):
             agent._bind_checkpoints()
-        _stop_leftovers(agent, lambda text: print(f"  {text}"))
+        _stop_leftovers(agent, lambda text: _say(f"  {text}"))
         agent.conversation = agent.session.load(selected)
         agent.conversation.repair()
         if _session_in_use(agent, print) is None:
@@ -1453,8 +1453,15 @@ def _open_session_switcher(agent: Any, renderer: Any) -> str | None:
         from axon.session.interactive import render_restored_conversation
         render_restored_conversation(agent.conversation, selected, ledger=agent.ledger, path=_session_file(agent, selected), title=_title(agent))
     except Exception as e:
-        print(f"\n  {ROSE}Failed to switch session: {e}{RST}\n")
+        _say(f"\n  {ROSE}Failed to switch session: {e}{RST}\n")
     return None
+
+
+def _say(text: str) -> None:
+    """Print a message; a row wider than the window breaks at a space, under its own text."""
+    from axon.commands.common import folded_output
+    with folded_output():
+        print(text)
 
 
 def _quick_memory(agent: Any, line: str) -> None:
@@ -1476,10 +1483,10 @@ def _quick_memory(agent: Any, line: str) -> None:
             with writing_as("user (# quick-add)", chat_id(agent)):
                 res = memory_hub.append_line(agent.settings.workspace, "local", text)
         except Exception as e:
-            print(f"  {ROSE}Could not save memory: {e}{RST}\n")
+            _say(f"  {ROSE}Could not save memory: {e}{RST}\n")
             return
         _journal("memory", {"scope": "local", "text": text}, agent=agent)
-        print(f"  {MINT}Saved local memory:{RST} {text[:80]} {SLATE}(AXON.local.md, private" + (", added to .gitignore" if res.get("gitignored") else "") + f"){RST}\n")
+        _say(f"  {MINT}Saved local memory:{RST} {text[:80]} {SLATE}(AXON.local.md, private" + (", added to .gitignore" if res.get("gitignored") else "") + f"){RST}\n")
         getattr(agent, "reload_memory", lambda: None)()
         return
     try:
@@ -1487,12 +1494,12 @@ def _quick_memory(agent: Any, line: str) -> None:
             item = MemoryStore(agent.settings.workspace).add(body, scope=scope)
     except Exception as e:
         _journal("memory", {"scope": scope, "text": body.strip(), "success": False, "error": str(e)}, agent=agent)
-        print(f"  {ROSE}Could not save memory: {e}{RST}\n")
+        _say(f"  {ROSE}Could not save memory: {e}{RST}\n")
         return
     _journal("memory", {"scope": scope, "text": body.strip(), "id": getattr(item, "id", ""),
                         "title": getattr(item, "title", "")}, agent=agent)
     where = "~/.axon/memory" if scope == "global" else ".axon/memory"
-    print(f"  {MINT}Saved {'user' if scope == 'global' else 'project'} memory:{RST} {item.title} {SLATE}({where}/{item.id}.md){RST}\n")
+    _say(f"  {MINT}Saved {'user' if scope == 'global' else 'project'} memory:{RST} {item.title} {SLATE}({where}/{item.id}.md){RST}\n")
     getattr(agent, "reload_memory", lambda: None)()     # the next turn's system prompt carries it
 
 
@@ -1548,7 +1555,7 @@ def render_turn_footer(renderer: Any, agent: Any, res: Any, elapsed: float) -> b
         pass
     from axon.ui.theme import ROSE, RST, SLATE
     detail = " ".join(error.split())[:160]
-    print(f"  {ROSE}✗ Failed{RST} {SLATE}· {elapsed:.1f}s · {_plural(res.iterations, 'LLM call')} · "
+    _say(f"  {ROSE}✗ Failed{RST} {SLATE}· {elapsed:.1f}s · {_plural(res.iterations, 'LLM call')} · "
           f"{_plural(res.tool_calls_count, 'tool call')}{(' · ' + detail) if detail else ''}{RST}\n")
     _print_verification(res)
     return True
@@ -1562,7 +1569,10 @@ def _print_verification(res: Any, out: Any = None) -> None:
     if text:
         if out is None and res.verification.get("state") == "unchecked":
             text = f"{text.rstrip('.')} · /verify runs the checks"
-        print(f"  {MUTED}{text}{RST}\n", file=out or sys.stdout)
+        if out is None:
+            _say(f"  {MUTED}{text}{RST}\n")
+        else:
+            print(f"  {MUTED}{text}{RST}\n", file=out)
 
 
 def _turn_seconds(agent: Any, fallback: float) -> float:
@@ -1751,11 +1761,11 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
         return
     except AxonError as e:
         _journal("error", {"where": label, "error": str(e), "prompt": turn_input[:500]}, agent=agent)
-        print(f"\n  {ROSE}Error: {e}{RST}\n")
+        _say(f"\n  {ROSE}Error: {e}{RST}\n")
         return
     except Exception as e:
         _journal("error", {"where": label, "error": f"{type(e).__name__}: {e}", "prompt": turn_input[:500]}, agent=agent)
-        print(f"\n  {ROSE}Error during execution: {type(e).__name__}: {e}{RST}\n")
+        _say(f"\n  {ROSE}Error during execution: {type(e).__name__}: {e}{RST}\n")
         return
     if res is None:  # moved to the background with Ctrl+B
         agent.message_queue.turn_due = False
@@ -1779,7 +1789,7 @@ def _run_agent_turn(agent: Any, renderer: Any, turn_input: str, label: str, type
     except Exception:
         pass
     if not render_turn_footer(renderer, agent, res, elapsed) and res.stop_reason == "error" and res.final_text:
-        print(f"\n  {ROSE}{res.final_text}{RST}\n")
+        _say(f"\n  {ROSE}{res.final_text}{RST}\n")
     try:
         from axon.features.tips import tip_engine
         tip_engine(agent).observe_turn(agent, res)
@@ -1878,7 +1888,7 @@ def report_background(agent: Any, renderer: Any) -> int:
                 print(res.final_text)
             print()
         elif rec.error:
-            print(f"  {ROSE}{rec.error}{RST}\n")
+            _say(f"  {ROSE}{rec.error}{RST}\n")
     return shown
 
 
@@ -1910,7 +1920,7 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
             except Exception:
                 pass
             from axon.config import TRACE_LEVEL_SAYS
-            print(f"  {SLATE}Trace level {WHITE}{level}{RST}{SLATE}: {TRACE_LEVEL_SAYS.get(level, '')} (alt+l for the next level){RST}")
+            _say(f"  {SLATE}Trace level {WHITE}{level}{RST}{SLATE}: {TRACE_LEVEL_SAYS.get(level, '')} (alt+l for the next level){RST}")
         return True
     if line == "__REWIND__":
         line = "/rewind"
@@ -1934,20 +1944,18 @@ def process_line(agent: Any, renderer: Any, line: str, from_queue: bool = False,
         return True
 
     if line.startswith("#") and "\n" not in line and len(line) > 1 and not line.startswith("#!"):
-        from axon.commands.common import folded_output
-        with folded_output():
-            _quick_memory(agent, line)
+        _quick_memory(agent, line)
         return True
 
     if getattr(agent, "busy", False) and not from_queue:
         head = line.split(maxsplit=1)[0].lower() if line.startswith("/") else ""
         if not line.startswith("/") or head in _BUSY_BLOCKED:
             if head in ("/exit", "/quit"):
-                print(f"  {SLATE}A background turn is still running; press Ctrl+C twice to quit anyway.{RST}\n")
+                _say(f"  {SLATE}A background turn is still running; press Ctrl+C twice to quit anyway.{RST}\n")
                 return True
             item = agent.message_queue.push(line)
             item.typed_text = line
-            print(f"  {CYAN}Queued #{item.id}: it runs when the background turn finishes.{RST}\n")
+            _say(f"  {CYAN}Queued #{item.id}: it runs when the background turn finishes.{RST}\n")
             return True
 
     if line.startswith("/"):
@@ -2042,7 +2050,7 @@ def drain_queue(agent: Any, renderer: Any) -> bool:
             agent.message_queue.commit()          # a queued command writes nothing that would commit it
             after_queued_run(agent, nxt.id)
             if held:
-                print("  Your queued message was not sent and is still waiting. /q send sends it, /q drop removes it.\n")
+                _say("  Your queued message was not sent and is still waiting. /q send sends it, /q drop removes it.\n")
         if held:
             break
     return True
@@ -2196,7 +2204,7 @@ def _run_repl(agent: Any, renderer: Any, log: Any = None) -> int:
         render_restored_conversation(agent.conversation, agent.session.active_session_id, ledger=agent.ledger,
                                      path=_session_file(agent, agent.session.active_session_id), title=_title(agent))
         if note:
-            print(f"  {SLATE}{note}{RST}\n")
+            _say(f"  {SLATE}{note}{RST}\n")
     try:
         from axon.agent.subagent import sync_subagents_for_session
         sync_subagents_for_session(agent)
