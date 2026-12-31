@@ -66,6 +66,8 @@ def slug(text: str) -> str:
 
 def suggest_id(url: str) -> str:
     host = (urlparse(url).hostname or "custom").lower()
+    if re.fullmatch(r"[\d.]+|[\da-f:]+:[\da-f:.]*", host):     # an address, not a name: "127" said nothing
+        return "local" if host.startswith("127.") or host == "::1" else slug(host)
     parts = [p for p in host.split(".") if p not in ("www", "api", "com", "org", "net", "io", "ai", "dev", "co")]
     return slug(parts[0] if parts else host)
 

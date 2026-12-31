@@ -64,7 +64,9 @@ def mask_key(value: str | None) -> str:
 
 
 def clean_key(raw: str | None) -> str:
-    v = (raw or "").strip()
+    """A key as typed or pasted at a hidden prompt: without quotes, or what arrow keys and paste markers leave in it."""
+    from axon.ui.theme import sanitize, strip_ansi
+    v = sanitize(strip_ansi(raw or "")).strip()
     if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
         v = v[1:-1].strip()
     return v

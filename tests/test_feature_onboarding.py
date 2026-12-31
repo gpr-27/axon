@@ -168,6 +168,13 @@ def test_wizard_retry_with_new_key(axon_home: Path) -> None:
     assert 'DEEPSEEK_API_KEY="good-key"' in (axon_home / ".env").read_text(encoding="utf-8")
 
 
+def test_custom_endpoint_url_can_be_typed_again(capsys: pytest.CaptureFixture[str]) -> None:
+    io = FakeIO(answers=["127.0.0.1:9999", "http://127.0.0.1:9999/v1", "", "", ""])
+    preset = ob._ask_custom_endpoint(io)
+    assert preset is not None and preset.id == "local" and preset.base_url == "http://127.0.0.1:9999/v1"
+    assert "Enter a full http(s) URL" in capsys.readouterr().out
+
+
 def test_non_tty_without_provider_prints_instructions(capsys: pytest.CaptureFixture[str]) -> None:
     code, res = ob.run_setup([], interactive=False)
     assert code == 1 and res is None

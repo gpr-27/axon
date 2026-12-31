@@ -1298,7 +1298,8 @@ def _prompt_for_key(settings: Settings) -> str:
             entered_key = input("  Enter your API key (or Enter to exit): ").strip()
         except Exception:
             entered_key = ""
-    entered_key = entered_key.strip().strip('"').strip("'")
+    from axon.providers.keystore import clean_key
+    entered_key = clean_key(entered_key)
     if not entered_key or entered_key in INVALID_KEY_PLACEHOLDERS:
         raise ConfigError(
             "Missing API key. Set AXON_API_KEY in ~/.axon/.env or your environment, or run with a local provider."
